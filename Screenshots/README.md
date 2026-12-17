@@ -1,6 +1,6 @@
 # Monkey Keyboard on iPhone Duo
 
-These captures use the companion app on an iOS 27.1 iPhone Duo simulator. The app and extension use the same keyboard view. System keys such as the globe depend on the host and device.
+These captures show the companion app, the system keyboard and Settings on an iOS 27.1 iPhone Duo simulator. The app and extension use the same keyboard view. System keys such as the globe depend on the host and device.
 
 ## Compare the three layouts
 
@@ -47,9 +47,23 @@ Tap 123 for the first page and #+= for the second.
 | --- | --- |
 | ![Outer display in light mode](05-closed.png) | ![Outer display in dark mode](11-closed-dark.png) |
 
+See also [the folded display with larger text](13-large-type.png).
+
 ## Layout and setup
 
 Hold 123 to change layouts. The app’s Set Up button opens the installation guide.
 
 ![Choosing a keyboard layout](09-layouts.png)
 ![Setup guide](10-setup.png)
+
+## Installed in iOS
+
+The simulator lists Monkey Keyboard as an English input method alongside English (US) and Emoji. This is the iOS Settings screen.
+
+![Monkey Keyboard enabled in Settings](12-installed.png)
+
+## Dictation handoff in the companion app
+
+The microphone opens the system keyboard in the practice field. Tap Apple’s mic to dictate. Back to Monkey restores the preview. In other apps, use the globe to switch back.
+
+![Apple keyboard and Back to Monkey](14-apple-keyboard.png)

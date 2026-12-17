@@ -47,6 +47,8 @@ final class KeyButton: UIControl {
             config.baseBackgroundColor = Self.capColor
             config.cornerRadius = 12
             let control = UIPasteControl(configuration: config)
+            // The icon-only control occupies a fixed key, independent of text size.
+            if !inToolbar { control.traitOverrides.preferredContentSizeCategory = .large }
             control.target = self
             control.accessibilityLabel = "Paste"
             control.accessibilityIdentifier = "pasteText"
@@ -140,7 +142,12 @@ final class KeyButton: UIControl {
         super.layoutSubviews()
         let roomy = bounds.height > 49
         cap.frame = bounds.insetBy(dx: bounds.width < 44 ? 3 : 4.5, dy: roomy ? 5.5 : 4)
-        pasteControl?.frame = cap.frame
+        if let pasteControl {
+            let width = min(bounds.width, max(44, cap.bounds.width))
+            let height = min(bounds.height, max(44, cap.bounds.height))
+            pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                        width: width, height: height)
+        }
         let width = cap.bounds.width
         let height = cap.bounds.height
         cap.layer.cornerRadius = min(height * 0.31, width * 0.31)

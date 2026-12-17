@@ -49,9 +49,7 @@ final class KeyboardUITests: XCTestCase {
         key("123").press(forDuration: 0.7)
         app.buttons["Outer edges"].tap()
     }
-}
 
-extension KeyboardUITests {
     func testCompleteThenPunctuate() {
         let app = XCUIApplication()
         app.launch()
@@ -67,5 +65,21 @@ extension KeyboardUITests {
         XCTAssertEqual(editor.value as? String, "Hello ")
         app.descendants(matching: .any)["key.n"].firstMatch.press(forDuration: 0.55)
         XCTAssertEqual(editor.value as? String, "Hello!")
+    }
+
+    func testSystemKeyboardHandoff() {
+        let app = XCUIApplication()
+        app.launch()
+        let controls = app.descendants(matching: .any)
+        let mic = controls["key.dictate"].firstMatch
+        XCTAssertTrue(mic.waitForExistence(timeout: 10))
+        mic.tap()
+        let back = app.buttons["Back to Monkey"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        back.tap()
+        XCTAssertTrue(mic.waitForExistence(timeout: 8))
+        controls["key.m"].firstMatch.tap()
+        XCTAssertEqual(app.textViews["sample"].value as? String, "M")
     }
 }

@@ -32,7 +32,7 @@ Outer edges is the default. It uses the bottom row when the keyboard is too narr
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
 - Tap **123** for symbols, **#+=** for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
 - Tap **Paste** to insert plain text. The app also lets you copy your practice text. The keyboard has no clipboard history.
-- Tap the microphone for the Apple Dictation handoff. In the extension, hold **Switch Keyboard** to select Apple’s keyboard, then tap its microphone. Use the globe to come back. Enable Dictation in keyboard settings if needed.
+- Tap the microphone for the Apple Dictation handoff. In the extension, hold **Switch Keyboard** to select Apple’s keyboard, then tap its microphone. Use the globe to come back. In the preview, tap **Back to Monkey** above the system keyboard. Enable Dictation in keyboard settings if needed.
 
 ## Privacy and iOS constraints
 

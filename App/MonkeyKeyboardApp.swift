@@ -24,7 +24,6 @@ private struct Playground: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
-        let usingSystem = sample.useSystemKeyboard
         GeometryReader { geometry in
             let compact = verticalSizeClass == .compact
             let wide = geometry.size.width >= 600
@@ -100,26 +99,16 @@ private struct Playground: View {
                 }
                 .padding(.horizontal, wide ? 38 : 18)
                 .padding(.vertical, compact ? 10 : 22)
-                if usingSystem {
-                    HStack {
-                        Text("Tap the mic on Apple’s keyboard.")
-                            .font(.subheadline)
-                        Spacer()
-                        Button("Back to Monkey", systemImage: "keyboard") { sample.endDictation() }
-                    }
-                    .padding()
-                } else {
-                    SampleKeyboard(document: sample)
-                        .frame(height: KeyboardLayout.preferredHeight(
-                            width: geometry.size.width + geometry.safeAreaInsets.trailing + geometry.safeAreaInsets.leading,
-                            compactHeight: compact
-                        ))
-                        .ignoresSafeArea(.container, edges: .horizontal)
-                }
+                SampleKeyboard(document: sample)
+                    .frame(height: KeyboardLayout.preferredHeight(
+                        width: geometry.size.width + geometry.safeAreaInsets.trailing + geometry.safeAreaInsets.leading,
+                        compactHeight: compact
+                    ))
+                    .ignoresSafeArea(.container, edges: .horizontal)
             }
         }
         .ignoresSafeArea(.container, edges: .bottom)
-        .ignoresSafeArea(.keyboard, edges: usingSystem ? [] : .bottom)
+        .ignoresSafeArea(.keyboard)
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onAppear { sample.focus() }
         .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
@@ -186,7 +175,6 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private var resetCopy: Task<Void, Never>?
     let keyboard = KeyboardView()
     var tools = ToolPlacement.current
-    var useSystemKeyboard = false
     private var applyingEdit = false
 
     override init() {
@@ -323,17 +311,30 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     func changeLayout(to tools: ToolPlacement) { self.tools = tools }
 
     func startDictation() {
-        useSystemKeyboard = true
+        // Keep the return action attached to the system keyboard at any height.
+        let bar = UIToolbar()
+        let back = UIBarButtonItem(primaryAction: UIAction(title: "Back to Monkey") { [weak self] _ in
+            self?.endDictation()
+        })
+        bar.items = [UIBarButtonItem(systemItem: .flexibleSpace), back]
+        bar.sizeToFit()
+        keyboard.isHidden = true
+        editor.inputAccessoryView = bar
         editor.inputView = nil
         editor.becomeFirstResponder()
         editor.reloadInputViews()
     }
 
-    func endDictation() {
+    private func endDictation() {
+        editor.inputAccessoryView = nil
         editor.inputView = UIView(frame: .zero)
-        editor.reloadInputViews()
-        useSystemKeyboard = false
+        if editor.isFirstResponder { editor.reloadInputViews() }
+        keyboard.isHidden = false
         keyboard.startEditing()
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        if textView.inputAccessoryView != nil { endDictation() }
     }
 
     func configureGlobe(_ button: UIControl) {}
