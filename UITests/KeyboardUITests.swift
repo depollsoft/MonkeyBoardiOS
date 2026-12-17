@@ -1,0 +1,71 @@
+import XCTest
+
+@MainActor
+final class KeyboardUITests: XCTestCase {
+    func testTapsHoldsAndEditing() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+
+        func key(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)["key." + id].firstMatch
+        }
+
+        key("m").tap()
+        key("n").press(forDuration: 0.55)
+        key("m").press(forDuration: 0.55)
+        key("c").press(forDuration: 0.55)
+        key("v").press(forDuration: 0.55)
+        XCTAssertEqual(editor.value as? String, "M!?':")
+        key("delete").tap()
+        key("1").tap()
+        key(",").tap()
+        key(".").tap()
+        key("space").tap()
+        key("a").tap()
+        XCTAssertEqual(editor.value as? String, "M!?'1,. A")
+        key("123").tap()
+        key("#+=").tap()
+        key("~").tap()
+        key("abc").tap()
+        key("b").tap()
+        XCTAssertEqual(editor.value as? String, "M!?'1,. A~b")
+        app.buttons["Copy"].tap()
+        app.buttons["Clear"].tap()
+        let paste = app.descendants(matching: .any)["pasteText"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 4))
+        paste.tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "M!?'1,. A~b")
+        app.buttons["Clear"].tap()
+        key("f").press(forDuration: 0.55)
+        key("h").press(forDuration: 0.55)
+        XCTAssertEqual(editor.value as? String, "_-")
+        key("123").press(forDuration: 0.7)
+        app.buttons["Toolbar"].tap()
+        key("m").tap()
+        XCTAssertEqual(editor.value as? String, "_-m")
+        key("123").press(forDuration: 0.7)
+        app.buttons["Outer edges"].tap()
+    }
+}
+
+extension KeyboardUITests {
+    func testCompleteThenPunctuate() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        for key in ["h", "e", "l"] {
+            app.descendants(matching: .any)["key." + key].firstMatch.tap()
+        }
+        let complete = app.buttons["completion.1"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 4))
+        XCTAssertEqual(complete.label, "Insert Hello")
+        complete.tap()
+        XCTAssertEqual(editor.value as? String, "Hello ")
+        app.descendants(matching: .any)["key.n"].firstMatch.press(forDuration: 0.55)
+        XCTAssertEqual(editor.value as? String, "Hello!")
+    }
+}

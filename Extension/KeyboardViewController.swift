@@ -1,0 +1,93 @@
+import UIKit
+
+final class KeyboardViewController: UIInputViewController, KeyboardHost {
+    private let keyboard = KeyboardView()
+    private var height: NSLayoutConstraint!
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        keyboard.host = self
+        hasDictationKey = false
+        keyboard.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(keyboard)
+        height = view.heightAnchor.constraint(equalToConstant: 266)
+        height.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            height,
+            keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            keyboard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            keyboard.topAnchor.constraint(equalTo: view.topAnchor),
+            keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        keyboard.startEditing()
+        updateAppearance()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        height.constant = KeyboardLayout.preferredHeight(
+            width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact, tools: keyboard.tools
+        )
+        keyboard.showsGlobe = needsInputModeSwitchKey
+    }
+
+    override func textDidChange(_ textInput: (any UITextInput)?) {
+        updateAppearance()
+        keyboard.sync()
+    }
+
+    override func selectionDidChange(_ textInput: (any UITextInput)?) {
+        keyboard.sync(cursorMoved: true)
+    }
+
+    private func updateAppearance() {
+        switch textDocumentProxy.keyboardAppearance {
+        case .dark: keyboard.overrideUserInterfaceStyle = .dark
+        case .light: keyboard.overrideUserInterfaceStyle = .light
+        default: keyboard.overrideUserInterfaceStyle = .unspecified
+        }
+    }
+
+    var beforeCursor: String? { textDocumentProxy.documentContextBeforeInput }
+    var afterCursor: String? { textDocumentProxy.documentContextAfterInput }
+    var hasSelection: Bool { textDocumentProxy.selectedText?.isEmpty == false }
+    var capitalization: UITextAutocapitalizationType { textDocumentProxy.autocapitalizationType ?? .sentences }
+    var returnType: UIReturnKeyType { textDocumentProxy.returnKeyType ?? .default }
+    var smartPeriod: Bool {
+        guard textDocumentProxy.autocorrectionType != .no, textDocumentProxy.selectedText?.isEmpty != false
+        else { return false }
+        switch textDocumentProxy.keyboardType ?? .default {
+        case .default, .twitter, .alphabet: return true
+        default: return false
+        }
+    }
+
+    func apply(_ edit: TypingState.Edit) {
+        let proxy = textDocumentProxy
+        switch edit {
+        case let .insert(text): proxy.insertText(text)
+        case .delete: proxy.deleteBackward()
+        case .replaceSpaceWithPeriod:
+            proxy.deleteBackward()
+            proxy.insertText(". ")
+        }
+    }
+
+    func moveCursor(by offset: Int) {
+        textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+    }
+
+    func startDictation() { keyboard.showDictationHelp() }
+
+    func changeLayout(to tools: ToolPlacement) {
+        view.setNeedsLayout()
+    }
+
+    func configureGlobe(_ button: UIControl) {
+        button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+    }
+}

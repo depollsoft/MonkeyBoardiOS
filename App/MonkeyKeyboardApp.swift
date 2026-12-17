@@ -1,0 +1,355 @@
+import SwiftUI
+
+@main
+struct MonkeyKeyboardApp: App {
+    var body: some Scene {
+        WindowGroup {
+            Playground()
+                .tint(Color.tealInk)
+        }
+    }
+}
+
+private extension Color {
+    static let tealInk = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.27, green: 0.85, blue: 0.76, alpha: 1)
+            : UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
+    })
+}
+
+private struct Playground: View {
+    @State private var sample = SampleDocument()
+    @State private var showSetup = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    var body: some View {
+        let usingSystem = sample.useSystemKeyboard
+        let placement = sample.tools
+        GeometryReader { geometry in
+            let compact = verticalSizeClass == .compact
+            let wide = geometry.size.width >= 600
+            VStack(spacing: 0) {
+                VStack(spacing: compact ? 10 : 22) {
+                    HStack(spacing: 10) {
+                        Image("Mark")
+                            .resizable()
+                            .frame(width: 42, height: 42)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .accessibilityHidden(true)
+                        Text("Monkey Keyboard")
+                            .font(wide ? .title.bold() : .title3.bold())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                        Menu {
+                            Picker("Keyboard layout", selection: Binding(
+                                get: { sample.tools }, set: { sample.keyboard.tools = $0 }
+                            )) {
+                                ForEach(ToolPlacement.allCases, id: \.self) { item in
+                                    Label(item.rawValue, systemImage: item.icon).tag(item)
+                                }
+                            }
+                        } label: {
+                            Label("Layout", systemImage: "slider.horizontal.3")
+                                .labelStyle(.iconOnly)
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityValue(sample.tools.rawValue)
+                        Button("Set Up") {
+                            sample.editor.resignFirstResponder()
+                            showSetup = true
+                        }
+                        .font(.headline)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        SampleEditor(document: sample)
+                            .padding(.bottom, 10)
+                        Divider()
+                        HStack(spacing: 10) {
+                            Image(systemName: "hand.tap")
+                                .foregroundStyle(Color.tealInk)
+                            Text("Hold a letter for its corner symbol.")
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            if wide {
+                                ForEach(["c", "n", "m"], id: \.self) { key in
+                                    HStack(spacing: 5) {
+                                        Text(key.uppercased())
+                                            .font(.subheadline.weight(.medium))
+                                            .frame(width: 28, height: 30)
+                                            .background(Color(uiColor: .systemGray6), in: .rect(cornerRadius: 7))
+                                        Text(Key.text(key).alternate ?? "")
+                                            .font(.headline)
+                                            .foregroundStyle(Color.tealInk)
+                                    }
+                                    .padding(.leading, 6)
+                                }
+                            }
+                        }
+                        .font(.subheadline)
+                        .padding(.top, 12)
+                    }
+                    .padding(wide ? 22 : 16)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
+                }
+                .padding(.horizontal, wide ? 38 : 18)
+                .padding(.vertical, compact ? 10 : 22)
+                if usingSystem {
+                    HStack {
+                        Text("Tap the mic on Apple’s keyboard.")
+                            .font(.subheadline)
+                        Spacer()
+                        Button("Back to Monkey", systemImage: "keyboard") { sample.endDictation() }
+                    }
+                    .padding()
+                } else {
+                    SampleKeyboard(document: sample)
+                    .frame(height: KeyboardLayout.preferredHeight(width: geometry.size.width + geometry.safeAreaInsets.trailing + geometry.safeAreaInsets.leading, compactHeight: compact, tools: placement))
+                    .ignoresSafeArea(.container, edges: .horizontal)
+                }
+            }
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+        .ignoresSafeArea(.keyboard, edges: usingSystem ? [] : .bottom)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .onAppear { sample.focus() }
+        .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
+            SetupGuide()
+        }
+    }
+}
+
+private struct SetupGuide: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    step(1, "Open Settings → General → Keyboard → Keyboards.")
+                    step(2, "Tap Add New Keyboard and choose Monkey Keyboard.")
+                    step(3, "In a text field, hold the globe and choose Monkey Keyboard.")
+                    Button("Open Settings", systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(url)
+                        }
+                    }
+                } header: {
+                    Text("Use Monkey Keyboard in other apps")
+                } footer: {
+                    Text("Typing works without Full Access. If iOS blocks the Paste key, you can enable Full Access for clipboard use or paste from the text field. Monkey Keyboard never saves or sends your typing.")
+                }
+                Section("Typing tips") {
+                    Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
+                    Label("Hold 123 to change the layout in any app. The preview has its own layout setting.", systemImage: "slider.horizontal.3")
+                    Label("For dictation, switch to Apple’s keyboard and tap its microphone.", systemImage: "mic")
+                    Label("Hold comma for / or period for …", systemImage: "ellipsis")
+                    Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
+                    Label("Double-tap Shift for Caps Lock.", systemImage: "capslock")
+                }
+            }
+            .navigationTitle("Set Up")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        Label(text, systemImage: "\(number).circle.fill")
+            .labelStyle(.titleAndIcon)
+    }
+}
+
+// The playground uses the extension's real view, even before it is enabled in Settings.
+@MainActor
+@Observable
+private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
+    let editor = UITextView()
+    let writingArea = UIView()
+    private let placeholder = UILabel()
+    private let actions = UIStackView()
+    private let copyButton = UIButton(type: .system)
+    private var resetCopy: Task<Void, Never>?
+    let keyboard = KeyboardView()
+    var tools = ToolPlacement.current
+    var useSystemKeyboard = false
+    private var applyingEdit = false
+
+    override init() {
+        super.init()
+        editor.accessibilityIdentifier = "sample"
+        editor.accessibilityLabel = "Try Monkey Keyboard"
+        editor.font = .preferredFont(forTextStyle: .title2)
+        editor.adjustsFontForContentSizeCategory = true
+        editor.textContainer.lineFragmentPadding = 0
+        editor.textContainerInset = .zero
+        editor.backgroundColor = .clear
+        editor.inputView = UIView(frame: .zero)
+        editor.inputAssistantItem.leadingBarButtonGroups = []
+        editor.inputAssistantItem.trailingBarButtonGroups = []
+        editor.autocorrectionType = .no
+        editor.smartDashesType = .no
+        editor.smartQuotesType = .no
+        editor.delegate = self
+        configureWritingArea()
+        keyboard.host = self
+        keyboard.startEditing()
+    }
+
+    private func configureWritingArea() {
+        let clearButton = UIButton(type: .system)
+        clearButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        clearButton.accessibilityLabel = "Clear"
+        clearButton.tintColor = .secondaryLabel
+        clearButton.addAction(UIAction { [weak self] _ in self?.clear() }, for: .touchUpInside)
+        copyButton.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
+        copyButton.accessibilityLabel = "Copy"
+        copyButton.addAction(UIAction { [weak self] _ in self?.copyText() }, for: .touchUpInside)
+        for button in [copyButton, clearButton] {
+            actions.addArrangedSubview(button)
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+        placeholder.text = "Try holding M for a question mark."
+        placeholder.textColor = .label.withAlphaComponent(0.62)
+        placeholder.font = editor.font
+        placeholder.numberOfLines = 0
+        placeholder.adjustsFontForContentSizeCategory = true
+        placeholder.isUserInteractionEnabled = false
+        for view in [editor, placeholder, actions] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            writingArea.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            editor.leadingAnchor.constraint(equalTo: writingArea.leadingAnchor),
+            editor.trailingAnchor.constraint(equalTo: writingArea.trailingAnchor),
+            editor.topAnchor.constraint(equalTo: writingArea.topAnchor),
+            editor.bottomAnchor.constraint(equalTo: writingArea.bottomAnchor),
+            placeholder.leadingAnchor.constraint(equalTo: writingArea.leadingAnchor, constant: 4),
+            placeholder.trailingAnchor.constraint(equalTo: writingArea.trailingAnchor),
+            placeholder.topAnchor.constraint(equalTo: writingArea.topAnchor),
+            actions.trailingAnchor.constraint(equalTo: writingArea.trailingAnchor),
+            actions.topAnchor.constraint(equalTo: writingArea.topAnchor),
+            actions.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        updateEditor()
+    }
+
+    private func updateEditor() {
+        let empty = editor.textStorage.length == 0
+        placeholder.isHidden = !empty
+        actions.isHidden = empty
+        editor.textContainerInset.right = empty ? 0 : 90
+    }
+
+    private func copyText() {
+        guard !editor.text.isEmpty else { return }
+        UIPasteboard.general.string = editor.text
+        copyButton.setImage(UIImage(systemName: "checkmark"), for: .normal)
+        UIAccessibility.post(notification: .announcement, argument: "Copied")
+        resetCopy?.cancel()
+        resetCopy = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            self?.copyButton.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
+        }
+    }
+
+    func focus() {
+        DispatchQueue.main.async { self.editor.becomeFirstResponder() }
+    }
+
+    func clear() {
+        editor.text = ""
+        updateEditor()
+        keyboard.startEditing()
+        focus()
+    }
+
+    var beforeCursor: String? {
+        guard let start = editor.selectedTextRange?.start else { return nil }
+        let from = editor.position(from: start, offset: -100) ?? editor.beginningOfDocument
+        return editor.textRange(from: from, to: start).flatMap { editor.text(in: $0) }
+    }
+
+    var afterCursor: String? {
+        guard let end = editor.selectedTextRange?.end else { return nil }
+        let to = editor.position(from: end, offset: 2) ?? editor.endOfDocument
+        return editor.textRange(from: end, to: to).flatMap { editor.text(in: $0) }
+    }
+    var hasSelection: Bool { editor.selectedRange.length > 0 }
+
+    var capitalization: UITextAutocapitalizationType { .sentences }
+    var smartPeriod: Bool { editor.selectedRange.length == 0 }
+    var returnType: UIReturnKeyType { .default }
+
+    func apply(_ edit: TypingState.Edit) {
+        applyingEdit = true
+        defer {
+            // UIKeyInput edits can bypass UITextViewDelegate callbacks.
+            updateEditor()
+            applyingEdit = false
+        }
+        if !editor.isFirstResponder { editor.becomeFirstResponder() }
+        switch edit {
+        case let .insert(value): editor.insertText(value)
+        case .delete: editor.deleteBackward()
+        case .replaceSpaceWithPeriod:
+            editor.deleteBackward()
+            editor.insertText(". ")
+        }
+    }
+
+    func moveCursor(by offset: Int) {
+        guard let start = editor.selectedTextRange?.start,
+              let target = editor.position(from: start, offset: offset) else { return }
+        editor.selectedTextRange = editor.textRange(from: target, to: target)
+    }
+
+    func changeLayout(to tools: ToolPlacement) { self.tools = tools }
+
+    func startDictation() {
+        useSystemKeyboard = true
+        editor.inputView = nil
+        editor.becomeFirstResponder()
+        editor.reloadInputViews()
+    }
+
+    func endDictation() {
+        editor.inputView = UIView(frame: .zero)
+        editor.reloadInputViews()
+        useSystemKeyboard = false
+        keyboard.startEditing()
+    }
+
+    func configureGlobe(_ button: UIControl) {}
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        if !applyingEdit { keyboard.sync(cursorMoved: true) }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        updateEditor()
+        if !applyingEdit { keyboard.sync() }
+    }
+}
+
+private struct SampleEditor: UIViewRepresentable {
+    let document: SampleDocument
+    func makeUIView(context: Context) -> UIView { document.writingArea }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+private struct SampleKeyboard: UIViewRepresentable {
+    let document: SampleDocument
+    func makeUIView(context: Context) -> KeyboardView { document.keyboard }
+    func updateUIView(_ uiView: KeyboardView, context: Context) {}
+}

@@ -1,0 +1,77 @@
+import UIKit
+
+struct TypingState {
+    enum Shift { case off, once, locked }
+    enum Edit: Equatable {
+        case insert(String)
+        case delete
+        case replaceSpaceWithPeriod
+    }
+
+    private(set) var layer = Layer.letters
+    private(set) var shift = Shift.off
+    private var lastShift: TimeInterval?
+    private var lastSpace: TimeInterval?
+    private var manualShift = false
+
+    mutating func updateCapitalization(before: String?, style: UITextAutocapitalizationType) {
+        guard shift != .locked, !manualShift else { return }
+        switch style {
+        case .allCharacters:
+            shift = .once
+        case .words:
+            shift = before?.last?.isWhitespace != false ? .once : .off
+        case .sentences:
+            let line = (before ?? "").reversed().prefix { !$0.isNewline }
+            let end = line.drop(while: { $0.isWhitespace }).drop(while: { "\"'”’)]".contains($0) }).first
+            let nextSentence = line.first?.isWhitespace == true && end.map { ".!?…".contains($0) } == true
+            shift = end == nil || nextSentence ? .once : .off
+        default:
+            shift = .off
+        }
+    }
+
+    mutating func movedCursor() {
+        manualShift = false
+        lastSpace = nil
+        lastShift = nil
+    }
+
+    mutating func press(_ key: Key, before: String?, smartPeriod: Bool, at time: TimeInterval) -> Edit? {
+        let doubleShift = time - (lastShift ?? -.infinity) < 0.35
+        let doubleSpace = time - (lastSpace ?? -.infinity) < 0.4
+        movedCursor()
+        switch key {
+        case .shift:
+            shift = doubleShift ? .locked : (shift == .off ? .once : .off)
+            manualShift = true
+            if !doubleShift { lastShift = time }
+        case .letters:
+            layer = .letters
+        case .symbols:
+            layer = .symbols
+        case .more:
+            layer = layer == .more ? .symbols : .more
+        case .backspace:
+            return .delete
+        case .space:
+            layer = .letters
+            if smartPeriod, doubleSpace, let before, before.last == " ",
+               let previous = before.dropLast().last, previous.isLetter || previous.isNumber {
+                return .replaceSpaceWithPeriod
+            }
+            lastSpace = time
+            return .insert(" ")
+        case .enter:
+            layer = .letters
+            return .insert("\n")
+        case .text(let value):
+            let inserted = shift == .off || !key.isLetter ? value : value.uppercased()
+            if shift == .once { shift = .off }
+            return .insert(inserted)
+        case .globe, .paste, .voice:
+            break
+        }
+        return nil
+    }
+}
