@@ -1,0 +1,27 @@
+# Monkey Keyboard
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+ios
+
+## Users
+
+People typing with two thumbs on an unfolded iPhone Duo, especially people who use the English Pixel keyboard. The outer screen needs to preserve the same muscle memory.
+
+## Product purpose
+
+Keep iOS typing familiar while making punctuation, numbers, clipboard text and voice input easy to reach. A person writing a message or a terminal command should be able to hold a letter for its printed alternate without switching modes.
+
+## Operating context
+
+The supplied references show the iPhone Duo split keyboard and a Pixel 11 Pro with a number row and corner symbols. Keep the positions of the 26 letter alternates consistent, including the repeated G and V keys. Keep comma and period on the letters layer.
+
+## Constraints
+
+Keyboard extensions work through the host text field. The host can restrict third-party keyboards. Let iOS handle dictation in other apps and provide a path to the system keyboard. Keep ordinary typing available with Full Access disabled.
+
+## Design assumptions
+
+Use US English first. Keep both space bars wide when the screen allows. The default long press lasts 300 ms. Revisit those choices after typing on a physical Duo.

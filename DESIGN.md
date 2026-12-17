@@ -1,0 +1,19 @@
+# Monkey Keyboard for iOS
+
+The reference for the keyboard is the system split layout on the wide Duo. The model for alternate characters is the user’s Pixel keyboard. Keep the same landmarks in both appearances. Someone typing outdoors in sunlight or at night in a terminal should be able to find punctuation without interrupting a sentence.
+
+## Keyboard
+
+Use San Francisco and SF Symbols. Light keys sit on a cool gray keyboard. Dark mode pairs charcoal with lighter keycaps and high-contrast characters. Teal identifies a held alternate. Keep the main glyph centered and the smaller alternate at the upper right. Each key owns the gap up to the next key.
+
+Keep the fold clear between the two letter groups. Preserve both copies of G and V. The right thumb reaches text suggestions above the numbers. The left thumb can reach both tools in Toolbar mode on a wide display. On the narrow display, put the suggestions between compact tools.
+
+Tap on release. Holding a letter reveals its alternate just above the key, with a short lift and selection feedback. Skip the lift when Reduce Motion is on. Moving away cancels the key. A VoiceOver custom action offers the same symbol without a timed hold.
+
+## Companion app
+
+The editor and working keyboard are the first screen. A single setup sheet explains installation and optional access. Use system controls, semantic foregrounds, the app icon’s teal as the interaction tint, and Dynamic Type for explanations. The editor is ephemeral. Copy and Clear appear only while there is text to act on.
+
+## Assets
+
+The monkey and question-mark keycap were drawn for this project with Core Graphics. The icon and smaller mark in the asset catalog are two exports of that drawing. Screenshots are captured from the app in the iOS 27.1 iPhone Duo simulator.
