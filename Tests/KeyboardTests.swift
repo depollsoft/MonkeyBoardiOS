@@ -43,7 +43,7 @@ final class KeyboardTests: XCTestCase {
     func testToolPlacements() {
         for tools in ToolPlacement.allCases {
             for width in [320.0, 390, 466, 640, 678, 867, 903, 951, 1194] {
-                let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false, tools: tools)
+                let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
                 let size = CGSize(width: width, height: height)
                 for globe in [false, true] {
                     let placements = KeyboardLayout(size: size, layer: .letters, showsGlobe: globe, tools: tools).placements()

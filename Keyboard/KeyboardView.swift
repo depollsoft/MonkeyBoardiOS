@@ -51,6 +51,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         layoutButton.accessibilityLabel = "Keyboard layout"
         layoutButton.addAction(UIAction { [weak self] _ in self?.showLayoutMenu() }, for: .touchUpInside)
         addSubview(layoutButton)
+        // UIKit's paste control snapshots its colors and size when it is created.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
+            (view: KeyboardView, _: UITraitCollection) in
+            view.lastLayout = nil
+            view.setNeedsLayout()
+        }
         addSubview(suggestions)
         suggestions.onChoose = { [weak self] context, word in self?.choose(context, word: word) }
         layer.cornerCurve = .continuous

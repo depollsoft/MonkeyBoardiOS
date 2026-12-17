@@ -25,7 +25,6 @@ private struct Playground: View {
 
     var body: some View {
         let usingSystem = sample.useSystemKeyboard
-        let placement = sample.tools
         GeometryReader { geometry in
             let compact = verticalSizeClass == .compact
             let wide = geometry.size.width >= 600
@@ -39,9 +38,11 @@ private struct Playground: View {
                             .accessibilityHidden(true)
                         Text("Monkey Keyboard")
                             .font(wide ? .title.bold() : .title3.bold())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .minimumScaleFactor(0.75)
                             .accessibilityAddTraits(.isHeader)
+                            .layoutPriority(1)
                         Spacer(minLength: 0)
                         Menu {
                             Picker("Keyboard layout", selection: Binding(
@@ -62,6 +63,7 @@ private struct Playground: View {
                             showSetup = true
                         }
                         .font(.headline)
+                        .fixedSize()
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                     }
@@ -91,9 +93,9 @@ private struct Playground: View {
                             }
                         }
                         .font(.subheadline)
-                        .padding(.top, 12)
+                        .padding(.top, compact ? 6 : 12)
                     }
-                    .padding(wide ? 22 : 16)
+                    .padding(compact ? 10 : (wide ? 22 : 16))
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
                 }
                 .padding(.horizontal, wide ? 38 : 18)
@@ -108,8 +110,11 @@ private struct Playground: View {
                     .padding()
                 } else {
                     SampleKeyboard(document: sample)
-                    .frame(height: KeyboardLayout.preferredHeight(width: geometry.size.width + geometry.safeAreaInsets.trailing + geometry.safeAreaInsets.leading, compactHeight: compact, tools: placement))
-                    .ignoresSafeArea(.container, edges: .horizontal)
+                        .frame(height: KeyboardLayout.preferredHeight(
+                            width: geometry.size.width + geometry.safeAreaInsets.trailing + geometry.safeAreaInsets.leading,
+                            compactHeight: compact
+                        ))
+                        .ignoresSafeArea(.container, edges: .horizontal)
                 }
             }
         }
@@ -247,7 +252,8 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         let empty = editor.textStorage.length == 0
         placeholder.isHidden = !empty
         actions.isHidden = empty
-        editor.textContainerInset.right = empty ? 0 : 90
+        let inset: CGFloat = empty ? 0 : 90
+        if inset != editor.textContainerInset.right { editor.textContainerInset.right = inset }
     }
 
     private func copyText() {

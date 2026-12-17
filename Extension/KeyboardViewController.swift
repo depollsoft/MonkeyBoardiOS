@@ -30,7 +30,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         height.constant = KeyboardLayout.preferredHeight(
-            width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact, tools: keyboard.tools
+            width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact
         )
         keyboard.showsGlobe = needsInputModeSwitchKey
     }
@@ -61,7 +61,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         guard textDocumentProxy.autocorrectionType != .no, textDocumentProxy.selectedText?.isEmpty != false
         else { return false }
         switch textDocumentProxy.keyboardType ?? .default {
-        case .default, .twitter, .alphabet: return true
+        case .default, .twitter: return true
         default: return false
         }
     }

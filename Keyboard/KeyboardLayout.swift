@@ -59,7 +59,7 @@ struct KeyboardLayout {
         let frame: CGRect
     }
 
-    static func preferredHeight(width: CGFloat, compactHeight: Bool, tools: ToolPlacement) -> CGFloat {
+    static func preferredHeight(width: CGFloat, compactHeight: Bool) -> CGFloat {
         (compactHeight ? 212 : (width >= 640 ? 278 : 266)) + 44
     }
 
