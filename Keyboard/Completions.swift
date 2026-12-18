@@ -868,6 +868,16 @@ final class SuggestionBar: UIView {
         display(insertion.choices, selected: insertion.index, choose: choose)
     }
 
+    func showDictationActions(
+        _ items: [(title: String, accessibilityLabel: String)],
+        selected: Int? = nil,
+        choose: @escaping (Int) -> Void
+    ) {
+        updateTask?.cancel()
+        showingSwipe = true
+        display(items.map(\.title), selected: selected, accessibilityLabels: items.map(\.accessibilityLabel), choose: choose)
+    }
+
     func update(_ newContext: WordContext?, autoCorrect: Bool = false,
                 tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
         let dictVersion = completions.userDictionary.version
@@ -901,7 +911,8 @@ final class SuggestionBar: UIView {
     }
 
     private func display(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
-                         autoCorrect: Int? = nil, choose: @escaping (Int) -> Void) {
+                         autoCorrect: Int? = nil, accessibilityLabels: [String]? = nil,
+                         choose: @escaping (Int) -> Void) {
         stack.isHidden = false
         selectedIndex = selected
         autoCorrectIndex = autoCorrect
@@ -920,8 +931,12 @@ final class SuggestionBar: UIView {
             button.setTitleColor(isSelected ? UIColor { style in
                 style.userInterfaceStyle == .dark ? .systemMint : UIColor(red: 0, green: 0.39, blue: 0.35, alpha: 1)
             } : .label, for: .normal)
-            let action = literal || isSelected ? "Keep" : (selected == nil ? "Insert" : "Replace with")
-            button.accessibilityLabel = "\(action) \(word)"
+            if let customLabels = accessibilityLabels, customLabels.indices.contains(index) {
+                button.accessibilityLabel = customLabels[index]
+            } else {
+                let action = literal || isSelected ? "Keep" : (selected == nil ? "Insert" : "Replace with")
+                button.accessibilityLabel = "\(action) \(word)"
+            }
             button.accessibilityHint = isAutoCorrect ? "Applied on space" : nil
             button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
             button.addAction(UIAction(identifier: .init("choose")) { _ in choose(index) }, for: .touchUpInside)

@@ -4,6 +4,10 @@
 <dict>
     <key>CFBundleDisplayName</key>
     <string>Monkey Keyboard</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Monkey Keyboard uses the microphone for on-device voice dictation. Audio never leaves your device.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Monkey Keyboard uses on-device speech recognition to turn your voice into punctuated text.</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionAttributes</key>

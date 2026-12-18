@@ -12,11 +12,15 @@ protocol KeyboardHost: AnyObject {
     var isPreview: Bool { get }
     var hasFullAccess: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
-    func startDictation()
+    func openURL(_ url: URL) -> Bool
     func dismissKeyboard()
     func apply(_ edit: TypingState.Edit)
     func moveCursor(by offset: Int)
     func configureGlobe(_ button: UIControl)
+}
+
+extension KeyboardHost {
+    func openURL(_ url: URL) -> Bool { false }
 }
 
 final class KeyboardView: UIView, UIInputViewAudioFeedback {
@@ -43,7 +47,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var keyMap: KeyboardKeyMap?
     private var tapTrace = [(character: Character, point: CGPoint)]()
     private var swipeInsertion: SwipeInsertion?
+    private var dictationInsertion: (inserted: String, alternate: String?, showingCleaned: Bool, context: String, following: String)?
     private var correction: (original: String, replacement: String, context: String, following: String)?
+    private let dictation = DictationController()
+    private weak var dictationPanel: DictationPanel?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -102,6 +109,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         suggestions.onChoose = { [weak self] context, word, isLiteral in
             self?.choose(context, word: word, isLiteral: isLiteral)
         }
+        dictation.onStateChange = { [weak self] state in self?.handleDictationState(state) }
+        dictation.onDeliver = { [weak self] delivery in self?.insertDictation(delivery) }
         layer.cornerCurve = .continuous
         layer.cornerRadius = 30
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
@@ -629,6 +638,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         lastLayout = nil
         autoSpaceContext = nil
         swipeInsertion = nil
+        dictationInsertion = nil
         tapTrace.removeAll()
         state = TypingState()
         correction = nil
@@ -636,6 +646,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         setNeedsLayout()
         sync(cursorMoved: true)
         refreshKeys()
+        if let host, !host.isPreview, host.hasFullAccess {
+            let context = dictationContext(for: host)
+            _ = dictation.syncWithRelay(context: context, smartCleanup: preferences.smartDictation)
+        }
     }
 
     func sync(cursorMoved: Bool = false) {
@@ -653,7 +667,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             self.correction = nil
         }
         if !keepSpelling { keepSpellingContext = nil }
-        if currentSwipe == nil {
+        if let dictationInsertion, host.hasSelection || host.beforeCursor?.hasSuffix(dictationInsertion.context) != true ||
+            (host.afterCursor ?? "").prefix(20) != dictationInsertion.following {
+            self.dictationInsertion = nil
+        }
+        if currentSwipe == nil && dictationInsertion == nil {
             swipeInsertion = nil
             let context = wordContext
             suggestions.update(context, autoCorrect: canAutoCorrect,
@@ -810,7 +828,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func press(_ key: Key, at point: CGPoint? = nil) {
         guard let host else { return }
         if key == .voice {
-            host.startDictation()
+            startDictation()
             return
         }
         if key == .paste {
@@ -818,6 +836,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             return
         }
         let isLayerSwitch = key == .symbols || key == .letters || key == .more
+        let undoDictation = dictationInsertion
+        if !isLayerSwitch { dictationInsertion = nil }
+        if key == .backspace, let undoDictation, !host.hasSelection,
+           (host.afterCursor ?? "").prefix(20) == undoDictation.following,
+           host.beforeCursor?.hasSuffix(undoDictation.context) == true {
+            for _ in undoDictation.inserted { host.apply(.delete) }
+            sync(cursorMoved: true)
+            return
+        }
         let undo = correction
         if !isLayerSwitch { correction = nil }
         let skipCorrection = keepSpelling
@@ -944,6 +971,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func dismissPanel() {
+        if dictationPanel != nil {
+            dictationPanel = nil
+            if dictation.state != .idle {
+                dictation.cancel()
+            }
+        }
         suggestions.isHidden = false
         setNeedsLayout()
         panel?.removeFromSuperview()
@@ -1071,17 +1104,175 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         UIAccessibility.post(notification: .screenChanged, argument: settings)
     }
 
-    func showDictationHelp() {
-        let stack = panelContent("Apple Dictation", message:
-            "Switch to Apple’s keyboard and tap its microphone. Hold the globe to come back here.")
-        var config = UIButton.Configuration.filled()
-        config.title = "Switch Keyboard"
-        config.image = UIImage(systemName: "globe")
-        config.imagePadding = 7
-        let button = UIButton(configuration: config)
-        button.heightAnchor.constraint(equalToConstant: 46).isActive = true
-        host?.configureGlobe(button)
-        stack.addArrangedSubview(button)
+    func startDictation() {
+        guard let host else { return }
+        reloadPreferences()
+        presentDictationPanel()
+        let context = dictationContext(for: host)
+        dictation.start(
+            isPreview: host.isPreview,
+            hasFullAccess: host.hasFullAccess,
+            smartCleanup: preferences.smartDictation,
+            context: context,
+            openCompanionApp: { [weak host] in
+                host?.openURL(DictationURL.startDictation) ?? false
+            }
+        )
+    }
+
+    private func dictationContext(for host: KeyboardHost) -> DictationCleanupContext {
+        DictationCleanupContext(
+            beforeCursor: host.beforeCursor,
+            afterCursor: host.afterCursor,
+            capitalization: preferences.autoCapitalize ? host.capitalization : .none
+        )
+    }
+
+    private func presentDictationPanel() {
+        dismissPanel()
+        let view = DictationPanel(smartCleanup: preferences.smartDictation)
+        view.frame = bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.onCancel = { [weak self] in
+            self?.keyFeedback()
+            self?.dictation.cancel()
+            self?.dismissPanel()
+        }
+        view.onInsert = { [weak self] in
+            self?.keyFeedback()
+            self?.dictation.finish()
+        }
+        view.onToggleSmartCleanup = { [weak self] enabled in
+            guard let self else { return }
+            self.keyFeedback()
+            self.preferences.smartDictation = enabled
+            self.preferences.save(syncShared: true)
+            self.dictation.setSmartCleanup(enabled)
+        }
+        view.onErrorAction = { [weak self] action in
+            guard let self, let host = self.host else { return }
+            self.keyFeedback()
+            switch action {
+            case .retry:
+                self.startDictation()
+            case .openSettings:
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    _ = host.openURL(url)
+                }
+            case .launchCompanionApp:
+                _ = host.openURL(DictationURL.startDictation)
+            }
+        }
+        buttons.forEach {
+            $0.cancelTracking(with: nil)
+            $0.isHidden = true
+        }
+        suggestions.isHidden = true
+        settingsButton.isHidden = true
+        dismissButton.isHidden = true
+        addSubview(view)
+        panel = view
+        dictationPanel = view
+        UIAccessibility.post(notification: .screenChanged, argument: view)
+    }
+
+    private func handleDictationState(_ state: DictationController.State) {
+        switch state {
+        case .idle:
+            if dictationPanel != nil {
+                dictationPanel = nil
+                suggestions.isHidden = false
+                setNeedsLayout()
+                panel?.removeFromSuperview()
+                panel = nil
+                buttons.forEach { $0.isHidden = false }
+            }
+        default:
+            if dictationPanel == nil {
+                presentDictationPanel()
+            }
+            dictationPanel?.apply(state: state)
+        }
+    }
+
+    private func insertDictation(_ delivery: DictationController.Delivery) {
+        guard let host, !delivery.insertedText.isEmpty else { return }
+        if dictationPanel != nil {
+            dictationPanel = nil
+            suggestions.isHidden = false
+            setNeedsLayout()
+            panel?.removeFromSuperview()
+            panel = nil
+            buttons.forEach { $0.isHidden = false }
+        }
+        swipeInsertion = nil
+        correction = nil
+        keepSpellingContext = nil
+        let before = host.beforeCursor ?? ""
+        let after = host.afterCursor ?? ""
+        host.apply(.insert(delivery.insertedText))
+        let leading = String(before.suffix(20))
+        let alternate = delivery.usedSmartCleanup && delivery.rawInsertion != delivery.insertedText
+            ? delivery.rawInsertion
+            : nil
+        dictationInsertion = (
+            inserted: delivery.insertedText,
+            alternate: alternate,
+            showingCleaned: true,
+            context: String((leading + delivery.insertedText).suffix(40)),
+            following: String(after.prefix(20))
+        )
+        sync(cursorMoved: true)
+        showDictationPostActions()
+    }
+
+    private func showDictationPostActions() {
+        guard let active = dictationInsertion else { return }
+        var actions = [(title: String, accessibilityLabel: String)]()
+        if active.alternate != nil {
+            actions.append(active.showingCleaned
+                ? ("Use raw", "Use raw transcript")
+                : ("Use cleaned", "Use cleaned transcript"))
+        }
+        actions.append(("Undo", "Undo dictation"))
+        suggestions.showDictationActions(actions) { [weak self] index in
+            guard let self, let host = self.host, let current = self.dictationInsertion else { return }
+            self.keyFeedback()
+            let hasToggle = current.alternate != nil
+            if hasToggle && index == 0, let alternate = current.alternate {
+                let before = host.beforeCursor ?? ""
+                let after = host.afterCursor ?? ""
+                guard !host.hasSelection,
+                      before.hasSuffix(current.context),
+                      String(after.prefix(20)) == current.following else {
+                    self.dictationInsertion = nil
+                    self.sync(cursorMoved: true)
+                    return
+                }
+                for _ in current.inserted { host.apply(.delete) }
+                host.apply(.insert(alternate))
+                let leading = String(before.dropLast(min(before.count, current.inserted.count)).suffix(20))
+                self.dictationInsertion = (
+                    inserted: alternate,
+                    alternate: current.inserted,
+                    showingCleaned: !current.showingCleaned,
+                    context: String((leading + alternate).suffix(40)),
+                    following: String(after.prefix(20))
+                )
+                self.sync(cursorMoved: true)
+                self.showDictationPostActions()
+            } else {
+                // Undo the entire dictated insertion.
+                let before = host.beforeCursor ?? ""
+                let after = host.afterCursor ?? ""
+                self.dictationInsertion = nil
+                if !host.hasSelection, before.hasSuffix(current.context),
+                   String(after.prefix(20)) == current.following {
+                    for _ in current.inserted { host.apply(.delete) }
+                }
+                self.sync(cursorMoved: true)
+            }
+        }
     }
 
     private func showPasteHelp() {

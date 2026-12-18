@@ -94,7 +94,28 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
     }
 
-    func startDictation() { keyboard.showDictationHelp() }
+    func openURL(_ url: URL) -> Bool {
+        guard hasFullAccess else { return false }
+        let selector = sel_registerName("openURL:options:completionHandler:")
+        var responder: UIResponder? = self
+        while let current = responder {
+            if current.responds(to: selector) {
+                typealias OpenURLIMP = @convention(c) (
+                    AnyObject,
+                    Selector,
+                    NSURL,
+                    NSDictionary,
+                    (@convention(block) (Bool) -> Void)?
+                ) -> Void
+                let imp = current.method(for: selector)
+                let open = unsafeBitCast(imp, to: OpenURLIMP.self)
+                open(current, selector, url as NSURL, NSDictionary(), nil)
+                return true
+            }
+            responder = current.next
+        }
+        return false
+    }
 
     let isPreview = false
 
