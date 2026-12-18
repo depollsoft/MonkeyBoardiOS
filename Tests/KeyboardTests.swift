@@ -260,6 +260,61 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCompactTopRowAndIconOnlyToolbarTools() throws {
+        for width in [390.0, 801.0] {
+            let size = CGSize(width: width, height: 255)
+            let layout = KeyboardLayout(size: size, layer: .letters, showsGlobe: true, tools: .toolbar)
+            let placements = layout.placements()
+            XCTAssertLessThanOrEqual(layout.suggestionFrame.height, 34)
+            let numberKey = try XCTUnwrap(placements.first { $0.key == .text("1") })
+            let letterKey = try XCTUnwrap(placements.first { $0.key == .text("q") })
+            XCTAssertLessThanOrEqual(numberKey.frame.height, letterKey.frame.height * 0.72)
+            XCTAssertGreaterThanOrEqual(letterKey.frame.height, 45)
+            for tool in [Key.paste, .voice] {
+                let placement = try XCTUnwrap(placements.first { $0.key == tool })
+                XCTAssertLessThanOrEqual(placement.frame.width, 44)
+            }
+
+            let keyboard = KeyboardView(frame: CGRect(origin: .zero, size: size))
+            keyboard.layoutIfNeeded()
+            let keyButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+            let voice = try XCTUnwrap(keyButtons.first { $0.key == .voice })
+            let voiceLabels = voice.subviews.flatMap(\.subviews).compactMap { $0 as? UILabel }
+                .compactMap(\.text).filter { !$0.isEmpty }
+            XCTAssertTrue(voiceLabels.isEmpty, "Dictate button should be icon-only, found labels: \(voiceLabels)")
+            let paste = try XCTUnwrap(keyButtons.first { $0.key == .paste })
+            let pasteControl = try XCTUnwrap(paste.subviews.compactMap { $0 as? UIPasteControl }.first)
+            XCTAssertEqual(pasteControl.configuration.displayMode, .iconOnly)
+
+            let numberFontSizes = Set(
+                keyButtons.filter { $0.key.isNumber }.compactMap { button -> CGFloat? in
+                    button.subviews.flatMap(\.subviews).compactMap { $0 as? UILabel }
+                        .first { $0.text?.first?.isNumber == true }?.font.pointSize
+                }
+            )
+            XCTAssertEqual(numberFontSizes.count, 1)
+        }
+    }
+
+    @MainActor
+    func testSuggestionBarUsesConsistentFontSize() throws {
+        let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 220, height: 32))
+        let swipe = try XCTUnwrap(SwipeInsertion(words: ["I", "Congratulations", "the"], before: "", after: nil, shift: .off, selected: false))
+        bar.showSwipe(swipe) { _ in }
+        bar.layoutIfNeeded()
+        let buttons = bar.subviews.flatMap(\.subviews).compactMap { $0 as? UIButton }.filter { !$0.isHidden }
+        XCTAssertEqual(buttons.count, 3)
+        let sizes = Set(buttons.compactMap { $0.titleLabel?.font.pointSize })
+        XCTAssertEqual(sizes.count, 1, "All visible suggestions in the row should share one font size, got \(sizes)")
+        let size = try XCTUnwrap(sizes.first)
+        XCTAssertLessThanOrEqual(size, 14.5)
+        XCTAssertGreaterThanOrEqual(size, 11)
+        for button in buttons {
+            XCTAssertFalse(button.titleLabel?.adjustsFontSizeToFitWidth ?? true)
+        }
+    }
+
     func testShiftDoesNotTransformAlternateOrSwitchLayers() {
         var state = TypingState()
         state.updateCapitalization(before: "", style: .sentences)

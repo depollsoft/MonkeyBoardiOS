@@ -103,30 +103,33 @@ struct KeyboardLayout {
         return min(57, (size.width - 2 * inset - minInnerGap) / columns)
     }
     private var left: CGFloat { inset + (atEdges ? pitch : 0) }
-    var toolbarInset: CGFloat { wide ? left : 4 }
+    var toolbarInset: CGFloat { wide ? left : (size.width >= 360 ? 8 : 4) }
+    private var toolbarTop: CGFloat { 2 }
     private var toolbarHeight: CGFloat {
-        min(44, (size.height - bottomPadding) * 0.18)
+        min(34, max(30, (size.height - bottomPadding) * 0.135))
     }
+    private var toolbarButtonWidth: CGFloat {
+        wide ? 44 : (size.width < 360 ? 36 : 40)
+    }
+    private var toolbarSpacing: CGFloat { wide ? 4 : 0 }
     var settingsFrame: CGRect {
-        let width: CGFloat = wide ? 44 : 40
-        let toolWidth: CGFloat = wide ? 96 : (size.width < 360 ? 44 : 48)
-        let offset: CGFloat = tools == .toolbar ? (wide ? toolWidth * 2 + 10 : toolWidth) : 0
-        return CGRect(x: toolbarInset + offset, y: 0, width: width, height: toolbarHeight)
+        let width = toolbarButtonWidth
+        let offset: CGFloat = tools == .toolbar ? (wide ? (width + toolbarSpacing) * 2 : width) : 0
+        return CGRect(x: toolbarInset + offset, y: toolbarTop, width: width, height: toolbarHeight)
     }
     var dismissFrame: CGRect {
-        let width: CGFloat = wide ? 44 : 40
-        return CGRect(x: size.width - toolbarInset - width, y: 0, width: width, height: toolbarHeight)
+        let width = toolbarButtonWidth
+        return CGRect(x: size.width - toolbarInset - width, y: toolbarTop, width: width, height: toolbarHeight)
     }
     var suggestionFrame: CGRect {
         if wide {
             let rightEdge = dismissFrame.minX - 4
             let target = split ? max(240, 5 * pitch - 48) : size.width / 2 - toolbarInset - 66
             let width = min(340, target, rightEdge - settingsFrame.maxX - 4)
-            return CGRect(x: rightEdge - width, y: 0, width: max(0, width), height: toolbarHeight)
+            return CGRect(x: rightEdge - width, y: toolbarTop, width: max(0, width), height: toolbarHeight)
         }
-        let toolWidth: CGFloat = size.width < 360 ? 44 : 48
-        let rightEdge = tools == .toolbar ? dismissFrame.minX - toolWidth : dismissFrame.minX - 2
-        return CGRect(x: settingsFrame.maxX, y: 0, width: max(0, rightEdge - settingsFrame.maxX), height: toolbarHeight)
+        let rightEdge = tools == .toolbar ? dismissFrame.minX - toolbarButtonWidth : dismissFrame.minX - 2
+        return CGRect(x: settingsFrame.maxX, y: toolbarTop, width: max(0, rightEdge - settingsFrame.maxX), height: toolbarHeight)
     }
 
     // Hit areas tile each row. KeyButton draws the cap inside the hit area.
@@ -137,13 +140,13 @@ struct KeyboardLayout {
         let rows = layer == .letters && !numberRow ? Array(layer.rows.dropFirst()) : layer.rows
         let bottom = rows.count
         let toolbar = toolbarHeight
-        let topAdjustment: CGFloat = rows.first == "1234567890" ? 0.15 : 0
-        let rowHeight = (size.height - bottomPadding - toolbar - 4) / (CGFloat(bottom + 1) - topAdjustment)
+        let topAdjustment: CGFloat = rows.first == "1234567890" ? 0.30 : 0
+        let rowHeight = (size.height - bottomPadding - toolbarTop - toolbar - 3) / (CGFloat(bottom + 1) - topAdjustment)
         var result: [Placement] = []
 
         func place(_ key: Key, _ row: Int, _ column: CGFloat, span: CGFloat = 1, onRight: Bool = false) {
             let x = (onRight ? right : left) + column * pitch
-            let y = toolbar + 1 + max(0, CGFloat(row) - topAdjustment) * rowHeight
+            let y = toolbarTop + toolbar + 1 + max(0, CGFloat(row) - topAdjustment) * rowHeight
             let frame = CGRect(x: x, y: y, width: pitch * span, height: rowHeight * (row == 0 ? 1 - topAdjustment : 1))
             result.append(Placement(key: key, frame: frame))
         }
@@ -173,11 +176,11 @@ struct KeyboardLayout {
             place(.paste, bottom, -1)
             place(.voice, bottom, 5, onRight: true)
         } else if tools == .toolbar {
-            let toolWidth: CGFloat = wide ? 96 : (width < 360 ? 44 : 48)
+            let toolWidth = toolbarButtonWidth
             let inset = toolbarInset
-            result.append(Placement(key: .paste, frame: CGRect(x: inset, y: 0, width: toolWidth, height: toolbarHeight)))
-            let voiceX = wide ? inset + toolWidth + 6 : dismissFrame.minX - toolWidth
-            result.append(Placement(key: .voice, frame: CGRect(x: voiceX, y: 0, width: toolWidth, height: toolbarHeight)))
+            result.append(Placement(key: .paste, frame: CGRect(x: inset, y: toolbarTop, width: toolWidth, height: toolbarHeight)))
+            let voiceX = wide ? inset + toolWidth + toolbarSpacing : dismissFrame.minX - toolWidth
+            result.append(Placement(key: .voice, frame: CGRect(x: voiceX, y: toolbarTop, width: toolWidth, height: toolbarHeight)))
         }
         if split {
             // Keep the bottom row aligned to the 0...5 outer columns (under Q...T and Y...P),
