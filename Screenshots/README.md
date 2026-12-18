@@ -74,7 +74,7 @@ See also [the folded display with larger text](13-large-type.png).
 
 ## Layout and setup
 
-Hold 123 to change layouts. The app’s Set Up button opens the installation guide.
+Hold 123 to change layouts, turn off swipe typing or opt into automatic corrections. The app’s Set Up button opens the installation guide.
 
 ![Choosing a keyboard layout](09-layouts.png)
 ![Setup guide](10-setup.png)
