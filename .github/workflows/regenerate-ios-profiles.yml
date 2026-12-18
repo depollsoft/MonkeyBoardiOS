@@ -9,6 +9,12 @@ on:
         required: true
         default: register
         options: [register, regenerate]
+      profile-type:
+        description: 'Profile type to regenerate when task is regenerate (adhoc is used by Firebase)'
+        type: choice
+        required: true
+        default: appstore
+        options: [appstore, adhoc]
 
 permissions:
   contents: read
@@ -53,4 +59,5 @@ jobs:
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
           MATCH_GIT_FULL_NAME: github-actions[bot]
           MATCH_GIT_USER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-        run: bundle exec fastlane ios regenerate_profiles
+          PROFILE_TYPE: ${{ inputs.profile-type }}
+        run: bundle exec fastlane ios regenerate_profiles type:"$PROFILE_TYPE"

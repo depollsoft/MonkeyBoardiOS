@@ -5,6 +5,13 @@ on:
     branches: [main]
     paths-ignore: ['**.md', 'Screenshots/**']
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which delivery channels to run on main'
+        type: choice
+        required: true
+        default: all
+        options: [all, testflight, firebase]
 
 permissions:
   contents: read
@@ -15,53 +22,168 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   readiness:
-    name: Check TestFlight configuration
+    name: Check delivery configuration
     needs: ci
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       mode: ${{ steps.check.outputs.mode }}
-      ready: ${{ steps.check.outputs.ready }}
+      build-number: ${{ steps.check.outputs.build-number }}
+      run-testflight: ${{ steps.check.outputs.run-testflight }}
+      run-firebase: ${{ steps.check.outputs.run-firebase }}
+      pr-number: ${{ steps.pr-metadata.outputs.pr-number }}
+      pr-title: ${{ steps.pr-metadata.outputs.pr-title }}
     steps:
+      - name: Resolve associated PR metadata
+        id: pr-metadata
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pulls = await github.paginate(
+              github.rest.repos.listPullRequestsAssociatedWithCommit,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                commit_sha: context.sha,
+                per_page: 100,
+              },
+            );
+            const pull =
+              pulls.find((candidate) => candidate.merge_commit_sha === context.sha) ??
+              pulls.find((candidate) => candidate.merged_at) ??
+              pulls[0];
+            core.setOutput('pr-number', pull ? String(pull.number) : '');
+            core.setOutput('pr-title', pull?.title ?? '');
+
       - id: check
         name: Check required secret names
         env:
+          TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
           SIGNING_MODE: ${{ vars.IOS_SIGNING_MODE || 'match' }}
           API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID != '' }}
           API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID != '' }}
           API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT != '' }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD != '' }}
           MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION != '' }}
+          FIREBASE_IOS_APP_ID: ${{ vars.FIREBASE_IOS_APP_ID != '' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
         run: |
           set -euo pipefail
-          missing=()
+          signing_missing=()
           for key in API_KEY_ID API_ISSUER_ID API_KEY_CONTENT; do
-            if [[ "${!key}" != true ]]; then missing+=("APP_STORE_CONNECT_$key"); fi
+            if [[ "${!key}" != true ]]; then signing_missing+=("APP_STORE_CONNECT_$key"); fi
           done
           case "$SIGNING_MODE" in
             match)
               for key in MATCH_PASSWORD MATCH_GIT_BASIC_AUTHORIZATION; do
-                if [[ "${!key}" != true ]]; then missing+=("$key"); fi
+                if [[ "${!key}" != true ]]; then signing_missing+=("$key"); fi
               done
               ;;
             cloud) ;;
             *) echo "::error::IOS_SIGNING_MODE must be match or cloud"; exit 1 ;;
           esac
+
+          firebase_missing=("${signing_missing[@]}")
+          if [[ "$FIREBASE_IOS_APP_ID" != true ]]; then firebase_missing+=("FIREBASE_IOS_APP_ID"); fi
+          if [[ "$FIREBASE_SERVICE_ACCOUNT_JSON" != true ]]; then firebase_missing+=("FIREBASE_SERVICE_ACCOUNT_JSON"); fi
+
           echo "mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
-          if (( ${#missing[@]} )); then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "TestFlight upload skipped. Missing repository secrets: ${missing[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
-            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 1; fi
-            echo "::warning::TestFlight is not configured. See the job summary."
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "build-number=$(( $(date +%s) / 10 ))" >> "$GITHUB_OUTPUT"
+
+          want_testflight=false
+          want_firebase=false
+          case "$TARGET" in
+            all) want_testflight=true; want_firebase=true ;;
+            testflight) want_testflight=true ;;
+            firebase) want_firebase=true ;;
+            *) echo "::error::Unsupported target $TARGET"; exit 1 ;;
+          esac
+
+          run_testflight=false
+          if [[ "$want_testflight" == true ]]; then
+            if (( ${#signing_missing[@]} )); then
+              echo "TestFlight upload skipped. Missing repository secrets: ${signing_missing[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 1; fi
+              echo "::warning::TestFlight is not configured. See the job summary."
+            else
+              run_testflight=true
+            fi
           fi
+
+          run_firebase=false
+          if [[ "$want_firebase" == true ]]; then
+            if (( ${#firebase_missing[@]} )); then
+              echo "Firebase App Distribution skipped. Missing configuration: ${firebase_missing[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 1; fi
+              echo "::warning::Firebase App Distribution is not configured. See the job summary."
+            else
+              run_firebase=true
+            fi
+          fi
+
+          echo "run-testflight=$run_testflight" >> "$GITHUB_OUTPUT"
+          echo "run-firebase=$run_firebase" >> "$GITHUB_OUTPUT"
+
+  build-archive:
+    name: Build shared unsigned archive
+    needs: readiness
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (needs.readiness.outputs.run-testflight == 'true' || needs.readiness.outputs.run-firebase == 'true')
+    runs-on: xcode-27
+    timeout-minutes: 30
+    outputs:
+      build-name: ${{ steps.archive.outputs.build-name }}
+      artifact-name: ${{ steps.archive.outputs.artifact-name }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and verify unsigned archive
+        id: archive
+        env:
+          BUILD_NUMBER: ${{ needs.readiness.outputs.build-number }}
+        run: |
+          set -euo pipefail
+          ARCHIVE_PATH="$RUNNER_TEMP/MonkeyKeyboard.xcarchive"
+          xcodebuild \
+            -project MonkeyKeyboard.xcodeproj \
+            -scheme MonkeyKeyboard \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER" \
+            DEVELOPMENT_TEAM=43AWMS3YJX \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet \
+            archive
+          python3 Scripts/verify-archive.py "$ARCHIVE_PATH"
+          BUILD_NAME="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE_PATH/Info.plist")"
+          ARTIFACT_NAME="ios-unsigned-main-${BUILD_NAME}-${BUILD_NUMBER}-${GITHUB_SHA}.tar.gz"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$ARTIFACT_NAME" MonkeyKeyboard.xcarchive
+          echo "build-name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "artifact-name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+          echo "artifact-path=$RUNNER_TEMP/$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload shared unsigned archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.archive.outputs.artifact-name }}
+          path: ${{ steps.archive.outputs.artifact-path }}
+          archive: false
+          retention-days: 3
 
   beta:
     name: Sign and deliver to TestFlight
-    needs: readiness
-    if: github.ref == 'refs/heads/main' && needs.readiness.outputs.ready == 'true'
+    needs: [readiness, build-archive]
+    if: github.ref == 'refs/heads/main' && needs.readiness.outputs.run-testflight == 'true'
     runs-on: xcode-27
     timeout-minutes: 60
     environment: iOS / TestFlight
@@ -80,7 +202,27 @@ jobs:
         with:
           ruby-version: '3.3'
           bundler-cache: true
-      - name: Archive and upload internal beta
+      - name: Download shared unsigned archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-archive.outputs.artifact-name }}
+          path: ${{ runner.temp }}/main-artifact
+      - name: Extract shared unsigned archive
+        env:
+          ARTIFACT_NAME: ${{ needs.build-archive.outputs.artifact-name }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/main-unpacked"
+          mkdir -p "$RUNNER_TEMP/main-unpacked"
+          tar -C "$RUNNER_TEMP/main-unpacked" -xzf "$RUNNER_TEMP/main-artifact/$ARTIFACT_NAME"
+      - name: Fetch PR commits
+        if: needs.readiness.outputs.pr-number != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
+        run: python3 Scripts/fetch-pr-commits.py
+      - name: Sign and upload internal beta
         env:
           IOS_SIGNING_MODE: ${{ needs.readiness.outputs.mode }}
           MATCH_GIT_URL: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_GIT_URL || 'https://github.com/depollsoft/certificates.git' }}
@@ -89,10 +231,100 @@ jobs:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+          MK_PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
+          MK_PR_TITLE: ${{ needs.readiness.outputs.pr-title }}
+          MK_BRANCH_NAME: main
+          MK_BUILD_NAME: ${{ needs.build-archive.outputs.build-name }}
+          MK_BUILD_NUMBER: ${{ needs.readiness.outputs.build-number }}
+          MK_SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          export BUILD_NUMBER=$(( $(date +%s) / 10 ))
-          TESTFLIGHT_NOTES="$(git log -1 --pretty=%s) (${GITHUB_SHA:0:7})"
-          export TESTFLIGHT_NOTES
-          bundle exec fastlane ios beta
-          echo "Uploaded build $BUILD_NUMBER from $GITHUB_SHA to TestFlight." >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "${MK_PR_COMMITS:-}" ]; then
+            COMMIT_SUBJECT="$(git log -1 --format=%s 2>/dev/null || true)"
+            MK_LAST_COMMIT="$(printf '%.7s %s' "$MK_SOURCE_SHA" "$COMMIT_SUBJECT")"
+            export MK_LAST_COMMIT
+          fi
+          bundle exec fastlane ios beta \
+            archive_path:"$RUNNER_TEMP/main-unpacked/MonkeyKeyboard.xcarchive"
+          echo "Uploaded build $MK_BUILD_NUMBER from $GITHUB_SHA to TestFlight." >> "$GITHUB_STEP_SUMMARY"
+
+  firebase:
+    name: Sign and deliver to Firebase App Distribution
+    needs: [readiness, build-archive]
+    if: github.ref == 'refs/heads/main' && needs.readiness.outputs.run-firebase == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    environment: iOS / Firebase App Distribution
+    concurrency:
+      group: firebase-monkey-keyboard-main
+      cancel-in-progress: false
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      FASTLANE_OPT_OUT: '1'
+      FASTLANE_SKIP_UPDATE_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Download shared unsigned archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-archive.outputs.artifact-name }}
+          path: ${{ runner.temp }}/main-artifact
+      - name: Extract shared unsigned archive
+        env:
+          ARTIFACT_NAME: ${{ needs.build-archive.outputs.artifact-name }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/main-unpacked"
+          mkdir -p "$RUNNER_TEMP/main-unpacked"
+          tar -C "$RUNNER_TEMP/main-unpacked" -xzf "$RUNNER_TEMP/main-artifact/$ARTIFACT_NAME"
+      - name: Fetch PR commits
+        if: needs.readiness.outputs.pr-number != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
+        run: python3 Scripts/fetch-pr-commits.py
+      - name: Sign ad hoc and upload to Firebase App Distribution
+        env:
+          IOS_SIGNING_MODE: ${{ needs.readiness.outputs.mode }}
+          MATCH_GIT_URL: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_GIT_URL || 'https://github.com/depollsoft/certificates.git' }}
+          MATCH_PASSWORD: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_PASSWORD || '' }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_GIT_BASIC_AUTHORIZATION || '' }}
+          MATCH_GIT_WRITE_BASIC_AUTHORIZATION: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_GIT_WRITE_BASIC_AUTHORIZATION || '' }}
+          MATCH_GIT_FULL_NAME: github-actions[bot]
+          MATCH_GIT_USER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+          FIREBASE_IOS_APP_ID: ${{ vars.FIREBASE_IOS_APP_ID }}
+          FIREBASE_TESTER_GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS || 'testers' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          MK_PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
+          MK_PR_TITLE: ${{ needs.readiness.outputs.pr-title }}
+          MK_BRANCH_NAME: main
+          MK_BUILD_NAME: ${{ needs.build-archive.outputs.build-name }}
+          MK_BUILD_NUMBER: ${{ needs.readiness.outputs.build-number }}
+          MK_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+          if [ -z "${MK_PR_COMMITS:-}" ]; then
+            COMMIT_SUBJECT="$(git log -1 --format=%s 2>/dev/null || true)"
+            MK_LAST_COMMIT="$(printf '%.7s %s' "$MK_SOURCE_SHA" "$COMMIT_SUBJECT")"
+            export MK_LAST_COMMIT
+          fi
+          bundle exec fastlane ios firebase \
+            archive_path:"$RUNNER_TEMP/main-unpacked/MonkeyKeyboard.xcarchive" \
+            match_readonly:false
+          echo "Distributed build $MK_BUILD_NUMBER from $GITHUB_SHA to Firebase App Distribution." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove Firebase distribution credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-service-account.json"

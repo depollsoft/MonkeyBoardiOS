@@ -1,0 +1,192 @@
+name: PR Preview iOS
+run-name: "iOS preview #${{ github.event.pull_request.number }} / ${{ github.event.pull_request.head.sha }} / ${{ github.event.pull_request.updated_at }}"
+
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled]
+    paths-ignore: ['**.md', 'Screenshots/**']
+
+concurrency:
+  group: preview-ios-${{ github.event.pull_request.number }}${{ github.event.label.name != 'ready-for-ci' && '-other-label' || '' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Consume the one-shot `ready-for-ci` trigger label as soon as the run starts
+  # so pushing follow-up commits never leaves the label stuck on the PR. Runs
+  # checkout-free with no `needs:` so write permissions stay off PR-checkout jobs.
+  clear-ready-label:
+    name: Clear ready-for-ci label
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      github.event.label.name == 'ready-for-ci' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Clear ready-for-ci label
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          if ! run_created_at="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CURRENT_RUN_ID}" --jq '.created_at // ""' 2>/dev/null)" \
+            || [ -z "$run_created_at" ]; then
+            echo "::warning::Could not verify workflow run creation time; leaving 'ready-for-ci' untouched."
+            exit 1
+          fi
+          if ! events_pages="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/events?per_page=100" 2>/dev/null)"; then
+            echo "::warning::Could not inspect PR label history; leaving 'ready-for-ci' untouched."
+            exit 1
+          fi
+          newer_labeled_at="$(
+            printf '%s\n' "$events_pages" | jq -rs --arg run_created_at "$run_created_at" '
+              ([.[][]? | select(.event == "labeled" and .label?.name == "ready-for-ci")]
+                | sort_by(.id) | last | .created_at // "") as $latest
+              | if $latest != "" and $latest > $run_created_at then $latest else "" end
+            '
+          )"
+          if [ -n "$newer_labeled_at" ]; then
+            echo "Skipping label cleanup: a newer 'ready-for-ci' event (${newer_labeled_at}) postdates run ${CURRENT_RUN_ID} (${run_created_at})."
+            exit 0
+          fi
+          status="$(
+            curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              -X DELETE \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels/ready-for-ci"
+          )"
+          case "$status" in
+            200|204|404)
+              echo "Cleared 'ready-for-ci' label (HTTP ${status})."
+              ;;
+            *)
+              echo "::warning::Failed to clear 'ready-for-ci' label (HTTP ${status})."
+              exit 1
+              ;;
+          esac
+
+  build-ios:
+    name: Build Unsigned iOS Preview
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      github.event.label.name == 'ready-for-ci'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    outputs:
+      build-name: ${{ steps.archive.outputs.build-name }}
+      build-number: ${{ steps.archive.outputs.build-number }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Build and verify unsigned archive
+        id: archive
+        env:
+          PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          BUILD_NUMBER="$(python3 -c '
+          import datetime, os
+          raw = os.environ["PR_UPDATED_AT"]
+          ts = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+          print(int(ts) // 10)
+          ')"
+          ARCHIVE_PATH="$RUNNER_TEMP/MonkeyKeyboard.xcarchive"
+          xcodebuild \
+            -project MonkeyKeyboard.xcodeproj \
+            -scheme MonkeyKeyboard \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER" \
+            DEVELOPMENT_TEAM=43AWMS3YJX \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet \
+            archive
+          python3 Scripts/verify-archive.py "$ARCHIVE_PATH"
+          BUILD_NAME="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE_PATH/Info.plist")"
+          ARTIFACT_NAME="ios-unsigned-pr-${BUILD_NAME}-${BUILD_NUMBER}-${SOURCE_SHA}.tar.gz"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$ARTIFACT_NAME" MonkeyKeyboard.xcarchive
+          echo "build-name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "build-number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "artifact-name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+          echo "artifact-path=$RUNNER_TEMP/$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload immutable unsigned archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.archive.outputs.artifact-name }}
+          path: ${{ steps.archive.outputs.artifact-path }}
+          archive: false
+          retention-days: 3
+
+  comment-ios:
+    name: PR Comment (iOS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: build-ios
+    if: >-
+      always() &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      github.event.label.name == 'ready-for-ci'
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Resolve iOS status
+        id: ios-status
+        env:
+          BUILD_RESULT: ${{ needs.build-ios.result }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const result = process.env.BUILD_RESULT;
+            const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const statuses = {
+              success: 'Built',
+              failure: 'Failed',
+              cancelled: 'Cancelled',
+              skipped: 'Skipped',
+            };
+            core.setOutput('status', statuses[result] ?? result);
+            core.setOutput('run-url', runUrl);
+
+      - name: Comment iOS status on PR
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        with:
+          header: preview-build-ios
+          number: ${{ github.event.pull_request.number }}
+          recreate: true
+          message: |
+            ## iOS Preview Build
+
+            | | Details |
+            |---|---|
+            | **Version** | `${{ needs.build-ios.outputs.build-name || 'unknown' }}` (build `${{ needs.build-ios.outputs.build-number || 'unknown' }}`) |
+            | **Status** | ${{ steps.ios-status.outputs.status }} |
+            | **Run** | [View iOS preview run](${{ steps.ios-status.outputs.run-url }}) |
+
+            When this build succeeds, **Firebase Distribution** signs the immutable archive with ad hoc profiles and uploads it to Firebase App Distribution.
+
+            > Built from `${{ github.event.pull_request.head.sha }}`
