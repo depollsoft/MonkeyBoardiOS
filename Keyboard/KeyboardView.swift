@@ -233,6 +233,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         setNeedsLayout()
         host?.applyKeyboardSize(preferences)
         refreshKeys()
+        if currentSwipe == nil {
+            suggestions.update(wordContext, autoCorrect: canAutoCorrect)
+        }
     }
 
     func startEditing() {
@@ -265,7 +268,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         if currentSwipe == nil {
             swipeInsertion = nil
-            suggestions.update(wordContext)
+            suggestions.update(wordContext, autoCorrect: canAutoCorrect)
         } else if !host.allowsCorrection {
             suggestions.update(nil)
         }
@@ -325,6 +328,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
+    private var canAutoCorrect: Bool {
+        preferences.autoCorrect && !keepSpelling && host?.allowsCorrection == true
+    }
+
     private var wordContext: WordContext? {
         guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
         return WordContext(before: host.beforeCursor, after: host.afterCursor,
@@ -360,8 +367,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
            host.beforeCursor?.hasSuffix(undo.context) == true {
             for _ in undo.replacement { host.apply(.delete) }
             host.apply(.insert(undo.original))
-            sync(cursorMoved: true)
             keepSpelling = true
+            sync(cursorMoved: true)
             return
         }
         if let delimiter = key.wordDelimiter, preferences.autoCorrect, !skipCorrection,
@@ -389,7 +396,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             host.apply(edit)
             state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
         }
-        suggestions.update(wordContext)
+        suggestions.update(wordContext, autoCorrect: canAutoCorrect)
         if state.layer != previous.layer {
             setNeedsLayout()
         } else if state.shift != previous.shift {
