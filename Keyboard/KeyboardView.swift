@@ -30,6 +30,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
     private var decoder: SwipeDecoder?
+    private var keyMap: KeyboardKeyMap?
+    private var tapTrace = [(character: Character, point: CGPoint)]()
     private var swipeInsertion: SwipeInsertion?
     private var correction: (original: String, replacement: String, context: String, following: String)?
     private var keepSpelling = false
@@ -89,7 +91,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let layout = KeyboardLayout(size: bounds.size, layer: state.layer, showsGlobe: showsGlobe,
                                     tools: preferences.tools, safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
                                     splitEnabled: preferences.split, numberRow: preferences.numbers,
-                                    bottomPadding: host?.isPreview == true ? 16 : 0)
+                                    bottomPadding: host?.isPreview == true ? 16 : safeAreaInsets.bottom)
         settingsButton.isHidden = panel != nil
         settingsButton.frame = layout.settingsFrame
         dismissButton.isHidden = panel != nil
@@ -99,14 +101,30 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             || preferences.tools != lastLayout?.tools || layout.split != lastLayout?.split
             || layout.numberRow != lastLayout?.numberRow
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
-        guard rebuild || lastLayout?.size != bounds.size else { return }
+        guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding else { return }
         lastLayout = layout
         let placements = layout.placements()
         trail.clear(animated: false)
-        decoder = layout.layer == .letters ? SwipeDecoder(keys: placements.compactMap { placement in
-            guard case .text(let label) = placement.key, placement.key.isLetter else { return nil }
-            return (label, placement.frame)
-        }) : nil
+        tapTrace.removeAll()
+        if layout.layer == .letters {
+            let letterPlacements: [(String, CGRect)] = placements.compactMap { placement in
+                guard case .text(let label) = placement.key, placement.key.isLetter else { return nil }
+                return (label, placement.frame)
+            }
+            decoder = SwipeDecoder(keys: letterPlacements)
+            let pitch = letterPlacements.first?.1.width ?? max(32, bounds.width / 10)
+            let rowHeight = letterPlacements.first?.1.height ?? 42
+            let mapKeys: [(Character, CGPoint)] = placements.compactMap { placement in
+                guard case .text(let label) = placement.key,
+                      placement.key.isLetter || placement.key.isNumber,
+                      let ch = label.lowercased().first else { return nil }
+                return (ch, CGPoint(x: placement.frame.midX, y: placement.frame.midY))
+            }
+            keyMap = KeyboardKeyMap(pitch: pitch, rowHeight: rowHeight, keys: mapKeys)
+        } else {
+            decoder = nil
+            keyMap = nil
+        }
         if rebuild {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = placements.map { placement in
@@ -124,7 +142,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                     self.host?.apply(.insert(text))
                     self.sync(cursorMoved: true)
                 }
-                button.onPress = { [weak self] key in self?.press(key) }
+                button.onPress = { [weak self] key, point in self?.press(key, at: point) }
                 button.onMoveCursor = { [weak self] offset in
                     self?.host?.moveCursor(by: offset)
                     self?.sync(cursorMoved: true)
@@ -144,6 +162,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         for (button, placement) in zip(buttons, placements) {
             button.frame = placement.frame
+            if button.key == .space {
+                let extraBottom = max(0, bounds.maxY - placement.frame.maxY)
+                button.hitInsets = UIEdgeInsets(top: 0, left: 0, bottom: extraBottom, right: 0)
+            } else {
+                button.hitInsets = .zero
+            }
+        }
+        if host != nil, currentSwipe == nil {
+            suggestions.update(wordContext, autoCorrect: canAutoCorrect, tapPoints: nil, keyMap: keyMap)
         }
     }
 
@@ -153,30 +180,262 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit = super.hitTest(point, with: event)
-        guard hit === self, panel == nil else { return hit }
+        guard !isHidden, isUserInteractionEnabled, alpha >= 0.01, self.point(inside: point, with: event) else {
+            return nil
+        }
+        let direct = super.hitTest(point, with: event)
+        guard panel == nil else { return direct }
+        if let direct, direct !== self, !(direct is KeyButton) {
+            return direct
+        }
+        if let button = direct as? KeyButton, button.frame.minY < 16 {
+            return button
+        }
         // Make settings and hide-keyboard buttons forgiving when a tap lands in adjacent empty toolbar space.
-        for control in [settingsButton, dismissButton] where !control.isHidden {
-            if control.frame.insetBy(dx: -16, dy: -10).contains(point) {
-                return control
+        if direct === self || direct == nil {
+            for control in [settingsButton, dismissButton] where !control.isHidden {
+                if control.frame.insetBy(dx: -16, dy: -10).contains(point) {
+                    return control
+                }
             }
         }
-        let spaces = buttons.filter { $0.key == .space && !$0.isHidden }
-        guard !spaces.isEmpty else { return hit }
-        let minY = spaces.map { $0.frame.minY }.min()! - 6
-        guard point.y >= minY && point.y <= bounds.maxY else { return hit }
-        if spaces.count == 2 {
-            let left = spaces[0].frame.minX < spaces[1].frame.minX ? spaces[0] : spaces[1]
-            let right = left === spaces[0] ? spaces[1] : spaces[0]
-            if point.x >= left.frame.minX - 4 && point.x <= right.frame.maxX + 4 {
-                let distLeft = abs(point.x - min(max(point.x, left.frame.minX), left.frame.maxX))
-                let distRight = abs(point.x - min(max(point.x, right.frame.minX), right.frame.maxX))
-                return distLeft <= distRight ? left : right
+
+        let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
+        guard !gridButtons.isEmpty else { return direct ?? self }
+
+        let keyGridMinY = gridButtons.map(\.frame.minY).min() ?? 0
+        let bottomRowMinY = gridButtons.map(\.frame.minY).max() ?? 0
+        let bottomRowMaxY = gridButtons.map(\.frame.maxY).max() ?? bounds.maxY
+        let spaces = gridButtons.filter { $0.key == .space }.sorted { $0.frame.minX < $1.frame.minX }
+
+        // 1. Padding below the bottom row: space bars own the area beneath them (and the gap between them),
+        //    with generous side forgiveness; other bottom-row keys catch touches directly below them.
+        if point.y >= bottomRowMaxY - 2 {
+            if let space = nearestSpace(for: point.x, spaces: spaces, outerMargin: 16) {
+                return space
             }
-        } else if let space = spaces.first, point.x >= space.frame.minX - 6 && point.x <= space.frame.maxX + 6 {
+            let bottomRow = gridButtons.filter { $0.frame.minY >= bottomRowMinY - 4 }
+            if let nearest = bottomRow.min(by: {
+                Self.horizontalDistance(from: point.x, to: $0.frame) < Self.horizontalDistance(from: point.x, to: $1.frame)
+            }) {
+                return nearest
+            }
+        }
+
+        // 2. Empty split gap between the two space bars on the bottom row.
+        //    Restrict to empty-area hits so lower-edge touches on staggered V keys still go through normal disambiguation.
+        if (direct === self || direct == nil),
+           spaces.count == 2,
+           point.y >= spaces[0].frame.minY - 6,
+           point.x > spaces[0].frame.maxX && point.x < spaces[1].frame.minX {
+            let dLeft = point.x - spaces[0].frame.maxX
+            let dRight = spaces[1].frame.minX - point.x
+            return dLeft <= dRight ? spaces[0] : spaces[1]
+        }
+
+        // Keep empty toolbar area above the first key row inert.
+        if point.y < keyGridMinY - 6 {
+            return direct ?? self
+        }
+
+        // 3. Never steal touches that land directly inside an action key's visual keycap.
+        //    Touches in the asymmetric breathing gap outside Shift/Backspace caps still flow to disambiguation.
+        if let button = direct as? KeyButton, Self.isProtectedActionKey(button.key),
+           button.capFrameInSuperview.contains(point) {
+            return button
+        }
+
+        // 4. Outer horizontal dead zones (left of A/Q/1/Shift/?123 and right of L/P/0/Backspace/Enter).
+        let exactRow = gridButtons.filter { point.y >= $0.frame.minY && point.y <= $0.frame.maxY }
+        let rowButtons = exactRow.isEmpty
+            ? gridButtons.filter { point.y >= $0.frame.minY - 4 && point.y <= $0.frame.maxY + 4 }
+            : exactRow
+        if !rowButtons.isEmpty {
+            if let leftmost = rowButtons.min(by: { $0.frame.minX < $1.frame.minX }), point.x < leftmost.frame.minX {
+                return leftmost
+            }
+            if let rightmost = rowButtons.max(by: { $0.frame.maxX < $1.frame.maxX }), point.x > rightmost.frame.maxX {
+                return rightmost
+            }
+        }
+
+        let pitch = keyMap?.pitch ?? max(32, bounds.width / 10)
+        let rowHeight = keyMap?.rowHeight ?? max(34, (bottomRowMaxY - keyGridMinY) / 5)
+
+        // 5. Inner split-gap forgiveness: reach slightly past inner edge keys (5/T/G/V and 6/Y/G/V)
+        //    while leaving the middle of the fold neutral.
+        if direct === self || direct == nil {
+            let reachX = max(22, pitch * 0.42)
+            let candidates = gridButtons.filter { button in
+                let dx = Self.horizontalDistance(from: point.x, to: button.frame)
+                let dy = Self.verticalDistance(from: point.y, to: button.frame)
+                return dx <= reachX && dy <= 10
+            }
+            if candidates.isEmpty {
+                return self
+            }
+            return disambiguateKey(at: point, candidates: candidates, pitch: pitch, rowHeight: rowHeight) ?? self
+        }
+
+        // 6. Central core of any directly hit key stays locked to that key so deliberate taps always register.
+        let context = wordContext
+        let prefix = context?.prefix.lowercased() ?? ""
+        let isMidWordLetters = state.layer == .letters && !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
+        if let button = direct as? KeyButton {
+            let cap = button.capFrameInSuperview
+            if button.key == .space {
+                if cap.insetBy(dx: 6, dy: 5).contains(point) { return button }
+            } else if button.key.isNumber && isMidWordLetters {
+                // Mid-word: upper 62% center still hits the digit deliberately; lower edge clips disambiguate.
+                if point.y < button.frame.minY + button.frame.height * 0.62
+                    && abs(point.x - cap.midX) <= cap.width * 0.30 {
+                    return button
+                }
+            } else if abs(point.x - cap.midX) <= cap.width * 0.28 && abs(point.y - cap.midY) <= cap.height * 0.28 {
+                return button
+            }
+        }
+
+        // 7. Edge / border disambiguation using distance to visual keycaps plus next-key language probabilities.
+        let nearby = gridButtons.filter { button in
+            Self.horizontalDistance(from: point.x, to: button.frame) <= pitch * 0.75
+                && Self.verticalDistance(from: point.y, to: button.frame) <= rowHeight * 0.75
+        }
+        return disambiguateKey(at: point, candidates: nearby, pitch: pitch, rowHeight: rowHeight) ?? direct ?? self
+    }
+
+    private func nearestSpace(for x: CGFloat, spaces: [KeyButton], outerMargin: CGFloat) -> KeyButton? {
+        if spaces.count == 2 {
+            let left = spaces[0], right = spaces[1]
+            guard x >= left.frame.minX - outerMargin && x <= right.frame.maxX + outerMargin else { return nil }
+            let distLeft = Self.horizontalDistance(from: x, to: left.frame)
+            let distRight = Self.horizontalDistance(from: x, to: right.frame)
+            return distLeft <= distRight ? left : right
+        } else if let space = spaces.first,
+                  x >= space.frame.minX - outerMargin && x <= space.frame.maxX + outerMargin {
             return space
         }
-        return hit
+        return nil
+    }
+
+    private func disambiguateKey(at point: CGPoint, candidates: [KeyButton],
+                                 pitch: CGFloat, rowHeight: CGFloat) -> KeyButton? {
+        guard !candidates.isEmpty else { return nil }
+        let context = wordContext
+        let allowLanguageBias = state.layer == .letters
+            && preferences.autoCorrect
+            && host?.allowsCorrection != false
+            && (host == nil || context != nil)
+        let prefix = context?.prefix.lowercased() ?? ""
+        let prediction = allowLanguageBias ? SwipeLexicon.shared.nextKeyPrediction(for: prefix) : nil
+        let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
+        let isNumberSequence = prefix.last?.isNumber == true
+        let letterMaxBonus = prefix.isEmpty ? 0.10 : 0.28
+
+        var bestButton: KeyButton?
+        var bestScore = Double.infinity
+
+        let standardHalfCap = max(12, (pitch - (pitch < 44 ? 6 : 10)) / 2)
+        for button in candidates {
+            let cap = button.capFrameInSuperview
+            // Measure horizontal offset against a horizontal core segment so wide Space bars stay
+            // responsive near both ends, and wider action keys (Shift/Delete) split adjacent breathing
+            // gaps symmetrically by distance to their visual cap edges.
+            let targetX: CGFloat
+            if button.key == .space && cap.width > cap.height * 1.4 {
+                let pad = min(6, cap.width * 0.15)
+                targetX = min(max(point.x, cap.minX + pad), cap.maxX - pad)
+            } else if cap.width > standardHalfCap * 2 + 1 {
+                targetX = min(max(point.x, cap.minX + standardHalfCap), cap.maxX - standardHalfCap)
+            } else {
+                targetX = cap.midX
+            }
+            let dx = Double(point.x - targetX) / Double(pitch)
+            let dy = Double(point.y - cap.midY) / Double(rowHeight)
+            let spatialCost = dx * dx + dy * dy
+
+            var adjustment = 0.0
+            if let prediction {
+                switch button.key {
+                case .text(let value) where button.key.isLetter:
+                    if let ch = value.lowercased().first {
+                        let p = prediction.probability(for: ch)
+                        adjustment = -Self.logBonus(p, maxBonus: letterMaxBonus)
+                    }
+                case .text where button.key.isNumber:
+                    if isMidWordLetters {
+                        adjustment = 0.16
+                    } else if isNumberSequence {
+                        adjustment = -0.14
+                    }
+                case .text(let value) where value == "," || value == ".":
+                    if prediction.endOfWordProbability > 0 {
+                        adjustment = -0.10
+                    } else if isMidWordLetters {
+                        adjustment = 0.08
+                    }
+                case .space:
+                    if prefix.isEmpty {
+                        adjustment = -0.05
+                    } else if prediction.endOfWordProbability > 0 {
+                        adjustment = -Self.logBonus(prediction.endOfWordProbability, maxBonus: 0.24)
+                    } else {
+                        adjustment = 0.04
+                    }
+                case .shift:
+                    if !prefix.isEmpty {
+                        adjustment = 0.14
+                    }
+                default:
+                    break
+                }
+            }
+
+            let score = spatialCost + adjustment
+            if score < bestScore {
+                bestScore = score
+                bestButton = button
+            }
+        }
+        return bestButton
+    }
+
+    private static func logBonus(_ probability: Double, maxBonus: Double) -> Double {
+        let floor = 0.0005
+        guard probability > floor else { return 0 }
+        let normalized = min(1.0, max(0.0, log10(probability / floor) / log10(1.0 / floor)))
+        return maxBonus * normalized
+    }
+
+    private static func isProtectedActionKey(_ key: Key) -> Bool {
+        switch key {
+        case .shift, .backspace, .enter, .globe, .symbols, .letters, .more, .paste, .voice:
+            return true
+        case .text, .space:
+            return false
+        }
+    }
+
+    private static func horizontalDistance(from x: CGFloat, to rect: CGRect) -> CGFloat {
+        if x < rect.minX { return rect.minX - x }
+        if x > rect.maxX { return x - rect.maxX }
+        return 0
+    }
+
+    private static func verticalDistance(from y: CGFloat, to rect: CGRect) -> CGFloat {
+        if y < rect.minY { return rect.minY - y }
+        if y > rect.maxY { return y - rect.maxY }
+        return 0
+    }
+
+    nonisolated static func isShortRolledTap(_ points: [CGPoint], pitch: CGFloat) -> Bool {
+        guard let first = points.first, let last = points.last else { return false }
+        var travel: CGFloat = 0
+        for i in 1..<points.count {
+            travel += hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+        }
+        let span = hypot(last.x - first.x, last.y - first.y)
+        return travel < pitch * 0.90 && span < pitch * 0.78
     }
 
     @objc private func pinchRecognized(_ recognizer: UIPinchGestureRecognizer) {
@@ -245,6 +504,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         lastLayout = nil
         autoSpaceContext = nil
         swipeInsertion = nil
+        tapTrace.removeAll()
         state = TypingState()
         correction = nil
         keepSpelling = false
@@ -259,6 +519,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if cursorMoved {
             state.movedCursor()
             autoSpaceContext = nil
+            tapTrace.removeAll()
         }
         state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
         if previous != state.shift || host.returnType != lastReturnType { refreshKeys() }
@@ -268,10 +529,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         if currentSwipe == nil {
             swipeInsertion = nil
-            suggestions.update(wordContext, autoCorrect: canAutoCorrect)
+            let context = wordContext
+            suggestions.update(context, autoCorrect: canAutoCorrect,
+                               tapPoints: activeTapPoints(for: context), keyMap: keyMap)
         } else if !host.allowsCorrection {
             suggestions.update(nil)
         }
+    }
+
+    private func activeTapPoints(for context: WordContext?) -> [CGPoint]? {
+        guard let prefix = context?.prefix.lowercased(), !prefix.isEmpty,
+              tapTrace.count == prefix.count,
+              zip(tapTrace, prefix).allSatisfy({ $0.character == $1 }) else { return nil }
+        return tapTrace.map(\.point)
     }
 
     private var currentSwipe: SwipeInsertion? {
@@ -287,13 +557,24 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             trail.draw(points, over: self)
         case .cancelled:
             trail.clear(animated: false)
-        case .ended(let points):
+        case .ended(let points, let fallbackKey):
             trail.clear(animated: true)
             guard let host, let decoder, state.layer == .letters, panel == nil else { return }
-            guard let last = points.last, buttons.contains(where: {
-                ($0.key.isLetter || $0.key.isNumber) && $0.frame.insetBy(dx: -5, dy: -5).contains(last)
-            }) else { return }
-            let words = decoder.candidates(for: points)
+            let pitch = keyMap?.pitch ?? max(32, bounds.width / 10)
+            let validEnd = points.last.map { last in
+                buttons.contains {
+                    ($0.key.isLetter || $0.key.isNumber) && $0.frame.insetBy(dx: -10, dy: -10).contains(last)
+                }
+            } ?? false
+            let words = validEnd ? decoder.candidates(for: points) : []
+            if words.isEmpty {
+                // A short thumb roll that crossed the swipe threshold without forming a word
+                // should still register as a tap instead of vanishing.
+                if let fallbackKey, let origin = points.first, Self.isShortRolledTap(points, pitch: pitch) {
+                    press(fallbackKey, at: origin)
+                }
+                return
+            }
             let before = host.beforeCursor
             var effective = state
             if let last = before?.last, ".!?…".contains(last) {
@@ -348,7 +629,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
     }
 
-    private func press(_ key: Key) {
+    private func press(_ key: Key, at point: CGPoint? = nil) {
         guard let host else { return }
         if key == .voice {
             host.startDictation()
@@ -382,7 +663,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             sync(cursorMoved: true)
             return
         }
-        if swipe != nil && key.isLetter { host.apply(.insert(" ")) }
+        if swipe != nil && key.isLetter {
+            host.apply(.insert(" "))
+            tapTrace.removeAll()
+        }
         let previous = state
         let edit = state.press(key, before: host.beforeCursor, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
@@ -394,13 +678,39 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             }
             autoSpaceContext = nil
             host.apply(edit)
+            recordTap(key: key, edit: edit, at: point)
             state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
         }
-        suggestions.update(wordContext, autoCorrect: canAutoCorrect)
+        let context = wordContext
+        suggestions.update(context, autoCorrect: canAutoCorrect,
+                           tapPoints: activeTapPoints(for: context), keyMap: keyMap)
         if state.layer != previous.layer {
+            tapTrace.removeAll()
             setNeedsLayout()
         } else if state.shift != previous.shift {
             refreshKeys()
+        }
+    }
+
+    private func recordTap(key: Key, edit: TypingState.Edit, at point: CGPoint?) {
+        switch edit {
+        case .delete:
+            if !tapTrace.isEmpty { tapTrace.removeLast() }
+        case .replaceSpaceWithPeriod:
+            tapTrace.removeAll()
+        case .insert(let value):
+            guard state.layer == .letters, value.count == 1,
+                  let ch = value.lowercased().first,
+                  ch.isASCII && (ch.isLetter || ch.isNumber),
+                  let point else {
+                tapTrace.removeAll()
+                return
+            }
+            if tapTrace.count >= 36 {
+                tapTrace.removeAll()
+            } else {
+                tapTrace.append((ch, point))
+            }
         }
     }
 
@@ -412,7 +722,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let original: String
         let replacement: String
         if let context = WordContext(before: before, after: after, selected: false, shift: state.shift),
-           let word = spelling.correction(for: context) {
+           let word = spelling.correction(for: context, tapPoints: activeTapPoints(for: context), keyMap: keyMap) {
             original = context.prefix
             replacement = word
         } else if after.isEmpty, let pair = spelling.accidentalPeriod(in: before) {

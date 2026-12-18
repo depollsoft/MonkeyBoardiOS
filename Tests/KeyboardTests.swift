@@ -824,7 +824,7 @@ final class CompletionTests: XCTestCase {
 
         func press(_ key: Key) {
             let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
-            button?.onPress?(key)
+            button?.onPress?(key, nil)
         }
         func suggestion(_ index: Int) -> UIButton? {
             let bar = keyboard.subviews.first { $0 is SuggestionBar }
@@ -959,5 +959,244 @@ final class SwipeTests: XCTestCase {
         XCTAssertEqual(result.text, " too")
         XCTAssertEqual(SwipeInsertion(words: ["hello"], before: "", after: nil, shift: .once, selected: false)?.text, "Hello")
         XCTAssertEqual(SwipeInsertion(words: ["hi"], before: "I ", after: nil, shift: .locked, selected: false)?.text, "HI")
+    }
+}
+
+@MainActor
+private final class MockKeyboardHost: KeyboardHost {
+    var beforeCursor: String? = ""
+    var afterCursor: String? = ""
+    var hasSelection = false
+    var capitalization: UITextAutocapitalizationType = .sentences
+    var smartPeriod = true
+    var allowsCorrection = true
+    var returnType: UIReturnKeyType = .default
+    var isPreview = true
+    var hasFullAccess = true
+
+    func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+    func startDictation() {}
+    func dismissKeyboard() {}
+    func apply(_ edit: TypingState.Edit) {
+        var text = beforeCursor ?? ""
+        switch edit {
+        case .insert(let value): text.append(value)
+        case .delete: if !text.isEmpty { text.removeLast() }
+        case .replaceSpaceWithPeriod:
+            if text.last == " " { text.removeLast() }
+            text.append(". ")
+        }
+        beforeCursor = text
+    }
+    func moveCursor(by offset: Int) {}
+    func configureGlobe(_ button: UIControl) {}
+}
+
+final class TouchDisambiguationTests: XCTestCase {
+    @MainActor
+    private func makeKeyboard(width: CGFloat, height: CGFloat, host: MockKeyboardHost) -> KeyboardView {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: height))
+        keyboard.host = host
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+        return keyboard
+    }
+
+    @MainActor
+    private func button(_ key: Key, in keyboard: KeyboardView, right: Bool = false) -> KeyButton {
+        let matches = keyboard.subviews.compactMap { $0 as? KeyButton }
+            .filter { $0.key == key }
+            .sorted { $0.frame.minX < $1.frame.minX }
+        return right ? matches.last! : matches.first!
+    }
+
+    @MainActor
+    func testForgivingDeadZonesAndSpaceBottomPadding() {
+        let host = MockKeyboardHost()
+        // Split open Duo layout with 16pt preview bottom padding.
+        let duo = makeKeyboard(width: 801, height: 271, host: host)
+        let keyA = button(.text("a"), in: duo)
+        let keyL = button(.text("l"), in: duo)
+        let keyT = button(.text("t"), in: duo)
+        let keyY = button(.text("y"), in: duo)
+        let keyZ = button(.text("z"), in: duo)
+        let keyM = button(.text("m"), in: duo)
+        let shift = button(.shift, in: duo)
+        let backspace = button(.backspace, in: duo)
+        let leftSpace = button(.space, in: duo, right: false)
+        let rightSpace = button(.space, in: duo, right: true)
+
+        // Dead zones to the left of A and right of L resolve to A and L.
+        XCTAssertTrue(duo.hitTest(CGPoint(x: 8, y: keyA.frame.midY), with: nil) === keyA)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: duo.bounds.width - 8, y: keyL.frame.midY), with: nil) === keyL)
+
+        // Inner split-gap near misses reach T and Y, while the fold middle stays neutral.
+        XCTAssertTrue(duo.hitTest(CGPoint(x: keyT.frame.maxX + 14, y: keyT.frame.midY), with: nil) === keyT)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: keyY.frame.minX - 14, y: keyY.frame.midY), with: nil) === keyY)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: duo.bounds.midX, y: keyT.frame.midY), with: nil) === duo)
+
+        // Asymmetric breathing gaps between Shift/Z and M/Backspace split symmetrically by cap edges.
+        let shiftCap = shift.capFrameInSuperview
+        let zCap = keyZ.capFrameInSuperview
+        let nearZInShiftGap = CGPoint(x: zCap.minX - 4, y: keyZ.frame.midY)
+        XCTAssertTrue(duo.hitTest(nearZInShiftGap, with: nil) === keyZ)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: shiftCap.midX, y: shiftCap.midY), with: nil) === shift)
+        host.allowsCorrection = false
+        let nearShiftInGap = CGPoint(x: shiftCap.maxX + 6, y: keyZ.frame.midY)
+        XCTAssertTrue(duo.hitTest(nearShiftInGap, with: nil) === shift)
+        host.allowsCorrection = true
+
+        let backCap = backspace.capFrameInSuperview
+        let mCap = keyM.capFrameInSuperview
+        let nearMInBackspaceGap = CGPoint(x: mCap.maxX + 4, y: keyM.frame.midY)
+        XCTAssertTrue(duo.hitTest(nearMInBackspaceGap, with: nil) === keyM)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: backCap.midX, y: backCap.midY), with: nil) === backspace)
+        host.allowsCorrection = false
+        let nearBackInGap = CGPoint(x: backCap.minX - 6, y: keyM.frame.midY)
+        XCTAssertTrue(duo.hitTest(nearBackInGap, with: nil) === backspace)
+        host.allowsCorrection = true
+
+        // Padding below both space buttons inside the container hits Space when tested from the container root.
+        let container = UIView(frame: duo.bounds)
+        container.addSubview(duo)
+        for y in [leftSpace.frame.maxY + 4, duo.bounds.maxY - 1] {
+            XCTAssertTrue(container.hitTest(CGPoint(x: leftSpace.frame.midX, y: y), with: nil) === leftSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: rightSpace.frame.midX, y: y), with: nil) === rightSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: leftSpace.frame.minX - 10, y: y), with: nil) === leftSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: rightSpace.frame.maxX + 10, y: y), with: nil) === rightSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: duo.bounds.midX - 20, y: y), with: nil) === leftSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: duo.bounds.midX + 20, y: y), with: nil) === rightSpace, "y=\(y)")
+        }
+
+        // Narrow iPhone single-space layout: left of A, right of L, and padding below Space.
+        let narrow = makeKeyboard(width: 390, height: 271, host: host)
+        let narrowContainer = UIView(frame: narrow.bounds)
+        narrowContainer.addSubview(narrow)
+        let narrowA = button(.text("a"), in: narrow)
+        let narrowL = button(.text("l"), in: narrow)
+        let narrowSpace = button(.space, in: narrow)
+        XCTAssertTrue(narrowContainer.hitTest(CGPoint(x: 4, y: narrowA.frame.midY), with: nil) === narrowA)
+        XCTAssertTrue(narrowContainer.hitTest(CGPoint(x: narrow.bounds.width - 4, y: narrowL.frame.midY), with: nil) === narrowL)
+        XCTAssertTrue(narrowContainer.hitTest(CGPoint(x: narrowSpace.frame.midX, y: narrow.bounds.maxY - 2), with: nil) === narrowSpace)
+    }
+
+    @MainActor
+    func testTapTimeDisambiguationUsesTypingContext() {
+        let host = MockKeyboardHost()
+        let keyboard = makeKeyboard(width: 801, height: 271, host: host)
+        let keyW = button(.text("w"), in: keyboard)
+        let keyE = button(.text("e"), in: keyboard)
+        let key8 = button(.text("8"), in: keyboard)
+        let keyI = button(.text("i"), in: keyboard)
+        let keyV = button(.text("v"), in: keyboard, right: false)
+        let leftSpace = button(.space, in: keyboard, right: false)
+
+        // Mid-word "th": border tap 5pt inside W toward E disambiguates to E, while center of W stays W.
+        host.beforeCursor = "th"
+        let nearEInW = CGPoint(x: keyW.frame.maxX - 5, y: keyW.frame.midY)
+        XCTAssertTrue(keyboard.hitTest(nearEInW, with: nil) === keyE)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: keyW.frame.midX, y: keyW.frame.midY), with: nil) === keyW)
+
+        // When correction is disallowed (e.g. password/URL fields), language bias turns off.
+        host.allowsCorrection = false
+        XCTAssertTrue(keyboard.hitTest(nearEInW, with: nil) === keyW)
+        host.allowsCorrection = true
+
+        // Mid-word "forg" and typo prefix "frg": clipping the bottom edge of 8 resolves to I,
+        // while tapping the center of 8 still intentionally types 8.
+        let lowerEdgeOf8 = CGPoint(x: key8.frame.midX, y: key8.frame.maxY - 4)
+        for prefix in ["forg", "frg"] {
+            host.beforeCursor = prefix
+            XCTAssertTrue(keyboard.hitTest(lowerEdgeOf8, with: nil) === keyI, "prefix=\(prefix)")
+            XCTAssertTrue(keyboard.hitTest(CGPoint(x: key8.frame.midX, y: key8.frame.midY), with: nil) === key8)
+        }
+
+        // After a complete common word ("the"), tapping just across the upper edge of Space into V favors Space,
+        // while with correction disabled, tapping the lower edge of staggered V stays V.
+        host.beforeCursor = "the"
+        let bottomOfV = CGPoint(x: keyV.frame.midX, y: keyV.frame.maxY - 3)
+        XCTAssertTrue(keyboard.hitTest(bottomOfV, with: nil) === leftSpace)
+        host.allowsCorrection = false
+        let staggeredLowerV = CGPoint(x: keyV.frame.maxX - 6, y: keyV.frame.maxY - 3)
+        XCTAssertTrue(keyboard.hitTest(staggeredLowerV, with: nil) === keyV)
+        host.allowsCorrection = true
+    }
+
+    func testPrefixLanguageModelAndShortRolledTap() {
+        let th = SwipeLexicon.shared.nextKeyPrediction(for: "th")
+        XCTAssertGreaterThan(th.probability(for: "e"), th.probability(for: "w") * 10)
+        let the = SwipeLexicon.shared.nextKeyPrediction(for: "the")
+        XCTAssertGreaterThan(the.endOfWordProbability, 0.25)
+        // Unlisted typo prefix falls back to character bigrams.
+        let frg = SwipeLexicon.shared.nextKeyPrediction(for: "frg")
+        XCTAssertGreaterThan(frg.probability(for: "i"), 0.02)
+
+        // Small thumb roll on a single key falls back to a tap; real swipe across keys does not.
+        XCTAssertTrue(KeyboardView.isShortRolledTap([CGPoint(x: 100, y: 100), CGPoint(x: 120, y: 105)], pitch: 57))
+        XCTAssertFalse(KeyboardView.isShortRolledTap([CGPoint(x: 100, y: 100), CGPoint(x: 190, y: 100)], pitch: 57))
+
+        // Rescued outer-edge touches (e.g. x=1 routed to A starting at x=33.5 -> local x=-32.5)
+        // stay tracked during small finger movement and still cancel on large drag-aways.
+        let keyBounds = CGRect(x: 0, y: 0, width: 57, height: 42)
+        let rescuedOrigin = CGPoint(x: -32.5, y: 21)
+        XCTAssertTrue(KeyButton.isWithinTrackingBounds(point: CGPoint(x: -34, y: 22), bounds: keyBounds, origin: rescuedOrigin, dx: -26, dy: -32))
+        XCTAssertTrue(KeyButton.isWithinTrackingBounds(point: CGPoint(x: -25, y: 21), bounds: keyBounds, origin: rescuedOrigin, dx: -26, dy: -32))
+        XCTAssertFalse(KeyButton.isWithinTrackingBounds(point: CGPoint(x: -65, y: 21), bounds: keyBounds, origin: rescuedOrigin, dx: -26, dy: -32))
+        XCTAssertFalse(KeyButton.isWithinTrackingBounds(point: CGPoint(x: 20, y: 85), bounds: keyBounds, origin: rescuedOrigin, dx: -26, dy: -32))
+    }
+
+    @MainActor
+    func testNonASCIIMisspellingsDoNotCrashSpatialRecovery() throws {
+        let engine = Completions()
+        for sample in ["naïv", "didn’tx", "caféx"] {
+            XCTAssertTrue(Completions.rankedCandidates(for: sample, ranks: SwipeLexicon.shared.commonWords, checkerGuesses: []).isEmpty)
+            let context = try XCTUnwrap(WordContext(before: sample, after: "", selected: false, shift: .off))
+            let results = engine.suggestions(for: context)
+            XCTAssertEqual(results.first, sample)
+        }
+    }
+
+    @MainActor
+    func testSpatialWordDisambiguationAndAccidentalDigitRecovery() throws {
+        let engine = Completions()
+        func fix(_ text: String, tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> String? {
+            WordContext(before: text, after: "", selected: false, shift: .off).flatMap {
+                engine.correction(for: $0, tapPoints: tapPoints, keyMap: keyMap)
+            }
+        }
+
+        // Recover accidental digit + dropped letter ("frg8ving" -> "forgiving") and adjacent-key typos.
+        XCTAssertEqual(fix("frg8ving"), "forgiving")
+        XCTAssertEqual(fix("frgiving"), "forgiving")
+        XCTAssertEqual(fix("tje"), "the")
+        XCTAssertEqual(fix("yiu"), "you")
+        XCTAssertEqual(fix("fkr"), "for")
+        XCTAssertEqual(fix("tghis"), "this")
+
+        let frgContext = try XCTUnwrap(WordContext(before: "frg8ving", after: "", selected: false, shift: .off))
+        XCTAssertTrue(engine.suggestions(for: frgContext).contains("forgiving"))
+
+        // Touch coordinates disambiguate between equally distant words ("gime" -> "time" vs "give").
+        let layout = KeyboardLayout(size: CGSize(width: 801, height: 255), layer: .letters, showsGlobe: true)
+        let placements = layout.placements()
+        let centers: [(Character, CGPoint)] = placements.compactMap { placement in
+            guard case .text(let label) = placement.key,
+                  placement.key.isLetter || placement.key.isNumber,
+                  let ch = label.lowercased().first else { return nil }
+            return (ch, CGPoint(x: placement.frame.midX, y: placement.frame.midY))
+        }
+        let pitch = placements.first { $0.key == .text("q") }!.frame.width
+        let rowHeight = placements.first { $0.key == .text("q") }!.frame.height
+        let keyMap = KeyboardKeyMap(pitch: pitch, rowHeight: rowHeight, keys: centers)
+        func center(_ ch: Character) -> CGPoint { centers.first { $0.0 == ch }!.1 }
+
+        // Tap 0 landed near T/G boundary -> "time".
+        let nearT = CGPoint(x: (center("g").x + center("t").x) / 2, y: (center("g").y + center("t").y) / 2)
+        XCTAssertEqual(fix("gime", tapPoints: [nearT, center("i"), center("m"), center("e")], keyMap: keyMap), "time")
+
+        // Tap 2 landed close to V on the right half -> "give".
+        let rightV = centers.last { $0.0 == "v" }!.1
+        let nearV = CGPoint(x: rightV.x + 8, y: rightV.y)
+        XCTAssertEqual(fix("gime", tapPoints: [center("g"), center("i"), nearV, center("e")], keyMap: keyMap), "give")
     }
 }
