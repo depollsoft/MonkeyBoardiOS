@@ -290,6 +290,7 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(preferences.autoCorrect)
         XCTAssertTrue(preferences.numbers)
         XCTAssertTrue(preferences.keyPreview)
+        XCTAssertEqual(preferences.theme, .adaptive)
         XCTAssertEqual(preferences.haptics, .light)
         XCTAssertEqual(preferences.hold.milliseconds, 300)
         preferences.autoCorrect = false
@@ -298,16 +299,18 @@ final class KeyboardTests: XCTestCase {
         preferences.numbers = false
         preferences.split = false
         preferences.keyPreview = false
+        preferences.theme = .classic
         preferences.save(to: defaults)
         XCTAssertEqual(preferences, KeyboardPreferences(defaults: defaults))
         XCTAssertNil(preferences.haptics.impact)
-        // Legacy serialized records without keyPreview default to enabled.
+        // Legacy serialized records without keyPreview or theme use defaults.
         let legacyJSON = """
         {"height":"Standard","tools":"Toolbar","swipe":true,"autoCorrect":true,"autoCapitalize":true,
          "doubleSpace":true,"numbers":true,"hints":true,"split":true,"haptics":"Light","clicks":true,"hold":"Normal"}
         """.data(using: .utf8)!
         let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
         XCTAssertTrue(decoded.keyPreview)
+        XCTAssertEqual(decoded.theme, .adaptive)
         let size = CGSize(width: 801, height: 322)
         let keys = KeyboardLayout(size: size, layer: .letters, showsGlobe: true,
                                   splitEnabled: preferences.split, numberRow: preferences.numbers).placements()
@@ -623,6 +626,112 @@ final class KeyboardTests: XCTestCase {
         host.allowsCorrection = false
         keyboard.sync()
         XCTAssertTrue(stack.isHidden)
+    }
+
+    @MainActor
+    func testAdaptiveAndClassicThemeRendering() throws {
+        final class ThemeHost: KeyboardHost {
+            let isPreview: Bool
+            var returnType: UIReturnKeyType = .send
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            let hasFullAccess = true
+            init(isPreview: Bool) { self.isPreview = isPreview }
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let adaptiveKey = KeyButton(key: .text("a"), inToolbar: false, theme: .adaptive)
+        adaptiveKey.frame = CGRect(x: 0, y: 0, width: 40, height: 48)
+        adaptiveKey.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        adaptiveKey.layoutIfNeeded()
+        if !UIAccessibility.isReduceTransparencyEnabled {
+            let effectView = try XCTUnwrap(adaptiveKey.capEffectView)
+            if #available(iOS 26.0, *) {
+                XCTAssertTrue(effectView.effect is UIGlassEffect)
+            } else {
+                XCTAssertTrue(effectView.effect is UIBlurEffect)
+            }
+        }
+
+        let actionKey = KeyButton(key: .enter, inToolbar: false, theme: .adaptive)
+        actionKey.frame = CGRect(x: 0, y: 0, width: 70, height: 48)
+        actionKey.configure(shift: .off, layer: .letters, returnType: .send, showHints: true)
+        actionKey.layoutIfNeeded()
+        if !UIAccessibility.isReduceTransparencyEnabled {
+            let effectView = try XCTUnwrap(actionKey.capEffectView)
+            if #available(iOS 26.0, *) {
+                let glass = try XCTUnwrap(effectView.effect as? UIGlassEffect)
+                XCTAssertNotNil(glass.tintColor)
+            } else {
+                XCTAssertTrue(effectView.effect is UIBlurEffect)
+            }
+        }
+
+        let toolbarVoice = KeyButton(key: .voice, inToolbar: true, theme: .adaptive)
+        toolbarVoice.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        XCTAssertNil(toolbarVoice.capEffectView)
+
+        adaptiveKey.applyTheme(.classic)
+        XCTAssertNil(adaptiveKey.capEffectView)
+
+        // Exercise preview and extension backdrops deterministically for both themes.
+        let previewKeyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let previewHost = ThemeHost(isPreview: true)
+        previewKeyboard.host = previewHost
+        previewKeyboard.layoutIfNeeded()
+
+        previewKeyboard.applyTheme(.adaptive)
+        let previewLetter = try XCTUnwrap(previewKeyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("a") })
+        if !UIAccessibility.isReduceTransparencyEnabled {
+            let backdrop = try XCTUnwrap(previewKeyboard.backdropView)
+            if #available(iOS 26.0, *) {
+                XCTAssertTrue(backdrop.effect is UIGlassEffect)
+            } else {
+                XCTAssertTrue(backdrop.effect is UIBlurEffect)
+            }
+            XCTAssertEqual(previewKeyboard.backgroundColor, .clear)
+            XCTAssertNotNil(previewLetter.capEffectView)
+        } else {
+            XCTAssertNil(previewKeyboard.backdropView)
+            XCTAssertNotNil(previewKeyboard.backgroundColor)
+            XCTAssertNotEqual(previewKeyboard.backgroundColor, .clear)
+            XCTAssertNil(previewLetter.capEffectView)
+        }
+
+        previewKeyboard.applyTheme(.classic)
+        XCTAssertNil(previewKeyboard.backdropView)
+        XCTAssertNotNil(previewKeyboard.backgroundColor)
+        XCTAssertNotEqual(previewKeyboard.backgroundColor, .clear)
+        XCTAssertNil(previewLetter.capEffectView)
+
+        let extensionKeyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let extensionHost = ThemeHost(isPreview: false)
+        extensionKeyboard.host = extensionHost
+        extensionKeyboard.layoutIfNeeded()
+        let extensionLetter = try XCTUnwrap(extensionKeyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("a") })
+
+        extensionKeyboard.applyTheme(.adaptive)
+        XCTAssertNil(extensionKeyboard.backdropView)
+        XCTAssertEqual(extensionKeyboard.backgroundColor, .clear)
+        if !UIAccessibility.isReduceTransparencyEnabled {
+            XCTAssertNotNil(extensionLetter.capEffectView)
+        } else {
+            XCTAssertNil(extensionLetter.capEffectView)
+        }
+
+        extensionKeyboard.applyTheme(.classic)
+        XCTAssertNil(extensionKeyboard.backdropView)
+        XCTAssertEqual(extensionKeyboard.backgroundColor, .clear)
+        XCTAssertNil(extensionLetter.capEffectView)
     }
 }
 
