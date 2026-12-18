@@ -254,4 +254,85 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(heights, heights.sorted(), "A taller keyboard has taller keys")
         XCTAssertEqual(Set(heights).count, 3)
     }
+
+    func testLearnMisspelledWordAndEditInDictionary() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-resetUserDictionary", "YES"]
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+
+        func tapKey(_ id: String) {
+            app.descendants(matching: .any)["key." + id].firstMatch.tap()
+        }
+
+        // Type an unknown word and explicitly select the quoted literal word in the suggestion bar.
+        for ch in "zorgblat" { tapKey(String(ch)) }
+        let keepLiteral = app.buttons["completion.0"]
+        XCTAssertTrue(keepLiteral.waitForExistence(timeout: 4))
+        XCTAssertEqual(keepLiteral.label, "Keep Zorgblat")
+        keepLiteral.tap()
+        XCTAssertEqual(editor.value as? String, "Zorgblat ")
+
+        // Typing its prefix now autocompletes the learned word.
+        for ch in "zorg" { tapKey(String(ch)) }
+        let suggestion = app.buttons["completion.1"]
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 4))
+        XCTAssertEqual(suggestion.label, "Insert zorgblat")
+        suggestion.tap()
+        XCTAssertEqual(editor.value as? String, "Zorgblat zorgblat ")
+
+        // Open the Dictionary in the app, verify the learned word, add a word, edit one, and delete one.
+        let openDictionary = app.buttons["openDictionary"]
+        XCTAssertTrue(openDictionary.waitForExistence(timeout: 4))
+        openDictionary.tap()
+
+        let learnedRow = app.buttons["dictionary.word.zorgblat"]
+        XCTAssertTrue(learnedRow.waitForExistence(timeout: 4))
+
+        let addField = app.textFields["dictionary.addField"]
+        XCTAssertTrue(addField.waitForExistence(timeout: 4))
+        addField.tap()
+        addField.typeText("quuxify")
+        app.buttons["dictionary.addButton"].tap()
+        let addedRow = app.buttons["dictionary.word.quuxify"]
+        XCTAssertTrue(addedRow.waitForExistence(timeout: 4))
+
+        // Edit "zorgblat" to "Zorgblat".
+        learnedRow.tap()
+        let editAlert = app.alerts["Edit word"]
+        XCTAssertTrue(editAlert.waitForExistence(timeout: 4))
+        let alertField = editAlert.textFields.firstMatch
+        alertField.tap()
+        let clearString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12)
+        alertField.typeText(clearString + "Zorgblat")
+        editAlert.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["dictionary.word.Zorgblat"].waitForExistence(timeout: 4))
+
+        // Delete "quuxify" via swipe-to-delete.
+        addedRow.swipeLeft()
+        let deleteButton = app.buttons["Delete"]
+        XCTAssertTrue(deleteButton.waitForExistence(timeout: 4))
+        deleteButton.tap()
+        XCTAssertFalse(addedRow.exists)
+
+        // Close Dictionary and verify the edited capitalization takes effect in the playground.
+        app.buttons["dictionary.done"].tap()
+        app.buttons["Clear"].tap()
+        for ch in "hi " { tapKey(ch == " " ? "space" : String(ch)) }
+        for ch in "zorg" { tapKey(String(ch)) }
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 4))
+        XCTAssertEqual(suggestion.label, "Insert Zorgblat")
+
+        // Clean up dictionary state for subsequent runs.
+        openDictionary.tap()
+        let clearAll = app.buttons["dictionary.clearAll"]
+        XCTAssertTrue(clearAll.waitForExistence(timeout: 4))
+        clearAll.tap()
+        let confirmRemove = app.buttons["Remove All Words"]
+        XCTAssertTrue(confirmRemove.waitForExistence(timeout: 4))
+        confirmRemove.tap()
+        XCTAssertTrue(app.staticTexts["No saved words"].waitForExistence(timeout: 4))
+        app.buttons["dictionary.done"].tap()
+    }
 }
