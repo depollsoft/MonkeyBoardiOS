@@ -12,7 +12,11 @@ These are simulator captures from the companion app, Settings and Apple’s keyb
 
 These screenshots show the actual keyboard extension running in the companion app’s text field. The system supplies the background and allocates 801 points across the Duo’s 951-point display. “Back to Monkey” is the companion app’s accessory button.
 
-![Current dark keyboard](23-installed-dark.png)
+Standard occupies 278 points including the Duo’s system padding. Short uses 249. Both keep the number row. Tap the gear, choose **Layout → Keyboard height**, then tap **Done**.
+
+| Standard | Short |
+| --- | --- |
+| ![Standard keyboard](23-installed-dark.png) | ![Short keyboard](28-short.png) |
 
 ### Correction and settings
 

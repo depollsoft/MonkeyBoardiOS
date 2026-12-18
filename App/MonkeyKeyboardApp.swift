@@ -24,6 +24,7 @@ private struct Playground: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
+        let sizing = sample.sizing
         GeometryReader { geometry in
             let compact = verticalSizeClass == .compact
             let wide = geometry.size.width >= 600
@@ -95,8 +96,8 @@ private struct Playground: View {
                 SampleKeyboard(document: sample)
                     .frame(height: KeyboardLayout.preferredHeight(
                         width: geometry.size.width + geometry.safeAreaInsets.trailing + geometry.safeAreaInsets.leading,
-                        compactHeight: compact
-                    ))
+                        compactHeight: compact, height: sizing.height, numberRow: sizing.numbers
+                    ) + 16)
                     .ignoresSafeArea(.container, edges: .horizontal)
             }
         }
@@ -175,6 +176,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private var resetCopy: Task<Void, Never>?
     let keyboard = KeyboardView()
     let isPreview = true
+    var sizing = KeyboardPreferences()
     private var applyingEdit = false
 
     override init() {
@@ -308,6 +310,8 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
               let target = editor.position(from: start, offset: offset) else { return }
         editor.selectedTextRange = editor.textRange(from: target, to: target)
     }
+
+    func applyKeyboardSize(_ preferences: KeyboardPreferences) { sizing = preferences }
 
     func startDictation() {
         // Keep the return action attached to the system keyboard at any height.

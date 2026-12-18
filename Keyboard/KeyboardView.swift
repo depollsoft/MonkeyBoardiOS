@@ -10,6 +10,7 @@ protocol KeyboardHost: AnyObject {
     var allowsCorrection: Bool { get }
     var returnType: UIReturnKeyType { get }
     var isPreview: Bool { get }
+    func applyKeyboardSize(_ preferences: KeyboardPreferences)
     func startDictation()
     func apply(_ edit: TypingState.Edit)
     func moveCursor(by offset: Int)
@@ -23,7 +24,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         didSet { if oldValue != showsGlobe { setNeedsLayout() } }
     }
 
-    private var preferences = KeyboardPreferences()
+    private(set) var preferences = KeyboardPreferences()
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
     private var decoder: SwipeDecoder?
@@ -72,7 +73,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         guard bounds.width > 0, bounds.height > 10 else { return }
         let layout = KeyboardLayout(size: bounds.size, layer: state.layer, showsGlobe: showsGlobe,
                                     tools: preferences.tools, safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
-                                    splitEnabled: preferences.split, numberRow: preferences.numbers)
+                                    splitEnabled: preferences.split, numberRow: preferences.numbers,
+                                    bottomPadding: host?.isPreview == true ? 16 : 0)
         settingsButton.isHidden = panel != nil
         settingsButton.frame = layout.settingsFrame
         suggestions.frame = layout.suggestionFrame
@@ -399,6 +401,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             self.lastLayout = nil
             self.dismissPanel()
+            self.host?.applyKeyboardSize(self.preferences)
             self.sync(cursorMoved: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.settingsButton)
         }

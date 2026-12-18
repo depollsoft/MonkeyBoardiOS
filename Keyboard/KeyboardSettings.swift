@@ -1,6 +1,10 @@
 import UIKit
 
 struct KeyboardPreferences: Equatable {
+    enum Height: String, CaseIterable {
+        case short = "Short", standard = "Standard", tall = "Tall"
+    }
+
     enum Haptics: String, CaseIterable {
         case off = "Off", light = "Light", medium = "Medium", firm = "Firm"
 
@@ -26,6 +30,7 @@ struct KeyboardPreferences: Equatable {
         }
     }
 
+    var height: Height
     var tools: ToolPlacement
     var swipe: Bool
     var autoCorrect: Bool
@@ -42,6 +47,7 @@ struct KeyboardPreferences: Equatable {
         func enabled(_ name: String) -> Bool {
             defaults.object(forKey: name) == nil || defaults.bool(forKey: name)
         }
+        height = Height(rawValue: defaults.string(forKey: "keyboardHeight") ?? "") ?? .standard
         tools = ToolPlacement(rawValue: defaults.string(forKey: "toolPlacement") ?? "") ?? .toolbar
         swipe = enabled("swipeTyping")
         autoCorrect = enabled("autoCorrect")
@@ -56,6 +62,7 @@ struct KeyboardPreferences: Equatable {
     }
 
     func save(to defaults: UserDefaults = .standard) {
+        defaults.set(height.rawValue, forKey: "keyboardHeight")
         defaults.set(tools.rawValue, forKey: "toolPlacement")
         defaults.set(swipe, forKey: "swipeTyping")
         defaults.set(autoCorrect, forKey: "autoCorrect")
@@ -77,7 +84,9 @@ final class KeyboardSettings: UIView {
     private var preferences: KeyboardPreferences
     private let tabs = UISegmentedControl(items: ["Layout", "Typing", "Feedback"])
     private let scroll = UIScrollView()
-    private let rows = UIStackView()
+    private let columns = UIStackView()
+    private let first = UIStackView()
+    private let second = UIStackView()
 
     init(preferences: KeyboardPreferences, preview: Bool) {
         self.preferences = preferences
@@ -96,7 +105,7 @@ final class KeyboardSettings: UIView {
         done.setContentCompressionResistancePriority(.required, for: .horizontal)
         done.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let footnote = UILabel()
-        footnote.text = preview ? "Preview only. Hold ?123 in another app to set up the installed keyboard." : "Applies to this keyboard in all apps."
+        footnote.text = preview ? "Preview only. Use the gear in another app to change the installed keyboard." : "Applies to this keyboard in all apps."
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .label.withAlphaComponent(0.7)
         footnote.numberOfLines = 0
@@ -106,11 +115,14 @@ final class KeyboardSettings: UIView {
         content.spacing = 6
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
-        rows.axis = .vertical
-        rows.spacing = 2
-        rows.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(rows)
-        let width = content.widthAnchor.constraint(equalToConstant: 500)
+        for column in [first, second] {
+            column.axis = .vertical
+            column.spacing = 2
+            columns.addArrangedSubview(column)
+        }
+        columns.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(columns)
+        let width = content.widthAnchor.constraint(equalToConstant: 704)
         width.priority = .defaultHigh
         NSLayoutConstraint.activate([
             width,
@@ -121,35 +133,47 @@ final class KeyboardSettings: UIView {
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
             done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            rows.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            rows.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            rows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            rows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            rows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
         showPage()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func layoutSubviews() {
+        let wide = bounds.width >= 640
+        columns.axis = wide ? .horizontal : .vertical
+        columns.distribution = wide ? .fillEqually : .fill
+        columns.alignment = wide ? .top : .fill
+        columns.spacing = wide ? 52 : 2
+        super.layoutSubviews()
+    }
+
     private func showPage() {
-        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for column in [first, second] {
+            column.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        }
         scroll.setContentOffset(.zero, animated: false)
         switch tabs.selectedSegmentIndex {
         case 0:
-            select("Tool placement", ToolPlacement.allCases, \.tools)
-            toggle("Number row", \.numbers)
-            toggle("Symbol hints", \.hints)
-            toggle("Split on wide screens", \.split)
+            select(first, "Keyboard height", KeyboardPreferences.Height.allCases, \.height)
+            select(first, "Tool placement", ToolPlacement.allCases, \.tools)
+            toggle(second, "Number row", \.numbers)
+            toggle(second, "Symbol hints", \.hints)
+            toggle(second, "Split on wide screens", \.split)
         case 1:
-            toggle("Auto-Correction", \.autoCorrect)
-            toggle("Auto-Capitalization", \.autoCapitalize)
-            toggle("Swipe typing", \.swipe)
-            toggle("Double-space period", \.doubleSpace)
+            toggle(first, "Auto-Correction", \.autoCorrect)
+            toggle(first, "Auto-Capitalization", \.autoCapitalize)
+            toggle(second, "Swipe typing", \.swipe)
+            toggle(second, "Double-space period", \.doubleSpace)
         default:
-            select("Key haptics", KeyboardPreferences.Haptics.allCases, \.haptics)
-            toggle("Key clicks", \.clicks)
-            select("Hold for symbols", KeyboardPreferences.Hold.allCases, \.hold)
+            select(first, "Key haptics", KeyboardPreferences.Haptics.allCases, \.haptics)
+            select(second, "Hold for symbols", KeyboardPreferences.Hold.allCases, \.hold)
+            toggle(second, "Key clicks", \.clicks)
         }
     }
 
@@ -161,7 +185,7 @@ final class KeyboardSettings: UIView {
         return title
     }
 
-    private func toggle(_ name: String, _ path: WritableKeyPath<KeyboardPreferences, Bool>) {
+    private func toggle(_ column: UIStackView, _ name: String, _ path: WritableKeyPath<KeyboardPreferences, Bool>) {
         let control = UISwitch()
         control.accessibilityLabel = name
         control.isOn = preferences[keyPath: path]
@@ -174,11 +198,11 @@ final class KeyboardSettings: UIView {
         row.alignment = .center
         row.spacing = 8
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        rows.addArrangedSubview(row)
+        column.addArrangedSubview(row)
     }
 
     private func select<Option: RawRepresentable & Equatable>(
-        _ name: String, _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
+        _ column: UIStackView, _ name: String, _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
     ) where Option.RawValue == String {
         let control = UISegmentedControl(items: options.map(\.rawValue))
         control.accessibilityLabel = name
@@ -193,6 +217,6 @@ final class KeyboardSettings: UIView {
         group.spacing = 5
         group.isLayoutMarginsRelativeArrangement = true
         group.directionalLayoutMargins = .init(top: 4, leading: 0, bottom: 6, trailing: 0)
-        rows.addArrangedSubview(group)
+        column.addArrangedSubview(group)
     }
 }

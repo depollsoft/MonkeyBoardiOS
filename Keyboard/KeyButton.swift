@@ -153,8 +153,8 @@ final class KeyButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let roomy = bounds.height > 49
-        cap.frame = bounds.insetBy(dx: bounds.width < 44 ? 3 : 4.5, dy: roomy ? 5.5 : 4)
+        let gap = min(5.5, max(2, (bounds.height - 29) * 0.2))
+        cap.frame = bounds.insetBy(dx: bounds.width < 44 ? 3 : 4.5, dy: gap)
         if let pasteControl {
             let width = min(bounds.width, max(44, cap.bounds.width))
             let height = min(bounds.height, max(44, cap.bounds.height))
@@ -175,7 +175,7 @@ final class KeyButton: UIControl {
         let offset: CGFloat = hint.text == nil || hint.isHidden ? 0 : (width < 34 ? 2.5 : 1.5)
         title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
         hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
-        hint.frame = CGRect(x: width - 16, y: 1, width: 14, height: 14)
+        hint.frame = CGRect(x: width - 16, y: height > 34 ? 1 : 0, width: 14, height: 14)
         icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: min(20, height * 0.55))
         icon.frame = cap.bounds
         if key == .voice && inToolbar {

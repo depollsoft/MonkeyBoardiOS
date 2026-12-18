@@ -54,8 +54,18 @@ struct KeyboardLayout {
         let frame: CGRect
     }
 
-    static func preferredHeight(width: CGFloat, compactHeight: Bool) -> CGFloat {
-        (compactHeight ? 212 : (width >= 640 ? 278 : 266)) + 44
+    // iOS adds its own top and bottom insets around the extension. On an open
+    // Duo a 255-point content area gives a 278-point system keyboard panel.
+    static func preferredHeight(width: CGFloat, compactHeight: Bool,
+                                height: KeyboardPreferences.Height = .standard,
+                                numberRow: Bool = true) -> CGFloat {
+        let base: CGFloat
+        switch height {
+        case .short: base = compactHeight ? 184 : 226
+        case .standard: base = compactHeight ? 208 : 255
+        case .tall: base = compactHeight ? 256 : (width >= 640 ? 322 : 310)
+        }
+        return numberRow ? base : base - (compactHeight ? 26 : 34)
     }
 
     let size: CGSize
@@ -65,6 +75,7 @@ struct KeyboardLayout {
     var safeInset: CGFloat = 0
     var splitEnabled = true
     var numberRow = true
+    var bottomPadding: CGFloat = 0
     var wide: Bool { size.width >= 640 }
     var split: Bool { wide && splitEnabled }
 
@@ -79,17 +90,20 @@ struct KeyboardLayout {
     }
     private var left: CGFloat { inset + (atEdges ? pitch : 0) }
     var toolbarInset: CGFloat { wide ? max(14, left) : 4 }
+    private var toolbarHeight: CGFloat {
+        min(44, (size.height - bottomPadding) * 0.18)
+    }
     var settingsFrame: CGRect {
         let offset: CGFloat = tools == .toolbar ? (wide ? 224 : 50) : 0
-        return CGRect(x: toolbarInset + offset, y: 4, width: 44, height: 44)
+        return CGRect(x: toolbarInset + offset, y: 0, width: 44, height: toolbarHeight)
     }
     var suggestionFrame: CGRect {
         if wide {
             let width = min(350, size.width / 2 - toolbarInset - 22, size.width - toolbarInset - settingsFrame.maxX - 4)
-            return CGRect(x: size.width - width - toolbarInset, y: 4, width: width, height: 44)
+            return CGRect(x: size.width - width - toolbarInset, y: 0, width: width, height: toolbarHeight)
         }
         let pad: CGFloat = tools == .toolbar ? 54 : 6
-        return CGRect(x: settingsFrame.maxX, y: 4, width: size.width - settingsFrame.maxX - pad, height: 44)
+        return CGRect(x: settingsFrame.maxX, y: 0, width: size.width - settingsFrame.maxX - pad, height: toolbarHeight)
     }
 
     // Hit areas tile each row. KeyButton draws the cap inside the hit area.
@@ -99,14 +113,14 @@ struct KeyboardLayout {
         let right = width - left - 5 * pitch
         let rows = layer == .letters && !numberRow ? Array(layer.rows.dropFirst()) : layer.rows
         let bottom = rows.count
-        let toolbar: CGFloat = 44
+        let toolbar = toolbarHeight
         let topAdjustment: CGFloat = rows.first == "1234567890" ? 0.15 : 0
-        let rowHeight = (size.height - toolbar - 19) / (CGFloat(bottom + 1) - topAdjustment)
+        let rowHeight = (size.height - bottomPadding - toolbar - 4) / (CGFloat(bottom + 1) - topAdjustment)
         var result: [Placement] = []
 
         func place(_ key: Key, _ row: Int, _ column: CGFloat, span: CGFloat = 1, onRight: Bool = false) {
             let x = (onRight ? right : left) + column * pitch
-            let y = toolbar + 5 + max(0, CGFloat(row) - topAdjustment) * rowHeight
+            let y = toolbar + 1 + max(0, CGFloat(row) - topAdjustment) * rowHeight
             let frame = CGRect(x: x, y: y, width: pitch * span, height: rowHeight * (row == 0 ? 1 - topAdjustment : 1))
             result.append(Placement(key: key, frame: frame))
         }
@@ -136,8 +150,8 @@ struct KeyboardLayout {
         } else if tools == .toolbar {
             let toolWidth: CGFloat = wide ? 108 : 50
             let inset = toolbarInset
-            result.append(Placement(key: .paste, frame: CGRect(x: inset, y: 4, width: toolWidth, height: 44)))
-            result.append(Placement(key: .voice, frame: CGRect(x: wide ? inset + 116 : width - toolWidth - inset, y: 4, width: toolWidth, height: 44)))
+            result.append(Placement(key: .paste, frame: CGRect(x: inset, y: 0, width: toolWidth, height: toolbarHeight)))
+            result.append(Placement(key: .voice, frame: CGRect(x: wide ? inset + 116 : width - toolWidth - inset, y: 0, width: toolWidth, height: toolbarHeight)))
         }
         let modeWidth: CGFloat = split ? 1 : 1.3
         place(layer == .letters ? .symbols : .letters, bottom, 0, span: modeWidth)

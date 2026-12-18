@@ -12,7 +12,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         hasDictationKey = false
         keyboard.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(keyboard)
-        height = view.heightAnchor.constraint(equalToConstant: 266)
+        height = view.heightAnchor.constraint(equalToConstant: 255)
         height.priority = .defaultHigh
         NSLayoutConstraint.activate([
             height,
@@ -31,10 +31,15 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        height.constant = KeyboardLayout.preferredHeight(
-            width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact
-        )
+        applyKeyboardSize(keyboard.preferences)
         keyboard.showsGlobe = needsInputModeSwitchKey
+    }
+
+    func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+        height.constant = KeyboardLayout.preferredHeight(
+            width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact,
+            height: preferences.height, numberRow: preferences.numbers
+        )
     }
 
     override func textDidChange(_ textInput: (any UITextInput)?) {

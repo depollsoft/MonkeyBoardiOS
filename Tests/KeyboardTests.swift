@@ -33,6 +33,32 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    func testShorterHeightAndOptionalNumberRow() {
+        for compact in [false, true] {
+            for width in [320.0, 390, 669, 801, 951] {
+                var previous: CGFloat = 0
+                for setting in KeyboardPreferences.Height.allCases {
+                    let height = KeyboardLayout.preferredHeight(width: width, compactHeight: compact, height: setting)
+                    XCTAssertGreaterThan(height, previous)
+                    previous = height
+                    let reduced = KeyboardLayout.preferredHeight(width: width, compactHeight: compact,
+                                                                height: setting, numberRow: false)
+                    XCTAssertLessThan(reduced, height)
+                    for layer in [Layer.letters, .symbols, .more] {
+                        let layout = KeyboardLayout(size: CGSize(width: width, height: reduced), layer: layer,
+                                                    showsGlobe: true, numberRow: false)
+                        for item in layout.placements() {
+                            XCTAssertGreaterThanOrEqual(item.frame.minY, 0)
+                            XCTAssertLessThanOrEqual(item.frame.maxY, reduced)
+                            XCTAssertFalse(item.frame.intersects(layout.suggestionFrame))
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(KeyboardLayout.preferredHeight(width: 801, compactHeight: false), 255)
+    }
+
     func testSettingsDefaultsAndPersistence() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
