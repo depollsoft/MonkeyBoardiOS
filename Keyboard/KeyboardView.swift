@@ -44,6 +44,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var buttons = [KeyButton]()
     private var lastLayout: KeyboardLayout?
     private var lastReturnType = UIReturnKeyType.default
+    private var letterTop: CGFloat = 0
+    private var toolbarBottom: CGFloat = 0
+    private var keyPitch: CGFloat = 44
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -102,6 +105,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         guard rebuild || lastLayout?.size != bounds.size else { return }
         lastLayout = layout
         let placements = layout.placements()
+        toolbarBottom = layout.suggestionFrame.maxY
+        let letterPlacements = placements.filter(\.key.isLetter)
+        letterTop = letterPlacements.map(\.frame.minY).min() ?? toolbarBottom
+        keyPitch = letterPlacements.first?.frame.width ?? 44
         trail.clear(animated: false)
         decoder = layout.layer == .letters ? SwipeDecoder(keys: placements.compactMap { placement in
             guard case .text(let label) = placement.key, placement.key.isLetter else { return nil }
@@ -112,7 +119,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             buttons = placements.map { placement in
                 let labeled = preferences.tools == .toolbar && layout.wide && [.voice, .paste].contains(placement.key)
                 let button = KeyButton(key: placement.key, inToolbar: labeled)
-                if (placement.key.isLetter || placement.key.isNumber) && preferences.swipe {
+                if layout.layer == .letters && (placement.key.isLetter || placement.key.isNumber) && preferences.swipe {
                     button.onStroke = { [weak self] event in self?.trackSwipe(event) }
                 }
                 button.holdMilliseconds = preferences.hold.milliseconds
@@ -160,13 +167,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 return control
             }
         }
-        // Extend outer margins beside letter rows (e.g. left of A, right of L) to the edge letter.
-        let rowLetters = buttons.filter { $0.key.isLetter && !$0.isHidden && point.y >= $0.frame.minY && point.y <= $0.frame.maxY }
-        if !rowLetters.isEmpty {
-            if let leftmost = rowLetters.min(by: { $0.frame.minX < $1.frame.minX }), point.x < leftmost.frame.minX {
+        // Extend outer margins beside letter/key rows (e.g. left of A, right of L) to the
+        // nearest edge button in that row without jumping over Shift/Backspace or into the split gap.
+        let rowButtons = buttons.filter {
+            !$0.isHidden && $0.frame.minY >= toolbarBottom && point.y >= $0.frame.minY && point.y <= $0.frame.maxY
+        }
+        if !rowButtons.isEmpty {
+            let reach = keyPitch * 0.75
+            if let leftmost = rowButtons.min(by: { $0.frame.minX < $1.frame.minX }),
+               point.x < leftmost.frame.minX, leftmost.frame.minX - point.x <= reach {
                 return leftmost
             }
-            if let rightmost = rowLetters.max(by: { $0.frame.maxX < $1.frame.maxX }), point.x > rightmost.frame.maxX {
+            if let rightmost = rowButtons.max(by: { $0.frame.maxX < $1.frame.maxX }),
+               point.x > rightmost.frame.maxX, point.x - rightmost.frame.maxX <= reach {
                 return rightmost
             }
         }
@@ -287,9 +300,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func isSwipeEligible(_ points: [CGPoint]) -> Bool {
         guard let first = points.first else { return false }
-        let letterTop = buttons.filter(\.key.isLetter).map(\.frame.minY).min() ?? 0
         if first.y < letterTop {
-            return points.contains { $0.y >= letterTop - 2 }
+            // Require meaningful entry into the letter rows so horizontal number-row drags never swipe.
+            return points.contains { $0.y >= letterTop + 6 }
         }
         return true
     }
@@ -300,16 +313,26 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             if isSwipeEligible(points) { trail.draw(points, over: self) }
         case .cancelled:
             trail.clear(animated: false)
-        case .ended(let points):
+        case .ended(let points, let originKey, let originFrame):
             trail.clear(animated: true)
-            _ = commitSwipe(points)
+            if commitSwipe(points) { return }
+            // Fall back to a tap on the starting key when a short near-key drift fails to decode.
+            if let first = points.first, let last = points.last {
+                let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
+                if maxDisplacement <= max(originFrame.width * 0.65, 22),
+                   originFrame.insetBy(dx: -14, dy: -20).contains(last) {
+                    press(originKey)
+                }
+            }
         }
     }
 
     @discardableResult
     func commitSwipe(_ points: [CGPoint]) -> Bool {
         guard let host, let decoder, state.layer == .letters, panel == nil else { return false }
-        guard let last = points.last, bounds.insetBy(dx: -28, dy: -16).contains(last),
+        guard let last = points.last,
+              bounds.insetBy(dx: -28, dy: -16).contains(last),
+              last.y >= toolbarBottom - 4,
               isSwipeEligible(points) else { return false }
         let words = decoder.candidates(for: points)
         let before = host.beforeCursor

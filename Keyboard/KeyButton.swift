@@ -5,7 +5,7 @@ final class KeyButton: UIControl {
     var onPress: ((Key) -> Void)?
     enum Stroke {
         case drawing([CGPoint])
-        case ended([CGPoint])
+        case ended(points: [CGPoint], originKey: Key, originFrame: CGRect)
         case cancelled
     }
 
@@ -279,8 +279,12 @@ final class KeyButton: UIControl {
             let delay = holdMilliseconds
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard !Task.isCancelled else { return }
-                self?.showAlternate(alternate)
+                guard !Task.isCancelled, let self, !self.swiping else { return }
+                if let start = self.stroke.first, let current = self.stroke.last,
+                   hypot(start.x - current.x, start.y - current.y) > 11 {
+                    return
+                }
+                self.showAlternate(alternate)
             }
         }
         return true
@@ -322,7 +326,7 @@ final class KeyButton: UIControl {
 
     private func trace(_ touch: UITouch, event: UIEvent?) {
         guard let start = stroke.first else { return }
-        let swipeThreshold = min(13, min(bounds.width, bounds.height) * 0.36)
+        let swipeThreshold = min(15, min(bounds.width, bounds.height) * 0.42)
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
             let point = sample.location(in: superview)
             if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
@@ -330,7 +334,6 @@ final class KeyButton: UIControl {
             if stroke.count >= 512 { stroke = stride(from: 0, to: stroke.count, by: 2).map { stroke[$0] } }
             stroke.append(point)
             let travel = hypot(start.x - point.x, start.y - point.y)
-            if travel > 7 { pending?.cancel() }
             if !swiping, travel > swipeThreshold {
                 swiping = true
                 pending?.cancel()
@@ -353,9 +356,10 @@ final class KeyButton: UIControl {
         if let touch, !stroke.isEmpty, preview == nil { trace(touch, event: event) }
         if swiping {
             let points = stroke
+            let originFrame = frame
             swiping = false
             resetTracking()
-            onStroke?(.ended(points))
+            onStroke?(.ended(points: points, originKey: key, originFrame: originFrame))
             return
         }
         let output = preview?.text.map(Key.text) ?? key

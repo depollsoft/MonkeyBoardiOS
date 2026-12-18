@@ -112,6 +112,11 @@ final class KeyboardTests: XCTestCase {
         let lButton = buttons.first { $0.key == .text("l") }!
         XCTAssertTrue(keyboard.hitTest(CGPoint(x: aButton.frame.minX - 10, y: aButton.frame.midY), with: nil) === aButton)
         XCTAssertTrue(keyboard.hitTest(CGPoint(x: lButton.frame.maxX + 10, y: lButton.frame.midY), with: nil) === lButton)
+        // Outer margin beside Shift/Delete forwards to Shift/Delete, never jumping over them to Z or M.
+        let shiftButton = buttons.first { $0.key == .shift }!
+        let deleteButton = buttons.first { $0.key == .backspace }!
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: shiftButton.frame.minX - 3, y: shiftButton.frame.midY), with: nil) === shiftButton)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: deleteButton.frame.maxX + 3, y: deleteButton.frame.midY), with: nil) === deleteButton)
         // Center split gap on the home row still returns the keyboard view, not a letter.
         XCTAssertTrue(keyboard.hitTest(CGPoint(x: keyboard.bounds.midX, y: aButton.frame.midY), with: nil) === keyboard)
     }
@@ -385,17 +390,41 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(fix("wuth"), "with")
         XCTAssertEqual(fix("thst"), "that")
         XCTAssertEqual(fix("hsve"), "have")
-        // Suggestions use frequency order instead of alphabetical UITextChecker order.
+        XCTAssertEqual(fix("wnat"), "want")
+        XCTAssertEqual(fix("wich"), "which")
+        XCTAssertEqual(fix("i"), "I")
+        // Missing-apostrophe contractions recover cleanly instead of mapping to unrelated words.
+        XCTAssertEqual(fix("youd"), "you'd")
+        XCTAssertEqual(fix("shes"), "she's")
+        XCTAssertEqual(fix("hes"), "he's")
+        XCTAssertEqual(fix("youve"), "you've")
+        XCTAssertEqual(fix("theres"), "there's")
+        XCTAssertEqual(fix("alot"), "a lot")
+        // Short developer terms and ambiguous 3-letter typos are left alone.
+        XCTAssertNil(fix("git"))
+        XCTAssertNil(fix("vim"))
+        XCTAssertNil(fix("cpu"))
+        XCTAssertNil(fix("hwo"))
+        XCTAssertNil(fix("onw"))
+        // Suggestions use frequency order instead of alphabetical UITextChecker order,
+        // and surface Space's pending autocorrection in the strip.
         XCTAssertEqual(try suggest("it"), ["it", "it's", "its"])
         XCTAssertEqual(try suggest("ita").prefix(2), ["ita", "its"])
+        XCTAssertTrue((try suggest("thr")).contains("the"))
         let stSuggestions = try suggest("st")
         XCTAssertTrue(stSuggestions.contains("still"), "Unexpected 'st' suggestions: \(stSuggestions)")
         let proSuggestions = try suggest("pro")
         XCTAssertTrue(proSuggestions.contains("problem") || proSuggestions.contains("probably"),
                       "Unexpected 'pro' suggestions: \(proSuggestions)")
-        // Broken contraction stems are excluded from completions.
+        let fuSuggestions = try suggest("fu")
+        XCTAssertFalse(fuSuggestions.contains("fuck"), "Profanity leaked into 'fu' suggestions: \(fuSuggestions)")
+        let ipSuggestions = try suggest("ip")
+        XCTAssertTrue(ipSuggestions.contains("iPhone"), "Expected canonical casing in 'ip' suggestions: \(ipSuggestions)")
+        // Broken contraction stems and inflated fragments are excluded from completions.
         XCTAssertFalse((try suggest("did")).contains("didn"))
         XCTAssertFalse((try suggest("could")).contains("couldn"))
+        XCTAssertFalse((try suggest("do")).contains("don"))
+        XCTAssertFalse((try suggest("must")).contains("mustn"))
     }
 
     func testSkipSelectionsAddressesAndMidword() {
@@ -539,6 +568,43 @@ final class SwipeTests: XCTestCase {
             let shortWe = [CGPoint(x: w.x + 0.25 * pitch, y: w.y), CGPoint(x: e.x - 0.25 * pitch, y: e.y)]
             XCTAssertEqual(decoder.candidates(for: shortWe).first, "we", "short 'we' on \(width)")
 
+            // Same-key back-and-forth jitter must not decode as a word.
+            let jitterW = [w, CGPoint(x: w.x + 14, y: w.y), w]
+            XCTAssertTrue(decoder.candidates(for: jitterW).isEmpty, "jitter on W should stay empty on \(width)")
+
+            // Exact center-to-center paths should not be overpowered by slightly more frequent neighbors.
+            func exactPath(_ word: String) -> [CGPoint] {
+                var pts = [CGPoint]()
+                var previousChar: Character?
+                for ch in word where ch != previousChar {
+                    previousChar = ch
+                    let choices = keys.filter { $0.0 == String(ch) }
+                    let frame = pts.last.map { prev in
+                        choices.min { hypot($0.1.midX - prev.x, $0.1.midY - prev.y) < hypot($1.1.midX - prev.x, $1.1.midY - prev.y) }!.1
+                    } ?? choices[0].1
+                    let next = CGPoint(x: frame.midX, y: frame.midY)
+                    if let prev = pts.last {
+                        for frac in [0.25, 0.5, 0.75] {
+                            pts.append(CGPoint(x: prev.x + (next.x - prev.x) * frac, y: prev.y + (next.y - prev.y) * frac))
+                        }
+                    }
+                    pts.append(next)
+                }
+                return pts
+            }
+            for word in ["code", "horse", "daddy", "story", "ended", "happily", "planted", "bank", "there"] {
+                XCTAssertEqual(decoder.candidates(for: exactPath(word)).first, word, "exact '\(word)' on \(width)")
+            }
+
+            // Short lift-off hooks at the end of a word should keep the intended word first.
+            var helloHook = gesture("hello", keys: keys)
+            helloHook.append(CGPoint(x: helloHook.last!.x + 0.55 * pitch, y: helloHook.last!.y))
+            XCTAssertEqual(decoder.candidates(for: helloHook).first, "hello", "hello+hook on \(width)")
+
+            var swipeHook = gesture("swipe", keys: keys)
+            swipeHook.append(CGPoint(x: swipeHook.last!.x + 0.60 * pitch, y: swipeHook.last!.y))
+            XCTAssertEqual(decoder.candidates(for: swipeHook).first, "swipe", "swipe+hook on \(width)")
+
             // Mild downward lift-off overshoot below the bottom row still decodes.
             let c = center("c"), n = center("n")
             let overshootCan = [c, a, CGPoint(x: n.x, y: n.y + 0.75 * rowHeight)]
@@ -573,7 +639,7 @@ final class SwipeTests: XCTestCase {
     }
 
     @MainActor
-    func testKeyboardViewSwipeRegistrationWithOvershootAndNumberStart() {
+    func testKeyboardViewSwipeRegistrationWithOvershootAndNumberStart() throws {
         final class MockHost: KeyboardHost {
             var text = ""
             var beforeCursor: String? { text }
@@ -606,12 +672,12 @@ final class SwipeTests: XCTestCase {
         keyboard.host = host
         keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
-        func frame(_ value: String) -> CGRect {
-            buttons.first { $0.key == .text(value) }!.frame
+        func frame(_ value: String) -> CGRect? {
+            buttons.first { $0.key == .text(value) }?.frame
         }
 
         // Lift-off overshooting below 'n' onto Space still registers "can".
-        let c = frame("c"), a = frame("a"), n = frame("n")
+        let c = try XCTUnwrap(frame("c")), a = try XCTUnwrap(frame("a")), n = try XCTUnwrap(frame("n"))
         XCTAssertTrue(keyboard.commitSwipe([
             CGPoint(x: c.midX, y: c.midY),
             CGPoint(x: a.midX, y: a.midY),
@@ -621,37 +687,61 @@ final class SwipeTests: XCTestCase {
 
         // Lift-off overshooting past 't' into the Duo split gap still registers "it".
         host.text = ""
-        let i = frame("i"), t = frame("t")
+        let i = try XCTUnwrap(frame("i")), t = try XCTUnwrap(frame("t"))
         XCTAssertTrue(keyboard.commitSwipe([
             CGPoint(x: i.midX, y: i.midY),
             CGPoint(x: t.maxX + 18, y: t.midY)
         ]))
         XCTAssertEqual(host.text, "it")
 
-        // Starting slightly high on '5' and swiping through 'h' -> 'e' registers "the".
-        host.text = ""
-        let five = frame("5"), h = frame("h"), e = frame("e")
-        XCTAssertTrue(keyboard.commitSwipe([
-            CGPoint(x: five.midX, y: five.midY),
-            CGPoint(x: h.midX, y: h.midY),
-            CGPoint(x: e.midX, y: e.midY)
-        ]))
-        XCTAssertEqual(host.text, "the")
+        // Number-row checks only apply when the number row is enabled in preferences.
+        if let two = frame("2"), let three = frame("3"), let five = frame("5"),
+           let h = frame("h"), let e = frame("e") {
+            // Starting slightly high on '5' and swiping through 'h' -> 'e' registers "the".
+            host.text = ""
+            XCTAssertTrue(keyboard.commitSwipe([
+                CGPoint(x: five.midX, y: five.midY),
+                CGPoint(x: h.midX, y: h.midY),
+                CGPoint(x: e.midX, y: e.midY)
+            ]))
+            XCTAssertEqual(host.text, "the")
 
-        // Dragging purely along the number row (never entering letters) cancels cleanly.
-        host.text = ""
-        let six = frame("6")
-        XCTAssertFalse(keyboard.commitSwipe([
-            CGPoint(x: five.midX, y: five.midY),
-            CGPoint(x: six.midX, y: six.midY)
-        ]))
-        XCTAssertEqual(host.text, "")
+            // Horizontal drag from '2' to '3' just 1pt above the letter row must NOT trigger "we".
+            host.text = ""
+            let q = try XCTUnwrap(frame("q"))
+            XCTAssertFalse(keyboard.commitSwipe([
+                CGPoint(x: two.midX, y: q.minY - 1),
+                CGPoint(x: three.midX, y: q.minY - 1)
+            ]))
+            XCTAssertEqual(host.text, "")
+        }
 
-        // Dragging far above the keyboard cancels cleanly.
+        // Short near-key drift on a letter falls back to inserting the key instead of dropping input.
+        host.text = ""
+        let wButton = try XCTUnwrap(buttons.first { $0.key == .text("w") })
+        let wFrame = wButton.frame
+        wButton.onStroke?(.ended(points: [
+            CGPoint(x: wFrame.midX, y: wFrame.midY),
+            CGPoint(x: wFrame.midX + 14, y: wFrame.midY)
+        ], originKey: .text("w"), originFrame: wFrame))
+        XCTAssertEqual(host.text, "w")
+
+        // Dragging up into the toolbar/suggestion strip cancels cleanly.
+        host.text = ""
+        let h = try XCTUnwrap(frame("h"))
         XCTAssertFalse(keyboard.commitSwipe([
             CGPoint(x: t.midX, y: t.midY),
-            CGPoint(x: h.midX, y: -30)
+            CGPoint(x: h.midX, y: 12)
         ]))
         XCTAssertEqual(host.text, "")
+
+        // Switching to the symbols layer must NOT attach stroke tracking to digit keys.
+        let symbolsButton = try XCTUnwrap(buttons.first { $0.key == .symbols })
+        symbolsButton.onPress?(.symbols)
+        keyboard.layoutIfNeeded()
+        let symbolButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        for digit in symbolButtons where digit.key.isNumber {
+            XCTAssertNil(digit.onStroke, "Symbols-layer digit \(digit.key) should not track swipes")
+        }
     }
 }
