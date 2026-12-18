@@ -764,6 +764,11 @@ final class SuggestionBar: UIView {
         applyConsistentFonts()
     }
 
+    /// Waits for the debounced update in flight, so tests need not guess its timing.
+    func pendingUpdate() async {
+        await updateTask?.value
+    }
+
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
         updateTask?.cancel()
         showingSwipe = true

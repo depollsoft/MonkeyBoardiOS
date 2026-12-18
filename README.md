@@ -19,7 +19,7 @@ A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English 
 
 In any app where Monkey Keyboard is active, tap the gear or hold **?123**, then tap **Done** to return to typing. These choices persist across apps. The companion app has separate preview settings for trying changes.
 
-- **Layout** controls keyboard height (Short, Standard or Tall), tool placement, the number row, corner hints and split typing. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
+- **Layout** controls keyboard height (Short, Standard or Tall), tool placement, the number row, corner hints, split typing and theme (Adaptive or Classic). Adaptive uses Liquid Glass on iOS 26 and newer (translucent material on iOS 18) so keycaps pick up colors from content behind the keyboard, falling back to solid keys when Reduce Transparency is on. Classic keeps solid opaque keycaps. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
 - **Typing** controls automatic correction, capitalization, swipe typing and the double-space period shortcut.
 - **Feedback** controls the haptic strength (Off, Light, Medium or Firm), key previews, keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
 
@@ -73,3 +73,9 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 - Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, paste, layout selection and the system keyboard handoff in the playground.
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and the Apple Dictation handoff.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
+
+The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. See [Keyboard/Words.md](Keyboard/Words.md) for the source and how to rebuild it.

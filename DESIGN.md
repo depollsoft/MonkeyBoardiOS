@@ -4,7 +4,7 @@ The reference for the keyboard is the system split layout on the wide Duo. The m
 
 ## Keyboard
 
-Use San Francisco and SF Symbols. Light keys sit on a cool gray keyboard. Dark mode pairs charcoal with lighter keycaps and high-contrast characters. Teal identifies a held alternate. Keep the main glyph centered and the smaller alternate at the upper right. Each key owns the gap up to the next key.
+Use San Francisco and SF Symbols. Adaptive mode pairs translucent keycaps with the system backdrop using Liquid Glass on iOS 26 and newer or thin system material on iOS 18, falling back to solid surfaces when Reduce Transparency is on. Classic mode keeps opaque light keys on a cool gray keyboard and dark mode charcoal with lighter keycaps and high-contrast characters. Teal identifies a held alternate. Keep the main glyph centered and the smaller alternate at the upper right. Each key owns the gap up to the next key.
 
 Use the entire keyboard width allocated by iOS. Let the system backdrop extend behind the keys in the extension. In split mode leave a 52-point gap at the fold on the Duo and keep the outermost hit areas five points from the available edges. Preserve both copies of G and V. Standard uses 255 points for the extension itself, with the system adding its own insets. The Short and Tall sizes keep the same horizontal reach. Hiding the number row returns space to the host. The right thumb reaches text suggestions above the numbers. The left thumb can reach both tools in Toolbar mode on a wide display. On the narrow display, put the suggestions between compact tools.
 
