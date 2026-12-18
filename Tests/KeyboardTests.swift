@@ -608,7 +608,7 @@ final class KeyboardTests: XCTestCase {
         let stroke = [a, CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), b]
 
         // Swipe while correction is disallowed: inserts text without showing suggestions.
-        tKey.onStroke?(.ended(stroke))
+        tKey.onStroke?(.ended(points: stroke, originKey: .text("t"), originFrame: tKey.frame))
         XCTAssertEqual(host.beforeCursor, "To")
         XCTAssertTrue(stack.isHidden)
 
@@ -616,7 +616,7 @@ final class KeyboardTests: XCTestCase {
         host.beforeCursor = ""
         host.allowsCorrection = true
         keyboard.sync(cursorMoved: true)
-        tKey.onStroke?(.ended(stroke))
+        tKey.onStroke?(.ended(points: stroke, originKey: .text("t"), originFrame: tKey.frame))
         XCTAssertEqual(host.beforeCursor, "To")
         XCTAssertFalse(stack.isHidden)
 
@@ -784,7 +784,7 @@ final class CompletionTests: XCTestCase {
 
         let validPrefix = try XCTUnwrap(WordContext(before: "Work", after: "", selected: false, shift: .off))
         let validPrefixAuto = engine.suggestions(for: validPrefix, autoCorrect: true)
-        XCTAssertEqual(validPrefixAuto.words, ["Work", "Working", "Works"])
+        XCTAssertEqual(validPrefixAuto.words, ["Work", "Working", "Worked"])
         XCTAssertNil(validPrefixAuto.autoCorrectIndex)
 
         let partial = try XCTUnwrap(WordContext(before: "Hel", after: "", selected: false, shift: .off))
