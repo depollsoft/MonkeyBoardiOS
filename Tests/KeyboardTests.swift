@@ -291,6 +291,72 @@ final class KeyboardTests: XCTestCase {
         state.movedCursor()
         XCTAssertEqual(state.press(.space, before: "c ", smartPeriod: true, at: 3.1), .insert(" "))
     }
+
+    func testAllowsCorrectionRespectsFieldTraits() {
+        XCTAssertTrue(TypingState.allowsCorrection())
+        XCTAssertTrue(TypingState.allowsCorrection(autocorrectionType: .default, keyboardType: .default))
+        XCTAssertTrue(TypingState.allowsCorrection(autocorrectionType: .yes, keyboardType: .twitter))
+        XCTAssertTrue(TypingState.allowsCorrection(keyboardType: .webSearch, contentType: nil))
+        XCTAssertTrue(TypingState.allowsCorrection(contentType: .name))
+        XCTAssertTrue(TypingState.allowsCorrection(contentType: .streetAddressLine1))
+
+        XCTAssertFalse(TypingState.allowsCorrection(isSecureTextEntry: true))
+        XCTAssertFalse(TypingState.allowsCorrection(autocorrectionType: .no))
+        for keyboardType: UIKeyboardType in [.emailAddress, .URL, .asciiCapable, .numbersAndPunctuation, .numberPad] {
+            XCTAssertFalse(TypingState.allowsCorrection(keyboardType: keyboardType), "\(keyboardType)")
+        }
+        let literalTypes: [UITextContentType] = [
+            .username, .password, .newPassword, .oneTimeCode,
+            .emailAddress, .URL, .telephoneNumber, .postalCode,
+            .creditCardNumber, .creditCardSecurityCode, .creditCardExpiration,
+            .creditCardExpirationMonth, .creditCardExpirationYear, .creditCardType,
+            .creditCardName, .shipmentTrackingNumber, .flightNumber,
+            .birthdate, .cellularEID, .cellularIMEI
+        ]
+        for contentType in literalTypes {
+            XCTAssertFalse(TypingState.allowsCorrection(contentType: contentType), "\(contentType.rawValue)")
+        }
+    }
+
+    @MainActor
+    func testSuggestionsHideWhenHostDisallowsCorrection() async throws {
+        final class StubHost: KeyboardHost {
+            var beforeCursor: String? = "Hel"
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var allowsCorrection = false
+            var smartPeriod: Bool { allowsCorrection && !hasSelection }
+            var returnType: UIReturnKeyType = .default
+            let isPreview = false
+            let hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let host = StubHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.host = host
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let stack = try XCTUnwrap(bar.subviews.first)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertTrue(stack.isHidden)
+
+        host.allowsCorrection = true
+        keyboard.sync()
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(stack.isHidden)
+
+        host.allowsCorrection = false
+        keyboard.sync()
+        XCTAssertTrue(stack.isHidden)
+    }
 }
 
 final class CompletionTests: XCTestCase {

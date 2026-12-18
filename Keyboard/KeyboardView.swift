@@ -319,7 +319,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private var wordContext: WordContext? {
-        guard let host, state.layer == .letters else { return nil }
+        guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
         return WordContext(before: host.beforeCursor, after: host.afterCursor,
                            selected: host.hasSelection, shift: state.shift)
     }

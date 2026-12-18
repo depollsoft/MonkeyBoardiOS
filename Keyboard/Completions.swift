@@ -260,6 +260,7 @@ final class SuggestionBar: UIView {
         stack.frame = bounds
         stack.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stack.distribution = .fillEqually
+        stack.isHidden = true
         addSubview(stack)
         for index in 0..<3 {
             let button = UIButton(type: .system)
