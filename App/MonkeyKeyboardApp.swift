@@ -4,8 +4,25 @@ import SwiftUI
 struct MonkeyKeyboardApp: App {
     var body: some Scene {
         WindowGroup {
-            Playground()
+            PlaygroundScene()
                 .tint(Color.tealInk)
+        }
+    }
+}
+
+// Each window owns one document. Building the document updates the view graph, so a @State
+// default inside Playground ran twice: the keyboard on screen then reported its height to a
+// document the body never read. Building it from onAppear runs once per window.
+private struct PlaygroundScene: View {
+    @State private var sample: SampleDocument?
+
+    var body: some View {
+        if let sample {
+            Playground(sample: sample)
+        } else {
+            Color(uiColor: .systemGroupedBackground)
+                .ignoresSafeArea()
+                .onAppear { sample = SampleDocument() }
         }
     }
 }
@@ -19,7 +36,7 @@ private extension Color {
 }
 
 private struct Playground: View {
-    @State private var sample = SampleDocument()
+    let sample: SampleDocument
     @State private var showSetup = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
