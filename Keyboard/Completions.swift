@@ -273,6 +273,15 @@ final class Completions {
             return KeyboardKeyMap.qwertyDistanceSquared(typed, replacement)
         }
 
+        func substitutionSpatialCost(at index: Int, from typed: Character, rawDistanceSquared: Double) -> Double {
+            let clamped = min(rawDistanceSquared, 3.2)
+            if let activeTaps, let keyMap,
+               let typedD2 = keyMap.normalizedDistanceSquared(from: activeTaps[index], to: typed) {
+                return 1.1 * (clamped - min(typedD2, 3.2))
+            }
+            return 0.85 * clamped
+        }
+
         func record(_ value: String, spatialCost: Double) {
             let total = spatialCost + frequencyCost(for: value)
             if let existing = scored[value], existing <= total { return }
@@ -285,11 +294,13 @@ final class Completions {
             guard lowerGuess != word else { continue }
             let guessChars = Array(lowerGuess)
             let spatialCost: Double
+            var rawProximity = 0.0
             if guessChars.count == chars.count {
                 let diffs = chars.indices.filter { chars[$0] != guessChars[$0] }
                 if diffs.count == 1, let idx = diffs.first {
                     let d2 = substitutionDistanceSquared(at: idx, from: chars[idx], to: guessChars[idx])
-                    spatialCost = (activeTaps != nil ? 1.1 : 0.85) * min(d2, 3.2)
+                    rawProximity = d2
+                    spatialCost = substitutionSpatialCost(at: idx, from: chars[idx], rawDistanceSquared: d2)
                 } else if diffs.count == 2, diffs[1] == diffs[0] + 1,
                           chars[diffs[0]] == guessChars[diffs[1]], chars[diffs[1]] == guessChars[diffs[0]] {
                     spatialCost = 0.55
@@ -303,7 +314,7 @@ final class Completions {
             } else {
                 continue
             }
-            if ranks[lowerGuess] != nil || spatialCost < 1.8 {
+            if ranks[lowerGuess] != nil || (rawProximity < 2.1 && spatialCost < 1.8) {
                 record(lowerGuess, spatialCost: spatialCost)
             }
         }
@@ -317,15 +328,15 @@ final class Completions {
 
         for i in 0..<bytes.count {
             var candidate = bytes
-            // Adjacent-key substitution weighted by tap distance or QWERTY proximity.
+            // Adjacent-key substitution weighted by tap distance delta (relative to typed key) or QWERTY proximity.
             let typedChar = chars[i]
             for letter in UInt8(97)...122 where letter != bytes[i] {
                 let replacement = Character(UnicodeScalar(letter))
                 let d2 = substitutionDistanceSquared(at: i, from: typedChar, to: replacement)
                 guard d2 <= maxSubDistanceSquared else { continue }
                 candidate[i] = letter
-                let weight = activeTaps != nil ? 1.1 : 0.85
-                considerLexicon(candidate, spatialCost: weight * d2)
+                let cost = substitutionSpatialCost(at: i, from: typedChar, rawDistanceSquared: d2)
+                considerLexicon(candidate, spatialCost: cost)
             }
             candidate[i] = bytes[i]
 

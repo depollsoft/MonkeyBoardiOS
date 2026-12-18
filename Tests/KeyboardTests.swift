@@ -1035,18 +1035,26 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(duo.hitTest(CGPoint(x: keyY.frame.minX - 14, y: keyY.frame.midY), with: nil) === keyY)
         XCTAssertTrue(duo.hitTest(CGPoint(x: duo.bounds.midX, y: keyT.frame.midY), with: nil) === duo)
 
-        // Asymmetric breathing gaps between Shift/Z and M/Backspace favor the closer visual cap.
+        // Asymmetric breathing gaps between Shift/Z and M/Backspace split symmetrically by cap edges.
         let shiftCap = shift.capFrameInSuperview
         let zCap = keyZ.capFrameInSuperview
         let nearZInShiftGap = CGPoint(x: zCap.minX - 4, y: keyZ.frame.midY)
         XCTAssertTrue(duo.hitTest(nearZInShiftGap, with: nil) === keyZ)
         XCTAssertTrue(duo.hitTest(CGPoint(x: shiftCap.midX, y: shiftCap.midY), with: nil) === shift)
+        host.allowsCorrection = false
+        let nearShiftInGap = CGPoint(x: shiftCap.maxX + 6, y: keyZ.frame.midY)
+        XCTAssertTrue(duo.hitTest(nearShiftInGap, with: nil) === shift)
+        host.allowsCorrection = true
 
         let backCap = backspace.capFrameInSuperview
         let mCap = keyM.capFrameInSuperview
         let nearMInBackspaceGap = CGPoint(x: mCap.maxX + 4, y: keyM.frame.midY)
         XCTAssertTrue(duo.hitTest(nearMInBackspaceGap, with: nil) === keyM)
         XCTAssertTrue(duo.hitTest(CGPoint(x: backCap.midX, y: backCap.midY), with: nil) === backspace)
+        host.allowsCorrection = false
+        let nearBackInGap = CGPoint(x: backCap.minX - 6, y: keyM.frame.midY)
+        XCTAssertTrue(duo.hitTest(nearBackInGap, with: nil) === backspace)
+        host.allowsCorrection = true
 
         // Padding below both space buttons inside the container hits Space when tested from the container root.
         let container = UIView(frame: duo.bounds)

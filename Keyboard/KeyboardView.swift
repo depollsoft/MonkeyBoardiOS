@@ -335,14 +335,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         var bestButton: KeyButton?
         var bestScore = Double.infinity
 
+        let standardHalfCap = max(12, (pitch - (pitch < 44 ? 6 : 10)) / 2)
         for button in candidates {
             let cap = button.capFrameInSuperview
-            // Measure horizontal offset against a horizontal core segment for Space so wide space bars
-            // stay equally responsive near their left and right ends, while other keys use cap center.
+            // Measure horizontal offset against a horizontal core segment so wide Space bars stay
+            // responsive near both ends, and wider action keys (Shift/Delete) split adjacent breathing
+            // gaps symmetrically by distance to their visual cap edges.
             let targetX: CGFloat
             if button.key == .space && cap.width > cap.height * 1.4 {
                 let pad = min(6, cap.width * 0.15)
                 targetX = min(max(point.x, cap.minX + pad), cap.maxX - pad)
+            } else if cap.width > standardHalfCap * 2 + 1 {
+                targetX = min(max(point.x, cap.minX + standardHalfCap), cap.maxX - standardHalfCap)
             } else {
                 targetX = cap.midX
             }
