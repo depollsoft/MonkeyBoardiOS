@@ -641,6 +641,12 @@ final class Completions {
             }
             return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
         }
+        if let canonical = userDictionary.canonicalWord(for: raw) {
+            append(canonical, allowExcluded: true, allowCaseMatch: true)
+        }
+        for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
+            append(match, allowExcluded: true)
+        }
         if !userDictionary.contains(prefix),
            let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
         for word in following[context.previous] ?? [] where word.hasPrefix(prefix) { append(word) }
@@ -660,13 +666,6 @@ final class Completions {
         } else if !autoCorrect, prefix.count >= 3, lexicon.commonWords[prefix] == nil,
                   let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords, tapPoints: activeTaps, keyMap: keyMap) {
             append(fix, allowExcluded: userDictionary.contains(fix))
-        }
-
-        if let canonical = userDictionary.canonicalWord(for: raw) {
-            append(canonical, allowExcluded: true, allowCaseMatch: true)
-        }
-        for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
-            append(match, allowExcluded: true)
         }
 
         let lexiconMatches = lexicon.completions(forPrefix: prefix, limit: 6)

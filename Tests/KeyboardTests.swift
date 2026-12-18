@@ -1708,6 +1708,12 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertNil(engine.correction(for: try context("teh")))
         XCTAssertFalse(engine.isAssumedMisspelled(for: try context("teh")))
 
+        // Saved words take priority over built-in `following` suggestions while still
+        // preserving a slot for any pending auto-correction.
+        dictionary.add("aardvark")
+        let followingPrefix = try context("how a")
+        XCTAssertEqual(engine.suggestions(for: followingPrefix).prefix(2), ["a", "aardvark"])
+
         // Words containing a digit (like k8s) autocomplete and avoid accidental-digit correction.
         dictionary.add("k8s")
         XCTAssertNil(engine.correction(for: try context("k8s")))
@@ -1775,13 +1781,13 @@ final class UserDictionaryTests: XCTestCase {
         keyboard.layoutIfNeeded()
         keyboard.startEditing()
 
+        let bar = try XCTUnwrap(keyboard.subviews.first { $0 is SuggestionBar } as? SuggestionBar)
         func press(_ key: Key) {
             let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
             button?.onPress?(key, nil)
         }
         func suggestion(_ index: Int) -> UIButton? {
-            let bar = keyboard.subviews.first { $0 is SuggestionBar }
-            return bar?.subviews.first?.subviews
+            bar.subviews.first?.subviews
                 .compactMap { $0 as? UIButton }
                 .first { $0.accessibilityIdentifier == "completion.\(index)" }
         }
@@ -1793,14 +1799,14 @@ final class UserDictionaryTests: XCTestCase {
         // 1. Start-of-sentence auto-capitalized unknown word: selecting quoted slot 0 learns lowercase.
         for ch in "zorgblat" { press(.text(String(ch))) }
         XCTAssertEqual(host.text, "Zorgblat")
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         try tapSuggestion(0)
         XCTAssertEqual(host.text, "Zorgblat ")
         XCTAssertEqual(dictionary.words, ["zorgblat"])
 
         // Future typing of the prefix suggests the learned word.
         for ch in "zorg" { press(.text(String(ch))) }
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         XCTAssertEqual(suggestion(1)?.title(for: .normal), "zorgblat")
         try tapSuggestion(1)
         XCTAssertEqual(host.text, "Zorgblat zorgblat ")
@@ -1809,13 +1815,13 @@ final class UserDictionaryTests: XCTestCase {
         press(.shift)
         for ch in "depollian" { press(.text(String(ch))) }
         XCTAssertTrue(host.text.hasSuffix("Depollian"))
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         try tapSuggestion(0)
         XCTAssertTrue(dictionary.words.contains("Depollian"))
 
         // 3. Selecting a valid English word in slot 0 does NOT add it to the user dictionary.
         for ch in "hello" { press(.text(String(ch))) }
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         try tapSuggestion(0)
         XCTAssertFalse(dictionary.contains("hello"))
 
@@ -1833,7 +1839,7 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertFalse(dictionary.contains("teh"))
 
         for ch in "teh" { press(.text(String(ch))) }
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         try tapSuggestion(0)
         XCTAssertTrue(dictionary.contains("teh"))
 
@@ -1841,5 +1847,70 @@ final class UserDictionaryTests: XCTestCase {
         for ch in "teh" { press(.text(String(ch))) }
         press(.space)
         XCTAssertTrue(host.text.hasSuffix("teh "))
+
+        // 5. Swiping a built-in word preserves capitalization saved in the user dictionary.
+        dictionary.add("Hello")
+        host.text = "Say"
+        keyboard.sync(cursorMoved: true)
+        let letterButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        var swipePoints = [CGPoint]()
+        for ch in "hello" {
+            let button = try XCTUnwrap(letterButtons.first { $0.key == .text(String(ch)) })
+            let point = CGPoint(x: button.frame.midX, y: button.frame.midY)
+            if let prev = swipePoints.last {
+                for fraction in [0.25, 0.5, 0.75] {
+                    swipePoints.append(CGPoint(x: prev.x + (point.x - prev.x) * fraction,
+                                               y: prev.y + (point.y - prev.y) * fraction))
+                }
+            }
+            swipePoints.append(point)
+        }
+        XCTAssertTrue(keyboard.commitSwipe(swipePoints))
+        XCTAssertEqual(host.text, "Say Hello")
+    }
+
+    @MainActor
+    func testCrossInstanceSharedMutationsMergeWithoutDataLoss() throws {
+        final class InMemorySharedStore: UserDictionarySharedStore {
+            var stored: UserDictionary.StoredState?
+            func read() -> UserDictionary.StoredState? { stored }
+            func write(_ state: UserDictionary.StoredState) { stored = state }
+        }
+
+        let sharedStore = InMemorySharedStore()
+        let suiteA = "UserDictionaryTests.App.\(UUID().uuidString)"
+        let suiteB = "UserDictionaryTests.Ext.\(UUID().uuidString)"
+        let defaultsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+        let defaultsB = try XCTUnwrap(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let appDict = UserDictionary(defaults: defaultsA, syncShared: false, sharedStore: sharedStore)
+        let extDict = UserDictionary(defaults: defaultsB, syncShared: false, sharedStore: sharedStore)
+
+        // Extension adds "alpha"; app adds "beta" without reloading first -> both survive.
+        XCTAssertTrue(extDict.add("alpha"))
+        XCTAssertTrue(appDict.add("beta"))
+        XCTAssertEqual(appDict.words, ["alpha", "beta"])
+
+        // Extension adds "gamma" without reloading first -> all three survive.
+        XCTAssertTrue(extDict.add("gamma"))
+        XCTAssertEqual(extDict.words, ["alpha", "beta", "gamma"])
+
+        // Batch removal deletes multiple words atomically and propagates on reload.
+        XCTAssertTrue(appDict.remove(["alpha", "gamma"]))
+        XCTAssertEqual(appDict.words, ["beta"])
+        extDict.reload()
+        XCTAssertEqual(extDict.words, ["beta"])
+
+        // Clear propagates, and words added afterward survive the clear timestamp.
+        appDict.removeAll()
+        extDict.reload()
+        XCTAssertTrue(extDict.words.isEmpty)
+        XCTAssertTrue(extDict.add("delta"))
+        appDict.reload()
+        XCTAssertEqual(appDict.words, ["delta"])
     }
 }

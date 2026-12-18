@@ -675,6 +675,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
               last.y >= toolbarBottom - 4,
               isSwipeEligible(points) else { return false }
         let words = decoder.candidates(for: points, extraBuckets: userDictionary.swipeBuckets)
+            .map { userDictionary.canonicalWord(for: $0) ?? $0 }
         let before = host.beforeCursor
         var effective = state
         if let lastChar = before?.last, ".!?…".contains(lastChar) {

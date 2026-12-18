@@ -232,9 +232,8 @@ private struct UserDictionaryView: View {
                             .accessibilityHint("Tap to edit")
                         }
                         .onDelete { offsets in
-                            for index in offsets {
-                                dictionary.remove(filteredWords[index])
-                            }
+                            let selected = offsets.map { filteredWords[$0] }
+                            dictionary.remove(selected)
                         }
                     } header: {
                         Text(dictionary.words.count == 1 ? "1 saved word" : "\(dictionary.words.count) saved words")
