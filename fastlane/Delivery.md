@@ -1,5 +1,16 @@
 # Delivering Monkey Keyboard
 
+## App Store Connect record
+
+[Monkey Keyboard – Swipe & Type](https://appstoreconnect.apple.com/apps/6848937481/distribution/info) is the iOS app for this repository. Its Apple ID is `6848937481`, its SKU is `MonkeyKeyboardiOS` and its primary language is English (U.S.). The Home Screen and keyboard picker use **Monkey Keyboard**.
+
+Both identifiers are registered on team `43AWMS3YJX`. Only the host app has a store record. The keyboard ships inside it.
+
+| Target | Bundle ID |
+| --- | --- |
+| MonkeyKeyboard | `xyz.depollsoft.monkeykeyboard` |
+| KeyboardExtension | `xyz.depollsoft.monkeykeyboard.keyboard` |
+
 ## What runs
 
 Pull requests to main and merge queues run [CI](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/ci.yml) without signing secrets. [Deploy TestFlight](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/deploy-testflight.yml) reuses CI on pushes to main. Changes confined to Markdown and screenshots skip these push and pull request runs. You can run CI alone manually.
@@ -21,15 +32,9 @@ The keyboard repository uses the [Actions variable](https://github.com/depollsof
    | `APP_STORE_CONNECT_API_ISSUER_ID` | Issuer ID at the top of the Team Keys page |
    | `APP_STORE_CONNECT_API_KEY_CONTENT` | Original multiline .p8 PEM, including its header and footer |
 
-3. Run [Regenerate iOS Provisioning Profiles](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/regenerate-ios-profiles.yml) on main with **task → register**. It verifies the team can see MonkeySSH and registers only missing identifiers. Xcode creates the profiles at export.
+3. Run **Deploy TestFlight** on main. Check the uploaded build in [TestFlight](https://appstoreconnect.apple.com/teams/69a6de89-18b3-47e3-e053-5b8c7c11a4d1/apps/6848937481/testflight). Assign it to an internal tester group if automatic distribution is off.
 
-   | Target | Bundle ID |
-   | --- | --- |
-   | MonkeyKeyboard | `xyz.depollsoft.monkeykeyboard` |
-   | KeyboardExtension | `xyz.depollsoft.monkeykeyboard.keyboard` |
-
-4. In [App Store Connect → Apps](https://appstoreconnect.apple.com/apps), [create one iOS app record](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app) for the host ID. Use English (US), the name Monkey Keyboard and an unused SKU such as `MonkeyKeyboardiOS`. The keyboard ships inside that app.
-5. Run **Deploy TestFlight** on main. Check the uploaded build in the app’s TestFlight tab. Assign it to an internal tester group if automatic distribution is off.
+For identifier maintenance, [Regenerate iOS Provisioning Profiles](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/regenerate-ios-profiles.yml) on main with **task → register** verifies the team can see MonkeySSH and registers only missing identifiers. The two existing targets need no registration step.
 
 For cloud signing, Xcode archives without credentials, then exports using an automatically managed App Store Connect profile for team `43AWMS3YJX`. A temporary key file with owner-only access exists for export and is removed even if export fails. Fastlane Pilot uploads the resulting IPA. Local Xcode builds keep automatic signing. Revisit the non-exempt encryption setting if the app starts implementing encryption.
 
