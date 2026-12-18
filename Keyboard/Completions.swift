@@ -249,10 +249,12 @@ final class Completions {
     /// using actual touch-point distances (or QWERTY key proximity) combined with word frequency.
     static func rankedCandidates(for word: String, ranks: [String: Int], checkerGuesses: [String],
                                  tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> [String] {
-        guard word.count >= 3, ranks[word] == nil else { return [] }
-        let activeTaps = tapPoints?.count == word.count ? tapPoints : nil
         let bytes = Array(word.utf8)
         let chars = Array(word)
+        guard chars.count >= 3, bytes.count == chars.count,
+              bytes.allSatisfy({ (97...122).contains($0) }),
+              ranks[word] == nil else { return [] }
+        let activeTaps = tapPoints?.count == chars.count ? tapPoints : nil
         let maxLexiconRank = word.count == 3 ? 1_500 : 12_000
         let maxSubDistanceSquared = activeTaps != nil ? 2.6 : 2.25
         var scored = [String: Double]()
@@ -439,6 +441,8 @@ final class SuggestionBar: UIView {
     private var context: WordContext?
     private var showingSwipe = false
     private var updateTask: Task<Void, Never>?
+    private var displayedTitles = [String]()
+    private var selectedIndex: Int?
     private let stack = UIStackView()
 
     override init(frame: CGRect) {
@@ -446,13 +450,15 @@ final class SuggestionBar: UIView {
         stack.frame = bounds
         stack.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stack.distribution = .fillEqually
+        stack.isHidden = true
         addSubview(stack)
         for index in 0..<3 {
             let button = UIButton(type: .system)
             button.accessibilityIdentifier = "completion.\(index)"
-            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-            button.titleLabel?.adjustsFontSizeToFitWidth = true
-            button.titleLabel?.minimumScaleFactor = 0.72
+            button.titleLabel?.font = .systemFont(ofSize: 14)
+            button.titleLabel?.numberOfLines = 1
+            button.titleLabel?.lineBreakMode = .byTruncatingTail
+            button.titleLabel?.adjustsFontSizeToFitWidth = false
             button.setTitleColor(.label, for: .normal)
             stack.addArrangedSubview(button)
             if index > 0 {
@@ -464,7 +470,7 @@ final class SuggestionBar: UIView {
                 NSLayoutConstraint.activate([
                     divider.leadingAnchor.constraint(equalTo: button.leadingAnchor),
                     divider.widthAnchor.constraint(equalToConstant: 0.5),
-                    divider.heightAnchor.constraint(equalToConstant: 24),
+                    divider.heightAnchor.constraint(equalTo: button.heightAnchor, multiplier: 0.52),
                     divider.centerYAnchor.constraint(equalTo: button.centerYAnchor)
                 ])
             }
@@ -472,6 +478,11 @@ final class SuggestionBar: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyConsistentFonts()
+    }
 
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
         updateTask?.cancel()
@@ -503,22 +514,51 @@ final class SuggestionBar: UIView {
     private func display(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
                          choose: @escaping (Int) -> Void) {
         stack.isHidden = false
+        selectedIndex = selected
+        displayedTitles = words.prefix(stack.arrangedSubviews.count).enumerated().map { index, word in
+            quoteFirst && index == 0 ? "“\(word)”" : word
+        }
         for (index, view) in stack.arrangedSubviews.enumerated() {
             guard let button = view as? UIButton else { continue }
-            button.isHidden = index >= words.count
+            button.isHidden = index >= displayedTitles.count
             guard !button.isHidden else { continue }
             let word = words[index]
             let literal = quoteFirst && index == 0
-            button.setTitle(literal ? "“\(word)”" : word, for: .normal)
+            button.setTitle(displayedTitles[index], for: .normal)
             button.setTitleColor(index == selected ? UIColor { style in
                 style.userInterfaceStyle == .dark ? .systemMint : UIColor(red: 0, green: 0.39, blue: 0.35, alpha: 1)
             } : .label, for: .normal)
-            button.titleLabel?.font = .preferredFont(forTextStyle: index == selected ? .headline : .body)
             let action = literal || index == selected ? "Keep" : (selected == nil ? "Insert" : "Replace with")
             button.accessibilityLabel = "\(action) \(word)"
             button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
             button.addAction(UIAction(identifier: .init("choose")) { _ in choose(index) }, for: .touchUpInside)
         }
+        applyConsistentFonts()
         stack.isUserInteractionEnabled = true
+    }
+
+    private func applyConsistentFonts() {
+        let visibleCount = min(displayedTitles.count, stack.arrangedSubviews.count)
+        guard visibleCount > 0 else { return }
+        let height = bounds.height > 0 ? bounds.height : 32
+        let baseSize = min(14.5, max(12, (height * 0.44 * 2).rounded() / 2))
+        var scale: CGFloat = 1
+        if bounds.width > 0 {
+            let slotWidth = max(24, bounds.width / CGFloat(visibleCount) - 10)
+            for index in 0..<visibleCount {
+                let weight: UIFont.Weight = index == selectedIndex ? .semibold : .regular
+                let font = UIFont.systemFont(ofSize: baseSize, weight: weight)
+                let textWidth = (displayedTitles[index] as NSString).size(withAttributes: [.font: font]).width
+                if textWidth > slotWidth, textWidth > 0 {
+                    scale = min(scale, slotWidth / textWidth)
+                }
+            }
+        }
+        let fittedSize = max(11, (baseSize * max(0.78, scale) * 2).rounded(.down) / 2)
+        for (index, view) in stack.arrangedSubviews.enumerated() {
+            guard let button = view as? UIButton, index < visibleCount else { continue }
+            let weight: UIFont.Weight = index == selectedIndex ? .semibold : .regular
+            button.titleLabel?.font = .systemFont(ofSize: fittedSize, weight: weight)
+        }
     }
 }
