@@ -685,6 +685,183 @@ final class CompletionTests: XCTestCase {
         XCTAssertNil(WordContext(before: "person@dep", after: "", selected: false, shift: .off))
         XCTAssertNil(WordContext(before: "some_code", after: "", selected: false, shift: .off))
     }
+
+    @MainActor
+    func testAutoCorrectSuggestionIndex() throws {
+        let engine = Completions()
+
+        let teh = try XCTUnwrap(WordContext(before: "Teh", after: "", selected: false, shift: .off))
+        let tehAuto = engine.suggestions(for: teh, autoCorrect: true)
+        XCTAssertEqual(tehAuto.autoCorrectIndex, 1)
+        XCTAssertEqual(tehAuto.words[1], "The")
+        let tehManual = engine.suggestions(for: teh, autoCorrect: false)
+        XCTAssertNil(tehManual.autoCorrectIndex)
+        XCTAssertEqual(tehManual.words[1], "The")
+
+        let digit = try XCTUnwrap(WordContext(before: "d9nt", after: "", selected: false, shift: .off))
+        let digitAuto = engine.suggestions(for: digit, autoCorrect: true)
+        XCTAssertEqual(digitAuto.words, ["d9nt", "don't"])
+        XCTAssertEqual(digitAuto.autoCorrectIndex, 1)
+
+        let recovered = try XCTUnwrap(WordContext(before: "ctually", after: "", selected: false, shift: .off))
+        let recoveredAuto = engine.suggestions(for: recovered, autoCorrect: true)
+        XCTAssertEqual(recoveredAuto.autoCorrectIndex, 1)
+        XCTAssertEqual(recoveredAuto.words[1], "actually")
+
+        let contraction = try XCTUnwrap(WordContext(before: "its", after: "", selected: false, shift: .off))
+        let contractionAuto = engine.suggestions(for: contraction, autoCorrect: true)
+        XCTAssertTrue(contractionAuto.words.contains("it's"))
+        XCTAssertNil(contractionAuto.autoCorrectIndex)
+
+        let validPrefix = try XCTUnwrap(WordContext(before: "Work", after: "", selected: false, shift: .off))
+        let validPrefixAuto = engine.suggestions(for: validPrefix, autoCorrect: true)
+        XCTAssertEqual(validPrefixAuto.words, ["Work", "Working", "Works"])
+        XCTAssertNil(validPrefixAuto.autoCorrectIndex)
+
+        let partial = try XCTUnwrap(WordContext(before: "Hel", after: "", selected: false, shift: .off))
+        let partialAuto = engine.suggestions(for: partial, autoCorrect: true)
+        XCTAssertEqual(partialAuto.words[1], "Hello")
+        if let pending = engine.correction(for: partial) {
+            XCTAssertEqual(partialAuto.autoCorrectIndex, 2)
+            XCTAssertEqual(partialAuto.words[2], pending)
+        } else {
+            XCTAssertNil(partialAuto.autoCorrectIndex)
+        }
+
+        let allCaps = try XCTUnwrap(WordContext(before: "TEH", after: "", selected: false, shift: .off))
+        XCTAssertNil(engine.suggestions(for: allCaps, autoCorrect: true).autoCorrectIndex)
+
+        let beforePunctuation = try XCTUnwrap(WordContext(before: "I dont", after: ".", selected: false, shift: .off))
+        XCTAssertNil(engine.suggestions(for: beforePunctuation, autoCorrect: true).autoCorrectIndex)
+
+        let empty = try XCTUnwrap(WordContext(before: "", after: "", selected: false, shift: .once))
+        XCTAssertNil(engine.suggestions(for: empty, autoCorrect: true).autoCorrectIndex)
+    }
+
+    @MainActor
+    func testSuggestionBarBoldsAutoCorrection() async throws {
+        let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 320, height: 40))
+        func button(_ index: Int) -> UIButton? {
+            bar.subviews.first?.subviews
+                .compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "completion.\(index)" }
+        }
+        func isBold(_ button: UIButton?) -> Bool {
+            button?.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true
+        }
+
+        let teh = try XCTUnwrap(WordContext(before: "Teh", after: "", selected: false, shift: .off))
+        bar.update(teh, autoCorrect: true)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(isBold(button(0)))
+        XCTAssertEqual(button(1)?.title(for: .normal), "The")
+        XCTAssertTrue(isBold(button(1)))
+        XCTAssertEqual(button(0)?.titleLabel?.font.pointSize, button(1)?.titleLabel?.font.pointSize)
+        XCTAssertEqual(button(1)?.accessibilityHint, "Applied on space")
+        if button(2)?.isHidden == false {
+            XCTAssertFalse(isBold(button(2)))
+            XCTAssertNil(button(2)?.accessibilityHint)
+        }
+
+        // Turning auto-correction off for the same context unbolds the suggestion.
+        bar.update(teh, autoCorrect: false)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(button(1)?.title(for: .normal), "The")
+        XCTAssertFalse(isBold(button(1)))
+        XCTAssertNil(button(1)?.accessibilityHint)
+
+        // Regular completions that will not auto-correct on space stay unbolded.
+        let partial = try XCTUnwrap(WordContext(before: "Work", after: "", selected: false, shift: .off))
+        bar.update(partial, autoCorrect: true)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(button(1)?.title(for: .normal), "Working")
+        XCTAssertFalse(isBold(button(0)))
+        XCTAssertFalse(isBold(button(1)))
+        XCTAssertFalse(isBold(button(2)))
+
+        // Recovered spelling corrections appear in the strip and are bolded.
+        let recovered = try XCTUnwrap(WordContext(before: "ctually", after: "", selected: false, shift: .off))
+        bar.update(recovered, autoCorrect: true)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(button(1)?.title(for: .normal), "actually")
+        XCTAssertTrue(isBold(button(1)))
+    }
+
+    @MainActor
+    func testKeyboardViewSuggestionBoldingTracksCorrectionState() async throws {
+        final class MockHost: KeyboardHost {
+            var text = ""
+            var afterCursor: String? = ""
+            var beforeCursor: String? { text }
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            var returnType: UIReturnKeyType = .default
+            var isPreview = true
+            var hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {
+                switch edit {
+                case .insert(let value): text.append(value)
+                case .delete: if !text.isEmpty { text.removeLast() }
+                case .replaceSpaceWithPeriod:
+                    if !text.isEmpty { text.removeLast() }
+                    text.append(". ")
+                }
+            }
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let host = MockHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        func press(_ key: Key) {
+            let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
+            button?.onPress?(key, nil)
+        }
+        func suggestion(_ index: Int) -> UIButton? {
+            let bar = keyboard.subviews.first { $0 is SuggestionBar }
+            return bar?.subviews.first?.subviews
+                .compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "completion.\(index)" }
+        }
+        func isBold(_ button: UIButton?) -> Bool {
+            button?.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true
+        }
+
+        // Type "Teh" with correction allowed -> "The" is bolded.
+        for letter in ["t", "e", "h"] { press(.text(letter)) }
+        XCTAssertEqual(host.text, "Teh")
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(suggestion(1)?.title(for: .normal), "The")
+        XCTAssertTrue(isBold(suggestion(1)))
+
+        // Space auto-corrects to "The "; Backspace undoes to "Teh" and unbolds "The".
+        press(.space)
+        XCTAssertEqual(host.text, "The ")
+        press(.backspace)
+        XCTAssertEqual(host.text, "Teh")
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(suggestion(1)?.title(for: .normal), "The")
+        XCTAssertFalse(isBold(suggestion(1)))
+
+        // When the host disallows correction, the suggestion bar stays hidden.
+        host.text = ""
+        host.allowsCorrection = false
+        keyboard.startEditing()
+        for letter in ["t", "e", "h"] { press(.text(letter)) }
+        try await Task.sleep(for: .milliseconds(120))
+        let bar = try XCTUnwrap(keyboard.subviews.first { $0 is SuggestionBar })
+        let stack = try XCTUnwrap(bar.subviews.first)
+        XCTAssertTrue(stack.isHidden)
+    }
 }
 
 final class SwipeTests: XCTestCase {
@@ -871,25 +1048,28 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(duo.hitTest(nearMInBackspaceGap, with: nil) === keyM)
         XCTAssertTrue(duo.hitTest(CGPoint(x: backCap.midX, y: backCap.midY), with: nil) === backspace)
 
-        // Padding below both space buttons (inside bounds and extending past bounds.maxY) hits Space.
-        for y in [leftSpace.frame.maxY + 4, duo.bounds.maxY - 1, duo.bounds.maxY + 12] {
-            XCTAssertTrue(duo.hitTest(CGPoint(x: leftSpace.frame.midX, y: y), with: nil) === leftSpace, "y=\(y)")
-            XCTAssertTrue(duo.hitTest(CGPoint(x: rightSpace.frame.midX, y: y), with: nil) === rightSpace, "y=\(y)")
-            XCTAssertTrue(duo.hitTest(CGPoint(x: leftSpace.frame.minX - 10, y: y), with: nil) === leftSpace, "y=\(y)")
-            XCTAssertTrue(duo.hitTest(CGPoint(x: rightSpace.frame.maxX + 10, y: y), with: nil) === rightSpace, "y=\(y)")
-            XCTAssertTrue(duo.hitTest(CGPoint(x: duo.bounds.midX - 20, y: y), with: nil) === leftSpace, "y=\(y)")
-            XCTAssertTrue(duo.hitTest(CGPoint(x: duo.bounds.midX + 20, y: y), with: nil) === rightSpace, "y=\(y)")
+        // Padding below both space buttons inside the container hits Space when tested from the container root.
+        let container = UIView(frame: duo.bounds)
+        container.addSubview(duo)
+        for y in [leftSpace.frame.maxY + 4, duo.bounds.maxY - 1] {
+            XCTAssertTrue(container.hitTest(CGPoint(x: leftSpace.frame.midX, y: y), with: nil) === leftSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: rightSpace.frame.midX, y: y), with: nil) === rightSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: leftSpace.frame.minX - 10, y: y), with: nil) === leftSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: rightSpace.frame.maxX + 10, y: y), with: nil) === rightSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: duo.bounds.midX - 20, y: y), with: nil) === leftSpace, "y=\(y)")
+            XCTAssertTrue(container.hitTest(CGPoint(x: duo.bounds.midX + 20, y: y), with: nil) === rightSpace, "y=\(y)")
         }
 
         // Narrow iPhone single-space layout: left of A, right of L, and padding below Space.
         let narrow = makeKeyboard(width: 390, height: 271, host: host)
+        let narrowContainer = UIView(frame: narrow.bounds)
+        narrowContainer.addSubview(narrow)
         let narrowA = button(.text("a"), in: narrow)
         let narrowL = button(.text("l"), in: narrow)
         let narrowSpace = button(.space, in: narrow)
-        XCTAssertTrue(narrow.hitTest(CGPoint(x: 4, y: narrowA.frame.midY), with: nil) === narrowA)
-        XCTAssertTrue(narrow.hitTest(CGPoint(x: narrow.bounds.width - 4, y: narrowL.frame.midY), with: nil) === narrowL)
-        XCTAssertTrue(narrow.hitTest(CGPoint(x: narrowSpace.frame.midX, y: narrow.bounds.maxY - 2), with: nil) === narrowSpace)
-        XCTAssertTrue(narrow.hitTest(CGPoint(x: narrowSpace.frame.midX, y: narrow.bounds.maxY + 10), with: nil) === narrowSpace)
+        XCTAssertTrue(narrowContainer.hitTest(CGPoint(x: 4, y: narrowA.frame.midY), with: nil) === narrowA)
+        XCTAssertTrue(narrowContainer.hitTest(CGPoint(x: narrow.bounds.width - 4, y: narrowL.frame.midY), with: nil) === narrowL)
+        XCTAssertTrue(narrowContainer.hitTest(CGPoint(x: narrowSpace.frame.midX, y: narrow.bounds.maxY - 2), with: nil) === narrowSpace)
     }
 
     @MainActor
@@ -923,10 +1103,15 @@ final class TouchDisambiguationTests: XCTestCase {
             XCTAssertTrue(keyboard.hitTest(CGPoint(x: key8.frame.midX, y: key8.frame.midY), with: nil) === key8)
         }
 
-        // After a complete common word ("the"), tapping just across the upper edge of Space into V favors Space.
+        // After a complete common word ("the"), tapping just across the upper edge of Space into V favors Space,
+        // while with correction disabled, tapping the lower edge of staggered V stays V.
         host.beforeCursor = "the"
         let bottomOfV = CGPoint(x: keyV.frame.midX, y: keyV.frame.maxY - 3)
         XCTAssertTrue(keyboard.hitTest(bottomOfV, with: nil) === leftSpace)
+        host.allowsCorrection = false
+        let staggeredLowerV = CGPoint(x: keyV.frame.maxX - 6, y: keyV.frame.maxY - 3)
+        XCTAssertTrue(keyboard.hitTest(staggeredLowerV, with: nil) === keyV)
+        host.allowsCorrection = true
     }
 
     func testPrefixLanguageModelAndShortRolledTap() {

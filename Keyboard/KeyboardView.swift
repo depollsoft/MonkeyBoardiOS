@@ -163,26 +163,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         for (button, placement) in zip(buttons, placements) {
             button.frame = placement.frame
             if button.key == .space {
-                let extraBottom = max(44, bounds.maxY - placement.frame.maxY + 24)
+                let extraBottom = max(0, bounds.maxY - placement.frame.maxY)
                 button.hitInsets = UIEdgeInsets(top: 0, left: 0, bottom: extraBottom, right: 0)
             } else {
                 button.hitInsets = .zero
             }
+        }
+        if host != nil, currentSwipe == nil {
+            suggestions.update(wordContext, autoCorrect: canAutoCorrect, tapPoints: nil, keyMap: keyMap)
         }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { prepareHaptics() }
-    }
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        if super.point(inside: point, with: event) { return true }
-        guard panel == nil else { return false }
-        // Accept touches landing in padding just below the bottom row (such as below Space)
-        // or slightly outside the left/right edges.
-        return point.x >= -12 && point.x <= bounds.width + 12
-            && point.y >= 0 && point.y <= bounds.height + 24
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -229,7 +223,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
 
         // 2. Empty split gap between the two space bars on the bottom row.
-        if spaces.count == 2,
+        //    Restrict to empty-area hits so lower-edge touches on staggered V keys still go through normal disambiguation.
+        if (direct === self || direct == nil),
+           spaces.count == 2,
            point.y >= spaces[0].frame.minY - 6,
            point.x > spaces[0].frame.maxX && point.x < spaces[1].frame.minX {
             let dLeft = point.x - spaces[0].frame.maxX
@@ -492,6 +488,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         setNeedsLayout()
         host?.applyKeyboardSize(preferences)
         refreshKeys()
+        if currentSwipe == nil {
+            suggestions.update(wordContext, autoCorrect: canAutoCorrect)
+        }
     }
 
     func startEditing() {
@@ -527,7 +526,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if currentSwipe == nil {
             swipeInsertion = nil
             let context = wordContext
-            suggestions.update(context, tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+            suggestions.update(context, autoCorrect: canAutoCorrect,
+                               tapPoints: activeTapPoints(for: context), keyMap: keyMap)
         } else if !host.allowsCorrection {
             suggestions.update(nil)
         }
@@ -605,6 +605,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
+    private var canAutoCorrect: Bool {
+        preferences.autoCorrect && !keepSpelling && host?.allowsCorrection == true
+    }
+
     private var wordContext: WordContext? {
         guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
         return WordContext(before: host.beforeCursor, after: host.afterCursor,
@@ -640,8 +644,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
            host.beforeCursor?.hasSuffix(undo.context) == true {
             for _ in undo.replacement { host.apply(.delete) }
             host.apply(.insert(undo.original))
-            sync(cursorMoved: true)
             keepSpelling = true
+            sync(cursorMoved: true)
             return
         }
         if let delimiter = key.wordDelimiter, preferences.autoCorrect, !skipCorrection,
@@ -674,7 +678,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
         }
         let context = wordContext
-        suggestions.update(context, tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+        suggestions.update(context, autoCorrect: canAutoCorrect,
+                           tapPoints: activeTapPoints(for: context), keyMap: keyMap)
         if state.layer != previous.layer {
             tapTrace.removeAll()
             setNeedsLayout()

@@ -2,7 +2,7 @@ import UIKit
 
 /// Maps lowercase ASCII letters and digits to their visual key centers on the active layout,
 /// plus a layout-independent QWERTY fallback for spatial typo scoring.
-struct KeyboardKeyMap: Sendable {
+struct KeyboardKeyMap: Equatable, Sendable {
     let pitch: CGFloat
     let rowHeight: CGFloat
     let centers: [Character: [CGPoint]]
@@ -392,15 +392,27 @@ final class Completions {
             (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
     }
 
-    func suggestions(for context: WordContext, tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> [String] {
+    struct Suggestions: Equatable {
+        let words: [String]
+        let autoCorrectIndex: Int?
+    }
+
+    func suggestions(for context: WordContext) -> [String] {
+        suggestions(for: context, autoCorrect: false).words
+    }
+
+    func suggestions(for context: WordContext, autoCorrect: Bool,
+                     tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> Suggestions {
         let raw = context.prefix
         if raw.isEmpty {
             let defaults = context.shift == .off ? ["the", "I", "and"] : ["I", "The", "I'm"]
-            return (following[context.previous] ?? defaults).map(context.styled)
+            return Suggestions(words: (following[context.previous] ?? defaults).map(context.styled),
+                               autoCorrectIndex: nil)
         }
 
         let prefix = raw.lowercased()
         let activeTaps = tapPoints?.count == prefix.count ? tapPoints : nil
+        let pending = autoCorrect ? correction(for: context, tapPoints: activeTaps, keyMap: keyMap) : nil
         var words = [raw]
         func append(_ value: String) {
             let word = context.styled(value)
@@ -410,28 +422,43 @@ final class Completions {
         }
         if raw.contains(where: \.isNumber) {
             if let recovered = recoverAccidentalDigit(prefix, tapPoints: activeTaps, keyMap: keyMap) { append(recovered) }
-            return words
+            let autoCorrectIndex = pending.flatMap { word in
+                words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
+            }
+            return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
         }
         if let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
         for word in (following[context.previous] ?? []) + common where word.hasPrefix(prefix) { append(word) }
-        guard words.count < 3 else { return words }
-        let range = NSRange(prefix.startIndex..., in: prefix)
-        let language = "en_US"
-        let matches = checker.completions(forPartialWordRange: range, in: prefix, language: language)
-        for word in (matches ?? []).prefix(5) { append(word) }
-        if words.count < 3, prefix.count >= 2,
-           checker.rangeOfMisspelledWord(in: prefix, range: range, startingAt: 0, wrap: false, language: language).location != NSNotFound {
-            let guesses = checker.guesses(forWordRange: range, in: prefix, language: language) ?? []
-            let likely = guesses.prefix(8).filter {
-                $0.allSatisfy(\.isLetter) && Self.isSingleTypo(prefix, $0.lowercased())
+        if let pending, !pending.isEmpty, pending != raw,
+           !words.dropFirst().contains(where: { $0.lowercased() == pending.lowercased() }) {
+            if words.count < 3 {
+                words.append(pending)
+            } else {
+                words[2] = pending
             }
-            for candidate in Self.rankedCandidates(for: prefix, ranks: SwipeLexicon.shared.commonWords,
-                                                   checkerGuesses: likely, tapPoints: activeTaps, keyMap: keyMap).prefix(3) {
-                append(candidate)
-            }
-            for guess in guesses.prefix(4) { append(guess) }
         }
-        return words
+        if words.count < 3 {
+            let range = NSRange(prefix.startIndex..., in: prefix)
+            let language = "en_US"
+            let matches = checker.completions(forPartialWordRange: range, in: prefix, language: language)
+            for word in (matches ?? []).prefix(5) { append(word) }
+            if words.count < 3, prefix.count >= 2,
+               checker.rangeOfMisspelledWord(in: prefix, range: range, startingAt: 0, wrap: false, language: language).location != NSNotFound {
+                let guesses = checker.guesses(forWordRange: range, in: prefix, language: language) ?? []
+                let likely = guesses.prefix(8).filter {
+                    $0.allSatisfy(\.isLetter) && Self.isSingleTypo(prefix, $0.lowercased())
+                }
+                for candidate in Self.rankedCandidates(for: prefix, ranks: SwipeLexicon.shared.commonWords,
+                                                       checkerGuesses: likely, tapPoints: activeTaps, keyMap: keyMap).prefix(3) {
+                    append(candidate)
+                }
+                for guess in guesses.prefix(4) { append(guess) }
+            }
+        }
+        let autoCorrectIndex = pending.flatMap { word in
+            words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
+        }
+        return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
     }
 }
 
@@ -439,10 +466,14 @@ final class SuggestionBar: UIView {
     var onChoose: ((WordContext, String) -> Void)?
     let completions = Completions()
     private var context: WordContext?
+    private var autoCorrect = false
+    private var lastTapPoints: [CGPoint]?
+    private var lastKeyMap: KeyboardKeyMap?
     private var showingSwipe = false
     private var updateTask: Task<Void, Never>?
     private var displayedTitles = [String]()
     private var selectedIndex: Int?
+    private var autoCorrectIndex: Int?
     private let stack = UIStackView()
 
     override init(frame: CGRect) {
@@ -490,10 +521,15 @@ final class SuggestionBar: UIView {
         display(insertion.choices, selected: insertion.index, choose: choose)
     }
 
-    func update(_ newContext: WordContext?, tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
-        guard showingSwipe || newContext != context else { return }
+    func update(_ newContext: WordContext?, autoCorrect: Bool = false,
+                tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
+        guard showingSwipe || newContext != context || autoCorrect != self.autoCorrect
+                || tapPoints != lastTapPoints || keyMap != lastKeyMap else { return }
         showingSwipe = false
         context = newContext
+        self.autoCorrect = autoCorrect
+        lastTapPoints = tapPoints
+        lastKeyMap = keyMap
         updateTask?.cancel()
         stack.isUserInteractionEnabled = false
         guard let newContext else {
@@ -504,17 +540,20 @@ final class SuggestionBar: UIView {
             // Coalesce typing bursts before consulting the system dictionary.
             try? await Task.sleep(for: .milliseconds(55))
             guard !Task.isCancelled, let self else { return }
-            let words = completions.suggestions(for: newContext, tapPoints: tapPoints, keyMap: keyMap)
-            display(words, quoteFirst: !newContext.prefix.isEmpty) { [weak self] index in
-                self?.onChoose?(newContext, words[index])
+            let result = completions.suggestions(for: newContext, autoCorrect: autoCorrect,
+                                                 tapPoints: tapPoints, keyMap: keyMap)
+            display(result.words, quoteFirst: !newContext.prefix.isEmpty,
+                    autoCorrect: result.autoCorrectIndex) { [weak self] index in
+                self?.onChoose?(newContext, result.words[index])
             }
         }
     }
 
     private func display(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
-                         choose: @escaping (Int) -> Void) {
+                         autoCorrect: Int? = nil, choose: @escaping (Int) -> Void) {
         stack.isHidden = false
         selectedIndex = selected
+        autoCorrectIndex = autoCorrect
         displayedTitles = words.prefix(stack.arrangedSubviews.count).enumerated().map { index, word in
             quoteFirst && index == 0 ? "“\(word)”" : word
         }
@@ -524,17 +563,26 @@ final class SuggestionBar: UIView {
             guard !button.isHidden else { continue }
             let word = words[index]
             let literal = quoteFirst && index == 0
+            let isSelected = index == selected
+            let isAutoCorrect = index == autoCorrect
             button.setTitle(displayedTitles[index], for: .normal)
-            button.setTitleColor(index == selected ? UIColor { style in
+            button.setTitleColor(isSelected ? UIColor { style in
                 style.userInterfaceStyle == .dark ? .systemMint : UIColor(red: 0, green: 0.39, blue: 0.35, alpha: 1)
             } : .label, for: .normal)
-            let action = literal || index == selected ? "Keep" : (selected == nil ? "Insert" : "Replace with")
+            let action = literal || isSelected ? "Keep" : (selected == nil ? "Insert" : "Replace with")
             button.accessibilityLabel = "\(action) \(word)"
+            button.accessibilityHint = isAutoCorrect ? "Applied on space" : nil
             button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
             button.addAction(UIAction(identifier: .init("choose")) { _ in choose(index) }, for: .touchUpInside)
         }
         applyConsistentFonts()
         stack.isUserInteractionEnabled = true
+    }
+
+    private func fontWeight(at index: Int) -> UIFont.Weight {
+        if index == autoCorrectIndex { return .bold }
+        if index == selectedIndex { return .semibold }
+        return .regular
     }
 
     private func applyConsistentFonts() {
@@ -546,8 +594,7 @@ final class SuggestionBar: UIView {
         if bounds.width > 0 {
             let slotWidth = max(24, bounds.width / CGFloat(visibleCount) - 10)
             for index in 0..<visibleCount {
-                let weight: UIFont.Weight = index == selectedIndex ? .semibold : .regular
-                let font = UIFont.systemFont(ofSize: baseSize, weight: weight)
+                let font = UIFont.systemFont(ofSize: baseSize, weight: fontWeight(at: index))
                 let textWidth = (displayedTitles[index] as NSString).size(withAttributes: [.font: font]).width
                 if textWidth > slotWidth, textWidth > 0 {
                     scale = min(scale, slotWidth / textWidth)
@@ -557,8 +604,7 @@ final class SuggestionBar: UIView {
         let fittedSize = max(11, (baseSize * max(0.78, scale) * 2).rounded(.down) / 2)
         for (index, view) in stack.arrangedSubviews.enumerated() {
             guard let button = view as? UIButton, index < visibleCount else { continue }
-            let weight: UIFont.Weight = index == selectedIndex ? .semibold : .regular
-            button.titleLabel?.font = .systemFont(ofSize: fittedSize, weight: weight)
+            button.titleLabel?.font = .systemFont(ofSize: fittedSize, weight: fontWeight(at: index))
         }
     }
 }
