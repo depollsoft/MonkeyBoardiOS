@@ -556,12 +556,12 @@ final class KeyboardTests: XCTestCase {
         keyboard.layoutIfNeeded()
         let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
         let stack = try XCTUnwrap(bar.subviews.first)
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         XCTAssertTrue(stack.isHidden)
 
         host.allowsCorrection = true
         keyboard.sync()
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         XCTAssertFalse(stack.isHidden)
 
         host.allowsCorrection = false
@@ -936,7 +936,7 @@ final class CompletionTests: XCTestCase {
 
         let teh = try XCTUnwrap(WordContext(before: "Teh", after: "", selected: false, shift: .off))
         bar.update(teh, autoCorrect: true)
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         XCTAssertFalse(isBold(button(0)))
         XCTAssertEqual(button(1)?.title(for: .normal), "The")
         XCTAssertTrue(isBold(button(1)))
@@ -949,7 +949,7 @@ final class CompletionTests: XCTestCase {
 
         // Turning auto-correction off for the same context unbolds the suggestion.
         bar.update(teh, autoCorrect: false)
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         XCTAssertEqual(button(1)?.title(for: .normal), "The")
         XCTAssertFalse(isBold(button(1)))
         XCTAssertNil(button(1)?.accessibilityHint)
@@ -957,7 +957,7 @@ final class CompletionTests: XCTestCase {
         // Regular completions that will not auto-correct on space stay unbolded.
         let partial = try XCTUnwrap(WordContext(before: "Work", after: "", selected: false, shift: .off))
         bar.update(partial, autoCorrect: true)
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         XCTAssertEqual(button(1)?.title(for: .normal), "Working")
         XCTAssertFalse(isBold(button(0)))
         XCTAssertFalse(isBold(button(1)))
@@ -966,7 +966,7 @@ final class CompletionTests: XCTestCase {
         // Recovered spelling corrections appear in the strip and are bolded.
         let recovered = try XCTUnwrap(WordContext(before: "ctually", after: "", selected: false, shift: .off))
         bar.update(recovered, autoCorrect: true)
-        try await Task.sleep(for: .milliseconds(120))
+        await bar.pendingUpdate()
         XCTAssertEqual(button(1)?.title(for: .normal), "actually")
         XCTAssertTrue(isBold(button(1)))
     }
@@ -1020,11 +1020,12 @@ final class CompletionTests: XCTestCase {
         func isBold(_ button: UIButton?) -> Bool {
             button?.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true
         }
+        let suggestionBar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
 
         // Type "Teh" with correction allowed -> "The" is bolded.
         for letter in ["t", "e", "h"] { press(.text(letter)) }
         XCTAssertEqual(host.text, "Teh")
-        try await Task.sleep(for: .milliseconds(120))
+        await suggestionBar.pendingUpdate()
         XCTAssertEqual(suggestion(1)?.title(for: .normal), "The")
         XCTAssertTrue(isBold(suggestion(1)))
 
@@ -1033,7 +1034,7 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(host.text, "The ")
         press(.backspace)
         XCTAssertEqual(host.text, "Teh")
-        try await Task.sleep(for: .milliseconds(120))
+        await suggestionBar.pendingUpdate()
         XCTAssertEqual(suggestion(1)?.title(for: .normal), "The")
         XCTAssertFalse(isBold(suggestion(1)))
 
@@ -1042,9 +1043,8 @@ final class CompletionTests: XCTestCase {
         host.allowsCorrection = false
         keyboard.startEditing()
         for letter in ["t", "e", "h"] { press(.text(letter)) }
-        try await Task.sleep(for: .milliseconds(120))
-        let bar = try XCTUnwrap(keyboard.subviews.first { $0 is SuggestionBar })
-        let stack = try XCTUnwrap(bar.subviews.first)
+        await suggestionBar.pendingUpdate()
+        let stack = try XCTUnwrap(suggestionBar.subviews.first)
         XCTAssertTrue(stack.isHidden)
     }
 }
