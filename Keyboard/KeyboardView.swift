@@ -10,8 +10,10 @@ protocol KeyboardHost: AnyObject {
     var allowsCorrection: Bool { get }
     var returnType: UIReturnKeyType { get }
     var isPreview: Bool { get }
+    var hasFullAccess: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
     func startDictation()
+    func dismissKeyboard()
     func apply(_ edit: TypingState.Edit)
     func moveCursor(by offset: Int)
     func configureGlobe(_ button: UIControl)
@@ -24,7 +26,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         didSet { if oldValue != showsGlobe { setNeedsLayout() } }
     }
 
-    private(set) var preferences = KeyboardPreferences()
+    private(set) var preferences = KeyboardPreferences.load()
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
     private var decoder: SwipeDecoder?
@@ -33,6 +35,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var keepSpelling = false
     private let suggestions = SuggestionBar()
     private let settingsButton = UIButton(type: .system)
+    private let dismissButton = UIButton(type: .system)
     private var autoSpaceContext: String?
     private var panel: UIView?
     private var state = TypingState()
@@ -53,6 +56,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         settingsButton.accessibilityLabel = "Keyboard settings"
         settingsButton.addAction(UIAction { [weak self] _ in self?.showSettings() }, for: .touchUpInside)
         addSubview(settingsButton)
+        dismissButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+        dismissButton.tintColor = .secondaryLabel
+        dismissButton.accessibilityLabel = "Hide keyboard"
+        dismissButton.accessibilityIdentifier = "key.dismiss"
+        dismissButton.addAction(UIAction { [weak self] _ in
+            self?.keyFeedback()
+            self?.host?.dismissKeyboard()
+        }, for: .touchUpInside)
+        addSubview(dismissButton)
         // UIKit's paste control snapshots its colors and size when it is created.
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (view: KeyboardView, _: UITraitCollection) in
@@ -77,9 +89,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                                     bottomPadding: host?.isPreview == true ? 16 : 0)
         settingsButton.isHidden = panel != nil
         settingsButton.frame = layout.settingsFrame
+        dismissButton.isHidden = panel != nil
+        dismissButton.frame = layout.dismissFrame
         suggestions.frame = layout.suggestionFrame
         let rebuild = lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
             || preferences.tools != lastLayout?.tools || layout.split != lastLayout?.split
+            || layout.numberRow != lastLayout?.numberRow
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
         guard rebuild || lastLayout?.size != bounds.size else { return }
         lastLayout = layout
@@ -125,8 +140,41 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard hit === self, panel == nil else { return hit }
+        let spaces = buttons.filter { $0.key == .space && !$0.isHidden }
+        guard !spaces.isEmpty else { return hit }
+        let minY = spaces.map { $0.frame.minY }.min()! - 6
+        guard point.y >= minY && point.y <= bounds.maxY else { return hit }
+        if spaces.count == 2 {
+            let left = spaces[0].frame.minX < spaces[1].frame.minX ? spaces[0] : spaces[1]
+            let right = left === spaces[0] ? spaces[1] : spaces[0]
+            if point.x >= left.frame.minX - 4 && point.x <= right.frame.maxX + 4 {
+                let distLeft = abs(point.x - min(max(point.x, left.frame.minX), left.frame.maxX))
+                let distRight = abs(point.x - min(max(point.x, right.frame.minX), right.frame.maxX))
+                return distLeft <= distRight ? left : right
+            }
+        } else if let space = spaces.first, point.x >= space.frame.minX - 6 && point.x <= space.frame.maxX + 6 {
+            return space
+        }
+        return hit
+    }
+
+    func reloadPreferences() {
+        let latest = KeyboardPreferences.load()
+        guard latest != preferences else { return }
+        preferences = latest
+        impact = nil
+        lastLayout = nil
+        setNeedsLayout()
+        host?.applyKeyboardSize(preferences)
+        refreshKeys()
+    }
+
     func startEditing() {
         dismissPanel()
+        reloadPreferences()
         lastLayout = nil
         autoSpaceContext = nil
         swipeInsertion = nil
@@ -174,7 +222,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             trail.clear(animated: true)
             guard let host, let decoder, state.layer == .letters, panel == nil else { return }
             guard let last = points.last, buttons.contains(where: {
-                $0.key.isLetter && $0.frame.insetBy(dx: -5, dy: -5).contains(last)
+                ($0.key.isLetter || $0.key.isNumber) && $0.frame.insetBy(dx: -5, dy: -5).contains(last)
             }) else { return }
             let words = decoder.candidates(for: points)
             let before = host.beforeCursor
@@ -280,7 +328,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func correctWord(before delimiter: String, in host: KeyboardHost) -> Bool {
-        guard !host.hasSelection, let before = host.beforeCursor, before.last?.isLetter == true else { return false }
+        guard !host.hasSelection, let before = host.beforeCursor,
+              let last = before.last, last.isLetter || last.isNumber else { return false }
         let after = host.afterCursor ?? ""
         let spelling = suggestions.completions
         let original: String
@@ -325,6 +374,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         buttons.forEach { $0.isHidden = true }
         suggestions.isHidden = true
         settingsButton.isHidden = true
+        dismissButton.isHidden = true
         let container = UIView()
         container.frame = bounds
         container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -383,15 +433,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func showSettings() {
+        reloadPreferences()
         dismissPanel()
-        let settings = KeyboardSettings(preferences: preferences, preview: host?.isPreview == true)
+        let settings = KeyboardSettings(preferences: preferences, preview: host?.isPreview == true,
+                                        fullAccess: host?.hasFullAccess ?? true)
         settings.frame = bounds
         settings.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences
             self.preferences = newValue
-            newValue.save()
+            newValue.save(syncShared: true)
+            if old.height != newValue.height || old.numbers != newValue.numbers {
+                self.host?.applyKeyboardSize(newValue)
+            }
             if old.haptics != newValue.haptics || old.clicks != newValue.clicks {
                 self.impact = nil
                 self.keyFeedback()
@@ -408,6 +463,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         buttons.forEach { $0.isHidden = true }
         suggestions.isHidden = true
         settingsButton.isHidden = true
+        dismissButton.isHidden = true
         addSubview(settings)
         panel = settings
         UIAccessibility.post(notification: .screenChanged, argument: settings)

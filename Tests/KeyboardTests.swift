@@ -27,10 +27,84 @@ final class KeyboardTests: XCTestCase {
                 XCTAssertEqual(textKeys.map { $0.frame.minX }.min()!, 5, accuracy: 0.01)
                 XCTAssertEqual(textKeys.map { $0.frame.maxX }.max()!, width - 5, accuracy: 0.01)
                 let spaces = placements.filter { $0.key == .space }
-                XCTAssertEqual(spaces[1].frame.minX - spaces[0].frame.maxX, 52, accuracy: 0.01)
-                for item in placements { XCTAssertFalse(board.suggestionFrame.intersects(item.frame)) }
+                let gap = spaces[1].frame.minX - spaces[0].frame.maxX
+                XCTAssertGreaterThanOrEqual(gap, width >= 760 ? 140 : 88)
+                for item in placements {
+                    XCTAssertFalse(board.suggestionFrame.intersects(item.frame))
+                    XCTAssertFalse(board.dismissFrame.intersects(item.frame))
+                }
+                XCTAssertFalse(board.dismissFrame.intersects(board.suggestionFrame))
+                XCTAssertFalse(board.dismissFrame.intersects(board.settingsFrame))
+                XCTAssertGreaterThanOrEqual(board.dismissFrame.width, 40)
             }
         }
+    }
+
+    func testSplitRowsAlignAndStayNearOuterEdges() {
+        for width in [669.0, 801, 951] {
+            for page in [Layer.letters, .symbols, .more] {
+                for globe in [false, true] {
+                    let board = KeyboardLayout(size: CGSize(width: width, height: 255), layer: page, showsGlobe: globe)
+                    let placements = board.placements().filter { $0.frame.minY >= 20 }
+                    let leftHalf = placements.filter { $0.frame.midX < width / 2 }
+                    let rightHalf = placements.filter { $0.frame.midX > width / 2 }
+                    let leftRows = Dictionary(grouping: leftHalf) { Int($0.frame.minY.rounded()) }
+                    let rightRows = Dictionary(grouping: rightHalf) { Int($0.frame.minY.rounded()) }
+                    let leftInnerEdges = leftRows.values.map { $0.map(\.frame.maxX).max()! }
+                    let rightInnerEdges = rightRows.values.map { $0.map(\.frame.minX).min()! }
+                    for edge in leftInnerEdges {
+                        XCTAssertEqual(edge, leftInnerEdges[0], accuracy: 0.01, "Left inner edge mismatch on \(page) at \(width)")
+                    }
+                    for edge in rightInnerEdges {
+                        XCTAssertEqual(edge, rightInnerEdges[0], accuracy: 0.01, "Right inner edge mismatch on \(page) at \(width)")
+                    }
+                    // Last two rows align flush with the outer edges too.
+                    let sortedLeft = leftRows.sorted { $0.key < $1.key }.map(\.value)
+                    let sortedRight = rightRows.sorted { $0.key < $1.key }.map(\.value)
+                    for row in sortedLeft.suffix(2) {
+                        XCTAssertEqual(row.map(\.frame.minX).min()!, 5, accuracy: 0.01)
+                    }
+                    for row in sortedRight.suffix(2) {
+                        XCTAssertEqual(row.map(\.frame.maxX).max()!, width - 5, accuracy: 0.01)
+                    }
+                    // On open Duo (801pt), halves stay near the edges with a wide center gap.
+                    if width == 801 {
+                        XCTAssertGreaterThan(rightInnerEdges[0] - leftInnerEdges[0], 200)
+                    }
+                }
+            }
+        }
+    }
+
+    func testPeriodPunctuationPicker() throws {
+        let picker = try XCTUnwrap(Key.text(".").alternatePicker)
+        let flat = picker.flatMap { $0 }
+        for symbol in ["?", "!", ",", "'", "\"", "-", ":", ";", "(", ")", "/", "…"] {
+            XCTAssertTrue(flat.contains(symbol), "Missing \(symbol) in period picker")
+        }
+        XCTAssertEqual(Key.text(".").alternate, "…")
+        XCTAssertNil(Key.text(",").alternatePicker)
+    }
+
+    @MainActor
+    func testSpaceBarForgivingHitTesting() {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let spaces = buttons.filter { $0.key == .space }.sorted { $0.frame.minX < $1.frame.minX }
+        XCTAssertEqual(spaces.count, 2)
+        // Tap in the center gap on the bottom row hits the nearest Space key.
+        let nearLeftGap = CGPoint(x: spaces[0].frame.maxX + 24, y: spaces[0].frame.midY)
+        XCTAssertTrue(keyboard.hitTest(nearLeftGap, with: nil) === spaces[0])
+        let nearRightGap = CGPoint(x: spaces[1].frame.minX - 24, y: spaces[1].frame.midY)
+        XCTAssertTrue(keyboard.hitTest(nearRightGap, with: nil) === spaces[1])
+        // Tap in the bottom padding below Space still hits Space.
+        let belowSpace = CGPoint(x: spaces[1].frame.midX, y: keyboard.bounds.maxY - 1)
+        XCTAssertTrue(keyboard.hitTest(belowSpace, with: nil) === spaces[1])
+        // Tap in the center gap on the top rows does NOT hit Space.
+        let upperGap = CGPoint(x: keyboard.bounds.midX, y: 80)
+        XCTAssertFalse((keyboard.hitTest(upperGap, with: nil) as? KeyButton)?.key == .space)
     }
 
     func testShorterHeightAndOptionalNumberRow() {
@@ -126,12 +200,17 @@ final class KeyboardTests: XCTestCase {
                 let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
                 let size = CGSize(width: width, height: height)
                 for globe in [false, true] {
-                    let placements = KeyboardLayout(size: size, layer: .letters, showsGlobe: globe, tools: tools).placements()
+                    let board = KeyboardLayout(size: size, layer: .letters, showsGlobe: globe, tools: tools)
+                    let placements = board.placements()
+                    XCTAssertTrue(CGRect(origin: .zero, size: size).contains(board.dismissFrame.insetBy(dx: 0.1, dy: 0.1)))
+                    XCTAssertFalse(board.dismissFrame.intersects(board.suggestionFrame))
+                    XCTAssertFalse(board.dismissFrame.intersects(board.settingsFrame))
                     for key in [Key.voice, .paste] {
                         let matches = placements.filter { $0.key == key }
                         XCTAssertEqual(matches.count, 1)
                         let frame = matches[0].frame
                         XCTAssertTrue(CGRect(origin: .zero, size: size).contains(frame.insetBy(dx: 0.1, dy: 0.1)))
+                        XCTAssertFalse(frame.insetBy(dx: 0.1, dy: 0.1).intersects(board.dismissFrame))
                         XCTAssertEqual(frame.minY < 10, tools == .toolbar)
                         for other in placements where other.key != key {
                             XCTAssertFalse(frame.insetBy(dx: 0.1, dy: 0.1).intersects(other.frame))
@@ -232,6 +311,23 @@ final class CompletionTests: XCTestCase {
         XCTAssertTrue(Completions.isSingleTypo("helllo", "hello"))
         XCTAssertTrue(Completions.isSingleTypo("helo", "hello"))
         XCTAssertFalse(Completions.isSingleTypo("house", "haste"))
+        // Accidental number-row hits inside words (like d9nt -> don't).
+        XCTAssertEqual(fix("d9nt"), "don't")
+        XCTAssertEqual(fix("D9nt"), "Don't")
+        XCTAssertEqual(fix("y9u"), "you")
+        XCTAssertEqual(fix("th3"), "the")
+        XCTAssertEqual(fix("w8th"), "with")
+        XCTAssertEqual(fix("h3llo"), "hello")
+        XCTAssertEqual(fix("st0p"), "stop")
+        // Keep real numbers, ordinals and identifiers literal.
+        XCTAssertNil(fix("1st"))
+        XCTAssertNil(fix("2nd"))
+        XCTAssertNil(fix("3rd"))
+        XCTAssertNil(fix("mp3"))
+        XCTAssertNil(fix("v2"))
+        XCTAssertNil(fix("iOS27"))
+        XCTAssertNil(fix("2026"))
+        XCTAssertNil(fix("utf8"))
     }
 
     func testSkipSelectionsAddressesAndMidword() {
@@ -297,6 +393,33 @@ final class SwipeTests: XCTestCase {
         XCTAssertTrue(decoder.candidates(for: [.zero, CGPoint(x: 900, y: 320)]).isEmpty)
         let center = gesture("a", keys: keys)[0]
         XCTAssertTrue(decoder.candidates(for: [center, center, center]).isEmpty)
+    }
+
+    func testSwipeOverNumberRow() {
+        for width in [466.0, 801, 951] {
+            let size = CGSize(width: width, height: KeyboardLayout.preferredHeight(width: width, compactHeight: false))
+            let layout = KeyboardLayout(size: size, layer: .letters, showsGlobe: true, numberRow: true)
+            let placements = layout.placements()
+            let letterKeys = placements.compactMap { placement -> (String, CGRect)? in
+                guard placement.key.isLetter, case .text(let label) = placement.key else { return nil }
+                return (label, placement.frame)
+            }
+            let numberRowY = placements.first { $0.key == .text("5") }!.frame.midY
+            let decoder = SwipeDecoder(keys: letterKeys)
+
+            // Arc up over the number row while swiping "we", "you", "report", "write".
+            for word in ["we", "you", "write", "report", "people"] {
+                var path = gesture(word, keys: letterKeys)
+                for i in path.indices where i % 2 == 1 {
+                    if path[i].y < numberRowY + 45 { path[i].y = numberRowY }
+                }
+                // Also overshoot the final lift onto the number row when the last letter is on QWERTY.
+                if let lastChar = word.last, "qwertyuiop".contains(lastChar), !path.isEmpty {
+                    path[path.count - 1].y = numberRowY
+                }
+                XCTAssertEqual(decoder.candidates(for: path).first, word, "\(word) over numbers at \(width)")
+            }
+        }
     }
 
     func testSwipeAlternativesAreScopedToLastInsertion() throws {

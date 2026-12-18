@@ -22,6 +22,7 @@ private struct Playground: View {
     @State private var sample = SampleDocument()
     @State private var showSetup = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let sizing = sample.sizing
@@ -44,7 +45,7 @@ private struct Playground: View {
                             .accessibilityAddTraits(.isHeader)
                             .layoutPriority(1)
                         Spacer(minLength: 0)
-                        Button("Preview settings", systemImage: "slider.horizontal.3") {
+                        Button("Settings", systemImage: "slider.horizontal.3") {
                             sample.keyboard.showSettings()
                         }
                         .labelStyle(.iconOnly)
@@ -104,7 +105,13 @@ private struct Playground: View {
         .ignoresSafeArea(.container, edges: .bottom)
         .ignoresSafeArea(.keyboard)
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .onAppear { sample.focus() }
+        .onAppear {
+            sample.reloadPreferences()
+            sample.focus()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { sample.reloadPreferences() }
+        }
         .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
             SetupGuide()
         }
@@ -130,14 +137,14 @@ private struct SetupGuide: View {
                 } header: {
                     Text("Use Monkey Keyboard in other apps")
                 } footer: {
-                    Text("Typing works without Full Access. If iOS blocks the Paste key, you can enable Full Access for clipboard use or paste from the text field. Monkey Keyboard never saves or sends your typing.")
+                    Text("Typing works without Full Access. Turn on Allow Full Access to sync settings from this app and use the Paste key. Monkey Keyboard never saves or sends your typing.")
                 }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
-                    Label("Tap the gear or hold ?123 for layout, typing and feedback. Adjust the installed keyboard in any other app.", systemImage: "slider.horizontal.3")
+                    Label("Tap the gear or hold ?123 for layout, typing and feedback.", systemImage: "slider.horizontal.3")
                     Label("For dictation, switch to Apple’s keyboard and tap its microphone.", systemImage: "mic")
-                    Label("Hold comma for / or period for …", systemImage: "ellipsis")
+                    Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
                     Label("Double-tap Shift for Caps Lock.", systemImage: "capslock")
                 }
@@ -176,7 +183,8 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private var resetCopy: Task<Void, Never>?
     let keyboard = KeyboardView()
     let isPreview = true
-    var sizing = KeyboardPreferences()
+    let hasFullAccess = true
+    var sizing = KeyboardPreferences.load()
     private var applyingEdit = false
 
     override init() {
@@ -312,6 +320,15 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     }
 
     func applyKeyboardSize(_ preferences: KeyboardPreferences) { sizing = preferences }
+
+    func reloadPreferences() {
+        keyboard.reloadPreferences()
+        sizing = keyboard.preferences
+    }
+
+    func dismissKeyboard() {
+        editor.resignFirstResponder()
+    }
 
     func startDictation() {
         // Keep the return action attached to the system keyboard at any height.

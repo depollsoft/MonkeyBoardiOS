@@ -9,10 +9,15 @@ struct WordContext: Equatable {
     let shift: TypingState.Shift
 
     init?(before: String?, after: String?, selected: Bool, shift: TypingState.Shift) {
-        guard !selected, after?.first.map(Self.wordCharacter) != true else { return nil }
+        guard !selected, after?.first.map(Self.tokenCharacter) != true else { return nil }
         let text = (before ?? "").suffix(80)
-        let fragment = String(text.reversed().prefix(while: Self.wordCharacter).reversed())
+        let fragment = String(text.reversed().prefix(while: Self.tokenCharacter).reversed())
         guard fragment.count < 36 else { return nil }
+        let digits = fragment.filter(\.isNumber).count
+        if digits > 0 {
+            let letters = fragment.filter(\.isLetter).count
+            guard digits == 1, letters >= 1 else { return nil }
+        }
         let leading = text.dropLast(fragment.count)
         // Never change a URL, identifier, address or a suffix inside a word.
         if let last = leading.last, !last.isWhitespace && !"([{\"“".contains(last) { return nil }
@@ -25,6 +30,7 @@ struct WordContext: Equatable {
     }
 
     private static func wordCharacter(_ c: Character) -> Bool { c.isLetter || c == "'" || c == "’" }
+    private static func tokenCharacter(_ c: Character) -> Bool { wordCharacter(c) || (c.isASCII && c.isNumber) }
 
     func styled(_ value: String) -> String {
         if shift == .locked || (prefix.count > 1 && prefix.uppercased() == prefix) {
@@ -79,12 +85,24 @@ final class Completions {
         "wasnt": "wasn't", "werent": "weren't", "hasnt": "hasn't", "havent": "haven't"
     ]
 
+    private static let digitNeighbors: [Character: [Character]] = [
+        "1": ["q"], "2": ["w", "q"], "3": ["e", "w"], "4": ["r", "e"], "5": ["t", "r"],
+        "6": ["y", "t"], "7": ["u", "y"], "8": ["i", "u"], "9": ["o", "i"], "0": ["p", "o"]
+    ]
+
     func correction(for context: WordContext) -> String? {
         let word = context.prefix
         guard context.canCorrect, (2...24).contains(word.count),
-              word.allSatisfy({ $0.isASCII && $0.isLetter }),
-              word.dropFirst().allSatisfy(\.isLowercase) else { return nil }
+              word.dropFirst().allSatisfy({ $0.isLowercase || ($0.isASCII && $0.isNumber) }) else { return nil }
         let lower = word.lowercased()
+        if word.contains(where: \.isNumber) {
+            guard word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+            if let recovered = recoverAccidentalDigit(lower) {
+                return context.styled(recovered)
+            }
+            return nil
+        }
+        guard word.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
         if let replacement = substitutions[lower] { return context.styled(replacement) }
         guard lower.count > 2 else { return nil }
         let ranks = SwipeLexicon.shared.commonWords
@@ -106,6 +124,37 @@ final class Completions {
             return context.styled(recovered)
         }
         return likely.first.map(context.styled)
+    }
+
+    /// Recovers a word when a finger hits a number-row key instead of the top-row letter below it (e.g. "d9nt" -> "don't").
+    private func recoverAccidentalDigit(_ lower: String) -> String? {
+        let chars = Array(lower)
+        let digitIndices = chars.indices.filter { chars[$0].isNumber }
+        guard digitIndices.count == 1, chars.count >= 3,
+              let index = digitIndices.first,
+              let letters = Self.digitNeighbors[chars[index]] else { return nil }
+        let isInterior = index > 0 && index < chars.count - 1
+        let maxRank = isInterior ? 8000 : 3000
+        let ranks = SwipeLexicon.shared.commonWords
+        var best: (word: String, priority: Int, rank: Int)?
+        for (priority, replacement) in letters.enumerated() {
+            var candidate = chars
+            candidate[index] = replacement
+            let text = String(candidate)
+            if let sub = substitutions[text] { return sub }
+            if let rank = ranks[text], rank < maxRank {
+                let better = best == nil || (priority, rank) < (best!.priority, best!.rank)
+                if better { best = (text, priority, rank) }
+            } else if isInterior, chars.count >= 4 {
+                let range = NSRange(location: 0, length: text.utf16.count)
+                if checker.rangeOfMisspelledWord(in: text, range: range, startingAt: 0,
+                                                 wrap: false, language: "en_US").location == NSNotFound {
+                    let better = best == nil || (priority, 10_000) < (best!.priority, best!.rank)
+                    if better { best = (text, priority, 10_000) }
+                }
+            }
+        }
+        return best?.word
     }
 
     static func recoverSpelling(_ word: String, ranks: [String: Int]) -> String? {
@@ -177,6 +226,10 @@ final class Completions {
             if words.count < 3, !word.isEmpty, !words.contains(where: { $0.lowercased() == word.lowercased() }) {
                 words.append(word)
             }
+        }
+        if raw.contains(where: \.isNumber) {
+            if let recovered = recoverAccidentalDigit(prefix) { append(recovered) }
+            return words
         }
         if let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
         for word in (following[context.previous] ?? []) + common where word.hasPrefix(prefix) { append(word) }

@@ -42,6 +42,10 @@ final class KeyboardUITests: XCTestCase {
         key("f").press(forDuration: 0.55)
         key("h").press(forDuration: 0.55)
         XCTAssertEqual(editor.value as? String, "_-")
+        // Holding period opens the Gboard-style punctuation picker (default '?').
+        key(".").press(forDuration: 0.55)
+        XCTAssertEqual(editor.value as? String, "_-?")
+        key("delete").tap()
         key("123").press(forDuration: 0.7)
         app.buttons["Typing"].tap()
         XCTAssertTrue(app.switches["Swipe typing"].waitForExistence(timeout: 3))
@@ -104,6 +108,11 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Teh")
         tap("space")
         XCTAssertEqual(editor.value as? String, "Teh ")
+        for key in ["d", "9", "n", "t", "space"] { tap(key) }
+        XCTAssertEqual(editor.value as? String, "Teh don't ")
+        tap("delete")
+        XCTAssertEqual(editor.value as? String, "Teh d9nt")
+        XCTAssertTrue(app.buttons["Hide keyboard"].exists)
     }
 
     func testCorrectBeforeHeldPunctuationAndUndo() {
@@ -186,5 +195,37 @@ final class KeyboardUITests: XCTestCase {
         app.buttons["Normal"].tap()
         app.buttons["Done"].tap()
         XCTAssertTrue(all["key.1"].waitForExistence(timeout: 3))
+    }
+
+    func testPeriodPickerSlideAndSettingsPersistAcrossRelaunch() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let all = app.descendants(matching: .any)
+        let period = all["key.."].firstMatch
+        XCTAssertTrue(period.waitForExistence(timeout: 4))
+        // Hold period and release without sliding -> inserts default '?'.
+        period.press(forDuration: 0.55)
+        XCTAssertEqual(editor.value as? String, "?")
+        // Hold period and slide right to '!' in the picker.
+        let origin = period.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let rightCell = period.coordinate(withNormalizedOffset: CGVector(dx: 1.35, dy: -0.6))
+        origin.press(forDuration: 0.55, thenDragTo: rightCell, withVelocity: .default, thenHoldForDuration: 0.05)
+        XCTAssertEqual(editor.value as? String, "?!")
+
+        // Verify settings persist across relaunch.
+        let settings = app.buttons["Keyboard settings"]
+        settings.tap()
+        app.buttons["Short"].tap()
+        app.buttons["Done"].tap()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        XCTAssertTrue(app.buttons["Short"].isSelected)
+        // Restore Standard for subsequent tests.
+        app.buttons["Standard"].tap()
+        app.buttons["Done"].tap()
     }
 }

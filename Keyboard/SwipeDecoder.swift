@@ -59,6 +59,7 @@ struct SwipeDecoder: Sendable {
 
     private let pitch: CGSize
     private let gapStart, gapEnd: Double
+    private let topRowY: Double
     private var centers = Array(repeating: [Point](), count: 26)
 
     init(keys: [(String, CGRect)]) {
@@ -68,6 +69,7 @@ struct SwipeDecoder: Sendable {
         let g = keys.filter { $0.0 == "g" }.map { $0.1.midX }
         gapStart = g.min() ?? 0
         gapEnd = g.max() ?? 0
+        topRowY = keys.map { Double($0.1.midY) }.min() ?? 0
         for (letter, frame) in keys {
             guard let byte = letter.utf8.first, (97...122).contains(byte) else { continue }
             let center = normalize(CGPoint(x: frame.midX, y: frame.midY))
@@ -79,7 +81,10 @@ struct SwipeDecoder: Sendable {
         let span = gapEnd - gapStart
         let compressed = max(0, span - 1.9 * pitch.width)
         let progress = min(1, max(0, (p.x - gapStart) / max(span, 1)))
-        return Point(x: (p.x - compressed * progress) / pitch.width, y: p.y / pitch.height)
+        // Overshooting upward onto the number row projects onto the top letter row
+        // so swiping across numbers does not distort path length or letter proximity.
+        let clampedY = max(Double(p.y), topRowY)
+        return Point(x: (p.x - compressed * progress) / pitch.width, y: clampedY / pitch.height)
     }
 
     private func nearby(_ p: Point) -> [Int] {

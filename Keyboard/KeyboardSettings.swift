@@ -1,11 +1,12 @@
+import Security
 import UIKit
 
-struct KeyboardPreferences: Equatable {
-    enum Height: String, CaseIterable {
+struct KeyboardPreferences: Equatable, Codable {
+    enum Height: String, CaseIterable, Codable {
         case short = "Short", standard = "Standard", tall = "Tall"
     }
 
-    enum Haptics: String, CaseIterable {
+    enum Haptics: String, CaseIterable, Codable {
         case off = "Off", light = "Light", medium = "Medium", firm = "Firm"
 
         var impact: UIImpactFeedbackGenerator.FeedbackStyle? {
@@ -18,7 +19,7 @@ struct KeyboardPreferences: Equatable {
         }
     }
 
-    enum Hold: String, CaseIterable {
+    enum Hold: String, CaseIterable, Codable {
         case fast = "Fast", normal = "Normal", slow = "Slow"
 
         var milliseconds: Int {
@@ -61,7 +62,9 @@ struct KeyboardPreferences: Equatable {
         hold = Hold(rawValue: defaults.string(forKey: "symbolHold") ?? "") ?? .normal
     }
 
-    func save(to defaults: UserDefaults = .standard) {
+    private static let updatedAtKey = "settingsUpdatedAt"
+
+    func save(to defaults: UserDefaults = .standard, syncShared: Bool = false) {
         defaults.set(height.rawValue, forKey: "keyboardHeight")
         defaults.set(tools.rawValue, forKey: "toolPlacement")
         defaults.set(swipe, forKey: "swipeTyping")
@@ -74,6 +77,101 @@ struct KeyboardPreferences: Equatable {
         defaults.set(haptics.rawValue, forKey: "keyHaptics")
         defaults.set(clicks, forKey: "keyClicks")
         defaults.set(hold.rawValue, forKey: "symbolHold")
+        if syncShared {
+            let now = Date().timeIntervalSince1970
+            defaults.set(now, forKey: Self.updatedAtKey)
+            SharedPreferencesStore.write(self, updatedAt: now)
+        }
+    }
+
+    /// Loads preferences, syncing with the shared keychain store between the companion app
+    /// and keyboard extension while preserving launch-argument overrides for testing.
+    static func load(defaults: UserDefaults = .standard) -> KeyboardPreferences {
+        let local = KeyboardPreferences(defaults: defaults)
+        let localUpdated = defaults.double(forKey: updatedAtKey)
+        var resolved = local
+        if let shared = SharedPreferencesStore.read() {
+            if shared.updatedAt > localUpdated {
+                resolved = shared.preferences
+                resolved.save(to: defaults)
+                defaults.set(shared.updatedAt, forKey: updatedAtKey)
+            } else if localUpdated > shared.updatedAt {
+                SharedPreferencesStore.write(local, updatedAt: localUpdated)
+            }
+        } else if localUpdated > 0 {
+            SharedPreferencesStore.write(local, updatedAt: localUpdated)
+        }
+        resolved.applyArgumentOverrides(from: defaults)
+        return resolved
+    }
+
+    private mutating func applyArgumentOverrides(from defaults: UserDefaults) {
+        let args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        guard !args.isEmpty else { return }
+        func boolArg(_ key: String) -> Bool? {
+            guard let raw = args[key] else { return nil }
+            if let value = raw as? Bool { return value }
+            if let value = raw as? NSNumber { return value.boolValue }
+            if let value = raw as? String { return (value as NSString).boolValue }
+            return nil
+        }
+        func stringArg(_ key: String) -> String? { args[key] as? String }
+        if let v = stringArg("keyboardHeight").flatMap(Height.init(rawValue:)) { height = v }
+        if let v = stringArg("toolPlacement").flatMap(ToolPlacement.init(rawValue:)) { tools = v }
+        if let v = boolArg("swipeTyping") { swipe = v }
+        if let v = boolArg("autoCorrect") { autoCorrect = v }
+        if let v = boolArg("autoCapitalize") { autoCapitalize = v }
+        if let v = boolArg("doubleSpacePeriod") { doubleSpace = v }
+        if let v = boolArg("numberRow") { numbers = v }
+        if let v = boolArg("symbolHints") { hints = v }
+        if let v = boolArg("splitKeyboard") { split = v }
+        if let v = stringArg("keyHaptics").flatMap(Haptics.init(rawValue:)) { haptics = v }
+        if let v = boolArg("keyClicks") { clicks = v }
+        if let v = stringArg("symbolHold").flatMap(Hold.init(rawValue:)) { hold = v }
+    }
+}
+
+/// Syncs preferences between the app and keyboard extension using the shared keychain access group.
+private enum SharedPreferencesStore {
+    struct Record: Codable {
+        let preferences: KeyboardPreferences
+        let updatedAt: Double
+    }
+
+    private static let service = "xyz.depollsoft.monkeykeyboard.preferences"
+    private static let account = "preferences"
+
+    static func read() -> Record? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(Record.self, from: data)
+    }
+
+    static func write(_ preferences: KeyboardPreferences, updatedAt: Double) {
+        guard let data = try? JSONEncoder().encode(Record(preferences: preferences, updatedAt: updatedAt)) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery.merge(attributes) { _, new in new }
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
     }
 }
 
@@ -88,7 +186,7 @@ final class KeyboardSettings: UIView {
     private let first = UIStackView()
     private let second = UIStackView()
 
-    init(preferences: KeyboardPreferences, preview: Bool) {
+    init(preferences: KeyboardPreferences, preview: Bool, fullAccess: Bool = true) {
         self.preferences = preferences
         super.init(frame: .zero)
         accessibilityViewIsModal = true
@@ -105,7 +203,13 @@ final class KeyboardSettings: UIView {
         done.setContentCompressionResistancePriority(.required, for: .horizontal)
         done.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let footnote = UILabel()
-        footnote.text = preview ? "Preview only. Use the gear in another app to change the installed keyboard." : "Applies to this keyboard in all apps."
+        if preview {
+            footnote.text = "Changes sync to the installed keyboard when Allow Full Access is on."
+        } else if fullAccess {
+            footnote.text = "Applies to this keyboard in all apps."
+        } else {
+            footnote.text = "Applies to this keyboard in all apps. Turn on Allow Full Access to sync with the app."
+        }
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .label.withAlphaComponent(0.7)
         footnote.numberOfLines = 0

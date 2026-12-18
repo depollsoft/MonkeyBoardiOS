@@ -28,6 +28,9 @@ final class KeyButton: UIControl {
     private let hint = UILabel()
     private let icon = UIImageView()
     private var preview: UILabel?
+    private var punctuationPicker: PunctuationPickerView?
+    private var pickerAnchorPoint: CGPoint?
+    private var pickerMoved = false
     private var pending: Task<Void, Never>?
     private var cursorAnchor: CGFloat = 0
     private var dragging = false
@@ -79,13 +82,24 @@ final class KeyButton: UIControl {
             hint.textColor = .label.withAlphaComponent(0.74)
             hint.textAlignment = .center
             cap.addSubview(hint)
-            accessibilityHint = "Hold for \(alternate)"
-            accessibilityCustomActions = [
-                UIAccessibilityCustomAction(name: "Insert \(alternate)") { [weak self] _ in
-                    self?.onPress?(.text(alternate))
-                    return true
+            if let picker = key.alternatePicker {
+                accessibilityHint = "Hold for punctuation"
+                let ordered = picker.reversed().flatMap { $0.reversed() }
+                accessibilityCustomActions = ordered.map { symbol in
+                    UIAccessibilityCustomAction(name: "Insert \(symbol)") { [weak self] _ in
+                        self?.onPress?(.text(symbol))
+                        return true
+                    }
                 }
-            ]
+            } else {
+                accessibilityHint = "Hold for \(alternate)"
+                accessibilityCustomActions = [
+                    UIAccessibilityCustomAction(name: "Insert \(alternate)") { [weak self] _ in
+                        self?.onPress?(.text(alternate))
+                        return true
+                    }
+                ]
+            }
         }
     }
 
@@ -221,6 +235,8 @@ final class KeyButton: UIControl {
         if key == .globe { return true }
         cancelled = false
         dragging = false
+        pickerMoved = false
+        pickerAnchorPoint = touch.location(in: superview)
         if onStroke != nil { stroke = [touch.location(in: superview)] }
         cursorAnchor = touch.location(in: self).x
         isHighlighted = true
@@ -241,6 +257,13 @@ final class KeyButton: UIControl {
                 self?.resetTracking()
                 self?.onSettings?()
             }
+        } else if let picker = key.alternatePicker {
+            let delay = holdMilliseconds
+            pending = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
+                self?.showPicker(picker)
+            }
         } else if let alternate = key.alternate {
             let delay = holdMilliseconds
             pending = Task { [weak self] in
@@ -255,6 +278,16 @@ final class KeyButton: UIControl {
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let point = touch.location(in: self)
         if key == .globe { return true }
+        if let picker = punctuationPicker, let container = superview {
+            let location = touch.location(in: container)
+            if !pickerMoved, let origin = pickerAnchorPoint, hypot(location.x - origin.x, location.y - origin.y) > 8 {
+                pickerMoved = true
+            }
+            if pickerMoved, picker.updateSelection(at: location, anchorFrame: frame) {
+                onFeedback?()
+            }
+            return true
+        }
         // The initial key keeps the touch even over the gap between thumb groups.
         // Once the hold preview opens, moving away only cancels the alternate.
         if !stroke.isEmpty, preview == nil {
@@ -263,10 +296,10 @@ final class KeyButton: UIControl {
         }
         if key == .space {
             let delta = point.x - cursorAnchor
-            if abs(delta) >= (dragging ? 9 : 14) {
+            if abs(delta) >= (dragging ? 10 : 28) {
                 dragging = true
-                let steps = Int(delta / 9)
-                cursorAnchor += CGFloat(steps) * 9
+                let steps = Int(delta / 10)
+                cursorAnchor += CGFloat(steps) * 10
                 onMoveCursor?(steps)
             }
         } else if !bounds.insetBy(dx: -12, dy: -18).contains(point) {
@@ -278,13 +311,14 @@ final class KeyButton: UIControl {
 
     private func trace(_ touch: UITouch, event: UIEvent?) {
         guard let start = stroke.first else { return }
+        let swipeThreshold = min(15, min(bounds.width, bounds.height) * 0.42)
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
             let point = sample.location(in: superview)
             if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
             // Limit retained samples even if the user keeps tracing indefinitely.
             if stroke.count >= 512 { stroke = stride(from: 0, to: stroke.count, by: 2).map { stroke[$0] } }
             stroke.append(point)
-            if !swiping, hypot(start.x - point.x, start.y - point.y) > min(bounds.width, bounds.height) * 0.48 {
+            if !swiping, hypot(start.x - point.x, start.y - point.y) > swipeThreshold {
                 swiping = true
                 pending?.cancel()
                 isHighlighted = false
@@ -294,6 +328,15 @@ final class KeyButton: UIControl {
     }
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        if let picker = punctuationPicker {
+            if pickerMoved, let touch, let container = superview {
+                _ = picker.updateSelection(at: touch.location(in: container), anchorFrame: frame)
+            }
+            let selected = picker.selectedValue
+            resetTracking()
+            if let selected { onPress?(.text(selected)) }
+            return
+        }
         if let touch, !stroke.isEmpty, preview == nil { trace(touch, event: event) }
         if swiping {
             let points = stroke
@@ -327,7 +370,32 @@ final class KeyButton: UIControl {
         isHighlighted = false
         preview?.removeFromSuperview()
         preview = nil
+        punctuationPicker?.removeFromSuperview()
+        punctuationPicker = nil
+        pickerAnchorPoint = nil
+        pickerMoved = false
         layer.zPosition = 0
+    }
+
+    private func showPicker(_ rows: [[String]]) {
+        guard let container = superview else { return }
+        let picker = PunctuationPickerView(rows: rows, defaultSelection: (rows.count - 1, max(0, (rows.last?.count ?? 1) - 2)))
+        picker.place(above: frame, in: container.bounds)
+        picker.layer.zPosition = 4
+        container.addSubview(picker)
+        punctuationPicker = picker
+        if !UIAccessibility.isReduceMotionEnabled {
+            picker.transform = CGAffineTransform(translationX: 0, y: 8).scaledBy(x: 0.92, y: 0.92)
+            picker.alpha = 0
+            UIView.animate(withDuration: 0.13, delay: 0, options: .curveEaseOut) {
+                picker.transform = .identity
+                picker.alpha = 1
+            }
+        }
+        onFeedback?()
+        if let initial = picker.selectedValue {
+            UIAccessibility.post(notification: .announcement, argument: initial)
+        }
     }
 
     private func showAlternate(_ value: String) {
@@ -352,5 +420,118 @@ final class KeyButton: UIControl {
         }
         onFeedback?()
         UIAccessibility.post(notification: .announcement, argument: value)
+    }
+}
+
+/// Gboard-style popup grid for picking punctuation by holding and sliding from the period key.
+private final class PunctuationPickerView: UIView {
+    private static let accentColor = UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
+    private static let surfaceColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.24, alpha: 1) : .white
+    }
+
+    private let rows: [[String]]
+    private var cells = [[UILabel]]()
+    private var selected: (row: Int, col: Int)?
+    private var cellWidth: CGFloat = 42
+    private let cellHeight: CGFloat = 38
+    private let spacing: CGFloat = 4
+    private let padding: CGFloat = 6
+
+    var selectedValue: String? {
+        guard let selected, rows.indices.contains(selected.row),
+              rows[selected.row].indices.contains(selected.col) else { return nil }
+        return rows[selected.row][selected.col]
+    }
+
+    init(rows: [[String]], defaultSelection: (row: Int, col: Int)) {
+        self.rows = rows
+        self.selected = defaultSelection
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        accessibilityIdentifier = "punctuation.picker"
+        backgroundColor = Self.surfaceColor
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = 14
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.22
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+
+        for row in rows {
+            var line = [UILabel]()
+            for symbol in row {
+                let label = UILabel()
+                label.text = symbol
+                label.textAlignment = .center
+                label.layer.cornerCurve = .continuous
+                label.layer.cornerRadius = 9
+                label.layer.masksToBounds = true
+                addSubview(label)
+                line.append(label)
+            }
+            cells.append(line)
+        }
+        applySelectionStyles()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func place(above anchor: CGRect, in container: CGRect) {
+        let cols = rows.map(\.count).max() ?? 1
+        let maxWidth = max(160, container.width - 12)
+        cellWidth = min(42, floor((maxWidth - 2 * padding - CGFloat(cols - 1) * spacing) / CGFloat(cols)))
+        let width = CGFloat(cols) * cellWidth + CGFloat(cols - 1) * spacing + 2 * padding
+        let height = CGFloat(rows.count) * cellHeight + CGFloat(rows.count - 1) * spacing + 2 * padding
+        let defaultCol = selected?.col ?? (cols - 1)
+        let defaultCenterX = padding + (CGFloat(defaultCol) + 0.5) * cellWidth + CGFloat(defaultCol) * spacing
+        let rawX = anchor.midX - defaultCenterX
+        let x = min(max(6, rawX), max(6, container.width - width - 6))
+        let y = max(2, anchor.minY - height - 6)
+        frame = CGRect(x: x, y: y, width: width, height: height)
+
+        for (r, line) in cells.enumerated() {
+            for (c, label) in line.enumerated() {
+                let cx = padding + CGFloat(c) * (cellWidth + spacing)
+                let cy = padding + CGFloat(r) * (cellHeight + spacing)
+                label.frame = CGRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
+            }
+        }
+    }
+
+    @discardableResult
+    func updateSelection(at point: CGPoint, anchorFrame: CGRect) -> Bool {
+        let activeArea = frame.union(anchorFrame).insetBy(dx: -28, dy: -28)
+        let next: (row: Int, col: Int)?
+        if !activeArea.contains(point) {
+            next = nil
+        } else {
+            let rowSplit = frame.minY + padding + cellHeight + spacing / 2
+            let row = (rows.count > 1 && point.y < rowSplit) ? 0 : (rows.count - 1)
+            let cols = rows[row].count
+            let step = cellWidth + spacing
+            let rawCol = Int(floor((point.x - frame.minX - padding) / step))
+            let col = min(max(0, rawCol), cols - 1)
+            next = (row, col)
+        }
+        let changed = next?.row != selected?.row || next?.col != selected?.col
+        if changed {
+            selected = next
+            applySelectionStyles()
+        }
+        return changed
+    }
+
+    private func applySelectionStyles() {
+        for (r, line) in cells.enumerated() {
+            for (c, label) in line.enumerated() {
+                let isSelected = selected?.row == r && selected?.col == c
+                label.backgroundColor = isSelected ? Self.accentColor : .clear
+                label.textColor = isSelected ? .white : .label
+                label.font = .systemFont(ofSize: isSelected ? 22 : 20, weight: isSelected ? .semibold : .regular)
+            }
+        }
     }
 }

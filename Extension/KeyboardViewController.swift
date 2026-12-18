@@ -26,6 +26,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         keyboard.startEditing()
+        applyKeyboardSize(keyboard.preferences)
         updateAppearance()
     }
 

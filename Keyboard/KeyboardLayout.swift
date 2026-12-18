@@ -16,6 +16,14 @@ enum Key: Equatable {
         return Self.alternates[value]
     }
 
+    var alternatePicker: [[String]]? {
+        guard case .text(".") = self else { return nil }
+        return [
+            ["(", ")", "/", "-", ":", ";"],
+            ["…", "\"", "'", ",", "?", "!"]
+        ]
+    }
+
     var wordDelimiter: String? {
         switch self {
         case .space: " "
@@ -27,6 +35,11 @@ enum Key: Equatable {
     var isLetter: Bool {
         guard case let .text(value) = self else { return false }
         return value.first?.isASCII == true && value.first?.isLetter == true
+    }
+
+    var isNumber: Bool {
+        guard case let .text(value) = self else { return false }
+        return value.first?.isASCII == true && value.first?.isNumber == true
     }
 }
 
@@ -42,7 +55,7 @@ enum Layer {
     }
 }
 
-enum ToolPlacement: String, CaseIterable {
+enum ToolPlacement: String, CaseIterable, Codable {
     case sides = "Outer edges"
     case inline = "Bottom row"
     case toolbar = "Toolbar"
@@ -79,31 +92,41 @@ struct KeyboardLayout {
     var wide: Bool { size.width >= 640 }
     var split: Bool { wide && splitEnabled }
 
-    // iOS already insets the Duo extension. Only reserve an outer column
-    // when the user puts the two tools outside the thumb groups.
+    // iOS already insets the Duo extension. Keep each split thumb cluster
+    // comfortably near the outer edges with a wide center gap across the fold.
     private var atEdges: Bool { tools == .sides && size.width - 2 * safeInset >= 720 }
     private var inset: CGFloat { wide ? max(5, safeInset) : 0 }
     private var pitch: CGFloat {
         if !split { return (size.width - 2 * inset) / 10 }
-        let columns: CGFloat = atEdges ? 13 : 11
-        return min(94, (size.width - 2 * inset - 52) / columns)
+        let columns: CGFloat = atEdges ? 12 : 10
+        let minGap: CGFloat = size.width - 2 * inset >= 720 ? 140 : 88
+        return min(56, (size.width - 2 * inset - minGap) / columns)
     }
     private var left: CGFloat { inset + (atEdges ? pitch : 0) }
-    var toolbarInset: CGFloat { wide ? max(14, left) : 4 }
+    var toolbarInset: CGFloat { wide ? left : 4 }
     private var toolbarHeight: CGFloat {
         min(44, (size.height - bottomPadding) * 0.18)
     }
     var settingsFrame: CGRect {
-        let offset: CGFloat = tools == .toolbar ? (wide ? 224 : 50) : 0
-        return CGRect(x: toolbarInset + offset, y: 0, width: 44, height: toolbarHeight)
+        let width: CGFloat = wide ? 44 : 40
+        let toolWidth: CGFloat = wide ? 96 : (size.width < 360 ? 44 : 48)
+        let offset: CGFloat = tools == .toolbar ? (wide ? toolWidth * 2 + 10 : toolWidth) : 0
+        return CGRect(x: toolbarInset + offset, y: 0, width: width, height: toolbarHeight)
+    }
+    var dismissFrame: CGRect {
+        let width: CGFloat = wide ? 44 : 40
+        return CGRect(x: size.width - toolbarInset - width, y: 0, width: width, height: toolbarHeight)
     }
     var suggestionFrame: CGRect {
         if wide {
-            let width = min(350, size.width / 2 - toolbarInset - 22, size.width - toolbarInset - settingsFrame.maxX - 4)
-            return CGRect(x: size.width - width - toolbarInset, y: 0, width: width, height: toolbarHeight)
+            let rightEdge = dismissFrame.minX - 4
+            let target = split ? max(240, 5 * pitch - 48) : size.width / 2 - toolbarInset - 66
+            let width = min(340, target, rightEdge - settingsFrame.maxX - 4)
+            return CGRect(x: rightEdge - width, y: 0, width: max(0, width), height: toolbarHeight)
         }
-        let pad: CGFloat = tools == .toolbar ? 54 : 6
-        return CGRect(x: settingsFrame.maxX, y: 0, width: size.width - settingsFrame.maxX - pad, height: toolbarHeight)
+        let toolWidth: CGFloat = size.width < 360 ? 44 : 48
+        let rightEdge = tools == .toolbar ? dismissFrame.minX - toolWidth : dismissFrame.minX - 2
+        return CGRect(x: settingsFrame.maxX, y: 0, width: max(0, rightEdge - settingsFrame.maxX), height: toolbarHeight)
     }
 
     // Hit areas tile each row. KeyButton draws the cap inside the hit area.
@@ -126,57 +149,100 @@ struct KeyboardLayout {
         }
 
         for (row, letters) in rows.enumerated() {
-            let inset = CGFloat(10 - letters.count) / 2
-            for (i, letter) in letters.enumerated() {
-                let column = CGFloat(i) + inset
-                let key = Key.text(String(letter))
-                if !split || column < 5 {
-                    place(key, row, column)
+            let chars = Array(letters)
+            if split {
+                switch chars.count {
+                case 10:
+                    for i in 0..<5 { place(.text(String(chars[i])), row, CGFloat(i)) }
+                    for i in 5..<10 { place(.text(String(chars[i])), row, CGFloat(i - 5), onRight: true) }
+                case 9:
+                    // Keep the home row's subtle outer stagger while aligning both inner edges
+                    // cleanly to the 5-column thumb blocks (duplicating G on both sides).
+                    let homeSpan: CGFloat = 0.95
+                    for i in 0..<5 { place(.text(String(chars[i])), row, 0.25 + CGFloat(i) * homeSpan, span: homeSpan) }
+                    for i in 4..<9 { place(.text(String(chars[i])), row, CGFloat(i - 4) * homeSpan, span: homeSpan, onRight: true) }
+                default:
+                    // Seven-key row: Shift/More + 4 keys on left, 4 keys + Backspace on right
+                    // (duplicating the middle key, V on letters), all aligned to 0...5.
+                    let half = (chars.count + 1) / 2
+                    for i in 0..<half { place(.text(String(chars[i])), row, 1 + CGFloat(i)) }
+                    for i in (chars.count - half)..<chars.count {
+                        place(.text(String(chars[i])), row, CGFloat(i - (chars.count - half)), onRight: true)
+                    }
                 }
-                // Duplicate the center key (G or V) so either thumb can reach it.
-                if split && column >= 4.5 {
-                    place(key, row, column - 5, onRight: true)
+            } else {
+                let inset = CGFloat(10 - chars.count) / 2
+                for (i, letter) in chars.enumerated() {
+                    place(.text(String(letter)), row, CGFloat(i) + inset)
                 }
             }
         }
 
-        place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1.5)
-        place(.backspace, bottom - 1, split ? 3.5 : 8.5, span: 1.5, onRight: split)
+        if split {
+            place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1)
+            place(.backspace, bottom - 1, 4, span: 1, onRight: true)
+        } else {
+            place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1.5)
+            place(.backspace, bottom - 1, 8.5, span: 1.5)
+        }
         // Beside the thumb groups when there is room, in the last row on a narrow display.
         let inline = tools != .toolbar && !atEdges
         if atEdges {
             place(.paste, bottom, -1)
             place(.voice, bottom, 5, onRight: true)
         } else if tools == .toolbar {
-            let toolWidth: CGFloat = wide ? 108 : 50
+            let toolWidth: CGFloat = wide ? 96 : (width < 360 ? 44 : 48)
             let inset = toolbarInset
             result.append(Placement(key: .paste, frame: CGRect(x: inset, y: 0, width: toolWidth, height: toolbarHeight)))
-            result.append(Placement(key: .voice, frame: CGRect(x: wide ? inset + 116 : width - toolWidth - inset, y: 0, width: toolWidth, height: toolbarHeight)))
+            let voiceX = wide ? inset + toolWidth + 6 : dismissFrame.minX - toolWidth
+            result.append(Placement(key: .voice, frame: CGRect(x: voiceX, y: 0, width: toolWidth, height: toolbarHeight)))
         }
-        let modeWidth: CGFloat = split ? 1 : 1.3
-        place(layer == .letters ? .symbols : .letters, bottom, 0, span: modeWidth)
-        var column = modeWidth
-        if showsGlobe {
-            place(.globe, bottom, column)
-            column += 1
-        }
-        if inline {
-            place(.paste, bottom, column)
-            column += 1
-        }
-        place(.text(layer == .more ? "<" : ","), bottom, column)
-        let start = column + 1
-        let end: CGFloat = split ? 3.5 : 8.6
-        let period = end - (inline ? 2 : 1)
         if split {
-            place(.space, bottom, start, span: 5.5 - start)
-            place(.space, bottom, -0.5, span: period + 0.5, onRight: true)
+            let leftMode: CGFloat = (inline && showsGlobe) ? 0.95 : 1.0
+            let auxSpan: CGFloat = inline ? (showsGlobe ? 0.85 : 0.9) : 1.0
+            place(layer == .letters ? .symbols : .letters, bottom, 0, span: leftMode)
+            var column = leftMode
+            if showsGlobe {
+                place(.globe, bottom, column, span: auxSpan)
+                column += auxSpan
+            }
+            if inline {
+                place(.paste, bottom, column, span: auxSpan)
+                column += auxSpan
+            }
+            place(.text(layer == .more ? "<" : ","), bottom, column, span: auxSpan)
+            let leftSpaceStart = column + auxSpan
+            place(.space, bottom, leftSpaceStart, span: 5 - leftSpaceStart)
+
+            let returnSpan: CGFloat = 1.0
+            let voiceSpan: CGFloat = inline ? 0.95 : 0
+            let periodSpan: CGFloat = inline ? 0.9 : 1.0
+            let periodStart = 5 - returnSpan - voiceSpan - periodSpan
+            place(.space, bottom, 0, span: periodStart, onRight: true)
+            place(.text(layer == .more ? ">" : "."), bottom, periodStart, span: periodSpan, onRight: true)
+            if inline { place(.voice, bottom, 5 - returnSpan - voiceSpan, span: voiceSpan, onRight: true) }
+            place(.enter, bottom, 5 - returnSpan, span: returnSpan, onRight: true)
         } else {
+            let modeWidth: CGFloat = 1.3
+            place(layer == .letters ? .symbols : .letters, bottom, 0, span: modeWidth)
+            var column = modeWidth
+            if showsGlobe {
+                place(.globe, bottom, column)
+                column += 1
+            }
+            if inline {
+                place(.paste, bottom, column)
+                column += 1
+            }
+            place(.text(layer == .more ? "<" : ","), bottom, column)
+            let start = column + 1
+            let end: CGFloat = 8.6
+            let period = end - (inline ? 2 : 1)
             place(.space, bottom, start, span: period - start)
+            place(.text(layer == .more ? ">" : "."), bottom, period)
+            if inline { place(.voice, bottom, end - 1) }
+            place(.enter, bottom, end, span: 1.4)
         }
-        place(.text(layer == .more ? ">" : "."), bottom, period, onRight: split)
-        if inline { place(.voice, bottom, end - 1, onRight: split) }
-        place(.enter, bottom, end, span: split ? 1.5 : 1.4, onRight: split)
         return result
     }
 }
