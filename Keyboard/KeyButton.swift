@@ -15,6 +15,7 @@ final class KeyButton: UIControl {
     var onSettings: (() -> Void)?
     var onFeedback: (() -> Void)?
     var holdMilliseconds = 300
+    var showsPressPopup = true
     var onPaste: ((String) -> Void)?
     private var pasteControl: UIPasteControl?
     private let inToolbar: Bool
@@ -28,6 +29,8 @@ final class KeyButton: UIControl {
     private let hint = UILabel()
     private let icon = UIImageView()
     private var preview: UILabel?
+    private(set) var pressPopup: KeyPopupView?
+    private var dismissPopupTask: Task<Void, Never>?
     private var punctuationPicker: PunctuationPickerView?
     private var pickerAnchorPoint: CGPoint?
     private var pickerMoved = false
@@ -216,7 +219,7 @@ final class KeyButton: UIControl {
     private func updateColor() {
         if key == .paste || (inToolbar && !isHighlighted) {
             cap.backgroundColor = .clear
-        } else if isHighlighted {
+        } else if isHighlighted && pressPopup == nil {
             cap.backgroundColor = .systemGray3
         } else if isAction {
             cap.backgroundColor = .systemBlue
@@ -244,6 +247,7 @@ final class KeyButton: UIControl {
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         if key == .globe { return true }
+        dismissPressPopup(immediate: true)
         cancelled = false
         dragging = false
         pickerMoved = false
@@ -251,6 +255,7 @@ final class KeyButton: UIControl {
         if onStroke != nil { stroke = [touch.location(in: superview)] }
         cursorAnchor = touch.location(in: self).x
         isHighlighted = true
+        showPressPopup()
         onFeedback?()
         if key == .backspace {
             onPress?(key)
@@ -333,6 +338,7 @@ final class KeyButton: UIControl {
                 swiping = true
                 pending?.cancel()
                 isHighlighted = false
+                dismissPressPopup(immediate: true)
             }
         }
         if swiping { onStroke?(.drawing(stroke)) }
@@ -358,7 +364,9 @@ final class KeyButton: UIControl {
         }
         let output = preview?.text.map(Key.text) ?? key
         let shouldInsert = !cancelled && !dragging && key != .globe && key != .backspace
-        resetTracking()
+        let lingerPopup = shouldInsert && preview == nil && pressPopup != nil
+        resetTracking(keepPressPopup: lingerPopup)
+        if lingerPopup { dismissPressPopup(immediate: false) }
         if shouldInsert { onPress?(output) }
     }
 
@@ -366,12 +374,17 @@ final class KeyButton: UIControl {
         resetTracking()
     }
 
+    override func willMove(toSuperview newSuperview: UIView?) {
+        if newSuperview == nil { resetTracking() }
+        super.willMove(toSuperview: newSuperview)
+    }
+
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil { resetTracking() }
         super.willMove(toWindow: newWindow)
     }
 
-    private func resetTracking() {
+    private func resetTracking(keepPressPopup: Bool = false) {
         if swiping { onStroke?(.cancelled) }
         swiping = false
         stroke.removeAll()
@@ -379,6 +392,7 @@ final class KeyButton: UIControl {
         pending = nil
         cancelled = true
         isHighlighted = false
+        if !keepPressPopup { dismissPressPopup(immediate: true) }
         preview?.removeFromSuperview()
         preview = nil
         punctuationPicker?.removeFromSuperview()
@@ -388,7 +402,44 @@ final class KeyButton: UIControl {
         layer.zPosition = 0
     }
 
-    private func showPicker(_ rows: [[String]]) {
+    func showPressPopup() {
+        guard showsPressPopup, case .text = key, let text = title.text, !text.isEmpty,
+              let container = superview else { return }
+        if cap.frame.isEmpty { layoutIfNeeded() }
+        guard !cap.frame.isEmpty else { return }
+        dismissPressPopup(immediate: true)
+        let capFrame = cap.frame.offsetBy(dx: frame.minX, dy: frame.minY)
+        let geometry = KeyPopupView.layout(for: capFrame, capRadius: cap.layer.cornerRadius, in: container.bounds)
+        let popup = KeyPopupView(text: text, geometry: geometry)
+        popup.layer.zPosition = 2
+        container.addSubview(popup)
+        pressPopup = popup
+        updateColor()
+    }
+
+    func dismissPressPopup(immediate: Bool) {
+        dismissPopupTask?.cancel()
+        dismissPopupTask = nil
+        guard let popup = pressPopup else { return }
+        if immediate {
+            popup.removeFromSuperview()
+            pressPopup = nil
+            updateColor()
+            return
+        }
+        dismissPopupTask = Task { [weak self, weak popup] in
+            try? await Task.sleep(for: .milliseconds(55))
+            guard !Task.isCancelled else { return }
+            popup?.removeFromSuperview()
+            if self?.pressPopup === popup {
+                self?.pressPopup = nil
+                self?.updateColor()
+            }
+        }
+    }
+
+    func showPicker(_ rows: [[String]]) {
+        dismissPressPopup(immediate: true)
         guard let container = superview else { return }
         let picker = PunctuationPickerView(rows: rows, defaultSelection: (rows.count - 1, max(0, (rows.last?.count ?? 1) - 2)))
         picker.place(above: frame, in: container.bounds)
@@ -409,9 +460,11 @@ final class KeyButton: UIControl {
         }
     }
 
-    private func showAlternate(_ value: String) {
+    func showAlternate(_ value: String) {
+        dismissPressPopup(immediate: true)
         let size = max(44, cap.bounds.height + 6)
-        let label = UILabel(frame: CGRect(x: bounds.midX - size / 2, y: -size, width: size, height: size))
+        let y = superview != nil ? max(2 - frame.minY, -size) : -size
+        let label = UILabel(frame: CGRect(x: bounds.midX - size / 2, y: y, width: size, height: size))
         if let container = superview {
             label.frame.origin.x = min(max(label.frame.minX, 2 - frame.minX), container.bounds.width - size - frame.minX - 2)
         }
@@ -422,7 +475,7 @@ final class KeyButton: UIControl {
         label.textColor = .white
         label.layer.cornerRadius = 14
         label.layer.masksToBounds = true
-        layer.zPosition = 1
+        layer.zPosition = 2
         addSubview(label)
         preview = label
         if !UIAccessibility.isReduceMotionEnabled {
@@ -431,6 +484,147 @@ final class KeyButton: UIControl {
         }
         onFeedback?()
         UIAccessibility.post(notification: .announcement, argument: value)
+    }
+}
+
+/// Native-style raised character preview callout shown above a touched key.
+final class KeyPopupView: UIView {
+    struct Geometry: Equatable {
+        let frame: CGRect
+        let headRect: CGRect
+        let baseRect: CGRect
+        let headRadius: CGFloat
+        let baseRadius: CGFloat
+        let shoulderY: CGFloat
+        let neckBottomY: CGFloat
+
+        func makePath() -> CGPath {
+            let path = UIBezierPath()
+            let h = headRect
+            let b = baseRect
+            let hr = headRadius
+            let br = baseRadius
+            let handle = (neckBottomY - shoulderY) * 0.56
+
+            path.move(to: CGPoint(x: h.minX, y: h.minY + hr))
+            path.addArc(withCenter: CGPoint(x: h.minX + hr, y: h.minY + hr),
+                        radius: hr, startAngle: .pi, endAngle: -.pi / 2, clockwise: true)
+            path.addLine(to: CGPoint(x: h.maxX - hr, y: h.minY))
+            path.addArc(withCenter: CGPoint(x: h.maxX - hr, y: h.minY + hr),
+                        radius: hr, startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+            path.addLine(to: CGPoint(x: h.maxX, y: shoulderY))
+            path.addCurve(to: CGPoint(x: b.maxX, y: neckBottomY),
+                          controlPoint1: CGPoint(x: h.maxX, y: shoulderY + handle),
+                          controlPoint2: CGPoint(x: b.maxX, y: neckBottomY - handle))
+            path.addLine(to: CGPoint(x: b.maxX, y: b.maxY - br))
+            path.addArc(withCenter: CGPoint(x: b.maxX - br, y: b.maxY - br),
+                        radius: br, startAngle: 0, endAngle: .pi / 2, clockwise: true)
+            path.addLine(to: CGPoint(x: b.minX + br, y: b.maxY))
+            path.addArc(withCenter: CGPoint(x: b.minX + br, y: b.maxY - br),
+                        radius: br, startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+            path.addLine(to: CGPoint(x: b.minX, y: neckBottomY))
+            path.addCurve(to: CGPoint(x: h.minX, y: shoulderY),
+                          controlPoint1: CGPoint(x: b.minX, y: neckBottomY - handle),
+                          controlPoint2: CGPoint(x: h.minX, y: shoulderY + handle))
+            path.close()
+            return path.cgPath
+        }
+    }
+
+    static func layout(for capFrame: CGRect, capRadius: CGFloat, in container: CGRect) -> Geometry {
+        let sideMargin: CGFloat = 3
+        let topMargin: CGFloat = 2
+        let idealHeadWidth = max(capFrame.width + 12, min(capFrame.width + 18, max(52, capFrame.width * 1.35)))
+        let headWidth = min(idealHeadWidth, max(capFrame.width, container.width - 2 * sideMargin))
+        let rawHeadX = capFrame.midX - headWidth / 2
+        let clampedHeadX = min(max(sideMargin, rawHeadX), max(sideMargin, container.width - headWidth - sideMargin))
+        let headMinX = min(clampedHeadX, capFrame.minX)
+        let headMaxX = max(clampedHeadX + headWidth, capFrame.maxX)
+
+        let idealHeadHeight = max(44, min(56, capFrame.height + 16))
+        let idealNeck: CGFloat = 10
+        let availableAbove = capFrame.minY - topMargin
+        let headHeight: CGFloat
+        let headMinY: CGFloat
+        if availableAbove >= idealHeadHeight + idealNeck {
+            headHeight = idealHeadHeight
+            headMinY = capFrame.minY - idealNeck - headHeight
+        } else {
+            let neck = max(4, min(idealNeck, availableAbove - 42))
+            headHeight = max(34, min(idealHeadHeight, availableAbove - neck))
+            headMinY = max(topMargin, capFrame.minY - neck - headHeight)
+        }
+
+        let headWorld = CGRect(x: headMinX, y: headMinY, width: headMaxX - headMinX, height: headHeight)
+        let frame = headWorld.union(capFrame)
+        let headRect = headWorld.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let baseRect = capFrame.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let headRadius = min(13, headRect.width * 0.24, headRect.height * 0.28)
+        let baseRadius = min(capRadius, baseRect.width * 0.31, baseRect.height * 0.31)
+        let shoulderY = max(headRect.minY + headRadius, headRect.maxY - min(6, headRadius * 0.45))
+        let neckBottomY = min(baseRect.maxY - baseRadius, max(baseRect.minY + 6, shoulderY + 10))
+        return Geometry(frame: frame, headRect: headRect, baseRect: baseRect,
+                        headRadius: headRadius, baseRadius: baseRadius,
+                        shoulderY: shoulderY, neckBottomY: neckBottomY)
+    }
+
+    let text: String
+    let geometry: Geometry
+    private let shapeLayer = CAShapeLayer()
+    private let label = UILabel()
+
+    init(text: String, geometry: Geometry) {
+        self.text = text
+        self.geometry = geometry
+        super.init(frame: geometry.frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        accessibilityIdentifier = "key.popup"
+
+        let path = geometry.makePath()
+        shapeLayer.path = path
+        shapeLayer.lineWidth = 0.5
+        layer.addSublayer(shapeLayer)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowPath = path
+
+        label.text = text
+        label.textAlignment = .center
+        label.textColor = .label
+        label.font = .systemFont(ofSize: min(34, max(22, geometry.headRect.height * 0.66)), weight: .regular)
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.65
+        label.frame = CGRect(x: geometry.headRect.minX + 3, y: geometry.headRect.minY,
+                             width: max(0, geometry.headRect.width - 6),
+                             height: max(0, geometry.headRect.height - 2))
+        addSubview(label)
+
+        applyAppearance()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: KeyPopupView, _: UITraitCollection) in
+            view.applyAppearance()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        applyAppearance()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        shapeLayer.fillColor = (dark ? UIColor(white: 0.42, alpha: 1) : .white).cgColor
+        shapeLayer.strokeColor = (dark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.10)).cgColor
+        layer.shadowOpacity = dark ? 0.42 : 0.22
+        layer.shadowRadius = dark ? 8 : 7
+        layer.shadowOffset = CGSize(width: 0, height: dark ? 3 : 2.5)
     }
 }
 
