@@ -110,8 +110,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if rebuild {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = placements.map { placement in
-                let labeled = preferences.tools == .toolbar && layout.wide && [.voice, .paste].contains(placement.key)
-                let button = KeyButton(key: placement.key, inToolbar: labeled)
+                let inToolbar = preferences.tools == .toolbar && [.voice, .paste].contains(placement.key)
+                let button = KeyButton(key: placement.key, inToolbar: inToolbar)
                 if placement.key.isLetter && preferences.swipe {
                     button.onStroke = { [weak self] event in self?.trackSwipe(event) }
                 }
@@ -586,6 +586,8 @@ private final class ToolbarActionButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let pointSize = min(15.5, max(13, bounds.height * 0.48))
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
         iconView.frame = bounds
     }
 

@@ -56,13 +56,13 @@ final class KeyButton: UIControl {
         if key == .paste {
             pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
             let config = UIPasteControl.Configuration()
-            config.displayMode = inToolbar ? .iconAndLabel : .iconOnly
+            config.displayMode = .iconOnly
             config.baseForegroundColor = .label
             config.baseBackgroundColor = Self.capColor
-            config.cornerRadius = 12
+            config.cornerRadius = inToolbar ? 9 : 12
             let control = UIPasteControl(configuration: config)
-            // The icon-only control occupies a fixed key, independent of text size.
-            if !inToolbar { control.traitOverrides.preferredContentSizeCategory = .large }
+            // Keep the icon-only control compact and independent of Dynamic Type.
+            control.traitOverrides.preferredContentSizeCategory = inToolbar ? .small : .large
             control.target = self
             control.accessibilityLabel = "Paste"
             control.accessibilityIdentifier = "pasteText"
@@ -154,10 +154,9 @@ final class KeyButton: UIControl {
             isAction = symbol == nil
         }
         title.text = symbol == nil && key != .space && key != .paste ? label : nil
-        if inToolbar && key == .voice { title.text = label }
         title.textColor = isAction ? .white : .label
         icon.image = symbol.flatMap { UIImage(systemName: $0) }
-        icon.tintColor = .label
+        icon.tintColor = inToolbar ? .secondaryLabel : .label
         accessibilityLabel = label
         let identifier = label == "?123" ? "123" : (key == .more ? "#+=" : label.lowercased())
         accessibilityIdentifier = "key." + identifier
@@ -167,7 +166,7 @@ final class KeyButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let gap = min(5.5, max(2.2, (bounds.height - 29) * 0.22))
+        let gap = min(5.5, max(bounds.height < 26 ? 1.8 : 2.2, (bounds.height - 29) * 0.22))
         let side: CGFloat = bounds.width < 44 ? 3 : 5
         // Match Apple's wider breathing gap between Shift and Z, and between M and Delete.
         var leftInset = side
@@ -181,18 +180,27 @@ final class KeyButton: UIControl {
                            width: max(0, bounds.width - leftInset - rightInset),
                            height: max(0, bounds.height - 2 * gap))
         if let pasteControl {
-            let width = min(bounds.width, max(44, cap.bounds.width))
-            let height = min(bounds.height, max(44, cap.bounds.height))
-            pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
-                                        width: width, height: height)
+            if inToolbar {
+                let width = min(bounds.width, max(40, cap.bounds.width))
+                let height = min(bounds.height, max(34, cap.bounds.height))
+                pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                            width: width, height: height)
+            } else {
+                let width = min(bounds.width, max(44, cap.bounds.width))
+                let height = min(bounds.height, max(44, cap.bounds.height))
+                pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                            width: width, height: height)
+            }
         }
         let width = cap.bounds.width
         let height = cap.bounds.height
         cap.layer.cornerRadius = min(height * 0.31, width * 0.31)
         let letterSize: CGFloat = min(22, min(height * 0.56, width * 0.63))
+        let numberSize: CGFloat = min(16, min(height * 0.58, width * 0.58))
+        let symbolSize: CGFloat = min(22, min(height * 0.62, width * 0.66))
         let size: CGFloat
         if case .text = key {
-            size = key.isLetter ? letterSize : (isNumber ? 18 : 22)
+            size = key.isLetter ? letterSize : (isNumber ? numberSize : symbolSize)
         } else {
             size = 16
         }
@@ -201,11 +209,13 @@ final class KeyButton: UIControl {
         title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
         hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
         hint.frame = CGRect(x: width - 16, y: height > 34 ? 1 : 0, width: 14, height: 14)
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: min(20, height * 0.55))
-        icon.frame = cap.bounds
-        if key == .voice && inToolbar {
-            icon.frame.size.width = 26
-            title.frame = cap.bounds.insetBy(dx: 14, dy: 0).offsetBy(dx: 11, dy: 0)
+        if inToolbar {
+            let pointSize = min(15.5, max(13, bounds.height * 0.48))
+            icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+            icon.frame = cap.bounds
+        } else {
+            icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: min(20, height * 0.55))
+            icon.frame = cap.bounds
         }
     }
 
