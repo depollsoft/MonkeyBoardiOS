@@ -13,6 +13,7 @@
 		194777D3F29500D5C40BBE28 /* KeyboardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0BBA8E7B35D544FADF7521F /* KeyboardUITests.swift */; };
 		23226428BD2AED053A70E262 /* English.txt in Resources */ = {isa = PBXBuildFile; fileRef = B9942B123D5BCEB8C396785D /* English.txt */; };
 		375773DFD483DFEB63C1EF36 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
+		3D6FD8D57DE164633CFFC44C /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */; };
 		47B367D930BB7BC997E92698 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		48D3C87477B35C3330BFA039 /* KeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */; };
 		4AF08A4B02F692876D3A0FF0 /* English.txt in Resources */ = {isa = PBXBuildFile; fileRef = B9942B123D5BCEB8C396785D /* English.txt */; };
@@ -85,6 +86,7 @@
 		64024907F49BBE2F24331868 /* KeyboardViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
 		88EC9F769AD17D65B714BD98 /* KeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		8AE7AE19145CB30FB4E7F552 /* SwipeInput.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SwipeInput.swift; sourceTree = "<group>"; };
+		8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = "document.icon-composer"; path = AppIcon.icon; sourceTree = "<group>"; };
 		9097C823ED72147E384D0FEE /* SwipeDecoder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SwipeDecoder.swift; sourceTree = "<group>"; };
 		90D5BA610510ADA399E49F5A /* MonkeyKeyboardApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MonkeyKeyboardApp.swift; sourceTree = "<group>"; };
 		92863047F040D5CF0A8090AB /* KeyboardView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardView.swift; sourceTree = "<group>"; };
@@ -172,6 +174,7 @@
 			children = (
 				39B154558F403E2E4BF49261 /* Assets.xcassets */,
 				90D5BA610510ADA399E49F5A /* MonkeyKeyboardApp.swift */,
+				8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */,
 			);
 			name = App;
 			path = App;
@@ -370,6 +373,7 @@
 				FB851B6466E128E23E26AA39 /* Assets.xcassets in Resources */,
 				FB9EAE8BE864E55041407BAB /* PrivacyInfo.xcprivacy in Resources */,
 				4AF08A4B02F692876D3A0FF0 /* English.txt in Resources */,
+				3D6FD8D57DE164633CFFC44C /* AppIcon.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -544,6 +548,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = xyz.depollsoft.monkeykeyboard.keyboard;
+				PROVISIONING_PROFILE_SPECIFIER = "$(MK_KEYBOARD_PROFILE)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				SUPPORTS_MACCATALYST = NO;
@@ -573,6 +578,7 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Monkey Keyboard";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -693,6 +699,7 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Monkey Keyboard";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -701,6 +708,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = xyz.depollsoft.monkeykeyboard;
+				PROVISIONING_PROFILE_SPECIFIER = "$(MK_APP_PROFILE)";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = "1,2";

@@ -1,0 +1,79 @@
+# frozen_string_literal: true
+
+require_relative 'delivery'
+require_relative 'match_git_persistence'
+
+default_platform(:ios)
+
+platform :ios do
+  private_lane :credentials do |options|
+    Delivery.check_credentials!(write: options[:write])
+    setup_ci if ENV['CI']
+    app_store_connect_api_key(
+      key_id: ENV.fetch('APP_STORE_CONNECT_API_KEY_ID'),
+      issuer_id: ENV.fetch('APP_STORE_CONNECT_API_ISSUER_ID'),
+      key_content: ENV.fetch('APP_STORE_CONNECT_API_KEY_CONTENT'),
+      is_key_content_base64: false
+    )
+  end
+
+  desc 'Register missing IDs and refresh only the two Monkey Keyboard App Store profiles'
+  lane :regenerate_profiles do
+    key = credentials(write: true)
+    Delivery::IDENTIFIERS.each do |identifier, name|
+      next if Spaceship::ConnectAPI::BundleId.find(identifier)
+
+      Spaceship::ConnectAPI::BundleId.create(
+        name: name, platform: Spaceship::ConnectAPI::Platform::IOS, identifier: identifier
+      )
+    end
+    require 'match'
+    storage = Match::Storage::GitStorage
+    storage.prepend(MatchGitPersistence) unless storage.ancestors.include?(MatchGitPersistence)
+    authorization = ENV['MATCH_GIT_WRITE_BASIC_AUTHORIZATION'].to_s
+    authorization = ENV.fetch('MATCH_GIT_BASIC_AUTHORIZATION') if authorization.empty?
+    match(type: 'appstore', team_id: Delivery::TEAM_ID, api_key: key,
+          app_identifier: Delivery::IDENTIFIERS.keys, readonly: false, force: true,
+          git_basic_authorization: authorization)
+  end
+
+  desc 'Sign both targets with existing Match profiles and upload an internal TestFlight build'
+  lane :beta do
+    key = credentials(write: false)
+    app = Spaceship::ConnectAPI::App.find(Delivery::APP)
+    UI.user_error!("Create the App Store Connect record for #{Delivery::APP} before uploading.") unless app
+
+    match(type: 'appstore', team_id: Delivery::TEAM_ID, api_key: key,
+          app_identifier: Delivery::IDENTIFIERS.keys, readonly: true)
+    profiles = lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING]
+    number = ENV.fetch('BUILD_NUMBER') { (Time.now.to_i / 10).to_s }
+    archive = File.join(Delivery::ROOT, 'build/MonkeyKeyboard.xcarchive')
+    ipa = build_app(
+      project: 'MonkeyKeyboard.xcodeproj',
+      scheme: 'MonkeyKeyboard',
+      configuration: 'Release',
+      destination: 'generic/platform=iOS',
+      clean: true,
+      output_directory: File.join(Delivery::ROOT, 'build'),
+      archive_path: archive,
+      xcargs: Delivery.signing_arguments(profiles, number),
+      export_method: 'app-store',
+      skip_profile_detection: true,
+      export_options: {
+        teamID: Delivery::TEAM_ID, signingStyle: 'manual',
+        provisioningProfiles: profiles, manageAppVersionAndBuildNumber: false
+      }
+    )
+    sh('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    pilot(
+      api_key: key,
+      app_identifier: Delivery::APP,
+      ipa: ipa,
+      changelog: ENV.fetch('TESTFLIGHT_NOTES', 'Try swipe typing, hold for punctuation, and switch between split and compact layouts.'),
+      skip_waiting_for_build_processing: false,
+      skip_submission: false,
+      distribute_external: false,
+      uses_non_exempt_encryption: false
+    )
+  end
+end

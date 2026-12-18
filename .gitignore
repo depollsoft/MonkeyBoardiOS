@@ -6,3 +6,15 @@ xcuserdata/
 *.xcuserstate
 *.xcresult
 *.xcarchive
+.bundle/
+vendor/bundle/
+fastlane/report.xml
+fastlane/README.md
+fastlane/test_output/
+.env
+.env.*
+*.p8
+*.p12
+*.mobileprovision
+*.ipa
+*.dSYM.zip

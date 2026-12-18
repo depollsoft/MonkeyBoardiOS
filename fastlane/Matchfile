@@ -1,0 +1,4 @@
+git_url(ENV.fetch('MATCH_GIT_URL', 'https://github.com/depollsoft/certificates.git'))
+storage_mode('git')
+type('appstore')
+app_identifier(['xyz.depollsoft.monkeykeyboard', 'xyz.depollsoft.monkeykeyboard.keyboard'])
