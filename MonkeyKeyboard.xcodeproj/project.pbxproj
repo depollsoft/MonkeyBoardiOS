@@ -14,6 +14,9 @@
 		23226428BD2AED053A70E262 /* English.txt in Resources */ = {isa = PBXBuildFile; fileRef = B9942B123D5BCEB8C396785D /* English.txt */; };
 		375773DFD483DFEB63C1EF36 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */; };
+		40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
+		40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
+		40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
 		3D6FD8D57DE164633CFFC44C /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */; };
 		47B367D930BB7BC997E92698 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		48D3C87477B35C3330BFA039 /* KeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */; };
@@ -101,6 +104,7 @@
 		B9942B123D5BCEB8C396785D /* English.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = English.txt; sourceTree = "<group>"; };
 		BB9C49C9B567E8ED0F787E5D /* KeyboardTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KeyboardTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardSettings.swift; sourceTree = "<group>"; };
+		40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = UserDictionary.swift; sourceTree = "<group>"; };
 		CFF45281CAE6ED14B450C3A9 /* KeyboardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardTests.swift; sourceTree = "<group>"; };
 		D377B68DC24BB871CFADFC07 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		E227CD36753A2D9438472498 /* KeyButton.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyButton.swift; sourceTree = "<group>"; };
@@ -171,6 +175,7 @@
 				B9942B123D5BCEB8C396785D /* English.txt */,
 				50C12E6D32606AA9635AC1DE /* Words.md */,
 				BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */,
+				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
 			);
 			name = Keyboard;
 			path = Keyboard;
@@ -402,6 +407,7 @@
 				B6B64ABC1E73C9713D7CCB57 /* SwipeDecoder.swift in Sources */,
 				4DB82FFDAA48C8CAA58B7DDA /* SwipeInput.swift in Sources */,
 				38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */,
+				40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -418,6 +424,7 @@
 				8C6FC936AA66F10EF6BA68FE /* SwipeDecoder.swift in Sources */,
 				587510428E9FD2812B3D0051 /* SwipeInput.swift in Sources */,
 				81ED621F054FF1CADED64D60 /* KeyboardSettings.swift in Sources */,
+				40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -442,6 +449,7 @@
 				59DAB7939CF375A71D6717F9 /* SwipeDecoder.swift in Sources */,
 				73ABDEC6A3857550C4BBB9D4 /* SwipeInput.swift in Sources */,
 				D3735F460C3755BD78C42E2E /* KeyboardSettings.swift in Sources */,
+				40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

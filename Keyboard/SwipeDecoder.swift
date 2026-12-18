@@ -437,7 +437,8 @@ struct SwipeDecoder: Sendable {
         return prevRow[count - 1] / Double(count)
     }
 
-    func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared) -> [String] {
+    func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared,
+                    extraBuckets: [Int: [SwipeLexicon.Entry]] = [:]) -> [String] {
         guard let first = input.first, let last = input.last else { return [] }
         let origin = normalize(first), end = normalize(last)
         var trace = [origin]
@@ -508,7 +509,14 @@ struct SwipeDecoder: Sendable {
 
         for start in starts {
             for finish in ends {
-                for entry in lexicon.buckets[start * 26 + finish] {
+                let bucketIndex = start * 26 + finish
+                let baseEntries = lexicon.buckets[bucketIndex]
+                let extraEntries = extraBuckets[bucketIndex] ?? []
+                let totalEntries = baseEntries.count + extraEntries.count
+                for entryIndex in 0..<totalEntries {
+                    let entry = entryIndex < baseEntries.count
+                        ? baseEntries[entryIndex]
+                        : extraEntries[entryIndex - baseEntries.count]
                     // For the repeated G and V keys, compare both routes. Bound
                     // the search even for unusual words with many repetitions.
                     var variants = 1
@@ -585,7 +593,13 @@ struct SwipeDecoder: Sendable {
                         }
                     } while variant < variants
                     if matches {
-                        best.append((entry.word, bestScore))
+                        if let existing = best.firstIndex(where: { $0.word.lowercased() == entry.word.lowercased() }) {
+                            if bestScore < best[existing].score {
+                                best[existing] = (entry.word, bestScore)
+                            }
+                        } else {
+                            best.append((entry.word, bestScore))
+                        }
                         best.sort { $0.score < $1.score }
                         if best.count > 3 { best.removeLast() }
                     }

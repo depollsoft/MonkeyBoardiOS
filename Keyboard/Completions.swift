@@ -104,7 +104,12 @@ struct WordContext: Equatable {
 
 @MainActor
 final class Completions {
+    let userDictionary: UserDictionary
     private lazy var checker = UITextChecker()
+
+    init(userDictionary: UserDictionary = .shared) {
+        self.userDictionary = userDictionary
+    }
     private let following = [
         "i": ["am", "have", "will"], "i'm": ["going", "not", "in"], "can": ["you", "we", "I"],
         "thank": ["you", "everyone", "them"], "let": ["me", "us", "it"], "see": ["you", "the", "if"],
@@ -195,6 +200,7 @@ final class Completions {
         guard (2...24).contains(word.count),
               word.dropFirst().allSatisfy({ $0.isLowercase || ($0.isASCII && $0.isNumber) }) else { return nil }
         let lower = word.lowercased()
+        if userDictionary.contains(lower) { return nil }
         let activeTaps = tapPoints?.count == lower.count ? tapPoints : nil
         if word.contains(where: \.isNumber) {
             guard word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
@@ -212,11 +218,42 @@ final class Completions {
         return context.styled(best)
     }
 
+    /// Returns true when the keyboard considers the literal typed token misspelled
+    /// (either it has a spelling/substitution fix or iOS flags it as misspelled and it isn't
+    /// in the common lexicon, protected developer terms, or the user's dictionary).
+    func isAssumedMisspelled(for context: WordContext,
+                             tapPoints: [CGPoint]? = nil,
+                             keyMap: KeyboardKeyMap? = nil) -> Bool {
+        let word = context.prefix
+        guard UserDictionary.normalize(word) != nil else { return false }
+        let lower = word.replacingOccurrences(of: "’", with: "'").lowercased()
+        if userDictionary.contains(lower) { return false }
+        if correction(for: context, tapPoints: tapPoints, keyMap: keyMap) != nil { return true }
+        if substitutions[lower] != nil { return true }
+        if SwipeLexicon.shared.commonWords[lower] != nil || Self.protectedTerms.contains(lower) {
+            return false
+        }
+        let range = NSRange(location: 0, length: word.utf16.count)
+        if checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0,
+                                         wrap: false, language: "en_US").location != NSNotFound {
+            return true
+        }
+        // UITextChecker ignores mixed-case and all-caps tokens (e.g. "MonkeySSH"); check lowercase
+        // so unknown custom terms are still learned when explicitly selected.
+        if word.dropFirst().contains(where: \.isUppercase) {
+            let lowerRange = NSRange(location: 0, length: lower.utf16.count)
+            return checker.rangeOfMisspelledWord(in: lower, range: lowerRange, startingAt: 0,
+                                                 wrap: false, language: "en_US").location != NSNotFound
+        }
+        return false
+    }
+
     /// Scores single-typo candidates from both UITextChecker and the local frequency lexicon
     /// using actual touch-point distances (or QWERTY key proximity) and word frequency.
     private func bestSpellingFix(for lower: String, ranks: [String: Int],
                                  tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> String? {
-        guard lower.count > 2, ranks[lower] == nil, !Self.protectedTerms.contains(lower) else { return nil }
+        guard lower.count > 2, ranks[lower] == nil, !Self.protectedTerms.contains(lower),
+              !userDictionary.contains(lower) else { return nil }
         let range = NSRange(location: 0, length: lower.utf16.count)
         let language = "en_US"
         guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
@@ -225,8 +262,19 @@ final class Completions {
         let likely = guesses.prefix(8).filter {
             $0.allSatisfy({ $0.isASCII && $0.isLetter }) && Self.isSingleTypo(lower, $0.lowercased())
         }
-        let ranked = Self.scoredCandidates(for: lower, ranks: ranks, checkerGuesses: likely,
+        var ranked = Self.scoredCandidates(for: lower, ranks: ranks, checkerGuesses: likely,
                                            tapPoints: tapPoints, keyMap: keyMap)
+        if lower.count >= 4 {
+            let userMatches = Self.scoredUserCandidates(for: lower, userWords: userDictionary.words,
+                                                        tapPoints: tapPoints, keyMap: keyMap)
+            if !userMatches.isEmpty {
+                ranked.append(contentsOf: userMatches)
+                ranked.sort { lhs, rhs in
+                    if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score < rhs.score }
+                    return (ranks[lhs.word.lowercased()] ?? 250) < (ranks[rhs.word.lowercased()] ?? 250)
+                }
+            }
+        }
         guard let top = ranked.first else { return nil }
         if lower.count == 3 {
             guard let rank = ranks[top.word], rank < 1_500, top.score < 2.35 else { return nil }
@@ -310,6 +358,42 @@ final class Completions {
                                  tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> [String] {
         scoredCandidates(for: word, ranks: ranks, checkerGuesses: checkerGuesses,
                          tapPoints: tapPoints, keyMap: keyMap).map(\.word)
+    }
+
+    private static func scoredUserCandidates(for word: String, userWords: [String],
+                                             tapPoints: [CGPoint]? = nil,
+                                             keyMap: KeyboardKeyMap? = nil) -> [(word: String, score: Double)] {
+        guard word.count >= 4, !userWords.isEmpty else { return [] }
+        let chars = Array(word)
+        let activeTaps = tapPoints?.count == chars.count ? tapPoints : nil
+        let frequencyCost = 0.24 * log(Double(250 + 10))
+        var results = [(word: String, score: Double)]()
+        for entry in userWords {
+            guard entry.count >= 4, entry.allSatisfy({ $0.isASCII && $0.isLetter }) else { continue }
+            let candidate = entry.lowercased()
+            guard candidate != word else { continue }
+            let spatialCost: Double
+            let candidateChars = Array(candidate)
+            if candidateChars.count == chars.count, let activeTaps, let keyMap {
+                let diffs = chars.indices.filter { chars[$0] != candidateChars[$0] }
+                if diffs.count == 1, let idx = diffs.first,
+                   let d2 = keyMap.normalizedDistanceSquared(from: activeTaps[idx], to: candidateChars[idx]),
+                   let typedD2 = keyMap.normalizedDistanceSquared(from: activeTaps[idx], to: chars[idx]),
+                   d2 <= 2.6 {
+                    spatialCost = 1.1 * (min(d2, 3.2) - min(typedD2, 3.2))
+                } else if let cost = typoCost(word, candidate) {
+                    spatialCost = cost
+                } else {
+                    continue
+                }
+            } else if let cost = typoCost(word, candidate) {
+                spatialCost = cost
+            } else {
+                continue
+            }
+            results.append((entry, spatialCost + frequencyCost))
+        }
+        return results
     }
 
     private static func scoredCandidates(for word: String, ranks: [String: Int], checkerGuesses: [String],
@@ -529,28 +613,43 @@ final class Completions {
         let activeTaps = tapPoints?.count == prefix.count ? tapPoints : nil
         let pending = autoCorrect ? correction(for: context, tapPoints: activeTaps, keyMap: keyMap) : nil
         var words = [raw]
-        func append(_ value: String) {
+        func append(_ value: String, allowExcluded: Bool = false, allowCaseMatch: Bool = false) {
             let word = context.styled(value)
-            if words.count < 3, !word.isEmpty,
-               !SwipeLexicon.isExcludedCompletion(word),
-               !words.contains(where: { $0.lowercased() == word.lowercased() }) {
-                words.append(word)
+            guard words.count < 3, !word.isEmpty else { return }
+            if !allowExcluded && SwipeLexicon.isExcludedCompletion(word) { return }
+            if allowCaseMatch {
+                guard word != raw,
+                      !words.dropFirst().contains(where: { $0.lowercased() == word.lowercased() }) else { return }
+            } else {
+                guard !words.contains(where: { $0.lowercased() == word.lowercased() }) else { return }
             }
+            words.append(word)
         }
         if raw.contains(where: \.isNumber) {
-            if let recovered = recoverAccidentalDigit(prefix, tapPoints: activeTaps, keyMap: keyMap) { append(recovered) }
+            if !userDictionary.contains(prefix),
+               let recovered = recoverAccidentalDigit(prefix, tapPoints: activeTaps, keyMap: keyMap) {
+                append(recovered)
+            }
+            if let canonical = userDictionary.canonicalWord(for: raw) {
+                append(canonical, allowExcluded: true, allowCaseMatch: true)
+            }
+            for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
+                append(match, allowExcluded: true)
+            }
             let autoCorrectIndex = pending.flatMap { word in
                 words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
             }
             return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
         }
-        if let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
+        if !userDictionary.contains(prefix),
+           let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
         for word in following[context.previous] ?? [] where word.hasPrefix(prefix) { append(word) }
         if prefix == "hel" { append("hello") }
 
         let lexicon = SwipeLexicon.shared
         // Show the exact spelling fix that Space would apply so autocorrection never surprises the user.
-        if let pending, !pending.isEmpty, pending != raw, !SwipeLexicon.isExcludedCompletion(pending) {
+        if let pending, !pending.isEmpty, pending != raw,
+           (!SwipeLexicon.isExcludedCompletion(pending) || userDictionary.contains(pending)) {
             if !words.dropFirst().contains(where: { $0.lowercased() == pending.lowercased() }) {
                 if words.count < 3 {
                     words.append(pending)
@@ -560,7 +659,14 @@ final class Completions {
             }
         } else if !autoCorrect, prefix.count >= 3, lexicon.commonWords[prefix] == nil,
                   let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords, tapPoints: activeTaps, keyMap: keyMap) {
-            append(fix)
+            append(fix, allowExcluded: userDictionary.contains(fix))
+        }
+
+        if let canonical = userDictionary.canonicalWord(for: raw) {
+            append(canonical, allowExcluded: true, allowCaseMatch: true)
+        }
+        for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
+            append(match, allowExcluded: true)
         }
 
         let lexiconMatches = lexicon.completions(forPrefix: prefix, limit: 6)
@@ -600,12 +706,13 @@ final class Completions {
 }
 
 final class SuggestionBar: UIView {
-    var onChoose: ((WordContext, String) -> Void)?
-    let completions = Completions()
+    var onChoose: ((WordContext, String, Bool) -> Void)?
+    let completions: Completions
     private var context: WordContext?
     private var autoCorrect = false
     private var lastTapPoints: [CGPoint]?
     private var lastKeyMap: KeyboardKeyMap?
+    private var lastDictionaryVersion = -1
     private var showingSwipe = false
     private var updateTask: Task<Void, Never>?
     private var displayedTitles = [String]()
@@ -613,7 +720,8 @@ final class SuggestionBar: UIView {
     private var autoCorrectIndex: Int?
     private let stack = UIStackView()
 
-    override init(frame: CGRect) {
+    init(frame: CGRect, userDictionary: UserDictionary) {
+        completions = Completions(userDictionary: userDictionary)
         super.init(frame: frame)
         stack.frame = bounds
         stack.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -645,6 +753,10 @@ final class SuggestionBar: UIView {
         }
     }
 
+    override convenience init(frame: CGRect) {
+        self.init(frame: frame, userDictionary: .shared)
+    }
+
     required init?(coder: NSCoder) { fatalError() }
 
     override func layoutSubviews() {
@@ -660,13 +772,16 @@ final class SuggestionBar: UIView {
 
     func update(_ newContext: WordContext?, autoCorrect: Bool = false,
                 tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
+        let dictVersion = completions.userDictionary.version
         guard showingSwipe || newContext != context || autoCorrect != self.autoCorrect
-                || tapPoints != lastTapPoints || keyMap != lastKeyMap else { return }
+                || tapPoints != lastTapPoints || keyMap != lastKeyMap
+                || dictVersion != lastDictionaryVersion else { return }
         showingSwipe = false
         context = newContext
         self.autoCorrect = autoCorrect
         lastTapPoints = tapPoints
         lastKeyMap = keyMap
+        lastDictionaryVersion = dictVersion
         updateTask?.cancel()
         stack.isUserInteractionEnabled = false
         guard let newContext else {
@@ -679,9 +794,10 @@ final class SuggestionBar: UIView {
             guard !Task.isCancelled, let self else { return }
             let result = completions.suggestions(for: newContext, autoCorrect: autoCorrect,
                                                  tapPoints: tapPoints, keyMap: keyMap)
-            display(result.words, quoteFirst: !newContext.prefix.isEmpty,
+            let quoteFirst = !newContext.prefix.isEmpty
+            display(result.words, quoteFirst: quoteFirst,
                     autoCorrect: result.autoCorrectIndex) { [weak self] index in
-                self?.onChoose?(newContext, result.words[index])
+                self?.onChoose?(newContext, result.words[index], quoteFirst && index == 0)
             }
         }
     }
