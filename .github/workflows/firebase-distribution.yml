@@ -176,6 +176,10 @@ jobs:
       needs.resolve-preview.outputs.ready == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     environment: iOS / Firebase App Distribution
     concurrency:
       group: firebase-preview-${{ needs.resolve-preview.outputs.pr-number }}-ios
@@ -185,16 +189,53 @@ jobs:
       FASTLANE_OPT_OUT: '1'
       FASTLANE_SKIP_UPDATE_CHECK: '1'
     steps:
+      - name: Revalidate PR state before signing
+        id: revalidate
+        env:
+          PR_NUMBER: ${{ needs.resolve-preview.outputs.pr-number }}
+          SOURCE_SHA: ${{ needs.resolve-preview.outputs.source-sha }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const sourceSha = process.env.SOURCE_SHA;
+            const {data: pullRequest} = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            let reason = '';
+            if (pullRequest.head.repo?.full_name !== `${owner}/${repo}`) {
+              reason = `Skipping fork PR #${pullRequest.number}.`;
+            } else if (pullRequest.draft) {
+              reason = `Skipping draft PR #${pullRequest.number}.`;
+            } else if (pullRequest.state !== 'open') {
+              reason = `Skipping closed PR #${pullRequest.number}.`;
+            } else if (pullRequest.head.sha !== sourceSha) {
+              reason = `Skipping stale artifact; PR #${pullRequest.number} now points at ${pullRequest.head.sha}.`;
+            }
+            if (reason) {
+              core.notice(reason);
+              core.setOutput('still-current', 'false');
+              return;
+            }
+            core.setOutput('still-current', 'true');
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.revalidate.outputs.still-current == 'true'
         with:
           persist-credentials: false
 
       - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        if: steps.revalidate.outputs.still-current == 'true'
         with:
           ruby-version: '3.3'
           bundler-cache: true
 
       - name: Download immutable unsigned archive
+        if: steps.revalidate.outputs.still-current == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
@@ -203,8 +244,11 @@ jobs:
           path: ${{ runner.temp }}/preview-artifact
 
       - name: Extract and verify unsigned archive
+        if: steps.revalidate.outputs.still-current == 'true'
         env:
           ARTIFACT_NAME: ${{ needs.resolve-preview.outputs.archive-artifact }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.resolve-preview.outputs.source-sha }}
         run: |
           set -euo pipefail
           ARCHIVE_TAR="$RUNNER_TEMP/preview-artifact/$ARTIFACT_NAME"
@@ -216,25 +260,37 @@ jobs:
           rm -rf "$EXTRACT_DIR"
           mkdir -p "$EXTRACT_DIR"
           python3 -c '
-          import os, sys, tarfile
+          import os, posixpath, sys, tarfile
+          if not hasattr(tarfile, "data_filter"):
+              sys.exit("Python tarfile.data_filter is required for safe archive extraction")
           tar_path, dest = sys.argv[1], os.path.realpath(sys.argv[2])
           with tarfile.open(tar_path, "r:gz") as tf:
               for member in tf.getmembers():
-                  if member.isdev() or member.isfifo():
-                      sys.exit(f"Unsupported special file in archive: {member.name}")
-                  target = os.path.realpath(os.path.join(dest, member.name))
-                  if not (target == dest or target.startswith(dest + os.sep)):
+                  if not (member.isreg() or member.isdir()):
+                      sys.exit(f"Unsupported non-file entry in archive: {member.name}")
+                  if member.name.startswith("/") or member.name.startswith("\\"):
+                      sys.exit(f"Absolute path in archive: {member.name}")
+                  normalized = posixpath.normpath(member.name)
+                  if normalized in (".", "..") or normalized.startswith("../"):
                       sys.exit(f"Unsafe path in archive: {member.name}")
-                  if member.issym() or member.islnk():
-                      base = os.path.dirname(target) if member.issym() else dest
-                      link_target = os.path.realpath(os.path.join(base, member.linkname))
-                      if os.path.isabs(member.linkname) or not (link_target == dest or link_target.startswith(dest + os.sep)):
-                          sys.exit(f"Unsafe link in archive: {member.name} -> {member.linkname}")
-              tf.extractall(dest)
+                  if normalized != "MonkeyKeyboard.xcarchive" and not normalized.startswith("MonkeyKeyboard.xcarchive/"):
+                      sys.exit(f"Unexpected root entry in archive: {member.name}")
+                  target = os.path.realpath(os.path.join(dest, normalized))
+                  if not (target == dest or target.startswith(dest + os.sep)):
+                      sys.exit(f"Unsafe resolved path in archive: {member.name}")
+              tf.extractall(dest, filter="data")
           ' "$ARCHIVE_TAR" "$EXTRACT_DIR"
-          python3 Scripts/verify-archive.py "$EXTRACT_DIR/MonkeyKeyboard.xcarchive"
+          # Fetch the expected vocabulary from the validated PR commit as data
+          # so PRs updating Keyboard/English.txt verify against their own word list.
+          gh api \
+            -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GITHUB_REPOSITORY}/contents/Keyboard/English.txt?ref=${SOURCE_SHA}" \
+            > "$RUNNER_TEMP/expected-English.txt"
+          MK_EXPECTED_WORDS_PATH="$RUNNER_TEMP/expected-English.txt" \
+            python3 Scripts/verify-archive.py "$EXTRACT_DIR/MonkeyKeyboard.xcarchive"
 
       - name: Fetch PR commits
+        if: steps.revalidate.outputs.still-current == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -242,6 +298,7 @@ jobs:
         run: python3 Scripts/fetch-pr-commits.py
 
       - name: Sign ad hoc and upload to Firebase App Distribution
+        if: steps.revalidate.outputs.still-current == 'true'
         env:
           IOS_SIGNING_MODE: ${{ needs.resolve-preview.outputs.mode }}
           MATCH_GIT_URL: ${{ needs.resolve-preview.outputs.mode == 'match' && secrets.MATCH_GIT_URL || 'https://github.com/depollsoft/certificates.git' }}
@@ -253,6 +310,7 @@ jobs:
           FIREBASE_IOS_APP_ID: ${{ vars.FIREBASE_IOS_APP_ID }}
           FIREBASE_TESTER_GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS || 'testers' }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          MK_EXPECTED_WORDS_PATH: ${{ runner.temp }}/expected-English.txt
           MK_PR_NUMBER: ${{ needs.resolve-preview.outputs.pr-number }}
           MK_PR_TITLE: ${{ needs.resolve-preview.outputs.pr-title }}
           MK_BRANCH_NAME: ${{ needs.resolve-preview.outputs.source-branch }}
@@ -271,4 +329,4 @@ jobs:
 
       - name: Remove Firebase distribution credentials
         if: always()
-        run: rm -f "$RUNNER_TEMP/firebase-service-account.json"
+        run: rm -f "$RUNNER_TEMP/firebase-service-account.json" "$RUNNER_TEMP/expected-English.txt"

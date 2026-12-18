@@ -12,6 +12,7 @@ import urllib.request
 import uuid
 
 MAX_COMMITS = 100
+MAX_PAGES = 10
 
 
 def fetch_commits(repo, pr, token, urlopen=urllib.request.urlopen):
@@ -20,16 +21,15 @@ def fetch_commits(repo, pr, token, urlopen=urllib.request.urlopen):
         "Accept": "application/vnd.github+json",
     }
     commits = []
-    page = 1
-    while len(commits) < MAX_COMMITS:
+    for page in range(1, MAX_PAGES + 1):
         url = f"https://api.github.com/repos/{repo}/pulls/{pr}/commits?per_page=100&page={page}"
         with urlopen(urllib.request.Request(url, headers=headers)) as response:
             data = json.loads(response.read())
         commits.extend(data)
         if len(data) < 100:
             break
-        page += 1
-    return commits[:MAX_COMMITS]
+    # GitHub returns PR commits oldest-first; keep the newest MAX_COMMITS.
+    return commits[-MAX_COMMITS:]
 
 
 def env_block(commits, delimiter=None):

@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# Serialize main delivery runs end-to-end so build numbers are allocated in
+# strict upload order and never collide or arrive out of order on TestFlight.
+concurrency:
+  group: deploy-monkey-keyboard-main
+  cancel-in-progress: false
+
 jobs:
   ci:
     name: CI
@@ -256,7 +262,7 @@ jobs:
     timeout-minutes: 45
     environment: iOS / Firebase App Distribution
     concurrency:
-      group: firebase-monkey-keyboard-main
+      group: ios-profile-maintenance
       cancel-in-progress: false
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
