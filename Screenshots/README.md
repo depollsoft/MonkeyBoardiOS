@@ -39,6 +39,18 @@ Tap **?123** for the first page and `=\<` for the second.
 ![The symbols page](07-symbols.png)
 ![More symbols](08-more.png)
 
+## More room for text
+
+In the companion app preview, Standard keeps the digits in view. Short with the number row hidden gives another 63 points of vertical space. Switching off **Split on wide screens** joins both halves.
+
+| Open Duo · Standard | Open Duo · Short, joined, no numbers |
+| --- | --- |
+| ![Open Duo with the new layout](29-standard-light.png) | ![Joined QWERTY](30-joined-short.png) |
+
+| Folded Duo · Standard | Folded Duo · Short, no numbers |
+| --- | --- |
+| ![Standard outer layout](31-closed-standard.png) | ![Short outer layout](32-closed-short.png) |
+
 ## Earlier captures
 
 The remaining images document earlier builds. Icons, margins and settings have since changed.
