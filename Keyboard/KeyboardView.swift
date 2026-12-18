@@ -116,6 +116,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                     button.onStroke = { [weak self] event in self?.trackSwipe(event) }
                 }
                 button.holdMilliseconds = preferences.hold.milliseconds
+                button.showsPressPopup = preferences.keyPreview
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
                 button.onPaste = { [weak self] text in
@@ -420,6 +421,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func refreshKeys() {
         lastReturnType = host?.returnType ?? .default
         for button in buttons {
+            button.showsPressPopup = preferences.keyPreview
             button.configure(shift: state.shift, layer: state.layer, returnType: lastReturnType, showHints: preferences.hints)
         }
     }
@@ -434,7 +436,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func panelContent(_ title: String, message: String? = nil) -> UIStackView {
         dismissPanel()
-        buttons.forEach { $0.isHidden = true }
+        buttons.forEach {
+            $0.cancelTracking(with: nil)
+            $0.isHidden = true
+        }
         suggestions.isHidden = true
         settingsButton.isHidden = true
         dismissButton.isHidden = true
@@ -534,7 +539,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             self.sync(cursorMoved: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.settingsButton)
         }
-        buttons.forEach { $0.isHidden = true }
+        buttons.forEach {
+            $0.cancelTracking(with: nil)
+            $0.isHidden = true
+        }
         suggestions.isHidden = true
         settingsButton.isHidden = true
         dismissButton.isHidden = true

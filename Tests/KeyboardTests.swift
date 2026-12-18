@@ -89,6 +89,115 @@ final class KeyboardTests: XCTestCase {
     }
 
     @MainActor
+    func testKeyPressPopupGeometryStaysInsideBoundsAcrossLayouts() {
+        for compact in [false, true] {
+            for width in [320.0, 390, 466, 640, 801, 951, 1024] {
+                for heightSetting in KeyboardPreferences.Height.allCases {
+                    for numberRow in [true, false] {
+                        let height = KeyboardLayout.preferredHeight(
+                            width: width, compactHeight: compact, height: heightSetting, numberRow: numberRow
+                        )
+                        let container = CGRect(x: 0, y: 0, width: width, height: height)
+                        for layer in [Layer.letters, .symbols, .more] {
+                            let layout = KeyboardLayout(
+                                size: container.size, layer: layer, showsGlobe: true, numberRow: numberRow
+                            )
+                            for placement in layout.placements() {
+                                guard case .text = placement.key else { continue }
+                                let button = KeyButton(key: placement.key, inToolbar: false)
+                                button.frame = placement.frame
+                                button.configure(shift: .off, layer: layer, returnType: .default, showHints: true)
+                                button.layoutIfNeeded()
+                                let capRect = button.subviews.first!.frame.offsetBy(dx: placement.frame.minX, dy: placement.frame.minY)
+                                let capRadius = min(capRect.height * 0.31, capRect.width * 0.31)
+                                let geometry = KeyPopupView.layout(for: capRect, capRadius: capRadius, in: container)
+
+                                XCTAssertGreaterThanOrEqual(geometry.frame.minX, 2, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertLessThanOrEqual(geometry.frame.maxX, width - 2, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertGreaterThanOrEqual(geometry.frame.minY, 2, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertLessThanOrEqual(geometry.frame.maxY, height, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertGreaterThanOrEqual(geometry.headRect.width, geometry.baseRect.width)
+                                XCTAssertLessThan(geometry.headRect.midY, geometry.baseRect.minY)
+                                XCTAssertLessThan(geometry.shoulderY, geometry.neckBottomY)
+                                XCTAssertFalse(geometry.makePath().isEmpty)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testKeyPressPopupLifecycleAndTransitions() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        buttons.forEach { $0.layoutIfNeeded() }
+
+        // Character key shows popup with active casing (uppercase when shifted).
+        let letterM = try XCTUnwrap(buttons.first { $0.key == .text("m") })
+        letterM.configure(shift: .once, layer: .letters, returnType: .default, showHints: true)
+        letterM.showsPressPopup = true
+        letterM.showPressPopup()
+        let upperPopup = try XCTUnwrap(letterM.pressPopup)
+        XCTAssertEqual(upperPopup.text, "M")
+        XCTAssertTrue(upperPopup.superview === keyboard)
+        XCTAssertEqual(upperPopup.layer.zPosition, 2)
+
+        // Transitioning to the held alternate dismisses the press popup immediately.
+        letterM.showAlternate("?")
+        XCTAssertNil(letterM.pressPopup)
+        XCTAssertNil(upperPopup.superview)
+        letterM.cancelTracking(with: nil)
+
+        // Lowercase letter shows lowercase popup; disabling preference suppresses it.
+        letterM.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        letterM.isHighlighted = true
+        letterM.showPressPopup()
+        XCTAssertEqual(letterM.pressPopup?.text, "m")
+        // Toggling Shift while a key is still held updates its popup casing.
+        letterM.configure(shift: .once, layer: .letters, returnType: .default, showHints: true)
+        XCTAssertEqual(letterM.pressPopup?.text, "M")
+        // After release, shift turning off must not alter the lingering popup.
+        letterM.isHighlighted = false
+        letterM.dismissPressPopup(immediate: false)
+        letterM.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        XCTAssertEqual(letterM.pressPopup?.text, "M")
+        letterM.dismissPressPopup(immediate: true)
+        XCTAssertNil(letterM.pressPopup)
+
+        letterM.showsPressPopup = false
+        letterM.showPressPopup()
+        XCTAssertNil(letterM.pressPopup)
+        letterM.showsPressPopup = true
+
+        // Period shows popup on touch down and dismisses it when the punctuation picker opens.
+        let period = try XCTUnwrap(buttons.first { $0.key == .text(".") })
+        period.showPressPopup()
+        XCTAssertEqual(period.pressPopup?.text, ".")
+        period.showPicker(try XCTUnwrap(Key.text(".").alternatePicker))
+        XCTAssertNil(period.pressPopup)
+        period.cancelTracking(with: nil)
+
+        // Number-row keys also show a popup cleanly inside bounds.
+        let one = try XCTUnwrap(buttons.first { $0.key == .text("1") })
+        one.showPressPopup()
+        let numberPopup = try XCTUnwrap(one.pressPopup)
+        XCTAssertEqual(numberPopup.text, "1")
+        XCTAssertGreaterThanOrEqual(numberPopup.frame.minY, 2)
+        one.dismissPressPopup(immediate: true)
+
+        // Non-text keys (Space, Shift, Backspace, Return, ?123) never show a character popup.
+        for key in [Key.space, .shift, .backspace, .enter, .symbols] {
+            let button = try XCTUnwrap(buttons.first { $0.key == key })
+            button.showPressPopup()
+            XCTAssertNil(button.pressPopup, "Unexpected press popup for \(key)")
+        }
+    }
+
+    @MainActor
     func testSpaceBarForgivingHitTesting() {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
         keyboard.showsGlobe = true
@@ -168,6 +277,7 @@ final class KeyboardTests: XCTestCase {
         var preferences = KeyboardPreferences(defaults: defaults)
         XCTAssertTrue(preferences.autoCorrect)
         XCTAssertTrue(preferences.numbers)
+        XCTAssertTrue(preferences.keyPreview)
         XCTAssertEqual(preferences.haptics, .light)
         XCTAssertEqual(preferences.hold.milliseconds, 300)
         preferences.autoCorrect = false
@@ -175,9 +285,17 @@ final class KeyboardTests: XCTestCase {
         preferences.hold = .slow
         preferences.numbers = false
         preferences.split = false
+        preferences.keyPreview = false
         preferences.save(to: defaults)
         XCTAssertEqual(preferences, KeyboardPreferences(defaults: defaults))
         XCTAssertNil(preferences.haptics.impact)
+        // Legacy serialized records without keyPreview default to enabled.
+        let legacyJSON = """
+        {"height":"Standard","tools":"Toolbar","swipe":true,"autoCorrect":true,"autoCapitalize":true,
+         "doubleSpace":true,"numbers":true,"hints":true,"split":true,"haptics":"Light","clicks":true,"hold":"Normal"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertTrue(decoded.keyPreview)
         let size = CGSize(width: 801, height: 322)
         let keys = KeyboardLayout(size: size, layer: .letters, showsGlobe: true,
                                   splitEnabled: preferences.split, numberRow: preferences.numbers).placements()

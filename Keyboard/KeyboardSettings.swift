@@ -51,6 +51,7 @@ struct KeyboardPreferences: Equatable, Codable {
     var split: Bool
     var haptics: Haptics
     var clicks: Bool
+    var keyPreview: Bool
     var hold: Hold
 
     init(defaults: UserDefaults = .standard) {
@@ -68,7 +69,25 @@ struct KeyboardPreferences: Equatable, Codable {
         split = enabled("splitKeyboard")
         haptics = Haptics(rawValue: defaults.string(forKey: "keyHaptics") ?? "") ?? .light
         clicks = enabled("keyClicks")
+        keyPreview = enabled("keyPreview")
         hold = Hold(rawValue: defaults.string(forKey: "symbolHold") ?? "") ?? .normal
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        height = try container.decodeIfPresent(Height.self, forKey: .height) ?? .standard
+        tools = try container.decodeIfPresent(ToolPlacement.self, forKey: .tools) ?? .toolbar
+        swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
+        autoCorrect = try container.decodeIfPresent(Bool.self, forKey: .autoCorrect) ?? true
+        autoCapitalize = try container.decodeIfPresent(Bool.self, forKey: .autoCapitalize) ?? true
+        doubleSpace = try container.decodeIfPresent(Bool.self, forKey: .doubleSpace) ?? true
+        numbers = try container.decodeIfPresent(Bool.self, forKey: .numbers) ?? true
+        hints = try container.decodeIfPresent(Bool.self, forKey: .hints) ?? true
+        split = try container.decodeIfPresent(Bool.self, forKey: .split) ?? true
+        haptics = try container.decodeIfPresent(Haptics.self, forKey: .haptics) ?? .light
+        clicks = try container.decodeIfPresent(Bool.self, forKey: .clicks) ?? true
+        keyPreview = try container.decodeIfPresent(Bool.self, forKey: .keyPreview) ?? true
+        hold = try container.decodeIfPresent(Hold.self, forKey: .hold) ?? .normal
     }
 
     private static let updatedAtKey = "settingsUpdatedAt"
@@ -85,6 +104,7 @@ struct KeyboardPreferences: Equatable, Codable {
         defaults.set(split, forKey: "splitKeyboard")
         defaults.set(haptics.rawValue, forKey: "keyHaptics")
         defaults.set(clicks, forKey: "keyClicks")
+        defaults.set(keyPreview, forKey: "keyPreview")
         defaults.set(hold.rawValue, forKey: "symbolHold")
         if syncShared {
             let now = Date().timeIntervalSince1970
@@ -136,6 +156,7 @@ struct KeyboardPreferences: Equatable, Codable {
         if let v = boolArg("splitKeyboard") { split = v }
         if let v = stringArg("keyHaptics").flatMap(Haptics.init(rawValue:)) { haptics = v }
         if let v = boolArg("keyClicks") { clicks = v }
+        if let v = boolArg("keyPreview") { keyPreview = v }
         if let v = stringArg("symbolHold").flatMap(Hold.init(rawValue:)) { hold = v }
     }
 }
@@ -285,6 +306,7 @@ final class KeyboardSettings: UIView {
             toggle(second, "Double-space period", \.doubleSpace)
         default:
             select(first, "Key haptics", KeyboardPreferences.Haptics.allCases, \.haptics)
+            toggle(first, "Key preview", \.keyPreview)
             select(second, "Hold for symbols", KeyboardPreferences.Hold.allCases, \.hold)
             toggle(second, "Key clicks", \.clicks)
         }

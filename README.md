@@ -21,7 +21,7 @@ In any app where Monkey Keyboard is active, tap the gear or hold **?123**, then 
 
 - **Layout** controls keyboard height (Short, Standard or Tall), tool placement, the number row, corner hints and split typing. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
 - **Typing** controls automatic correction, capitalization, swipe typing and the double-space period shortcut.
-- **Feedback** controls the haptic strength (Off, Light, Medium or Firm), keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
+- **Feedback** controls the haptic strength (Off, Light, Medium or Firm), key previews, keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
 
 ## Choose a layout
 

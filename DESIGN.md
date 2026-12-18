@@ -8,7 +8,7 @@ Use San Francisco and SF Symbols. Light keys sit on a cool gray keyboard. Dark m
 
 Use the entire keyboard width allocated by iOS. Let the system backdrop extend behind the keys in the extension. In split mode leave a 52-point gap at the fold on the Duo and keep the outermost hit areas five points from the available edges. Preserve both copies of G and V. Standard uses 255 points for the extension itself, with the system adding its own insets. The Short and Tall sizes keep the same horizontal reach. Hiding the number row returns space to the host. The right thumb reaches text suggestions above the numbers. The left thumb can reach both tools in Toolbar mode on a wide display. On the narrow display, put the suggestions between compact tools.
 
-Tap on release. Holding a letter reveals its alternate just above the key, with a short lift and the selected haptic response. Skip the lift when Reduce Motion is on. Moving away after the preview appears cancels the key. Moving across letters before the hold begins draws a teal path. On release, show the recognized word and alternatives in the existing suggestion bar. A VoiceOver custom action offers the same symbol without a timed hold.
+Tap on release. Touching a character key raises a preview above the finger until release, swipe, or hold. Holding a letter switches to its alternate just above the key, with a short lift and the selected haptic response. Skip the lift when Reduce Motion is on. Moving away after the preview appears cancels the key. Moving across letters before the hold begins draws a teal path. On release, show the recognized word and alternatives in the existing suggestion bar. A VoiceOver custom action offers the same symbol without a timed hold.
 
 ## Companion app
 
