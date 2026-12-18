@@ -234,4 +234,29 @@ final class KeyboardUITests: XCTestCase {
         app.buttons["Standard"].tap()
         app.buttons["Done"].tap()
     }
+
+    func testKeyboardHeightSettingResizesKeys() {
+        let app = XCUIApplication()
+        app.launch()
+        let settings = app.buttons["Keyboard settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        let key = app.descendants(matching: .any)["key.q"].firstMatch
+        var tops = [CGFloat]()
+        var heights = [CGFloat]()
+        for choice in ["Short", "Standard", "Tall"] {
+            settings.tap()
+            app.buttons[choice].tap()
+            app.buttons["Done"].tap()
+            XCTAssertTrue(key.waitForExistence(timeout: 3))
+            tops.append(key.frame.minY)
+            heights.append(key.frame.height)
+        }
+        settings.tap()
+        app.buttons["Standard"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertEqual(tops, tops.sorted(by: >), "A taller keyboard starts higher on screen")
+        XCTAssertEqual(Set(tops).count, 3)
+        XCTAssertEqual(heights, heights.sorted(), "A taller keyboard has taller keys")
+        XCTAssertEqual(Set(heights).count, 3)
+    }
 }

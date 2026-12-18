@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require 'open3'
 require_relative '../fastlane/delivery'
+require_relative '../fastlane/release_notes'
 
 def expect_error(message)
   yield
@@ -10,14 +12,18 @@ else
   abort "Expected error containing #{message}"
 end
 
+def assert(condition, message)
+  abort message unless condition
+end
+
 profiles = {
   Delivery::APP => 'match AppStore xyz.depollsoft.monkeykeyboard',
   Delivery::KEYBOARD => 'match AppStore xyz.depollsoft.monkeykeyboard.keyboard'
 }
 args = Shellwords.split(Delivery.signing_arguments(profiles, '12345'))
-abort 'App profile did not survive quoting' unless args.include?("MK_APP_PROFILE=#{profiles[Delivery::APP]}")
-abort 'Keyboard profile did not survive quoting' unless args.include?("MK_KEYBOARD_PROFILE=#{profiles[Delivery::KEYBOARD]}")
-abort 'Build number was not applied' unless args.include?('CURRENT_PROJECT_VERSION=12345')
+assert(args.include?("MK_APP_PROFILE=#{profiles[Delivery::APP]}"), 'App profile did not survive quoting')
+assert(args.include?("MK_KEYBOARD_PROFILE=#{profiles[Delivery::KEYBOARD]}"), 'Keyboard profile did not survive quoting')
+assert(args.include?('CURRENT_PROJECT_VERSION=12345'), 'Build number was not applied')
 expect_error('Invalid build number') { Delivery.signing_arguments(profiles, 'bad value') }
 expect_error(Delivery::KEYBOARD) { Delivery.signing_arguments({ Delivery::APP => 'App' }, '123') }
 
@@ -38,24 +44,125 @@ puts 'Verified signing arguments and missing-credential checks.'
 ENV.delete('MATCH_PASSWORD')
 ENV.delete('MATCH_GIT_BASIC_AUTHORIZATION')
 ENV.delete('IOS_SIGNING_MODE')
-abort 'Match must be the default' unless Delivery.signing_mode == 'match'
+assert(Delivery.signing_mode == 'match', 'Match must be the default')
 ENV['IOS_SIGNING_MODE'] = 'cloud'
-abort 'Expected Xcode cloud signing' unless Delivery.signing_mode == 'cloud'
+assert(Delivery.signing_mode == 'cloud', 'Expected Xcode cloud signing')
 Delivery.check_credentials!(match: false)
 ENV['IOS_SIGNING_MODE'] = 'other'
 expect_error('IOS_SIGNING_MODE') { Delivery.signing_mode }
 
+assert(Delivery.match_type == 'appstore', 'appstore must be the default match type')
+assert(Delivery.match_type('adhoc') == 'adhoc', 'Expected adhoc match type')
+assert(Delivery.export_method('appstore') == 'app-store', 'Expected app-store export method')
+assert(Delivery.export_method('adhoc') == 'ad-hoc', 'Expected ad-hoc export method')
+expect_error('Unsupported profile type') { Delivery.match_type('enterprise') }
+
 stub = { key_id: 'TEST123456', issuer_id: 'test-team', key: 'mock-private-data' }
 key_path = nil
 expect_error('simulate export failure') do
-  Delivery.with_cloud_export('/tmp/test.xcarchive', '/tmp/test-export', stub) do |args|
-    key_path = args[args.index('-authenticationKeyPath') + 1]
-    abort 'Key data on command line' if args.join(' ').include?(stub[:key])
-    abort 'Missing key' unless File.read(key_path) == stub[:key]
-    abort 'Private key permissions too broad' unless (File.stat(key_path).mode & 0o077).zero?
-    abort 'Wrong export options' unless File.file?(args[args.index('-exportOptionsPlist') + 1])
+  Delivery.with_cloud_export('/tmp/test.xcarchive', '/tmp/test-export', stub) do |export_args|
+    key_path = export_args[export_args.index('-authenticationKeyPath') + 1]
+    assert(!export_args.join(' ').include?(stub[:key]), 'Key data on command line')
+    assert(File.read(key_path) == stub[:key], 'Missing key')
+    assert((File.stat(key_path).mode & 0o077).zero?, 'Private key permissions too broad')
+    plist = export_args[export_args.index('-exportOptionsPlist') + 1]
+    assert(File.basename(plist) == 'CloudExport.plist' && File.file?(plist), 'Wrong appstore export options')
     raise 'simulate export failure'
   end
 end
-abort 'Key survived export failure' if File.exist?(key_path)
+assert(!File.exist?(key_path), 'Key survived export failure')
+
+Delivery.with_cloud_export('/tmp/test.xcarchive', '/tmp/test-export', stub, match_type: 'adhoc') do |export_args|
+  plist = export_args[export_args.index('-exportOptionsPlist') + 1]
+  assert(File.basename(plist) == 'CloudAdHocExport.plist' && File.file?(plist), 'Wrong adhoc export options')
+end
 puts 'Verified cloud export and temporary key cleanup.'
+
+adhoc_profiles = {
+  Delivery::APP => 'match AdHoc xyz.depollsoft.monkeykeyboard',
+  Delivery::KEYBOARD => 'match AdHoc xyz.depollsoft.monkeykeyboard.keyboard'
+}
+manual_plist_path = nil
+expect_error('simulate manual export failure') do
+  Delivery.with_manual_export('/tmp/test.xcarchive', '/tmp/test-manual', adhoc_profiles, match_type: 'adhoc') do |export_args|
+    manual_plist_path = export_args[export_args.index('-exportOptionsPlist') + 1]
+    contents = File.read(manual_plist_path)
+    assert(contents.include?('<string>release-testing</string>'), 'Manual adhoc plist missing release-testing method')
+    assert(contents.include?(adhoc_profiles[Delivery::APP]), 'Manual plist missing host profile')
+    assert(contents.include?(adhoc_profiles[Delivery::KEYBOARD]), 'Manual plist missing keyboard profile')
+    if RUBY_PLATFORM.include?('darwin')
+      _, status = Open3.capture2e('plutil', '-lint', manual_plist_path)
+      assert(status.success?, 'Generated manual ExportOptions.plist failed plutil -lint')
+    end
+    raise 'simulate manual export failure'
+  end
+end
+assert(!File.exist?(manual_plist_path), 'Manual ExportOptions.plist survived export failure')
+puts 'Verified manual archive export plist generation and cleanup.'
+
+ENV.delete('FIREBASE_IOS_APP_ID')
+ENV.delete('FIREBASE_TESTER_GROUPS')
+ENV.delete('GOOGLE_APPLICATION_CREDENTIALS')
+ENV.delete('FIREBASE_SERVICE_ACCOUNT_JSON')
+expect_error('FIREBASE_IOS_APP_ID') { Delivery.firebase_app_id }
+expect_error('Invalid Firebase iOS App ID') { Delivery.firebase_app_id('not-an-app-id') }
+valid_app_id = '1:419328133307:ios:8fae6075214d4f38f4c19e'
+ENV['FIREBASE_IOS_APP_ID'] = valid_app_id
+assert(Delivery.firebase_app_id == valid_app_id, 'Expected Firebase App ID from env')
+expect_error('FIREBASE_TESTER_GROUPS') { Delivery.firebase_tester_groups }
+ENV['FIREBASE_TESTER_GROUPS'] = 'testers'
+assert(Delivery.firebase_tester_groups == 'testers', 'Expected Firebase tester group from env')
+
+expect_error('Missing Firebase credentials') { Delivery.check_firebase_credentials! }
+ENV['FIREBASE_SERVICE_ACCOUNT_JSON'] = '{"type":"service_account"}'
+Delivery.check_firebase_credentials!
+fb_key_path = nil
+expect_error('simulate upload failure') do
+  Delivery.with_firebase_credentials do |path|
+    fb_key_path = path
+    assert(File.read(path) == '{"type":"service_account"}', 'Firebase credentials mismatch')
+    assert((File.stat(path).mode & 0o077).zero?, 'Firebase credentials permissions too broad')
+    raise 'simulate upload failure'
+  end
+end
+assert(!File.exist?(fb_key_path), 'Firebase credentials survived failure')
+
+Dir.mktmpdir('keyboard-fb-existing-') do |dir|
+  existing_file = File.join(dir, 'sa.json')
+  File.write(existing_file, '{"existing":true}')
+  ENV['GOOGLE_APPLICATION_CREDENTIALS'] = existing_file
+  Delivery.check_firebase_credentials!
+  yielded = nil
+  Delivery.with_firebase_credentials { |path| yielded = path }
+  assert(yielded == existing_file && File.exist?(existing_file), 'Existing GOOGLE_APPLICATION_CREDENTIALS should be preserved')
+end
+ENV['GOOGLE_APPLICATION_CREDENTIALS'] = '/nonexistent/firebase-sa.json'
+expect_error('Firebase credentials file not found') { Delivery.check_firebase_credentials! }
+puts 'Verified Firebase configuration and credential cleanup.'
+
+pr_env = {
+  'MK_PR_NUMBER' => '42',
+  'MK_PR_TITLE' => 'Add Firebase App Distribution',
+  'MK_BRANCH_NAME' => 'feat/firebase-app-distribution',
+  'MK_BUILD_NAME' => '1.0',
+  'MK_BUILD_NUMBER' => '176600000',
+  'MK_SOURCE_SHA' => 'abcdef1234567890',
+  'GITHUB_REPOSITORY' => 'depollsoft/MonkeyKeyboardiOS',
+  'MK_PR_COMMITS' => "abcdef1 Add Firebase workflows\n1234567 Add fastlane lane"
+}
+pr_notes = ReleaseNotes.firebase(pr_env)
+assert(pr_notes.include?('PR #42: Add Firebase App Distribution'), 'PR headline missing')
+assert(pr_notes.include?('Last commit: abcdef1 Add Firebase workflows'), 'Last commit missing')
+assert(pr_notes.include?('Version: 1.0 (176600000)'), 'Version line missing')
+assert(pr_notes.include?('https://github.com/depollsoft/MonkeyKeyboardiOS/pull/42'), 'PR URL missing')
+assert(pr_notes.include?('- 1234567 Add fastlane lane'), 'Commit list missing')
+
+main_notes = ReleaseNotes.firebase(pr_env.merge('MK_BRANCH_NAME' => 'main'))
+assert(main_notes.start_with?('Main build: PR #42: Add Firebase App Distribution'), 'Main build prefix missing')
+
+direct_notes = ReleaseNotes.firebase('MK_BRANCH_NAME' => 'main', 'MK_LAST_COMMIT' => 'abcdef1 Direct commit')
+assert(direct_notes.start_with?("Branch: main\nLast commit: abcdef1 Direct commit"), 'Direct push format unexpected')
+
+assert(ReleaseNotes.testflight({}) == ReleaseNotes::DEFAULT_TESTFLIGHT, 'TestFlight default fallback missing')
+assert(ReleaseNotes.testflight('TESTFLIGHT_NOTES' => 'Custom note') == 'Custom note', 'Explicit TestFlight note ignored')
+puts 'Verified release notes formatting.'

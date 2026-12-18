@@ -1,6 +1,6 @@
 # Delivering Monkey Keyboard
 
-## App Store Connect record
+## App Store Connect and Firebase records
 
 [Monkey Keyboard – Swipe & Type](https://appstoreconnect.apple.com/apps/6848937481/distribution/info) is the iOS app for this repository. Its Apple ID is `6848937481`, its SKU is `MonkeyKeyboardiOS` and its primary language is English (U.S.). The Home Screen and keyboard picker use **Monkey Keyboard**.
 
@@ -11,13 +11,39 @@ Both identifiers are registered on team `43AWMS3YJX`. Only the host app has a st
 | MonkeyKeyboard | `xyz.depollsoft.monkeykeyboard` |
 | KeyboardExtension | `xyz.depollsoft.monkeykeyboard.keyboard` |
 
+Firebase App Distribution uses project `monkeykeyboard` (`https://console.firebase.google.com/project/monkeykeyboard/overview`) and iOS app ID `1:419328133307:ios:8fae6075214d4f38f4c19e`. The app itself does not embed any Firebase SDK; Firebase is used only for distributing ad hoc builds to testers.
+
 ## What runs
 
-Pull requests to main and merge queues run [CI](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/ci.yml) without signing secrets. [Deploy TestFlight](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/deploy-testflight.yml) reuses CI on pushes to main. Changes confined to Markdown and screenshots skip these push and pull request runs. You can run CI alone manually.
+Pull requests to main and merge queues run [CI](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/ci.yml) without signing secrets. [Deploy TestFlight](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/deploy-testflight.yml) reuses CI on pushes to main, builds one unsigned release archive, and signs it in parallel for internal TestFlight and Firebase App Distribution. Changes confined to Markdown and screenshots skip these push and pull request runs. You can run CI alone manually, or dispatch **Deploy TestFlight** with `target` set to `all`, `testflight` or `firebase`.
 
-Once configured, a passing main build uploads to internal TestFlight with Fastlane Pilot. Uploads run one at a time. As in MonkeySSH, the build number is Unix time in ten-second units. The version comes from the Xcode project. The workflow waits for Apple to process the build. It does not submit an App Store release or invite external testers.
+As in MonkeySSH, the build number is Unix time in ten-second units. The version comes from the Xcode project. TestFlight waits for Apple to process the build and does not submit an App Store release or invite external testers.
 
-An unconfigured push shows a warning and skips signing. A manual deployment fails if any signing inputs are missing. The **Sign and deliver to TestFlight** job and its summary show whether an upload actually occurred.
+An unconfigured push shows a warning and skips the unconfigured channel without failing the other channel. A manual deployment fails if any requested inputs are missing. The job summaries show whether each upload occurred.
+
+## Pull request previews on Firebase App Distribution
+
+Matching MonkeySSH, pull request builds split into an unprivileged producer and a trusted default-branch consumer:
+
+1. Adding the `ready-for-ci` label to an open, non-draft, same-repository pull request triggers [PR Preview iOS](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/preview-ios.yml). The workflow clears `ready-for-ci` automatically once the run starts so you can re-apply it after follow-up pushes. The build job has no signing or Firebase secrets; it archives an unsigned release build, verifies the bundle with `Scripts/verify-archive.py`, uploads the immutable `.tar.gz` archive artifact and posts a status comment on the PR.
+2. When **PR Preview iOS** succeeds, [Firebase Distribution](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/firebase-distribution.yml) runs from trusted `main` code. It verifies that the PR is still open, non-draft, in this repository and still points at the artifact's commit SHA. It downloads the unsigned archive, signs it with ad hoc profiles and uploads it to Firebase App Distribution with release notes containing the PR number, title, branch, version, PR link and commits. Fork pull requests and stale runs are skipped.
+
+Main delivery runs serialize end-to-end (`deploy-monkey-keyboard-main`) so build numbers stay strictly monotonic across TestFlight uploads. Main Firebase distributions also share the `ios-profile-maintenance` concurrency group with profile regeneration because Match mode can refresh ad hoc profiles when new tester devices are registered. PR preview distributions run read-only in Match mode and cancel only older runs for the same pull request.
+
+## Firebase App Distribution setup
+
+1. Open [App Distribution in the Firebase console](https://console.firebase.google.com/project/monkeykeyboard/appdistribution/app/ios:xyz.depollsoft.monkeykeyboard/releases) and click **Get started** once for the iOS app.
+2. Create a tester group with alias `testers` (or set the `FIREBASE_TESTER_GROUPS` repository variable to a comma-separated list of group aliases) and add tester emails to it.
+3. Create a Google Cloud service account in project `monkeykeyboard` with the **Firebase App Distribution Admin** (`roles/firebaseappdistro.admin`) role and download its JSON key.
+4. Add the following repository configuration under **Settings → Secrets and variables → Actions**:
+
+   | Kind | Name | Value |
+   | --- | --- | --- |
+   | Secret | `FIREBASE_SERVICE_ACCOUNT_JSON` | Service account JSON key with `roles/firebaseappdistro.admin` |
+   | Variable | `FIREBASE_IOS_APP_ID` | Firebase iOS App ID (`1:419328133307:ios:8fae6075214d4f38f4c19e`) |
+   | Variable (optional) | `FIREBASE_TESTER_GROUPS` | Comma-separated tester group aliases. Defaults to `testers`. |
+
+5. **Register tester device UDIDs.** Firebase App Distribution delivers ad hoc builds, so every tester device UDID must be registered in the Apple Developer portal for team `43AWMS3YJX`. Have testers accept the Firebase invite link to collect their UDID, then add the device in Apple Developer. Apple requires at least one registered device before issuing an ad hoc profile.
 
 ## First upload with Apple cloud signing
 
@@ -32,23 +58,23 @@ The keyboard repository uses the [Actions variable](https://github.com/depollsof
    | `APP_STORE_CONNECT_API_ISSUER_ID` | Issuer ID at the top of the Team Keys page |
    | `APP_STORE_CONNECT_API_KEY_CONTENT` | Original multiline .p8 PEM, including its header and footer |
 
-3. Run **Deploy TestFlight** on main. Check the uploaded build in [TestFlight](https://appstoreconnect.apple.com/teams/69a6de89-18b3-47e3-e053-5b8c7c11a4d1/apps/6848937481/testflight). Assign it to an internal tester group if automatic distribution is off.
+3. Run **Deploy TestFlight** on main. Check the uploaded build in [TestFlight](https://appstoreconnect.apple.com/teams/69a6de89-18b3-47e3-e053-5b8c7c11a4d1/apps/6848937481/testflight) and [Firebase App Distribution](https://console.firebase.google.com/project/monkeykeyboard/appdistribution/app/ios:xyz.depollsoft.monkeykeyboard/releases). Assign the TestFlight build to an internal tester group if automatic distribution is off.
 
 For identifier maintenance, [Regenerate iOS Provisioning Profiles](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/regenerate-ios-profiles.yml) on main with **task → register** verifies the team can see MonkeySSH and registers only missing identifiers. The two existing targets need no registration step.
 
-For cloud signing, Xcode archives without credentials, then exports using an automatically managed App Store Connect profile for team `43AWMS3YJX`. A temporary key file with owner-only access exists for export and is removed even if export fails. Fastlane Pilot uploads the resulting IPA. Local Xcode builds keep automatic signing. Revisit the non-exempt encryption setting if the app starts implementing encryption.
+For cloud signing, Xcode archives without credentials, then exports using `fastlane/CloudExport.plist` (`app-store-connect`) for TestFlight or `fastlane/CloudAdHocExport.plist` (`release-testing`) for Firebase App Distribution on team `43AWMS3YJX`. Temporary Apple `.p8` and Firebase credential files exist only during export or upload with owner-only permissions and are removed even if a step fails. Local Xcode builds keep automatic signing. Revisit the non-exempt encryption setting if the app starts implementing encryption.
 
 ## Matching MonkeySSH’s shared signing setup
 
-To use the shared profiles instead, set `IOS_SIGNING_MODE=match` and supply the three Apple secrets above plus the following credentials. Select **task → regenerate** in the provisioning workflow to refresh both Match profiles. This is the only task that writes to Match. Ordinary releases use read-only access and separate provisioning profiles for each target. Refresh the profiles after adding capabilities.
+To use the shared Match profiles instead, set `IOS_SIGNING_MODE=match` and supply the three Apple secrets above plus the following credentials. Select **task → regenerate** and **profile-type → appstore** or **adhoc** in the provisioning workflow to refresh the two Monkey Keyboard profiles. Main Firebase deploys also refresh ad hoc profiles automatically (`force_for_new_devices`) when new tester devices are registered; PR preview deploys always read Match profiles in read-only mode. Refresh the profiles after adding capabilities.
 
 | Name | Value |
 | --- | --- |
 | `MATCH_PASSWORD` | Password for the encrypted signing repository |
 | `MATCH_GIT_BASIC_AUTHORIZATION` | Base64-encoded GitHub username and token pair with read access to the certificate repository |
-| `MATCH_GIT_WRITE_BASIC_AUTHORIZATION` | Separate write credential for profile maintenance. If omitted, maintenance uses the basic credential, which would then need write access. |
+| `MATCH_GIT_WRITE_BASIC_AUTHORIZATION` | Separate write credential for profile maintenance and main ad hoc device updates. If omitted, maintenance uses the basic credential, which would then need write access. |
 | `MATCH_GIT_URL` | Optional HTTPS repository URL. Defaults to `https://github.com/depollsoft/certificates.git`. |
 
 ## Local checks
 
-Use Ruby 3.3 and run `bundle install`, then `bundle exec fastlane lanes`. Run `ruby Scripts/test-delivery.rb` to check the signing configuration without any credentials. Run `Scripts/ci.sh` for the simulator and archive checks. Set `SIMULATOR_UDID` to choose a specific simulator. The CI script prints the path of its test results and keeps the archive alongside them.
+Use Ruby 3.3 and run `bundle install`, then `bundle exec fastlane lanes`. Run `ruby Scripts/test-delivery.rb` and `python3 -m unittest Scripts/test-fetch-pr-commits.py` to check the signing, Firebase and release-notes configuration without any credentials. Run `Scripts/ci.sh` for the simulator and archive checks. Set `SIMULATOR_UDID` to choose a specific simulator. The CI script prints the path of its test results and keeps the archive alongside them.

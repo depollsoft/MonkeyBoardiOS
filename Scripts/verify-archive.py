@@ -1,13 +1,24 @@
 """Check the packaged app and extension, for both unsigned CI and signed uploads."""
+import os
 import plistlib
 import sys
 from pathlib import Path
 
-archive = Path(sys.argv[1])
+args = sys.argv[1:]
+words_path = os.environ.get("MK_EXPECTED_WORDS_PATH")
+if len(args) == 3 and args[1] == "--words":
+    archive = Path(args[0])
+    words_path = args[2]
+elif len(args) == 1:
+    archive = Path(args[0])
+else:
+    sys.exit("Usage: verify-archive.py <archive-path> [--words <expected-words-path>]")
+
 app = archive / "Products/Applications/MonkeyKeyboard.app"
 extension = app / "PlugIns/KeyboardExtension.appex"
 app_id = "xyz.depollsoft.monkeykeyboard"
-words = (Path(__file__).resolve().parents[1] / "Keyboard/English.txt").read_bytes()
+expected_words = Path(words_path) if words_path else Path(__file__).resolve().parents[1] / "Keyboard/English.txt"
+words = expected_words.read_bytes()
 
 
 def require(condition, message):

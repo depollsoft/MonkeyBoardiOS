@@ -1,0 +1,332 @@
+name: Firebase Distribution
+
+# Main builds are distributed by Deploy TestFlight (sharing one unsigned archive
+# across TestFlight and Firebase App Distribution). This trusted default-branch
+# workflow signs and distributes immutable PR preview artifacts from PR Preview iOS.
+on:
+  workflow_run:
+    workflows: [PR Preview iOS]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  resolve-preview:
+    name: Resolve Trusted Preview Artifact
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      should-distribute: ${{ steps.preview.outputs.should-distribute }}
+      ready: ${{ steps.check.outputs.ready }}
+      mode: ${{ steps.check.outputs.mode }}
+      pr-number: ${{ steps.preview.outputs.pr-number }}
+      pr-title: ${{ steps.preview.outputs.pr-title }}
+      source-sha: ${{ steps.preview.outputs.source-sha }}
+      source-branch: ${{ steps.preview.outputs.source-branch }}
+      build-name: ${{ steps.preview.outputs.build-name }}
+      build-number: ${{ steps.preview.outputs.build-number }}
+      archive-artifact: ${{ steps.preview.outputs.archive-artifact }}
+      preview-run-id: ${{ steps.preview.outputs.preview-run-id }}
+    steps:
+      - name: Validate PR and resolve immutable archive
+        id: preview
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const workflowRun = context.payload.workflow_run;
+            const {data: producerWorkflow} = await github.rest.actions.getWorkflow({
+              owner,
+              repo,
+              workflow_id: workflowRun.workflow_id,
+              request: {timeout: 10_000},
+            });
+            if (producerWorkflow.name !== 'PR Preview iOS') {
+              core.notice(`Ignoring unsupported workflow ${producerWorkflow.name}.`);
+              core.setOutput('should-distribute', 'false');
+              return;
+            }
+
+            const artifacts = await github.paginate(
+              github.rest.actions.listWorkflowRunArtifacts,
+              {owner, repo, run_id: workflowRun.id, per_page: 100},
+            );
+            const activeArtifacts = artifacts.filter((artifact) => !artifact.expired);
+            const archive = activeArtifacts.find((artifact) =>
+              artifact.name.startsWith('ios-unsigned-pr-'),
+            );
+            if (!archive) {
+              core.notice(`Skipping PR Preview iOS run ${workflowRun.id}; no unsigned archive was produced.`);
+              core.setOutput('should-distribute', 'false');
+              return;
+            }
+
+            const match = archive.name.match(
+              /^ios-unsigned-pr-(.+)-([0-9]+)-([0-9a-f]{40})\.tar\.gz$/,
+            );
+            if (!match) {
+              core.setFailed(`Could not parse iOS archive artifact name ${archive.name}.`);
+              return;
+            }
+            const [, buildName, buildNumber, sourceSha] = match;
+            if (workflowRun.event === 'pull_request' && workflowRun.head_sha !== sourceSha) {
+              core.setFailed('iOS artifact source does not match its producer commit.');
+              return;
+            }
+
+            const associated = await github.paginate(
+              github.rest.repos.listPullRequestsAssociatedWithCommit,
+              {owner, repo, commit_sha: sourceSha, per_page: 100},
+            );
+            const candidate = associated.find((pull) =>
+              pull.state === 'open' && pull.head?.sha === sourceSha,
+            );
+            if (!candidate) {
+              core.notice(`No open pull request currently points at ${sourceSha}.`);
+              core.setOutput('should-distribute', 'false');
+              return;
+            }
+
+            const {data: pullRequest} = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: candidate.number,
+            });
+            if (pullRequest.head.repo?.full_name !== `${owner}/${repo}`) {
+              core.notice(`Skipping fork PR #${pullRequest.number}.`);
+              core.setOutput('should-distribute', 'false');
+              return;
+            }
+            if (pullRequest.draft) {
+              core.notice(`Skipping draft PR #${pullRequest.number}.`);
+              core.setOutput('should-distribute', 'false');
+              return;
+            }
+            if (pullRequest.state !== 'open' || pullRequest.head.sha !== sourceSha) {
+              core.notice(
+                `Skipping stale PR Preview iOS run ${workflowRun.id}; PR #${pullRequest.number} now points at ${pullRequest.head.sha}.`,
+              );
+              core.setOutput('should-distribute', 'false');
+              return;
+            }
+
+            core.setOutput('should-distribute', 'true');
+            core.setOutput('pr-number', String(pullRequest.number));
+            core.setOutput('pr-title', pullRequest.title ?? '');
+            core.setOutput('source-sha', sourceSha);
+            core.setOutput('source-branch', pullRequest.head.ref);
+            core.setOutput('build-name', buildName);
+            core.setOutput('build-number', buildNumber);
+            core.setOutput('archive-artifact', archive.name);
+            core.setOutput('preview-run-id', String(workflowRun.id));
+
+      - name: Check Firebase distribution configuration
+        id: check
+        if: steps.preview.outputs.should-distribute == 'true'
+        env:
+          SIGNING_MODE: ${{ vars.IOS_SIGNING_MODE || 'match' }}
+          API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID != '' }}
+          API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID != '' }}
+          API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT != '' }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD != '' }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION != '' }}
+          FIREBASE_IOS_APP_ID: ${{ vars.FIREBASE_IOS_APP_ID != '' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in API_KEY_ID API_ISSUER_ID API_KEY_CONTENT; do
+            if [[ "${!key}" != true ]]; then missing+=("APP_STORE_CONNECT_$key"); fi
+          done
+          case "$SIGNING_MODE" in
+            match)
+              for key in MATCH_PASSWORD MATCH_GIT_BASIC_AUTHORIZATION; do
+                if [[ "${!key}" != true ]]; then missing+=("$key"); fi
+              done
+              ;;
+            cloud) ;;
+            *) echo "::error::IOS_SIGNING_MODE must be match or cloud"; exit 1 ;;
+          esac
+          if [[ "$FIREBASE_IOS_APP_ID" != true ]]; then missing+=("FIREBASE_IOS_APP_ID"); fi
+          if [[ "$FIREBASE_SERVICE_ACCOUNT_JSON" != true ]]; then missing+=("FIREBASE_SERVICE_ACCOUNT_JSON"); fi
+          echo "mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
+          if (( ${#missing[@]} )); then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Firebase distribution skipped. Missing configuration: ${missing[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Firebase App Distribution is not configured. See the job summary."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  distribute-preview-ios:
+    name: Distribute iOS Preview to Firebase
+    needs: resolve-preview
+    if: >-
+      needs.resolve-preview.outputs.should-distribute == 'true' &&
+      needs.resolve-preview.outputs.ready == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    environment: iOS / Firebase App Distribution
+    concurrency:
+      group: firebase-preview-${{ needs.resolve-preview.outputs.pr-number }}-ios
+      cancel-in-progress: true
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      FASTLANE_OPT_OUT: '1'
+      FASTLANE_SKIP_UPDATE_CHECK: '1'
+    steps:
+      - name: Revalidate PR state before signing
+        id: revalidate
+        env:
+          PR_NUMBER: ${{ needs.resolve-preview.outputs.pr-number }}
+          SOURCE_SHA: ${{ needs.resolve-preview.outputs.source-sha }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const sourceSha = process.env.SOURCE_SHA;
+            const {data: pullRequest} = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            let reason = '';
+            if (pullRequest.head.repo?.full_name !== `${owner}/${repo}`) {
+              reason = `Skipping fork PR #${pullRequest.number}.`;
+            } else if (pullRequest.draft) {
+              reason = `Skipping draft PR #${pullRequest.number}.`;
+            } else if (pullRequest.state !== 'open') {
+              reason = `Skipping closed PR #${pullRequest.number}.`;
+            } else if (pullRequest.head.sha !== sourceSha) {
+              reason = `Skipping stale artifact; PR #${pullRequest.number} now points at ${pullRequest.head.sha}.`;
+            }
+            if (reason) {
+              core.notice(reason);
+              core.setOutput('still-current', 'false');
+              return;
+            }
+            core.setOutput('still-current', 'true');
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.revalidate.outputs.still-current == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        if: steps.revalidate.outputs.still-current == 'true'
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+
+      - name: Download immutable unsigned archive
+        if: steps.revalidate.outputs.still-current == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve-preview.outputs.preview-run-id }}
+          name: ${{ needs.resolve-preview.outputs.archive-artifact }}
+          path: ${{ runner.temp }}/preview-artifact
+
+      - name: Extract and verify unsigned archive
+        if: steps.revalidate.outputs.still-current == 'true'
+        env:
+          ARTIFACT_NAME: ${{ needs.resolve-preview.outputs.archive-artifact }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.resolve-preview.outputs.source-sha }}
+        run: |
+          set -euo pipefail
+          ARCHIVE_TAR="$RUNNER_TEMP/preview-artifact/$ARTIFACT_NAME"
+          if [ ! -f "$ARCHIVE_TAR" ]; then
+            echo "Expected unsigned archive artifact at $ARCHIVE_TAR"
+            exit 1
+          fi
+          EXTRACT_DIR="$RUNNER_TEMP/preview-unpacked"
+          rm -rf "$EXTRACT_DIR"
+          mkdir -p "$EXTRACT_DIR"
+          python3 -c '
+          import os, posixpath, sys, tarfile
+          if not hasattr(tarfile, "data_filter"):
+              sys.exit("Python tarfile.data_filter is required for safe archive extraction")
+          tar_path, dest = sys.argv[1], os.path.realpath(sys.argv[2])
+          with tarfile.open(tar_path, "r:gz") as tf:
+              for member in tf.getmembers():
+                  if not (member.isreg() or member.isdir()):
+                      sys.exit(f"Unsupported non-file entry in archive: {member.name}")
+                  if member.name.startswith("/") or member.name.startswith("\\"):
+                      sys.exit(f"Absolute path in archive: {member.name}")
+                  normalized = posixpath.normpath(member.name)
+                  if normalized in (".", "..") or normalized.startswith("../"):
+                      sys.exit(f"Unsafe path in archive: {member.name}")
+                  if normalized != "MonkeyKeyboard.xcarchive" and not normalized.startswith("MonkeyKeyboard.xcarchive/"):
+                      sys.exit(f"Unexpected root entry in archive: {member.name}")
+                  target = os.path.realpath(os.path.join(dest, normalized))
+                  if not (target == dest or target.startswith(dest + os.sep)):
+                      sys.exit(f"Unsafe resolved path in archive: {member.name}")
+              tf.extractall(dest, filter="data")
+          ' "$ARCHIVE_TAR" "$EXTRACT_DIR"
+          # Fetch the expected vocabulary from the validated PR commit as data
+          # so PRs updating Keyboard/English.txt verify against their own word list.
+          gh api \
+            -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GITHUB_REPOSITORY}/contents/Keyboard/English.txt?ref=${SOURCE_SHA}" \
+            > "$RUNNER_TEMP/expected-English.txt"
+          MK_EXPECTED_WORDS_PATH="$RUNNER_TEMP/expected-English.txt" \
+            python3 Scripts/verify-archive.py "$EXTRACT_DIR/MonkeyKeyboard.xcarchive"
+
+      - name: Fetch PR commits
+        if: steps.revalidate.outputs.still-current == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.resolve-preview.outputs.pr-number }}
+        run: python3 Scripts/fetch-pr-commits.py
+
+      - name: Sign ad hoc and upload to Firebase App Distribution
+        if: steps.revalidate.outputs.still-current == 'true'
+        env:
+          IOS_SIGNING_MODE: ${{ needs.resolve-preview.outputs.mode }}
+          MATCH_GIT_URL: ${{ needs.resolve-preview.outputs.mode == 'match' && secrets.MATCH_GIT_URL || 'https://github.com/depollsoft/certificates.git' }}
+          MATCH_PASSWORD: ${{ needs.resolve-preview.outputs.mode == 'match' && secrets.MATCH_PASSWORD || '' }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ needs.resolve-preview.outputs.mode == 'match' && secrets.MATCH_GIT_BASIC_AUTHORIZATION || '' }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+          FIREBASE_IOS_APP_ID: ${{ vars.FIREBASE_IOS_APP_ID }}
+          FIREBASE_TESTER_GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS || 'testers' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          MK_EXPECTED_WORDS_PATH: ${{ runner.temp }}/expected-English.txt
+          MK_PR_NUMBER: ${{ needs.resolve-preview.outputs.pr-number }}
+          MK_PR_TITLE: ${{ needs.resolve-preview.outputs.pr-title }}
+          MK_BRANCH_NAME: ${{ needs.resolve-preview.outputs.source-branch }}
+          MK_BUILD_NAME: ${{ needs.resolve-preview.outputs.build-name }}
+          MK_BUILD_NUMBER: ${{ needs.resolve-preview.outputs.build-number }}
+          MK_SOURCE_SHA: ${{ needs.resolve-preview.outputs.source-sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+          bundle exec fastlane ios firebase \
+            archive_path:"$RUNNER_TEMP/preview-unpacked/MonkeyKeyboard.xcarchive" \
+            match_readonly:true
+          echo "Distributed PR #${MK_PR_NUMBER} build ${MK_BUILD_NAME} (${MK_BUILD_NUMBER}) from ${MK_SOURCE_SHA:0:7} to Firebase App Distribution." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove Firebase distribution credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-service-account.json" "$RUNNER_TEMP/expected-English.txt"
