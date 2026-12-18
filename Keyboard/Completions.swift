@@ -228,12 +228,11 @@ final class Completions {
         let ranked = Self.scoredCandidates(for: lower, ranks: ranks, checkerGuesses: likely,
                                            tapPoints: tapPoints, keyMap: keyMap)
         guard let top = ranked.first else { return nil }
-        let hasTaps = tapPoints?.count == lower.count && keyMap != nil
         if lower.count == 3 {
             guard let rank = ranks[top.word], rank < 1_500, top.score < 2.35 else { return nil }
-            // Without touch coordinates, require separation from runner-up on 3-letter typos
-            // so ambiguous inputs like "hwo" (how/who) or "onw" (one/now) are not silently forced.
-            if !hasTaps, ranked.count > 1, ranked[1].score - top.score < 0.34 { return nil }
+            // Require separation from runner-up on 3-letter typos even when tap points are present,
+            // so ambiguous transpositions like "hwo" (how/who) are not silently forced unless taps disambiguate.
+            if ranked.count > 1, ranked[1].score - top.score < 0.34 { return nil }
             return top.word
         }
         guard top.score < 3.25 else { return nil }
@@ -532,7 +531,9 @@ final class Completions {
         var words = [raw]
         func append(_ value: String) {
             let word = context.styled(value)
-            if words.count < 3, !word.isEmpty, !words.contains(where: { $0.lowercased() == word.lowercased() }) {
+            if words.count < 3, !word.isEmpty,
+               !SwipeLexicon.isExcludedCompletion(word),
+               !words.contains(where: { $0.lowercased() == word.lowercased() }) {
                 words.append(word)
             }
         }
@@ -549,7 +550,7 @@ final class Completions {
 
         let lexicon = SwipeLexicon.shared
         // Show the exact spelling fix that Space would apply so autocorrection never surprises the user.
-        if let pending, !pending.isEmpty, pending != raw {
+        if let pending, !pending.isEmpty, pending != raw, !SwipeLexicon.isExcludedCompletion(pending) {
             if !words.dropFirst().contains(where: { $0.lowercased() == pending.lowercased() }) {
                 if words.count < 3 {
                     words.append(pending)

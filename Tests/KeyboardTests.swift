@@ -740,7 +740,9 @@ final class CompletionTests: XCTestCase {
         let fuSuggestions = try suggest("fu")
         XCTAssertFalse(fuSuggestions.contains("fuck"), "Profanity leaked into 'fu' suggestions: \(fuSuggestions)")
         XCTAssertFalse((try suggest("fucke")).contains("fuckers"))
+        XCTAssertFalse((try suggest("fucke")).contains("fucked"))
         XCTAssertFalse((try suggest("shitt")).contains("shitting"))
+        XCTAssertFalse((try suggest("pornograph")).contains("pornography"))
         // Low-cost UITextChecker dictionary guesses outside commonWords still work.
         XCTAssertEqual(fix("algoritmhs"), "algorithms")
         let ipSuggestions = try suggest("ip")
@@ -1493,5 +1495,8 @@ final class TouchDisambiguationTests: XCTestCase {
         let rightV = centers.last { $0.0 == "v" }!.1
         let nearV = CGPoint(x: rightV.x + 8, y: rightV.y)
         XCTAssertEqual(fix("gime", tapPoints: [center("g"), center("i"), nearV, center("e")], keyMap: keyMap), "give")
+
+        // Ambiguous 3-letter transposition ("hwo" -> how vs who) stays un-forced even with tap points.
+        XCTAssertNil(fix("hwo", tapPoints: [center("h"), center("w"), center("o")], keyMap: keyMap))
     }
 }

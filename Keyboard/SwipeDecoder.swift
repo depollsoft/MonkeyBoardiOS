@@ -211,6 +211,10 @@ struct SwipeLexicon: Sendable {
         return initialPrediction
     }
 
+    static func isExcludedCompletion(_ word: String) -> Bool {
+        excludedCompletions.contains(word.lowercased())
+    }
+
     func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
         guard limit > 0, let firstByte = prefix.utf8.first, (97...122).contains(firstByte) else { return [] }
         var result = [(word: String, rank: Int)]()
