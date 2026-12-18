@@ -2,15 +2,27 @@ import SwiftUI
 
 @main
 struct MonkeyKeyboardApp: App {
-    // Built once, before any view. Building the document updates the view graph, so a @State
-    // default inside Playground ran twice: the keyboard on screen then reported its height to a
-    // document the body never read.
-    private let sample = SampleDocument()
-
     var body: some Scene {
         WindowGroup {
-            Playground(sample: sample)
+            PlaygroundScene()
                 .tint(Color.tealInk)
+        }
+    }
+}
+
+// Each window owns one document. Building the document updates the view graph, so a @State
+// default inside Playground ran twice: the keyboard on screen then reported its height to a
+// document the body never read. Building it from onAppear runs once per window.
+private struct PlaygroundScene: View {
+    @State private var sample: SampleDocument?
+
+    var body: some View {
+        if let sample {
+            Playground(sample: sample)
+        } else {
+            Color(uiColor: .systemGroupedBackground)
+                .ignoresSafeArea()
+                .onAppear { sample = SampleDocument() }
         }
     }
 }
