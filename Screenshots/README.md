@@ -8,9 +8,36 @@ These are simulator captures from the companion app, Settings and Apple’s keyb
 | --- | --- | --- |
 | ![Default icon](Icon-Default.png) | ![Dark icon](Icon-Dark.png) | ![Tinted icon](Icon-Tinted.png) |
 
-![Current companion app](22-keyboard-icon.png)
+## Installed extension on the open Duo
 
-The earlier captures below show the previous icon.
+These screenshots show the actual keyboard extension running in the companion app’s text field. The system supplies the background and allocates 801 points across the Duo’s 951-point display. “Back to Monkey” is the companion app’s accessory button.
+
+![Current dark keyboard](23-installed-dark.png)
+
+### Correction and settings
+
+The simulator typed “Ctually” and pressed Space.
+
+| Before Space | After Space |
+| --- | --- |
+| ![Ctually](24-before-space.png) | ![Actually](25-auto-correction.png) |
+
+Tap the gear or hold **?123** to change how the installed keyboard works. Settings in the companion preview are separate.
+
+![Layout and display options](09-layouts.png)
+![Typing settings](26-typing.png)
+![Haptics, key clicks and timing](27-feedback.png)
+
+### Gboard-style symbols
+
+Tap **?123** for the first page and `=\<` for the second.
+
+![The symbols page](07-symbols.png)
+![More symbols](08-more.png)
+
+## Earlier captures
+
+The remaining images document earlier builds. Icons, margins and settings have since changed.
 
 ## Swipe typing on the open Duo
 
@@ -63,13 +90,6 @@ The question mark appears above M after 300 ms. Release to insert it or slide aw
 
 ![The held question mark](06-hold.png)
 
-## Other symbols
-
-Tap 123 for the first page and #+= for the second.
-
-![The symbols page](07-symbols.png)
-![More symbols](08-more.png)
-
 ## Dark appearance
 
 ![Open in dark mode](04-dark.png)
@@ -84,9 +104,9 @@ See also [the folded display with larger text](13-large-type.png).
 
 ## Layout and setup
 
-Hold 123 to change layouts, turn off swipe typing or opt into automatic corrections. The app’s Set Up button opens the installation guide.
+The app’s Set Up button opens the installation guide.
 
-![Choosing a keyboard layout](09-layouts.png)
+![Previous companion app](22-keyboard-icon.png)
 ![Setup guide](10-setup.png)
 
 ## Installed in iOS

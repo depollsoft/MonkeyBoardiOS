@@ -4,7 +4,7 @@
 
 A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English words or type one letter at a time. Completions appear above the number row. Comma and period have dedicated keys, and every letter carries its long-press symbol. Unfold the phone for split keys with G and V under either thumb. Fold it for a single QWERTY layout.
 
-![Swipe typing on iPhone Duo](Screenshots/15-swipe.png)
+![Installed keyboard on iPhone Duo](Screenshots/23-installed-dark.png)
 
 [Compare all three layouts, gestures, symbol pages and both displays](Screenshots/README.md)
 
@@ -15,14 +15,20 @@ A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English 
 3. Try typing in the app. It uses the same keys and gestures as the extension.
 4. For other apps, go to **Settings → General → Keyboard → Keyboards → Add New Keyboard**. Choose **Monkey Keyboard**. In a text field, hold the globe and select it.
 
-The preview and installed keyboard remember their layout choices separately. Use the sliders in the preview or hold **123** in the keyboard.
+## Keyboard settings
+
+In any app where Monkey Keyboard is active, tap the gear or hold **?123**, then tap **Done** to return to typing. These choices persist across apps. The companion app has separate preview settings for trying changes.
+
+- **Layout** controls tool placement, the number row, corner hints and split typing. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
+- **Typing** controls automatic correction, capitalization, swipe typing and the double-space period shortcut.
+- **Feedback** controls the haptic strength (Off, Light, Medium or Firm), keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
 
 ## Choose a layout
 
 | Layout | Paste and dictation | Space bars |
 | --- | --- | --- |
 | [Outer edges](Screenshots/01-outer.png) | Beside the two thumb groups when space allows | Wide on the unfolded Duo |
-| [Bottom row](Screenshots/02-bottom.png) | Between 123 and comma, and between period and Return | Shorter |
+| [Bottom row](Screenshots/02-bottom.png) | Between ?123 and comma, and between period and Return | Shorter |
 | [Toolbar](Screenshots/03-toolbar.png) | Share the suggestion row above the digits | Wide |
 
 Toolbar is the default for new installs. Existing choices are preserved. Outer edges uses the bottom row when the keyboard is too narrow for side keys. The keyboard follows the system appearance, including [dark mode](Screenshots/04-dark.png).
@@ -35,14 +41,14 @@ Toolbar is the default for new installs. Existing choices are preserved. Outer e
 
 Swipe typing runs locally and is enabled by default. It matches the path against a [frequency-ranked English word list](Keyboard/Words.md). Words with identical paths, such as “to” and “too”, may need a suggestion tap. Type unusual names, code and unlisted words with regular taps.
 
-Hold **123** to turn Swipe typing off or opt into Auto-Correction. In ordinary text fields, Auto-Correction can fix a single typing error when you press Space. Delete immediately to restore your spelling. Press Space again to keep it. The keyboard skips corrections in fields that disable correction and in the middle of text.
+Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
 
 ## Type and edit
 
-- Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling. The keyboard can suggest a contraction or a spelling fix. Auto-Correction is off by default. Typing punctuation after a completed word removes the space the keyboard just added.
+- Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling. The keyboard can suggest a contraction or a spelling fix. Typing punctuation after a completed word removes the space the keyboard just added.
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
-- Tap **123** for symbols, **#+=** for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
+- Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
 - Tap **Paste** to insert plain text. The app also lets you copy your practice text. The keyboard has no clipboard history.
 - Tap the microphone for the Apple Dictation handoff. In the extension, hold **Switch Keyboard** to select Apple’s keyboard, then tap its microphone. Use the globe to come back. In the preview, tap **Back to Monkey** above the system keyboard. Enable Dictation in keyboard settings if needed.
 

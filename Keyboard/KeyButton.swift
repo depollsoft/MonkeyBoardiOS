@@ -12,7 +12,9 @@ final class KeyButton: UIControl {
     var onStroke: ((Stroke) -> Void)?
     private var stroke = [CGPoint]()
     private var swiping = false
-    var onLayoutMenu: (() -> Void)?
+    var onSettings: (() -> Void)?
+    var onFeedback: (() -> Void)?
+    var holdMilliseconds = 300
     var onPaste: ((String) -> Void)?
     private var pasteControl: UIPasteControl?
     private let inToolbar: Bool
@@ -66,15 +68,15 @@ final class KeyButton: UIControl {
             isAccessibilityElement = false
         }
         if key == .symbols {
-            accessibilityHint = "Hold to change keyboard layout"
-            accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Keyboard layout") { [weak self] _ in
-                self?.onLayoutMenu?()
+            accessibilityHint = "Hold for keyboard settings"
+            accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Keyboard settings") { [weak self] _ in
+                self?.onSettings?()
                 return true
             }]
         }
         if let alternate = key.alternate {
             hint.text = alternate
-            hint.textColor = .label.withAlphaComponent(0.64)
+            hint.textColor = .label.withAlphaComponent(0.74)
             hint.textAlignment = .center
             cap.addSubview(hint)
             accessibilityHint = "Hold for \(alternate)"
@@ -89,7 +91,8 @@ final class KeyButton: UIControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(shift: TypingState.Shift, layer: Layer, returnType: UIReturnKeyType) {
+    func configure(shift: TypingState.Shift, layer: Layer, returnType: UIReturnKeyType, showHints: Bool) {
+        hint.isHidden = !showHints
         var label: String
         var symbol: String?
         isAction = false
@@ -116,11 +119,11 @@ final class KeyButton: UIControl {
             label = "Delete"
             symbol = "delete.left"
         case .symbols:
-            label = "123"
+            label = "?123"
         case .letters:
             label = "ABC"
         case .more:
-            label = layer == .more ? "123" : "#+="
+            label = layer == .more ? "?123" : "=\\<"
         case .enter:
             switch returnType {
             case .search, .google, .yahoo: label = "Search"
@@ -142,7 +145,8 @@ final class KeyButton: UIControl {
         icon.image = symbol.flatMap { UIImage(systemName: $0) }
         icon.tintColor = .label
         accessibilityLabel = label
-        accessibilityIdentifier = "key." + label.lowercased()
+        let identifier = label == "?123" ? "123" : (key == .more ? "#+=" : label.lowercased())
+        accessibilityIdentifier = "key." + identifier
         updateColor()
         setNeedsLayout()
     }
@@ -168,10 +172,10 @@ final class KeyButton: UIControl {
             size = 16
         }
         title.font = .systemFont(ofSize: size, weight: key.isLetter ? .regular : .medium)
-        let offset: CGFloat = hint.text == nil ? 0 : (width < 34 ? 2.5 : 1.5)
+        let offset: CGFloat = hint.text == nil || hint.isHidden ? 0 : (width < 34 ? 2.5 : 1.5)
         title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
-        hint.font = .systemFont(ofSize: min(11, height * 0.28), weight: .semibold)
-        hint.frame = CGRect(x: width - 15, y: 1, width: 13, height: 13)
+        hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
+        hint.frame = CGRect(x: width - 16, y: 1, width: 14, height: 14)
         icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: min(20, height * 0.55))
         icon.frame = cap.bounds
         if key == .voice && inToolbar {
@@ -220,7 +224,7 @@ final class KeyButton: UIControl {
         if onStroke != nil { stroke = [touch.location(in: superview)] }
         cursorAnchor = touch.location(in: self).x
         isHighlighted = true
-        UIDevice.current.playInputClick()
+        onFeedback?()
         if key == .backspace {
             onPress?(key)
             pending = Task { [weak self] in
@@ -235,11 +239,12 @@ final class KeyButton: UIControl {
                 try? await Task.sleep(for: .milliseconds(420))
                 guard !Task.isCancelled else { return }
                 self?.resetTracking()
-                self?.onLayoutMenu?()
+                self?.onSettings?()
             }
         } else if let alternate = key.alternate {
+            let delay = holdMilliseconds
             pending = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(300))
+                try? await Task.sleep(for: .milliseconds(delay))
                 guard !Task.isCancelled else { return }
                 self?.showAlternate(alternate)
             }
@@ -345,7 +350,7 @@ final class KeyButton: UIControl {
             label.transform = CGAffineTransform(translationX: 0, y: 7).scaledBy(x: 0.86, y: 0.86)
             UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseOut) { label.transform = .identity }
         }
-        UISelectionFeedbackGenerator(view: self).selectionChanged()
+        onFeedback?()
         UIAccessibility.post(notification: .announcement, argument: value)
     }
 }

@@ -16,9 +16,17 @@ enum Key: Equatable {
         return Self.alternates[value]
     }
 
+    var wordDelimiter: String? {
+        switch self {
+        case .space: " "
+        case let .text(value) where [".", ",", "!", "?", ":", ";", "…"].contains(value): value
+        default: nil
+        }
+    }
+
     var isLetter: Bool {
         guard case let .text(value) = self else { return false }
-        return value.first?.isLetter == true
+        return value.first?.isASCII == true && value.first?.isLetter == true
     }
 }
 
@@ -27,9 +35,9 @@ enum Layer {
 
     var rows: [String] {
         switch self {
-        case .letters: ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
-        case .symbols: ["-/:;()$&@\"", ".,?!'[]#%+", "_\\|=*<>"]
-        case .more: ["[]{}#%^*+=", "_\\|~<>€£¥•", ".,?!'§`"]
+        case .letters: ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+        case .symbols: ["1234567890", "@#$_&-+()/", "*\"':;!?"]
+        case .more: ["~`|•√π÷×¶∆", "£¢€¥^°={}\\", "%©®™✓[]"]
         }
     }
 }
@@ -38,19 +46,6 @@ enum ToolPlacement: String, CaseIterable {
     case sides = "Outer edges"
     case inline = "Bottom row"
     case toolbar = "Toolbar"
-
-    var icon: String {
-        switch self {
-        case .sides: "rectangle.split.3x1"
-        case .inline: "rectangle.bottomthird.inset.filled"
-        case .toolbar: "rectangle.topthird.inset.filled"
-        }
-    }
-
-    static var current: Self {
-        get { Self(rawValue: UserDefaults.standard.string(forKey: "toolPlacement") ?? "") ?? .toolbar }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "toolPlacement") }
-    }
 }
 
 struct KeyboardLayout {
@@ -67,27 +62,56 @@ struct KeyboardLayout {
     let layer: Layer
     let showsGlobe: Bool
     var tools: ToolPlacement = .toolbar
-    var split: Bool { size.width >= 640 }
+    var safeInset: CGFloat = 0
+    var splitEnabled = true
+    var numberRow = true
+    var wide: Bool { size.width >= 640 }
+    var split: Bool { wide && splitEnabled }
+
+    // iOS already insets the Duo extension. Only reserve an outer column
+    // when the user puts the two tools outside the thumb groups.
+    private var atEdges: Bool { tools == .sides && size.width - 2 * safeInset >= 720 }
+    private var inset: CGFloat { wide ? max(5, safeInset) : 0 }
+    private var pitch: CGFloat {
+        if !split { return (size.width - 2 * inset) / 10 }
+        let columns: CGFloat = atEdges ? 13 : 11
+        return min(94, (size.width - 2 * inset - 52) / columns)
+    }
+    private var left: CGFloat { inset + (atEdges ? pitch : 0) }
+    var toolbarInset: CGFloat { wide ? max(14, left) : 4 }
+    var settingsFrame: CGRect {
+        let offset: CGFloat = tools == .toolbar ? (wide ? 224 : 50) : 0
+        return CGRect(x: toolbarInset + offset, y: 4, width: 44, height: 44)
+    }
+    var suggestionFrame: CGRect {
+        if wide {
+            let width = min(350, size.width / 2 - toolbarInset - 22, size.width - toolbarInset - settingsFrame.maxX - 4)
+            return CGRect(x: size.width - width - toolbarInset, y: 4, width: width, height: 44)
+        }
+        let pad: CGFloat = tools == .toolbar ? 54 : 6
+        return CGRect(x: settingsFrame.maxX, y: 4, width: size.width - settingsFrame.maxX - pad, height: 44)
+    }
 
     // Hit areas tile each row. KeyButton draws the cap inside the hit area.
     func placements() -> [Placement] {
         let width = size.width
-        let margin = split ? min(80, max(6, (width - 640) * 0.26)) : 0
-        let pitch = split ? min(57, (width - 2 * margin - 48) / 11) : min(54, width / 10)
-        let left = split ? margin : (width - 10 * pitch) / 2
+        let pitch = self.pitch
         let right = width - left - 5 * pitch
+        let rows = layer == .letters && !numberRow ? Array(layer.rows.dropFirst()) : layer.rows
+        let bottom = rows.count
         let toolbar: CGFloat = 44
-        let rowHeight = (size.height - toolbar - 19) / 4.85
+        let topAdjustment: CGFloat = rows.first == "1234567890" ? 0.15 : 0
+        let rowHeight = (size.height - toolbar - 19) / (CGFloat(bottom + 1) - topAdjustment)
         var result: [Placement] = []
 
         func place(_ key: Key, _ row: Int, _ column: CGFloat, span: CGFloat = 1, onRight: Bool = false) {
             let x = (onRight ? right : left) + column * pitch
-            let y = toolbar + 5 + max(0, CGFloat(row) - 0.15) * rowHeight
-            let frame = CGRect(x: x, y: y, width: pitch * span, height: rowHeight * (row == 0 ? 0.85 : 1))
+            let y = toolbar + 5 + max(0, CGFloat(row) - topAdjustment) * rowHeight
+            let frame = CGRect(x: x, y: y, width: pitch * span, height: rowHeight * (row == 0 ? 1 - topAdjustment : 1))
             result.append(Placement(key: key, frame: frame))
         }
 
-        for (row, letters) in (["1234567890"] + layer.rows).enumerated() {
+        for (row, letters) in rows.enumerated() {
             let inset = CGFloat(10 - letters.count) / 2
             for (i, letter) in letters.enumerated() {
                 let column = CGFloat(i) + inset
@@ -102,44 +126,43 @@ struct KeyboardLayout {
             }
         }
 
-        place(layer == .letters ? .shift : .more, 3, 0, span: 1.5)
-        place(.backspace, 3, split ? 3.5 : 8.5, span: 1.5, onRight: split)
+        place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1.5)
+        place(.backspace, bottom - 1, split ? 3.5 : 8.5, span: 1.5, onRight: split)
         // Beside the thumb groups when there is room, in the last row on a narrow display.
-        let atEdges = tools == .sides && split && margin >= pitch + 10
         let inline = tools != .toolbar && !atEdges
         if atEdges {
-            place(.paste, 4, -1)
-            place(.voice, 4, 5, onRight: true)
+            place(.paste, bottom, -1)
+            place(.voice, bottom, 5, onRight: true)
         } else if tools == .toolbar {
-            let toolWidth: CGFloat = split ? 108 : 50
-            let inset = split ? max(12, left) : 4
+            let toolWidth: CGFloat = wide ? 108 : 50
+            let inset = toolbarInset
             result.append(Placement(key: .paste, frame: CGRect(x: inset, y: 4, width: toolWidth, height: 44)))
-            result.append(Placement(key: .voice, frame: CGRect(x: split ? inset + 116 : width - toolWidth - inset, y: 4, width: toolWidth, height: 44)))
+            result.append(Placement(key: .voice, frame: CGRect(x: wide ? inset + 116 : width - toolWidth - inset, y: 4, width: toolWidth, height: 44)))
         }
         let modeWidth: CGFloat = split ? 1 : 1.3
-        place(layer == .letters ? .symbols : .letters, 4, 0, span: modeWidth)
+        place(layer == .letters ? .symbols : .letters, bottom, 0, span: modeWidth)
         var column = modeWidth
         if showsGlobe {
-            place(.globe, 4, column)
+            place(.globe, bottom, column)
             column += 1
         }
         if inline {
-            place(.paste, 4, column)
+            place(.paste, bottom, column)
             column += 1
         }
-        place(.text(","), 4, column)
+        place(.text(layer == .more ? "<" : ","), bottom, column)
         let start = column + 1
         let end: CGFloat = split ? 3.5 : 8.6
         let period = end - (inline ? 2 : 1)
         if split {
-            place(.space, 4, start, span: 5.5 - start)
-            place(.space, 4, -0.5, span: period + 0.5, onRight: true)
+            place(.space, bottom, start, span: 5.5 - start)
+            place(.space, bottom, -0.5, span: period + 0.5, onRight: true)
         } else {
-            place(.space, 4, start, span: period - start)
+            place(.space, bottom, start, span: period - start)
         }
-        place(.text("."), 4, period, onRight: split)
-        if inline { place(.voice, 4, end - 1, onRight: split) }
-        place(.enter, 4, end, span: split ? 1.5 : 1.4, onRight: split)
+        place(.text(layer == .more ? ">" : "."), bottom, period, onRight: split)
+        if inline { place(.voice, bottom, end - 1, onRight: split) }
+        place(.enter, bottom, end, span: split ? 1.5 : 1.4, onRight: split)
         return result
     }
 }

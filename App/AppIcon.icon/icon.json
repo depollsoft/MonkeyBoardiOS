@@ -1,56 +1,12 @@
 {
+  "fill": { "solid": "srgb:0.07843,0.45882,0.42353,1.00000" },
   "groups": [
     {
       "layers": [
-        {
-          "image-name": "face.svg",
-          "name": "Punctuation and space bar",
-          "glass": false,
-          "fill": "automatic"
-        }
+        { "image-name": "monkey.svg", "name": "Monkey and keyboard" }
       ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "layers": [
-        {
-          "image-name": "monkey.svg",
-          "name": "MonkeySSH silhouette",
-          "glass": true,
-          "fill": "automatic"
-        }
-      ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.4
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
+      "shadow": { "kind": "neutral", "opacity": 0.4 }
     }
   ],
-  "supported-platforms": {
-    "squares": "shared"
-  },
-  "fill-specializations": [
-    {
-      "value": {
-        "solid": "srgb:0.07843,0.45882,0.42353,1.00000"
-      }
-    },
-    {
-      "appearance": "dark",
-      "value": {
-        "solid": "srgb:0.042,0.301,0.287,1.0"
-      }
-    }
-  ]
+  "supported-platforms": { "squares": "shared" }
 }

@@ -43,20 +43,11 @@ private struct Playground: View {
                             .accessibilityAddTraits(.isHeader)
                             .layoutPriority(1)
                         Spacer(minLength: 0)
-                        Menu {
-                            Picker("Keyboard layout", selection: Binding(
-                                get: { sample.tools }, set: { sample.keyboard.tools = $0 }
-                            )) {
-                                ForEach(ToolPlacement.allCases, id: \.self) { item in
-                                    Label(item.rawValue, systemImage: item.icon).tag(item)
-                                }
-                            }
-                        } label: {
-                            Label("Layout", systemImage: "slider.horizontal.3")
-                                .labelStyle(.iconOnly)
-                                .frame(width: 44, height: 44)
+                        Button("Preview settings", systemImage: "slider.horizontal.3") {
+                            sample.keyboard.showSettings()
                         }
-                        .accessibilityValue(sample.tools.rawValue)
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
                         Button("Set Up") {
                             sample.editor.resignFirstResponder()
                             showSetup = true
@@ -143,7 +134,7 @@ private struct SetupGuide: View {
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
-                    Label("Hold 123 for layout and swipe settings. The preview has its own layout setting.", systemImage: "slider.horizontal.3")
+                    Label("Tap the gear or hold ?123 for layout, typing and feedback. Adjust the installed keyboard in any other app.", systemImage: "slider.horizontal.3")
                     Label("For dictation, switch to Apple’s keyboard and tap its microphone.", systemImage: "mic")
                     Label("Hold comma for / or period for …", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
@@ -183,7 +174,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private let copyButton = UIButton(type: .system)
     private var resetCopy: Task<Void, Never>?
     let keyboard = KeyboardView()
-    var tools = ToolPlacement.current
+    let isPreview = true
     private var applyingEdit = false
 
     override init() {
@@ -291,6 +282,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     var hasSelection: Bool { editor.selectedRange.length > 0 }
 
     var capitalization: UITextAutocapitalizationType { .sentences }
+    var allowsCorrection: Bool { true }
     var smartPeriod: Bool { editor.selectedRange.length == 0 }
     var returnType: UIReturnKeyType { .default }
 
@@ -317,8 +309,6 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         editor.selectedTextRange = editor.textRange(from: target, to: target)
     }
 
-    func changeLayout(to tools: ToolPlacement) { self.tools = tools }
-
     func startDictation() {
         // Keep the return action attached to the system keyboard at any height.
         let bar = UIToolbar()
@@ -329,6 +319,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         bar.sizeToFit()
         keyboard.isHidden = true
         editor.inputAccessoryView = bar
+        editor.autocorrectionType = .default
         editor.inputView = nil
         editor.becomeFirstResponder()
         editor.reloadInputViews()
@@ -336,6 +327,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
 
     private func endDictation() {
         editor.inputAccessoryView = nil
+        editor.autocorrectionType = .no
         editor.inputView = UIView(frame: .zero)
         if editor.isFirstResponder { editor.reloadInputViews() }
         keyboard.isHidden = false

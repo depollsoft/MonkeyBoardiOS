@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// Render the Icon Composer source layers as opaque, unmasked legacy and in-app icons.
+// Render an unmasked legacy icon and the two system appearances for the in-app mark.
 // Run from the project root on macOS.
 import AppKit
 
@@ -15,17 +15,13 @@ struct Icon: Decodable {
         }
         let layers: [Layer]
     }
-    struct Fill: Decodable {
-        struct Value: Decodable { let solid: String }
-        let value: Value
-    }
+    struct Fill: Decodable { let solid: String }
     let groups: [Group]
-    let fills: [Fill]
-    enum CodingKeys: String, CodingKey { case groups, fills = "fill-specializations" }
+    let fill: Fill
 }
 
 let icon = try JSONDecoder().decode(Icon.self, from: input)
-let components = icon.fills[0].value.solid.dropFirst("srgb:".count).split(separator: ",").compactMap { Double($0) }
+let components = icon.fill.solid.dropFirst("srgb:".count).split(separator: ",").compactMap { Double($0) }
 let color = NSColor(srgbRed: components[0], green: components[1], blue: components[2], alpha: 1)
 let layers = try icon.groups.reversed().flatMap(\.layers).map { layer in
     let url = document.appendingPathComponent("Assets").appendingPathComponent(layer.imageName)
@@ -34,7 +30,9 @@ let layers = try icon.groups.reversed().flatMap(\.layers).map { layer in
     return image
 }
 
-for (width, file) in [(1024, "AppIcon.appiconset/AppIcon.png"), (240, "Mark.imageset/Mark.png")] {
+func renderFallback() throws {
+    let width = 1024
+    let file = "AppIcon.appiconset/AppIcon.png"
     let bitmap = CGContext(data: nil, width: width, height: width, bitsPerComponent: 8,
                            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -48,4 +46,30 @@ for (width, file) in [(1024, "AppIcon.appiconset/AppIcon.png"), (240, "Mark.imag
     let rep = NSBitmapImageRep(cgImage: bitmap.makeImage()!)
     let output = root.appendingPathComponent("App/Assets.xcassets").appendingPathComponent(file)
     try rep.representation(using: .png, properties: [:])!.write(to: output, options: .atomic)
+}
+
+try renderFallback()
+
+// Use the same appearance renderer as the Home Screen, including its dark backing.
+let xcode = Process()
+xcode.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+xcode.arguments = ["-p"]
+let output = Pipe()
+xcode.standardOutput = output
+try xcode.run()
+xcode.waitUntilExit()
+let developer = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+let renderer = URL(fileURLWithPath: developer).deletingLastPathComponent()
+    .appendingPathComponent("Applications/Icon Composer.app/Contents/Executables/ictool")
+for (style, name) in [("Default", "Mark"), ("Dark", "Mark-Dark")] {
+    let target = root.appendingPathComponent("App/Assets.xcassets/Mark.imageset/\(name).png")
+    let export = Process()
+    export.executableURL = renderer
+    export.arguments = [document.path, "--export-image", "--output-file", target.path,
+                        "--platform", "iOS", "--rendition", style,
+                        "--width", "240", "--height", "240", "--scale", "1"]
+    try export.run()
+    export.waitUntilExit()
+    guard export.terminationStatus == 0 else { exit(export.terminationStatus) }
 }

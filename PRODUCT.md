@@ -24,4 +24,4 @@ Keyboard extensions work through the host text field. The host can restrict thir
 
 ## Design assumptions
 
-Use US English first. Keep both space bars wide when the screen allows. The default long press lasts 300 ms. Revisit those choices after typing on a physical Duo.
+Use US English first. Keep both space bars wide when the screen allows. Use a 300 ms hold, light haptics and automatic correction by default. Keep long presses available even if the printed hints are hidden. The settings panel on the keyboard controls the installed extension independently of the in-app preview.

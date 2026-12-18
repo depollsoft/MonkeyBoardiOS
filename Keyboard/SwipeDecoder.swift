@@ -23,8 +23,13 @@ struct SwipeLexicon: Sendable {
 
     private(set) var buckets = Array(repeating: [Entry](), count: 26 * 26)
 
+    // Share the most frequent spellings with tap correction. No history from
+    // the host text field is stored in the lexicon.
+    private(set) var commonWords = [String: Int]()
+
     init(_ text: String) {
         for (rank, token) in text.split(separator: "\n").enumerated() {
+            if rank < 12_000 { commonWords[token.lowercased()] = rank }
             var keys = [UInt8]()
             for byte in token.utf8 {
                 let lower = byte | 32

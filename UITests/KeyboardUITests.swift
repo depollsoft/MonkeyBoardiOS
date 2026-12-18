@@ -43,15 +43,20 @@ final class KeyboardUITests: XCTestCase {
         key("h").press(forDuration: 0.55)
         XCTAssertEqual(editor.value as? String, "_-")
         key("123").press(forDuration: 0.7)
+        app.buttons["Typing"].tap()
         XCTAssertTrue(app.switches["Swipe typing"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.switches["Auto-Correction"].exists)
+        app.buttons["Layout"].tap()
         app.buttons["Toolbar"].tap()
+        app.buttons["Done"].tap()
         key("m").tap()
         XCTAssertEqual(editor.value as? String, "_-m")
         key("123").press(forDuration: 0.7)
         app.buttons["Outer edges"].tap()
+        app.buttons["Done"].tap()
         key("123").press(forDuration: 0.7)
         app.buttons["Toolbar"].tap()
+        app.buttons["Done"].tap()
     }
 
     func testCompleteThenPunctuate() {
@@ -87,9 +92,8 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(app.textViews["sample"].value as? String, "M")
     }
 
-    func testOptInCorrectionUndo() {
+    func testDefaultCorrectionAndUndo() {
         let app = XCUIApplication()
-        app.launchArguments = ["-autoCorrect", "YES"]
         app.launch()
         let editor = app.textViews["sample"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
@@ -99,6 +103,31 @@ final class KeyboardUITests: XCTestCase {
         tap("delete")
         XCTAssertEqual(editor.value as? String, "Teh")
         tap("space")
+        XCTAssertEqual(editor.value as? String, "Teh ")
+    }
+
+    func testCorrectBeforeHeldPunctuationAndUndo() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        func key(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)["key." + id].firstMatch
+        }
+        for k in "doesnt" { key(String(k)).tap() }
+        key("m").press(forDuration: 0.5)
+        XCTAssertEqual(editor.value as? String, "Doesn't?")
+        key("delete").tap()
+        XCTAssertEqual(editor.value as? String, "Doesnt")
+    }
+
+    func testExplicitCorrectionOptOut() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-autoCorrect", "NO"]
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        for k in ["t", "e", "h", "space"] { app.descendants(matching: .any)["key." + k].firstMatch.tap() }
         XCTAssertEqual(editor.value as? String, "Teh ")
     }
 
@@ -127,5 +156,32 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Too")
         key("n").press(forDuration: 0.55)
         XCTAssertEqual(editor.value as? String, "Too!")
+    }
+
+    func testKeyboardSettings() {
+        let app = XCUIApplication()
+        app.launch()
+        let settings = app.buttons["Keyboard settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        let numbers = app.switches["Number row"]
+        XCTAssertTrue(numbers.exists)
+        numbers.tap()
+        app.buttons["Feedback"].tap()
+        app.buttons["Firm"].tap()
+        app.buttons["Fast"].tap()
+        app.buttons["Done"].tap()
+        let all = app.descendants(matching: .any)
+        XCTAssertFalse(all["key.1"].exists)
+        all["key.m"].firstMatch.press(forDuration: 0.4)
+        XCTAssertEqual(app.textViews["sample"].value as? String, "?")
+        settings.tap()
+        numbers.tap()
+        app.buttons["Feedback"].tap()
+        XCTAssertTrue(app.buttons["Firm"].isSelected)
+        app.buttons["Light"].tap()
+        app.buttons["Normal"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(all["key.1"].waitForExistence(timeout: 3))
     }
 }

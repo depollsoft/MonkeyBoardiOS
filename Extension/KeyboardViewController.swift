@@ -7,6 +7,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewDidLoad() {
         super.viewDidLoad()
         keyboard.host = self
+        // Keep the system material continuous beyond the extension's bounds.
+        keyboard.backgroundColor = .clear
         hasDictationKey = false
         keyboard.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(keyboard)
@@ -57,14 +59,15 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var hasSelection: Bool { textDocumentProxy.selectedText?.isEmpty == false }
     var capitalization: UITextAutocapitalizationType { textDocumentProxy.autocapitalizationType ?? .sentences }
     var returnType: UIReturnKeyType { textDocumentProxy.returnKeyType ?? .default }
-    var smartPeriod: Bool {
-        guard textDocumentProxy.autocorrectionType != .no, textDocumentProxy.selectedText?.isEmpty != false
-        else { return false }
+    var allowsCorrection: Bool {
+        guard textDocumentProxy.autocorrectionType != .no else { return false }
         switch textDocumentProxy.keyboardType ?? .default {
-        case .default, .twitter: return true
+        case .default, .twitter, .webSearch: return true
         default: return false
         }
     }
+
+    var smartPeriod: Bool { allowsCorrection && !hasSelection }
 
     func apply(_ edit: TypingState.Edit) {
         let proxy = textDocumentProxy
@@ -83,9 +86,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     func startDictation() { keyboard.showDictationHelp() }
 
-    func changeLayout(to tools: ToolPlacement) {
-        view.setNeedsLayout()
-    }
+    let isPreview = false
 
     func configureGlobe(_ button: UIControl) {
         button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)

@@ -6,9 +6,9 @@ The reference for the keyboard is the system split layout on the wide Duo. The m
 
 Use San Francisco and SF Symbols. Light keys sit on a cool gray keyboard. Dark mode pairs charcoal with lighter keycaps and high-contrast characters. Teal identifies a held alternate. Keep the main glyph centered and the smaller alternate at the upper right. Each key owns the gap up to the next key.
 
-Keep the fold clear between the two letter groups. Preserve both copies of G and V. The right thumb reaches text suggestions above the numbers. The left thumb can reach both tools in Toolbar mode on a wide display. On the narrow display, put the suggestions between compact tools.
+Use the entire keyboard width allocated by iOS. Let the system backdrop extend behind the keys in the extension. In split mode leave a 52-point gap at the fold on the Duo and keep the outermost hit areas five points from the available edges. Preserve both copies of G and V. The right thumb reaches text suggestions above the numbers. The left thumb can reach both tools in Toolbar mode on a wide display. On the narrow display, put the suggestions between compact tools.
 
-Tap on release. Holding a letter reveals its alternate just above the key, with a short lift and selection feedback. Skip the lift when Reduce Motion is on. Moving away after the preview appears cancels the key. Moving across letters before the hold begins draws a teal path. On release, show the recognized word and alternatives in the existing suggestion bar. A VoiceOver custom action offers the same symbol without a timed hold.
+Tap on release. Holding a letter reveals its alternate just above the key, with a short lift and the selected haptic response. Skip the lift when Reduce Motion is on. Moving away after the preview appears cancels the key. Moving across letters before the hold begins draws a teal path. On release, show the recognized word and alternatives in the existing suggestion bar. A VoiceOver custom action offers the same symbol without a timed hold.
 
 ## Companion app
 
@@ -16,8 +16,8 @@ The editor and working keyboard are the first screen. A single setup sheet expla
 
 ## Assets
 
-The icon inherits MonkeySSH’s monkey silhouette, green glyphs and teal background. A question mark and an exclamation point form the eyes. Five keycaps and a curved space bar form the smile. The dark rendition uses a deeper teal to keep the ears and tufts visible.
+The icon uses MonkeySSH’s silhouette, teal background and green foreground. A single keyboard glyph replaces the terminal prompt. The silhouette and keycaps share one SVG layer, so Icon Composer produces the same near-black dark appearance as MonkeySSH.
 
-Edit the two SVG layers in `App/AppIcon.icon/Assets` and the background in `App/AppIcon.icon/icon.json`. Run `swift Scripts/render-icon.swift` on macOS to regenerate the opaque 1024-pixel fallback and in-app mark from those same layers. Xcode compiles the Icon Composer document for current iOS versions.
+Edit \`App/AppIcon.icon/Assets/monkey.svg\` and \`App/AppIcon.icon/icon.json\`. With full Xcode selected, run \`swift Scripts/render-icon.swift\` to regenerate the opaque 1024-pixel fallback and the in-app light and dark marks. Xcode compiles the Icon Composer document for current iOS versions.
 
 Screenshots are captured from the app in iOS simulators. Display and runtime details are in Screenshots/README.md.

@@ -17,6 +17,60 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    func testWideKeyboardUsesTheSystemWidthOnce() {
+        for width in [640.0, 669, 801, 951, 1024] {
+            for page in [Layer.letters, .symbols, .more] {
+                let size = CGSize(width: width, height: 322)
+                let board = KeyboardLayout(size: size, layer: page, showsGlobe: true)
+                let placements = board.placements()
+                let textKeys = placements.filter { if case .text = $0.key { return true }; return false }
+                XCTAssertEqual(textKeys.map { $0.frame.minX }.min()!, 5, accuracy: 0.01)
+                XCTAssertEqual(textKeys.map { $0.frame.maxX }.max()!, width - 5, accuracy: 0.01)
+                let spaces = placements.filter { $0.key == .space }
+                XCTAssertEqual(spaces[1].frame.minX - spaces[0].frame.maxX, 52, accuracy: 0.01)
+                for item in placements { XCTAssertFalse(board.suggestionFrame.intersects(item.frame)) }
+            }
+        }
+    }
+
+    func testSettingsDefaultsAndPersistence() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preferences = KeyboardPreferences(defaults: defaults)
+        XCTAssertTrue(preferences.autoCorrect)
+        XCTAssertTrue(preferences.numbers)
+        XCTAssertEqual(preferences.haptics, .light)
+        XCTAssertEqual(preferences.hold.milliseconds, 300)
+        preferences.autoCorrect = false
+        preferences.haptics = .off
+        preferences.hold = .slow
+        preferences.numbers = false
+        preferences.split = false
+        preferences.save(to: defaults)
+        XCTAssertEqual(preferences, KeyboardPreferences(defaults: defaults))
+        XCTAssertNil(preferences.haptics.impact)
+        let size = CGSize(width: 801, height: 322)
+        let keys = KeyboardLayout(size: size, layer: .letters, showsGlobe: true,
+                                  splitEnabled: preferences.split, numberRow: preferences.numbers).placements()
+        XCTAssertEqual(keys.filter { $0.key == .space }.count, 1)
+        XCTAssertFalse(keys.contains { $0.key == .text("1") })
+    }
+
+    func testGboardSymbolRows() {
+        XCTAssertEqual(Layer.symbols.rows, ["1234567890", "@#$_&-+()/", "*\"':;!?"])
+        XCTAssertEqual(Layer.more.rows, ["~`|•√π÷×¶∆", "£¢€¥^°={}\\", "%©®™✓[]"])
+        for width in [390.0, 801] {
+            for page in [Layer.symbols, .more] {
+                let items = KeyboardLayout(size: CGSize(width: width, height: 322), layer: page, showsGlobe: true).placements()
+                XCTAssertFalse(items.contains { $0.key.isLetter })
+                XCTAssertTrue(items.contains { $0.key == .text(page == .more ? "<" : ",") })
+                XCTAssertTrue(items.contains { $0.key == .text(page == .more ? ">" : ".") })
+                XCTAssertTrue(items.contains { $0.key == .more })
+            }
+        }
+    }
+
     func testHitRegionsFitAndStayOffFold() {
         for width in [320.0, 390, 466, 639, 640, 669, 678, 867, 951, 1024] {
             let size = CGSize(width: width, height: 266)
@@ -131,7 +185,22 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(fix("Teh"), "The")
         XCTAssertNil(fix("TEH"))
         XCTAssertNil(fix("foo_teh"))
-        XCTAssertNil(fix("Teh", after: " more"))
+        XCTAssertEqual(fix("Teh", after: " more"), "The")
+        XCTAssertNil(fix("Teh", after: "er"))
+        XCTAssertEqual(fix("ctually"), "actually")
+        XCTAssertEqual(fix("Doesnt"), "Doesn't")
+        XCTAssertEqual(fix("match te"), "the")
+        XCTAssertEqual(fix("couldnt"), "couldn't")
+        XCTAssertNil(fix("its"))
+        XCTAssertNil(fix("well"))
+        XCTAssertNil(fix("ssh"))
+        XCTAssertNil(fix("person@teh"))
+        XCTAssertEqual(engine.accidentalPeriod(in: "its also.not")?.replacement, "also not")
+        XCTAssertNil(engine.accidentalPeriod(in: "open example.com"))
+        XCTAssertNil(engine.accidentalPeriod(in: "try https://also.not"))
+        XCTAssertNil(engine.accidentalPeriod(in: "hey hello.world"))
+        XCTAssertEqual(Completions.recoverSpelling("ctually", ranks: ["actually": 10]), "actually")
+        XCTAssertNil(Completions.recoverSpelling("word", ranks: ["word": 1, "world": 2]))
         XCTAssertNil(fix("iPhone"))
         XCTAssertTrue(Completions.isSingleTypo("teh", "the"))
         XCTAssertTrue(Completions.isSingleTypo("helllo", "hello"))

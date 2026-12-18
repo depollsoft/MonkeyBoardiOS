@@ -5,6 +5,7 @@ struct WordContext: Equatable {
     let prefix: String
     let previous: String
     let atEnd: Bool
+    let canCorrect: Bool
     let shift: TypingState.Shift
 
     init?(before: String?, after: String?, selected: Bool, shift: TypingState.Shift) {
@@ -19,6 +20,7 @@ struct WordContext: Equatable {
         previous = String(leading.reversed().drop(while: { $0 == " " })
             .prefix(while: Self.wordCharacter).reversed()).lowercased()
         atEnd = after?.isEmpty != false
+        canCorrect = atEnd || after?.first?.isWhitespace == true
         self.shift = shift
     }
 
@@ -61,28 +63,93 @@ final class Completions {
     meet meeting message keyboard monkey text typing number punctuation question
     """
         .split(whereSeparator: \.isWhitespace).map(String.init)
-    private let contractions = [
-        "im": "I'm", "ive": "I've", "ill": "I'll", "id": "I'd", "dont": "don't",
-        "cant": "can't", "wont": "won't", "isnt": "isn't", "youre": "you're",
-        "didnt": "didn't", "lets": "let's", "thats": "that's", "its": "it's"
+    private let suggestedContractions = [
+        "ill": "I'll", "id": "I'd", "lets": "let's", "its": "it's",
+        "well": "we'll", "were": "we're", "wed": "we'd"
     ]
 
-    /// Only correct a completed, plainly cased word at the end of a field.
-    /// Leave names with internal capitals, acronyms and code-like tokens alone.
+    // Avoid turning real words (its, well, were, ill) into contractions. They
+    // remain available to choose explicitly in the suggestion strip.
+    private let substitutions = [
+        "te": "the", "teh": "the", "thsi": "this", "adn": "and",
+        "im": "I'm", "ive": "I've", "dont": "don't", "cant": "can't",
+        "wont": "won't", "isnt": "isn't", "arent": "aren't", "doesnt": "doesn't",
+        "didnt": "didn't", "youre": "you're", "theyre": "they're", "thats": "that's",
+        "wouldnt": "wouldn't", "couldnt": "couldn't", "shouldnt": "shouldn't",
+        "wasnt": "wasn't", "werent": "weren't", "hasnt": "hasn't", "havent": "haven't"
+    ]
+
     func correction(for context: WordContext) -> String? {
         let word = context.prefix
-        guard context.atEnd, (3...24).contains(word.count),
+        guard context.canCorrect, (2...24).contains(word.count),
               word.allSatisfy({ $0.isASCII && $0.isLetter }),
               word.dropFirst().allSatisfy(\.isLowercase) else { return nil }
         let lower = word.lowercased()
-        if lower == "teh" { return context.styled("the") }
+        if let replacement = substitutions[lower] { return context.styled(replacement) }
+        guard lower.count > 2 else { return nil }
+        let ranks = SwipeLexicon.shared.commonWords
+        guard ranks[lower] == nil else { return nil }
         let range = NSRange(location: 0, length: lower.utf16.count)
         let language = "en_US"
         guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
-                                              wrap: false, language: language).location != NSNotFound,
-              let guess = checker.guesses(forWordRange: range, in: lower, language: language)?.first,
-              guess.allSatisfy(\.isLetter), Self.isSingleTypo(lower, guess.lowercased()) else { return nil }
-        return context.styled(guess)
+                                             wrap: false, language: language).location != NSNotFound else { return nil }
+        let guesses = checker.guesses(forWordRange: range, in: lower, language: language) ?? []
+        let likely = guesses.prefix(6).filter {
+            $0.allSatisfy(\.isLetter) && Self.isSingleTypo(lower, $0.lowercased())
+        }
+        if let familiar = likely.first(where: { ranks[$0.lowercased()] != nil }) {
+            return context.styled(familiar)
+        }
+        // An extension can get very few guesses from UITextChecker. Recover
+        // a dropped key or transposition from the local English word list.
+        if let recovered = Self.recoverSpelling(lower, ranks: ranks) {
+            return context.styled(recovered)
+        }
+        return likely.first.map(context.styled)
+    }
+
+    static func recoverSpelling(_ word: String, ranks: [String: Int]) -> String? {
+        guard word.count >= 4, ranks[word] == nil else { return nil }
+        let bytes = Array(word.utf8)
+        var best: (String, Int)?
+        func consider(_ candidate: [UInt8]) {
+            let value = String(decoding: candidate, as: UTF8.self)
+            if let rank = ranks[value], rank < (best?.1 ?? 6000) { best = (value, rank) }
+        }
+        for i in 0...bytes.count {
+            var candidate = bytes
+            if i + 1 < bytes.count {
+                candidate.swapAt(i, i + 1)
+                consider(candidate)
+                candidate = bytes
+            }
+            if i < bytes.count, i > 0, bytes[i] == bytes[i - 1] {
+                candidate.remove(at: i)
+                consider(candidate)
+                candidate = bytes
+            }
+            candidate.insert(97, at: i)
+            for letter in UInt8(97)...122 {
+                candidate[i] = letter
+                consider(candidate)
+            }
+        }
+        return best?.0
+    }
+
+    // A stray tap on the period next to Space can join two prose words.
+    // Require an ordinary sentence, two familiar words and a function word
+    // on the right. Keep filenames, addresses, and multi-dot tokens literal.
+    func accidentalPeriod(in before: String) -> (original: String, replacement: String)? {
+        let token = String(before.suffix(40).reversed().prefix { !$0.isWhitespace }.reversed())
+        let pair = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard pair.count == 2, pair[0].count >= 2, token.count < 40,
+              pair[0].first?.isLowercase == true,
+              pair[0].allSatisfy(\.isLetter),
+              let rank = SwipeLexicon.shared.commonWords[String(pair[0])], rank < 3000,
+              ["the", "a", "an", "not", "is", "was", "and", "with", "to", "for", "that", "my", "your", "this"].contains(String(pair[1])),
+              before.dropLast(token.count).dropLast().last?.isLetter == true else { return nil }
+        return (token, pair.joined(separator: " "))
     }
 
     static func isSingleTypo(_ word: String, _ suggestion: String) -> Bool {
@@ -111,7 +178,7 @@ final class Completions {
                 words.append(word)
             }
         }
-        if let value = contractions[prefix] { append(value) }
+        if let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
         for word in (following[context.previous] ?? []) + common where word.hasPrefix(prefix) { append(word) }
         guard words.count < 3 else { return words }
         let range = NSRange(prefix.startIndex..., in: prefix)
