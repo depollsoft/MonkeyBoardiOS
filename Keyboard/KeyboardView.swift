@@ -652,7 +652,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
               bounds.insetBy(dx: -28, dy: -16).contains(last),
               last.y >= toolbarBottom - 4,
               isSwipeEligible(points) else { return false }
-        let words = decoder.candidates(for: points)
+        var words = decoder.candidates(for: points)
+        if preferences.autoCorrect && host.allowsCorrection {
+            words = words.map { suggestions.completions.capitalizedForm(for: $0) }
+        }
         let before = host.beforeCursor
         var effective = state
         if let lastChar = before?.last, ".!?…".contains(lastChar) {
@@ -731,8 +734,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             return
         }
         if let delimiter = key.wordDelimiter, preferences.autoCorrect, !skipCorrection,
-           state.layer == .letters, currentSwipe == nil, host.allowsCorrection,
-           correctWord(before: delimiter, in: host) { return }
+           currentSwipe == nil, host.allowsCorrection,
+           correctWord(before: delimiter, key: key, in: host) { return }
         let swipe = currentSwipe
         swipeInsertion = nil
         if let swipe, key == .backspace {
@@ -792,7 +795,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    private func correctWord(before delimiter: String, in host: KeyboardHost) -> Bool {
+    private func correctWord(before delimiter: String, key: Key, in host: KeyboardHost) -> Bool {
         guard !host.hasSelection, let before = host.beforeCursor,
               let last = before.last, last.isLetter || last.isNumber else { return false }
         let after = host.afterCursor ?? ""
@@ -812,7 +815,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let leading = String(before.dropLast(original.count).suffix(20))
         let inserted = replacement + delimiter
         for _ in original { host.apply(.delete) }
-        host.apply(.insert(inserted))
+        if delimiter == "\n" {
+            host.apply(.insert(replacement))
+            host.apply(.insert(delimiter))
+        } else {
+            host.apply(.insert(inserted))
+        }
+        if state.layer != .letters && (key == .space || key == .enter) {
+            state.returnToLetters()
+            setNeedsLayout()
+        }
         sync(cursorMoved: true)
         if delimiter == " " { autoSpaceContext = inserted }
         correction = (original, inserted, leading + inserted, String(after.prefix(20)))
