@@ -322,13 +322,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         case .ended(let points, let originKey, let originFrame):
             trail.clear(animated: true)
             if commitSwipe(points) { return }
-            // Fall back to a tap on the starting key when a short near-key drift fails to decode.
-            if let first = points.first, let last = points.last {
-                let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
-                if maxDisplacement <= max(originFrame.width * 0.65, 22),
-                   originFrame.insetBy(dx: -14, dy: -20).contains(last) {
-                    press(originKey)
-                }
+            // Fall back to a tap on the starting key when a short near-key drift fails to decode,
+            // unless the gesture ended in a cancel zone (toolbar/off-keyboard) or outside letters.
+            guard state.layer == .letters, panel == nil,
+                  let first = points.first, let last = points.last,
+                  bounds.insetBy(dx: -28, dy: -16).contains(last),
+                  last.y >= toolbarBottom - 4 else { return }
+            let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
+            if maxDisplacement <= max(originFrame.width * 0.65, 22),
+               originFrame.insetBy(dx: -14, dy: -20).contains(last) {
+                press(originKey)
             }
         }
     }

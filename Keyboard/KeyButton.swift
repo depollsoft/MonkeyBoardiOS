@@ -299,7 +299,7 @@ final class KeyButton: UIControl {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard !Task.isCancelled, let self, !self.swiping else { return }
                 if let start = self.stroke.first, let current = self.stroke.last,
-                   hypot(start.x - current.x, start.y - current.y) > 11 {
+                   hypot(start.x - current.x, start.y - current.y) > 10 {
                     return
                 }
                 self.showAlternate(alternate)

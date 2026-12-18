@@ -173,7 +173,7 @@ final class Completions {
                 scored[candidateLower] = (candidate, score)
                 return
             }
-            let penalty = rank.map { 0.24 * log(Double($0 + 10)) } ?? 3.1
+            let penalty = rank.map { 0.24 * log(Double($0 + 10)) } ?? 2.50
             let score = cost + penalty
             if let existing = scored[candidateLower], existing.score <= score { return }
             scored[candidateLower] = (candidate, score)

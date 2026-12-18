@@ -739,6 +739,10 @@ final class CompletionTests: XCTestCase {
                       "Unexpected 'pro' suggestions: \(proSuggestions)")
         let fuSuggestions = try suggest("fu")
         XCTAssertFalse(fuSuggestions.contains("fuck"), "Profanity leaked into 'fu' suggestions: \(fuSuggestions)")
+        XCTAssertFalse((try suggest("fucke")).contains("fuckers"))
+        XCTAssertFalse((try suggest("shitt")).contains("shitting"))
+        // Low-cost UITextChecker dictionary guesses outside commonWords still work.
+        XCTAssertEqual(fix("algoritmhs"), "algorithms")
         let ipSuggestions = try suggest("ip")
         XCTAssertTrue(ipSuggestions.contains("iPhone"), "Expected canonical casing in 'ip' suggestions: \(ipSuggestions)")
         // Broken contraction stems and inflated fragments are excluded from completions.
@@ -885,6 +889,7 @@ final class CompletionTests: XCTestCase {
             func configureGlobe(_ button: UIControl) {}
         }
 
+        _ = SwipeLexicon.shared
         let host = MockHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
         keyboard.host = host
@@ -1166,6 +1171,7 @@ final class SwipeTests: XCTestCase {
         }
 
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        _ = SwipeLexicon.shared
         let host = MockHost()
         keyboard.host = host
         keyboard.layoutIfNeeded()
@@ -1224,8 +1230,15 @@ final class SwipeTests: XCTestCase {
         ], originKey: .text("w"), originFrame: wFrame))
         XCTAssertEqual(host.text, "w")
 
-        // Dragging up into the toolbar/suggestion strip cancels cleanly.
+        // Dragging up into the toolbar/suggestion strip cancels cleanly without falling back to a tap.
         host.text = ""
+        let qButton = try XCTUnwrap(buttons.first { $0.key == .text("q") })
+        let qFrame = qButton.frame
+        qButton.onStroke?(.ended(points: [
+            CGPoint(x: qFrame.midX, y: qFrame.minY + 1),
+            CGPoint(x: qFrame.midX, y: 12)
+        ], originKey: .text("q"), originFrame: qFrame))
+        XCTAssertEqual(host.text, "")
         let h = try XCTUnwrap(frame("h"))
         XCTAssertFalse(keyboard.commitSwipe([
             CGPoint(x: t.midX, y: t.midY),

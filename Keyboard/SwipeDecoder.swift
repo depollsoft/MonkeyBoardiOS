@@ -29,8 +29,12 @@ struct SwipeLexicon: Sendable {
 
     // Excluded from default prefix suggestions (still allowed when explicitly typed or swiped).
     private static let excludedCompletions: Set<String> = [
-        "don", "fuck", "fucking", "fucked", "fucker", "shit", "shitty",
-        "bitch", "bitches", "asshole", "bastard", "dick", "cunt", "porn", "whore", "slut"
+        "don", "fuck", "fucks", "fuckin", "fucking", "fucked", "fucker", "fuckers",
+        "motherfucker", "motherfuckers", "motherfucking",
+        "shit", "shits", "shite", "shitting", "shitty", "shithead", "shithole", "bullshit",
+        "bitch", "bitches", "asshole", "assholes", "bastard", "bastards",
+        "dick", "dicks", "dickhead", "cunt", "porn", "porno", "pornography",
+        "whore", "whores", "slut", "sluts", "slutty"
     ]
 
     private static let canonicalCompletions: [String: String] = [
