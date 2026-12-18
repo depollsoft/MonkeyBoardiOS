@@ -1,8 +1,8 @@
 # Monkey Keyboard
 
-A native iOS keyboard for two-thumb typing on iPhone Duo. English completions appear above the number row. Comma and period have dedicated keys, and every letter carries its long-press symbol. Unfold the phone for split keys with G and V under either thumb. Fold it for a single QWERTY layout.
+A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English words or type one letter at a time. Completions appear above the number row. Comma and period have dedicated keys, and every letter carries its long-press symbol. Unfold the phone for split keys with G and V under either thumb. Fold it for a single QWERTY layout.
 
-![Open iPhone Duo with the outer-edge layout](Screenshots/01-outer.png)
+![Swipe typing on iPhone Duo](Screenshots/15-swipe.png)
 
 [Compare all three layouts, gestures, symbol pages and both displays](Screenshots/README.md)
 
@@ -23,12 +23,22 @@ The preview and installed keyboard remember their layout choices separately. Use
 | [Bottom row](Screenshots/02-bottom.png) | Between 123 and comma, and between period and Return | Shorter |
 | [Toolbar](Screenshots/03-toolbar.png) | Share the suggestion row above the digits | Wide |
 
-Outer edges is the default. It uses the bottom row when the keyboard is too narrow for side keys. The keyboard follows the system appearance, including [dark mode](Screenshots/04-dark.png).
+Toolbar is the default for new installs. Existing choices are preserved. Outer edges uses the bottom row when the keyboard is too narrow for side keys. The keyboard follows the system appearance, including [dark mode](Screenshots/04-dark.png).
+
+## Swipe typing
+
+1. Start on a letter and immediately slide through the letters in a word. Cross the empty middle on a split display as needed. Either G and either V work. For doubled letters, pass over the key once.
+2. Lift to insert the best match. Swipe again to start a new word with a space between them. Tap punctuation to attach it directly to the word.
+3. Tap an alternative above the digits to replace the word. Immediately tap Delete to undo the whole swipe. Once you move the cursor or type more, Delete returns to normal.
+
+Swipe typing runs locally and is enabled by default. It matches the path against a [frequency-ranked English word list](Keyboard/Words.md). Words with identical paths, such as “to” and “too”, may need a suggestion tap. Type unusual names, code and unlisted words with regular taps.
+
+Hold **123** to turn Swipe typing off or opt into Auto-Correction. In ordinary text fields, Auto-Correction can fix a single typing error when you press Space. Delete immediately to restore your spelling. Press Space again to keep it. The keyboard skips corrections in fields that disable correction and in the middle of text.
 
 ## Type and edit
 
-- Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling. The keyboard can suggest a contraction or a spelling fix. Only your tap applies a change. Typing punctuation after a completed word removes the space the keyboard just added.
-- Tap a key to type its main character. Hold for 300 milliseconds to see the alternate, then release. Slide off the key to cancel.
+- Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling. The keyboard can suggest a contraction or a spelling fix. Auto-Correction is off by default. Typing punctuation after a completed word removes the space the keyboard just added.
+- Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
 - Tap **123** for symbols, **#+=** for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
 - Tap **Paste** to insert plain text. The app also lets you copy your practice text. The keyboard has no clipboard history.
@@ -36,16 +46,16 @@ Outer edges is the default. It uses the bottom row when the keyboard is too narr
 
 ## Privacy and iOS constraints
 
-Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability. Leave it off if you prefer to paste from the text field’s edit menu. The keyboard uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). It stores the layout choice locally and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
+Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability. Leave it off if you prefer to paste from the text field’s edit menu. The keyboard uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). It stores keyboard preferences locally and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
 
 Apple controls the microphone. [The Duo’s system dictation key can differ between hardware and Simulator](https://developer.apple.com/forums/thread/854736). The keyboard leaves the system dictation button enabled where available. It never starts recording itself.
 
-iOS may show Apple’s keyboard in secure fields, phone number fields and apps that disallow keyboard extensions. This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history. Swipe typing and automatic word replacement are outside this build.
+iOS may show Apple’s keyboard in secure fields, phone number fields and apps that disallow keyboard extensions. This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
 
 ## Development
 
 - `Keyboard/` contains the shared layout, typing state, gesture handling and key views.
 - `Extension/` hosts the keyboard in a UIInputViewController. `App/` contains the SwiftUI playground and setup guide.
-- Use **Product → Test** to run unit and UI tests. The UI suite exercises long presses, editing, paste and layout selection in the playground.
+- Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, paste, layout selection and the system keyboard handoff in the playground.
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and the Apple Dictation handoff.

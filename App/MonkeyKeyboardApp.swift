@@ -69,30 +69,32 @@ private struct Playground: View {
                     VStack(alignment: .leading, spacing: 0) {
                         SampleEditor(document: sample)
                             .padding(.bottom, 10)
-                        Divider()
-                        HStack(spacing: 10) {
-                            Image(systemName: "hand.tap")
-                                .foregroundStyle(Color.tealInk)
-                            Text("Hold a letter for its corner symbol.")
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 0)
-                            if wide {
-                                ForEach(["c", "n", "m"], id: \.self) { key in
-                                    HStack(spacing: 5) {
-                                        Text(key.uppercased())
-                                            .font(.subheadline.weight(.medium))
-                                            .frame(width: 28, height: 30)
-                                            .background(Color(uiColor: .systemGray6), in: .rect(cornerRadius: 7))
-                                        Text(Key.text(key).alternate ?? "")
-                                            .font(.headline)
-                                            .foregroundStyle(Color.tealInk)
+                        if !compact {
+                            Divider()
+                            HStack(spacing: 10) {
+                                Image(systemName: "hand.tap")
+                                    .foregroundStyle(Color.tealInk)
+                                Text("Swipe to type or hold for a symbol.")
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                                if wide {
+                                    ForEach(["c", "n", "m"], id: \.self) { key in
+                                        HStack(spacing: 5) {
+                                            Text(key.uppercased())
+                                                .font(.subheadline.weight(.medium))
+                                                .frame(width: 28, height: 30)
+                                                .background(Color(uiColor: .systemGray6), in: .rect(cornerRadius: 7))
+                                            Text(Key.text(key).alternate ?? "")
+                                                .font(.headline)
+                                                .foregroundStyle(Color.tealInk)
+                                        }
+                                        .padding(.leading, 6)
                                     }
-                                    .padding(.leading, 6)
                                 }
                             }
+                            .font(.subheadline)
+                            .padding(.top, 12)
                         }
-                        .font(.subheadline)
-                        .padding(.top, compact ? 6 : 12)
                     }
                     .padding(compact ? 10 : (wide ? 22 : 16))
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
@@ -139,12 +141,19 @@ private struct SetupGuide: View {
                     Text("Typing works without Full Access. If iOS blocks the Paste key, you can enable Full Access for clipboard use or paste from the text field. Monkey Keyboard never saves or sends your typing.")
                 }
                 Section("Typing tips") {
+                    Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
-                    Label("Hold 123 to change the layout in any app. The preview has its own layout setting.", systemImage: "slider.horizontal.3")
+                    Label("Hold 123 for layout and swipe settings. The preview has its own layout setting.", systemImage: "slider.horizontal.3")
                     Label("For dictation, switch to Apple’s keyboard and tap its microphone.", systemImage: "mic")
                     Label("Hold comma for / or period for …", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
                     Label("Double-tap Shift for Caps Lock.", systemImage: "capslock")
+                }
+                Section("English swipe vocabulary") {
+                    Text("Adapted from Hermit Dave’s FrequencyWords, based on OpenSubtitles 2018. We filtered fragments, restored contractions and added device vocabulary.")
+                        .font(.footnote)
+                    Link("FrequencyWords", destination: URL(string: "https://github.com/hermitdave/FrequencyWords")!)
+                    Link("Vocabulary license (CC BY-SA 4.0)", destination: URL(string: "https://creativecommons.org/licenses/by-sa/4.0/")!)
                 }
             }
             .navigationTitle("Set Up")

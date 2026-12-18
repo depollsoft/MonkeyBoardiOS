@@ -3,6 +3,15 @@ import UIKit
 final class KeyButton: UIControl {
     let key: Key
     var onPress: ((Key) -> Void)?
+    enum Stroke {
+        case drawing([CGPoint])
+        case ended([CGPoint])
+        case cancelled
+    }
+
+    var onStroke: ((Stroke) -> Void)?
+    private var stroke = [CGPoint]()
+    private var swiping = false
     var onLayoutMenu: (() -> Void)?
     var onPaste: ((String) -> Void)?
     private var pasteControl: UIPasteControl?
@@ -208,6 +217,7 @@ final class KeyButton: UIControl {
         if key == .globe { return true }
         cancelled = false
         dragging = false
+        if onStroke != nil { stroke = [touch.location(in: superview)] }
         cursorAnchor = touch.location(in: self).x
         isHighlighted = true
         UIDevice.current.playInputClick()
@@ -240,6 +250,12 @@ final class KeyButton: UIControl {
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let point = touch.location(in: self)
         if key == .globe { return true }
+        // The initial key keeps the touch even over the gap between thumb groups.
+        // Once the hold preview opens, moving away only cancels the alternate.
+        if !stroke.isEmpty, preview == nil {
+            trace(touch, event: event)
+            if swiping { return true }
+        }
         if key == .space {
             let delta = point.x - cursorAnchor
             if abs(delta) >= (dragging ? 9 : 14) {
@@ -255,7 +271,32 @@ final class KeyButton: UIControl {
         return true
     }
 
+    private func trace(_ touch: UITouch, event: UIEvent?) {
+        guard let start = stroke.first else { return }
+        for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+            let point = sample.location(in: superview)
+            if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
+            // Limit retained samples even if the user keeps tracing indefinitely.
+            if stroke.count >= 512 { stroke = stride(from: 0, to: stroke.count, by: 2).map { stroke[$0] } }
+            stroke.append(point)
+            if !swiping, hypot(start.x - point.x, start.y - point.y) > min(bounds.width, bounds.height) * 0.48 {
+                swiping = true
+                pending?.cancel()
+                isHighlighted = false
+            }
+        }
+        if swiping { onStroke?(.drawing(stroke)) }
+    }
+
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        if let touch, !stroke.isEmpty, preview == nil { trace(touch, event: event) }
+        if swiping {
+            let points = stroke
+            swiping = false
+            resetTracking()
+            onStroke?(.ended(points))
+            return
+        }
         let output = preview?.text.map(Key.text) ?? key
         let shouldInsert = !cancelled && !dragging && key != .globe && key != .backspace
         resetTracking()
@@ -272,6 +313,9 @@ final class KeyButton: UIControl {
     }
 
     private func resetTracking() {
+        if swiping { onStroke?(.cancelled) }
+        swiping = false
+        stroke.removeAll()
         pending?.cancel()
         pending = nil
         cancelled = true

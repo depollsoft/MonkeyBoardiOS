@@ -122,10 +122,98 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(correction.edit(for: "don't").text, "don't")
     }
 
+    @MainActor
+    func testConservativeCorrection() {
+        let engine = Completions()
+        func fix(_ text: String, after: String = "") -> String? {
+            WordContext(before: text, after: after, selected: false, shift: .off).flatMap(engine.correction)
+        }
+        XCTAssertEqual(fix("Teh"), "The")
+        XCTAssertNil(fix("TEH"))
+        XCTAssertNil(fix("foo_teh"))
+        XCTAssertNil(fix("Teh", after: " more"))
+        XCTAssertNil(fix("iPhone"))
+        XCTAssertTrue(Completions.isSingleTypo("teh", "the"))
+        XCTAssertTrue(Completions.isSingleTypo("helllo", "hello"))
+        XCTAssertTrue(Completions.isSingleTypo("helo", "hello"))
+        XCTAssertFalse(Completions.isSingleTypo("house", "haste"))
+    }
+
     func testSkipSelectionsAddressesAndMidword() {
         XCTAssertNil(WordContext(before: "Hel", after: "lo", selected: false, shift: .off))
         XCTAssertNil(WordContext(before: "Hel", after: "", selected: true, shift: .off))
         XCTAssertNil(WordContext(before: "person@dep", after: "", selected: false, shift: .off))
         XCTAssertNil(WordContext(before: "some_code", after: "", selected: false, shift: .off))
+    }
+}
+
+final class SwipeTests: XCTestCase {
+    private func geometry(_ width: CGFloat) -> [(String, CGRect)] {
+        let size = CGSize(width: width, height: KeyboardLayout.preferredHeight(width: width, compactHeight: false))
+        let layout = KeyboardLayout(size: size, layer: .letters, showsGlobe: true)
+        return layout.placements().compactMap {
+            guard $0.key.isLetter, case .text(let label) = $0.key else { return nil }
+            return (label, $0.frame)
+        }
+    }
+
+    private func gesture(_ word: String, keys: [(String, CGRect)], right: Bool = false) -> [CGPoint] {
+        var trace = [CGPoint]()
+        for letter in word.lowercased() where letter != "'" {
+            let choices = keys.filter { $0.0 == String(letter) }
+            let frame = (right ? choices.last! : choices.first!).1
+            let point = CGPoint(x: frame.midX + 4, y: frame.midY - 3)
+            if let a = trace.last {
+                for fraction in [0.25, 0.5, 0.75] {
+                    trace.append(CGPoint(x: a.x + (point.x - a.x) * fraction - 5,
+                                         y: a.y + (point.y - a.y) * fraction + 6))
+                }
+            }
+            trace.append(point)
+        }
+        return trace
+    }
+
+    func testRecognitionAcrossDisplays() {
+        XCTAssertGreaterThan(SwipeLexicon.shared.buckets.reduce(0) { $0 + $1.count }, 45_000)
+        for width in [390.0, 466, 669, 951, 1194] {
+            let keys = geometry(width)
+            let decoder = SwipeDecoder(keys: keys)
+            for word in ["hello", "world", "coffee", "swipe", "keyboard", "monkey", "don't"] {
+                let path = gesture(word, keys: keys)
+                XCTAssertEqual(decoder.candidates(for: path).first, word, "\(word) at \(width)")
+            }
+        }
+    }
+
+    func testEitherThumbAndAmbiguousPaths() {
+        let keys = geometry(951)
+        let decoder = SwipeDecoder(keys: keys)
+        for right in [true, false] {
+            for word in ["give", "going", "very", "good"] {
+                let path = gesture(word, keys: keys, right: right)
+                XCTAssertEqual(decoder.candidates(for: path).first, word)
+            }
+        }
+        let matches = decoder.candidates(for: gesture("to", keys: keys))
+        XCTAssertEqual(matches.first, "to")
+        XCTAssertTrue(matches.contains("too"))
+        XCTAssertTrue(decoder.candidates(for: [.zero]).isEmpty)
+        XCTAssertTrue(decoder.candidates(for: [.zero, CGPoint(x: 900, y: 320)]).isEmpty)
+        let center = gesture("a", keys: keys)[0]
+        XCTAssertTrue(decoder.candidates(for: [center, center, center]).isEmpty)
+    }
+
+    func testSwipeAlternativesAreScopedToLastInsertion() throws {
+        var result = try XCTUnwrap(SwipeInsertion(words: ["to", "too"], before: "Go", after: ".", shift: .off, selected: false))
+        XCTAssertEqual(result.text, " to")
+        XCTAssertTrue(result.matches(before: "Go to", after: ".", selected: false))
+        XCTAssertFalse(result.matches(before: "Go to", after: "more", selected: false))
+        XCTAssertFalse(result.matches(before: "Go to", after: ".", selected: true))
+        XCTAssertFalse(result.matches(before: "Go t", after: "o.", selected: false))
+        result.select(1)
+        XCTAssertEqual(result.text, " too")
+        XCTAssertEqual(SwipeInsertion(words: ["hello"], before: "", after: nil, shift: .once, selected: false)?.text, "Hello")
+        XCTAssertEqual(SwipeInsertion(words: ["hi"], before: "I ", after: nil, shift: .locked, selected: false)?.text, "HI")
     }
 }

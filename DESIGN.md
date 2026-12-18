@@ -8,7 +8,7 @@ Use San Francisco and SF Symbols. Light keys sit on a cool gray keyboard. Dark m
 
 Keep the fold clear between the two letter groups. Preserve both copies of G and V. The right thumb reaches text suggestions above the numbers. The left thumb can reach both tools in Toolbar mode on a wide display. On the narrow display, put the suggestions between compact tools.
 
-Tap on release. Holding a letter reveals its alternate just above the key, with a short lift and selection feedback. Skip the lift when Reduce Motion is on. Moving away cancels the key. A VoiceOver custom action offers the same symbol without a timed hold.
+Tap on release. Holding a letter reveals its alternate just above the key, with a short lift and selection feedback. Skip the lift when Reduce Motion is on. Moving away after the preview appears cancels the key. Moving across letters before the hold begins draws a teal path. On release, show the recognized word and alternatives in the existing suggestion bar. A VoiceOver custom action offers the same symbol without a timed hold.
 
 ## Companion app
 
@@ -16,4 +16,4 @@ The editor and working keyboard are the first screen. A single setup sheet expla
 
 ## Assets
 
-The monkey and question-mark keycap were drawn for this project with Core Graphics. The icon and smaller mark in the asset catalog are two exports of that drawing. Screenshots are captured from the app in the iOS 27.1 iPhone Duo simulator.
+The monkey and question-mark keycap were drawn for this project with Core Graphics. The icon and smaller mark in the asset catalog are two exports of that drawing. Screenshots are captured from the app in iOS simulators. Display and runtime details are in Screenshots/README.md.

@@ -67,6 +67,35 @@ final class Completions {
         "didnt": "didn't", "lets": "let's", "thats": "that's", "its": "it's"
     ]
 
+    /// Only correct a completed, plainly cased word at the end of a field.
+    /// Leave names with internal capitals, acronyms and code-like tokens alone.
+    func correction(for context: WordContext) -> String? {
+        let word = context.prefix
+        guard context.atEnd, (3...24).contains(word.count),
+              word.allSatisfy({ $0.isASCII && $0.isLetter }),
+              word.dropFirst().allSatisfy(\.isLowercase) else { return nil }
+        let lower = word.lowercased()
+        if lower == "teh" { return context.styled("the") }
+        let range = NSRange(location: 0, length: lower.utf16.count)
+        let language = "en_US"
+        guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
+                                              wrap: false, language: language).location != NSNotFound,
+              let guess = checker.guesses(forWordRange: range, in: lower, language: language)?.first,
+              guess.allSatisfy(\.isLetter), Self.isSingleTypo(lower, guess.lowercased()) else { return nil }
+        return context.styled(guess)
+    }
+
+    static func isSingleTypo(_ word: String, _ suggestion: String) -> Bool {
+        let same = zip(word, suggestion).prefix(while: { $0 == $1 }).count
+        let a = word.dropFirst(same), b = suggestion.dropFirst(same)
+        guard a != b else { return false }
+        if a.count != b.count {
+            return a.dropFirst() == b || b.dropFirst() == a
+        }
+        return a.dropFirst() == b.dropFirst() ||
+            (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
+    }
+
     func suggestions(for context: WordContext) -> [String] {
         let raw = context.prefix
         if raw.isEmpty {
@@ -100,8 +129,9 @@ final class Completions {
 
 final class SuggestionBar: UIView {
     var onChoose: ((WordContext, String) -> Void)?
-    private let completions = Completions()
+    let completions = Completions()
     private var context: WordContext?
+    private var showingSwipe = false
     private var updateTask: Task<Void, Never>?
     private let stack = UIStackView()
 
@@ -137,8 +167,15 @@ final class SuggestionBar: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
+        updateTask?.cancel()
+        showingSwipe = true
+        display(insertion.choices, selected: insertion.index, choose: choose)
+    }
+
     func update(_ newContext: WordContext?) {
-        guard newContext != context else { return }
+        guard showingSwipe || newContext != context else { return }
+        showingSwipe = false
         context = newContext
         updateTask?.cancel()
         stack.isUserInteractionEnabled = false
@@ -151,21 +188,31 @@ final class SuggestionBar: UIView {
             try? await Task.sleep(for: .milliseconds(55))
             guard !Task.isCancelled, let self else { return }
             let words = completions.suggestions(for: newContext)
-            stack.isHidden = false
-            for (index, view) in stack.arrangedSubviews.enumerated() {
-                guard let button = view as? UIButton else { continue }
-                button.isHidden = index >= words.count
-                guard !button.isHidden else { continue }
-                let word = words[index]
-                let literal = index == 0 && !newContext.prefix.isEmpty
-                button.setTitle(literal ? "“\(word)”" : word, for: .normal)
-                button.accessibilityLabel = literal ? "Keep \(word)" : "Insert \(word)"
-                button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
-                button.addAction(UIAction(identifier: .init("choose")) { [weak self] _ in
-                    self?.onChoose?(newContext, word)
-                }, for: .touchUpInside)
+            display(words, quoteFirst: !newContext.prefix.isEmpty) { [weak self] index in
+                self?.onChoose?(newContext, words[index])
             }
-            stack.isUserInteractionEnabled = true
         }
+    }
+
+    private func display(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
+                         choose: @escaping (Int) -> Void) {
+        stack.isHidden = false
+        for (index, view) in stack.arrangedSubviews.enumerated() {
+            guard let button = view as? UIButton else { continue }
+            button.isHidden = index >= words.count
+            guard !button.isHidden else { continue }
+            let word = words[index]
+            let literal = quoteFirst && index == 0
+            button.setTitle(literal ? "“\(word)”" : word, for: .normal)
+            button.setTitleColor(index == selected ? UIColor { style in
+                style.userInterfaceStyle == .dark ? .systemMint : UIColor(red: 0, green: 0.39, blue: 0.35, alpha: 1)
+            } : .label, for: .normal)
+            button.titleLabel?.font = .preferredFont(forTextStyle: index == selected ? .headline : .body)
+            let action = literal || index == selected ? "Keep" : (selected == nil ? "Insert" : "Replace with")
+            button.accessibilityLabel = "\(action) \(word)"
+            button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
+            button.addAction(UIAction(identifier: .init("choose")) { _ in choose(index) }, for: .touchUpInside)
+        }
+        stack.isUserInteractionEnabled = true
     }
 }

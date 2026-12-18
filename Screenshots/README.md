@@ -1,6 +1,29 @@
 # Monkey Keyboard on iPhone Duo
 
-These captures show the companion app, the system keyboard and Settings on an iOS 27.1 iPhone Duo simulator. The app and extension use the same keyboard view. System keys such as the globe depend on the host and device.
+These are simulator captures from the companion app, Settings and Apple’s keyboard. The app and extension use the same keyboard view. System keys such as the globe depend on the host and device. The Duo runs iOS 27.1 and the other models run iOS 27.0.
+
+## Swipe typing on the open Duo
+
+The trail follows a single gesture from T toward O, across the split. Lifting inserts “To”. Tapping “Too” changes the whole word. Delete immediately after a swipe removes the whole insertion.
+
+![A swipe across the fold](15-swipe.png)
+![Word and alternatives after lifting](16-alternatives.png)
+
+## Compare device shapes
+
+Toolbar is the default for new installs. The regular phone in portrait and the folded Duo each use a single keyboard. Wider displays split into two thumb groups.
+
+| iPhone 18 Pro | iPhone Duo upright | iPad Pro 11-inch |
+| --- | --- | --- |
+| ![iPhone portrait](18-iphone-portrait.png) | ![Duo upright](17-upright.png) | ![iPad portrait](20-ipad-portrait.png) |
+
+### iPhone 18 Pro in landscape
+
+![Compact landscape keyboard](19-iphone-landscape.png)
+
+### iPad Pro 11-inch in landscape
+
+![Wide tablet keyboard](21-ipad-landscape.png)
 
 ## Compare the three layouts
 
@@ -8,7 +31,7 @@ Each screenshot shows the same partial word, “Hel”, with the same three sugg
 
 ### Outer edges
 
-Paste and Dictate sit beyond 123 and Return. This is the default on a wide screen.
+Paste and Dictate sit beyond 123 and Return. When room is limited, the controls move onto the bottom row.
 
 ![Outer edges and word completions](01-outer.png)
 
@@ -20,7 +43,7 @@ The tools sit alongside comma and period, closer to the letters. The space bars 
 
 ### Toolbar
 
-The left thumb can reach the labeled tools. The right thumb can reach suggestions. Both space bars keep their full width.
+The left thumb can reach the labeled tools on a wide display. The right thumb can reach suggestions. Both space bars keep their full width.
 
 ![Tools in the suggestion row](03-toolbar.png)
 

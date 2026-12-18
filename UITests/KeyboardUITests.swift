@@ -43,11 +43,15 @@ final class KeyboardUITests: XCTestCase {
         key("h").press(forDuration: 0.55)
         XCTAssertEqual(editor.value as? String, "_-")
         key("123").press(forDuration: 0.7)
+        XCTAssertTrue(app.switches["Swipe typing"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.switches["Auto-Correction"].exists)
         app.buttons["Toolbar"].tap()
         key("m").tap()
         XCTAssertEqual(editor.value as? String, "_-m")
         key("123").press(forDuration: 0.7)
         app.buttons["Outer edges"].tap()
+        key("123").press(forDuration: 0.7)
+        app.buttons["Toolbar"].tap()
     }
 
     func testCompleteThenPunctuate() {
@@ -81,5 +85,47 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertTrue(mic.waitForExistence(timeout: 8))
         controls["key.m"].firstMatch.tap()
         XCTAssertEqual(app.textViews["sample"].value as? String, "M")
+    }
+
+    func testOptInCorrectionUndo() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-autoCorrect", "YES"]
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        func tap(_ key: String) { app.descendants(matching: .any)["key." + key].firstMatch.tap() }
+        for key in ["t", "e", "h", "space"] { tap(key) }
+        XCTAssertEqual(editor.value as? String, "The ")
+        tap("delete")
+        XCTAssertEqual(editor.value as? String, "Teh")
+        tap("space")
+        XCTAssertEqual(editor.value as? String, "Teh ")
+    }
+
+    func testSwipeAlternativesAndDelete() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        func key(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any)["key." + name].firstMatch
+        }
+        func swipe(_ from: String, _ to: String) {
+            let center = CGVector(dx: 0.5, dy: 0.5)
+            key(from).coordinate(withNormalizedOffset: center).press(
+                forDuration: 0.05, thenDragTo: key(to).coordinate(withNormalizedOffset: center),
+                withVelocity: .default, thenHoldForDuration: 0
+            )
+        }
+        swipe("t", "o")
+        XCTAssertEqual(editor.value as? String, "To")
+        app.buttons["Replace with Too"].tap()
+        XCTAssertEqual(editor.value as? String, "Too")
+        swipe("h", "i")
+        XCTAssertEqual(editor.value as? String, "Too hi")
+        key("delete").tap()
+        XCTAssertEqual(editor.value as? String, "Too")
+        key("n").press(forDuration: 0.55)
+        XCTAssertEqual(editor.value as? String, "Too!")
     }
 }

@@ -48,7 +48,7 @@ enum ToolPlacement: String, CaseIterable {
     }
 
     static var current: Self {
-        get { Self(rawValue: UserDefaults.standard.string(forKey: "toolPlacement") ?? "") ?? .sides }
+        get { Self(rawValue: UserDefaults.standard.string(forKey: "toolPlacement") ?? "") ?? .toolbar }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "toolPlacement") }
     }
 }
@@ -66,7 +66,7 @@ struct KeyboardLayout {
     let size: CGSize
     let layer: Layer
     let showsGlobe: Bool
-    var tools: ToolPlacement = .sides
+    var tools: ToolPlacement = .toolbar
     var split: Bool { size.width >= 640 }
 
     // Hit areas tile each row. KeyButton draws the cap inside the hit area.

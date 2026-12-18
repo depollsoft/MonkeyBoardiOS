@@ -30,6 +30,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             host?.changeLayout(to: tools)
         }
     }
+    private let trail = SwipeTrail()
+    private var decoder: SwipeDecoder?
+    private var swipeInsertion: SwipeInsertion?
+    private var swipeEnabled = UserDefaults.standard.object(forKey: "swipeTyping") as? Bool ?? true
+    private var autoCorrect = UserDefaults.standard.bool(forKey: "autoCorrect")
+    private var correction: (original: String, replacement: String, context: String)?
+    private var keepSpelling = false
     private let suggestions = SuggestionBar()
     private let layoutButton = UIButton(type: .system)
     private var autoSpaceContext: String?
@@ -41,6 +48,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
         backgroundColor = UIColor { traits in
             traits.userInterfaceStyle == .dark
                 ? UIColor(white: 0.16, alpha: 1)
@@ -85,10 +93,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         guard rebuild || lastLayout?.size != bounds.size else { return }
         lastLayout = layout
         let placements = layout.placements()
+        trail.clear(animated: false)
+        decoder = layout.layer == .letters ? SwipeDecoder(keys: placements.compactMap { placement in
+            guard case .text(let label) = placement.key, placement.key.isLetter else { return nil }
+            return (label, placement.frame)
+        }) : nil
         if rebuild {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = placements.map { placement in
                 let button = KeyButton(key: placement.key, inToolbar: tools == .toolbar && layout.split && [.voice, .paste].contains(placement.key))
+                if placement.key.isLetter && swipeEnabled {
+                    button.onStroke = { [weak self] event in self?.trackSwipe(event) }
+                }
                 button.onLayoutMenu = { [weak self] in self?.showLayoutMenu() }
                 button.onPaste = { [weak self] text in
                     guard let self else { return }
@@ -118,7 +134,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     func startEditing() {
         dismissPanel()
         autoSpaceContext = nil
+        swipeInsertion = nil
         state = TypingState()
+        correction = nil
+        keepSpelling = false
         setNeedsLayout()
         sync(cursorMoved: true)
         refreshKeys()
@@ -133,7 +152,62 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         state.updateCapitalization(before: host.beforeCursor, style: host.capitalization)
         if previous != state.shift || host.returnType != lastReturnType { refreshKeys() }
-        suggestions.update(wordContext)
+        if let correction, host.hasSelection || host.beforeCursor?.hasSuffix(correction.context) != true {
+            self.correction = nil
+        }
+        if currentSwipe == nil {
+            swipeInsertion = nil
+            suggestions.update(wordContext)
+        }
+    }
+
+    private var currentSwipe: SwipeInsertion? {
+        guard let host, let swipeInsertion,
+              swipeInsertion.matches(before: host.beforeCursor, after: host.afterCursor,
+                                     selected: host.hasSelection) else { return nil }
+        return swipeInsertion
+    }
+
+    private func trackSwipe(_ event: KeyButton.Stroke) {
+        switch event {
+        case .drawing(let points):
+            trail.draw(points, over: self)
+        case .cancelled:
+            trail.clear(animated: false)
+        case .ended(let points):
+            trail.clear(animated: true)
+            guard let host, let decoder, state.layer == .letters, panel == nil else { return }
+            guard let last = points.last, buttons.contains(where: {
+                $0.key.isLetter && $0.frame.insetBy(dx: -5, dy: -5).contains(last)
+            }) else { return }
+            let words = decoder.candidates(for: points)
+            let before = host.beforeCursor
+            var effective = state
+            if let last = before?.last, ".!?…".contains(last) {
+                effective.updateCapitalization(before: (before ?? "") + " ", style: host.capitalization)
+            }
+            guard let result = SwipeInsertion(words: words, before: before, after: host.afterCursor,
+                                              shift: effective.shift, selected: host.hasSelection) else { return }
+            swipeInsertion = nil
+            correction = nil
+            keepSpelling = false
+            host.apply(.insert(result.text))
+            sync(cursorMoved: true)
+            showAlternatives(result)
+        }
+    }
+
+    private func showAlternatives(_ result: SwipeInsertion) {
+        swipeInsertion = result
+        suggestions.showSwipe(result) { [weak self] index in
+            guard let self, let host = self.host, var active = self.currentSwipe, active.index != index else { return }
+            self.swipeInsertion = nil
+            for _ in active.choices[active.index] { host.apply(.delete) }
+            active.select(index)
+            host.apply(.insert(active.choices[index]))
+            self.sync(cursorMoved: true)
+            self.showAlternatives(active)
+        }
     }
 
     private var wordContext: WordContext? {
@@ -161,6 +235,38 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             showPasteHelp()
             return
         }
+        let undo = correction
+        correction = nil
+        let skipCorrection = keepSpelling
+        keepSpelling = false
+        if key == .backspace, let undo, !host.hasSelection, host.afterCursor?.isEmpty != false,
+           host.beforeCursor?.hasSuffix(undo.context) == true {
+            for _ in undo.replacement { host.apply(.delete) }
+            host.apply(.insert(undo.original))
+            sync(cursorMoved: true)
+            keepSpelling = true
+            return
+        }
+        if key == .space, autoCorrect, host.smartPeriod, !skipCorrection, currentSwipe == nil,
+           let context = wordContext, let word = suggestions.completions.correction(for: context),
+           let before = host.beforeCursor, before.hasSuffix(context.prefix) {
+            let leading = String(before.dropLast(context.prefix.count).suffix(20))
+            for _ in context.prefix { host.apply(.delete) }
+            host.apply(.insert(word + " "))
+            sync(cursorMoved: true)
+            autoSpaceContext = word + " "
+            correction = (context.prefix, word + " ", leading + word + " ")
+            return
+        }
+        let swipe = currentSwipe
+        swipeInsertion = nil
+        if let swipe, key == .backspace {
+            // Undo only the exact text introduced by the most recent stroke.
+            for _ in swipe.text { host.apply(.delete) }
+            sync(cursorMoved: true)
+            return
+        }
+        if swipe != nil && key.isLetter { host.apply(.insert(" ")) }
         let previous = state
         let edit = state.press(key, before: host.beforeCursor, smartPeriod: host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
@@ -266,6 +372,32 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
             if option == tools { button.accessibilityTraits.insert(.selected) }
             stack.addArrangedSubview(button)
+        }
+        stack.spacing = 5
+        func addSwitch(_ title: String, checked: Bool, action: @escaping (Bool) -> Void) {
+            let label = UILabel()
+            label.text = title
+            label.font = .preferredFont(forTextStyle: .body)
+            let toggle = UISwitch()
+            toggle.accessibilityLabel = title
+            toggle.isOn = checked
+            toggle.addAction(UIAction { [weak toggle] _ in
+                if let toggle { action(toggle.isOn) }
+            }, for: .valueChanged)
+            let row = UIStackView(arrangedSubviews: [label, toggle])
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = .init(top: 2, leading: 12, bottom: 2, trailing: 12)
+            stack.addArrangedSubview(row)
+        }
+        addSwitch("Swipe typing", checked: swipeEnabled) { [weak self] enabled in
+            self?.swipeEnabled = enabled
+            UserDefaults.standard.set(enabled, forKey: "swipeTyping")
+            self?.lastLayout = nil
+            self?.setNeedsLayout()
+        }
+        addSwitch("Auto-Correction", checked: autoCorrect) { [weak self] enabled in
+            self?.autoCorrect = enabled
+            UserDefaults.standard.set(enabled, forKey: "autoCorrect")
         }
     }
 
