@@ -58,7 +58,9 @@ Typing works with **Allow Full Access** off. The extension declares optional [Fu
 
 Apple controls the microphone. [The Duo’s system dictation key can differ between hardware and Simulator](https://developer.apple.com/forums/thread/854736). The keyboard leaves the system dictation button enabled where available. It never starts recording itself.
 
-iOS may show Apple’s keyboard in secure fields, phone number fields and apps that disallow keyboard extensions. This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
+iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to Monkey Keyboard afterward. On standalone email fields and one-time code fields where Monkey Keyboard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. Monkey Keyboard turns off auto-correction, double-space period and word suggestions on those literal fields.
+
+This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
 
 ## CI and TestFlight
 

@@ -63,14 +63,18 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var beforeCursor: String? { textDocumentProxy.documentContextBeforeInput }
     var afterCursor: String? { textDocumentProxy.documentContextAfterInput }
     var hasSelection: Bool { textDocumentProxy.selectedText?.isEmpty == false }
-    var capitalization: UITextAutocapitalizationType { textDocumentProxy.autocapitalizationType ?? .sentences }
+    var capitalization: UITextAutocapitalizationType {
+        guard textDocumentProxy.isSecureTextEntry != true else { return .none }
+        return textDocumentProxy.autocapitalizationType ?? .sentences
+    }
     var returnType: UIReturnKeyType { textDocumentProxy.returnKeyType ?? .default }
     var allowsCorrection: Bool {
-        guard textDocumentProxy.autocorrectionType != .no else { return false }
-        switch textDocumentProxy.keyboardType ?? .default {
-        case .default, .twitter, .webSearch: return true
-        default: return false
-        }
+        TypingState.allowsCorrection(
+            autocorrectionType: textDocumentProxy.autocorrectionType,
+            keyboardType: textDocumentProxy.keyboardType,
+            contentType: textDocumentProxy.textContentType,
+            isSecureTextEntry: textDocumentProxy.isSecureTextEntry == true
+        )
     }
 
     var smartPeriod: Bool { allowsCorrection && !hasSelection }

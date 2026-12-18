@@ -8,6 +8,31 @@ struct TypingState {
         case replaceSpaceWithPeriod
     }
 
+    private static let literalContentTypes: Set<UITextContentType> = [
+        .username, .password, .newPassword, .oneTimeCode,
+        .emailAddress, .URL, .telephoneNumber, .postalCode,
+        .creditCardNumber, .creditCardSecurityCode, .creditCardType,
+        .creditCardExpiration, .creditCardExpirationMonth, .creditCardExpirationYear,
+        .creditCardName, .creditCardGivenName, .creditCardMiddleName, .creditCardFamilyName,
+        .shipmentTrackingNumber, .flightNumber,
+        .birthdate, .birthdateDay, .birthdateMonth, .birthdateYear,
+        .cellularEID, .cellularIMEI
+    ]
+
+    static func allowsCorrection(
+        autocorrectionType: UITextAutocorrectionType? = nil,
+        keyboardType: UIKeyboardType? = nil,
+        contentType: UITextContentType? = nil,
+        isSecureTextEntry: Bool = false
+    ) -> Bool {
+        guard !isSecureTextEntry, autocorrectionType != .no else { return false }
+        if let contentType, literalContentTypes.contains(contentType) { return false }
+        switch keyboardType ?? .default {
+        case .default, .twitter, .webSearch: return true
+        default: return false
+        }
+    }
+
     private(set) var layer = Layer.letters
     private(set) var shift = Shift.off
     private var lastShift: TimeInterval?
