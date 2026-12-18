@@ -178,6 +178,7 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertTrue(numbers.exists)
         numbers.tap()
         app.buttons["Feedback"].tap()
+        XCTAssertTrue(app.switches["Key preview"].exists)
         app.buttons["Firm"].tap()
         app.buttons["Fast"].tap()
         app.buttons["Done"].tap()

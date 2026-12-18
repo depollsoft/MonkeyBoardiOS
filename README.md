@@ -21,7 +21,7 @@ In any app where Monkey Keyboard is active, tap the gear or hold **?123**, then 
 
 - **Layout** controls keyboard height (Short, Standard or Tall), tool placement, the number row, corner hints and split typing. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
 - **Typing** controls automatic correction, capitalization, swipe typing and the double-space period shortcut.
-- **Feedback** controls the haptic strength (Off, Light, Medium or Firm), keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
+- **Feedback** controls the haptic strength (Off, Light, Medium or Firm), key previews, keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
 
 ## Choose a layout
 
@@ -58,7 +58,9 @@ Typing works with **Allow Full Access** off. The extension declares optional [Fu
 
 Apple controls the microphone. [The Duo’s system dictation key can differ between hardware and Simulator](https://developer.apple.com/forums/thread/854736). The keyboard leaves the system dictation button enabled where available. It never starts recording itself.
 
-iOS may show Apple’s keyboard in secure fields, phone number fields and apps that disallow keyboard extensions. This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
+iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to Monkey Keyboard afterward. On standalone email fields and one-time code fields where Monkey Keyboard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. Monkey Keyboard turns off auto-correction, double-space period and word suggestions on those literal fields.
+
+This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
 
 ## CI and TestFlight
 

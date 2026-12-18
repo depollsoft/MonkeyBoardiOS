@@ -117,12 +117,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if rebuild {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = placements.map { placement in
-                let labeled = preferences.tools == .toolbar && layout.wide && [.voice, .paste].contains(placement.key)
-                let button = KeyButton(key: placement.key, inToolbar: labeled)
+                let inToolbar = preferences.tools == .toolbar && [.voice, .paste].contains(placement.key)
+                let button = KeyButton(key: placement.key, inToolbar: inToolbar)
                 if layout.layer == .letters && (placement.key.isLetter || placement.key.isNumber) && preferences.swipe {
                     button.onStroke = { [weak self] event in self?.trackSwipe(event) }
                 }
                 button.holdMilliseconds = preferences.hold.milliseconds
+                button.showsPressPopup = preferences.keyPreview
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
                 button.onPaste = { [weak self] text in
@@ -255,6 +256,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         setNeedsLayout()
         host?.applyKeyboardSize(preferences)
         refreshKeys()
+        if currentSwipe == nil {
+            suggestions.update(wordContext, autoCorrect: canAutoCorrect)
+        }
     }
 
     func startEditing() {
@@ -287,7 +291,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         if currentSwipe == nil {
             swipeInsertion = nil
-            suggestions.update(wordContext)
+            suggestions.update(wordContext, autoCorrect: canAutoCorrect)
+        } else if !host.allowsCorrection {
+            suggestions.update(nil)
         }
     }
 
@@ -353,6 +359,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func showAlternatives(_ result: SwipeInsertion) {
         swipeInsertion = result
+        guard host?.allowsCorrection == true else {
+            suggestions.update(nil)
+            return
+        }
         suggestions.showSwipe(result) { [weak self] index in
             guard let self, let host = self.host, var active = self.currentSwipe, active.index != index else { return }
             self.keyFeedback()
@@ -365,8 +375,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
+    private var canAutoCorrect: Bool {
+        preferences.autoCorrect && !keepSpelling && host?.allowsCorrection == true
+    }
+
     private var wordContext: WordContext? {
-        guard let host, state.layer == .letters else { return nil }
+        guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
         return WordContext(before: host.beforeCursor, after: host.afterCursor,
                            selected: host.hasSelection, shift: state.shift)
     }
@@ -400,8 +414,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
            host.beforeCursor?.hasSuffix(undo.context) == true {
             for _ in undo.replacement { host.apply(.delete) }
             host.apply(.insert(undo.original))
-            sync(cursorMoved: true)
             keepSpelling = true
+            sync(cursorMoved: true)
             return
         }
         if let delimiter = key.wordDelimiter, preferences.autoCorrect, !skipCorrection,
@@ -429,7 +443,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             host.apply(edit)
             state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
         }
-        suggestions.update(wordContext)
+        suggestions.update(wordContext, autoCorrect: canAutoCorrect)
         if state.layer != previous.layer {
             setNeedsLayout()
         } else if state.shift != previous.shift {
@@ -467,6 +481,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func refreshKeys() {
         lastReturnType = host?.returnType ?? .default
         for button in buttons {
+            button.showsPressPopup = preferences.keyPreview
             button.configure(shift: state.shift, layer: state.layer, returnType: lastReturnType, showHints: preferences.hints)
         }
     }
@@ -481,7 +496,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func panelContent(_ title: String, message: String? = nil) -> UIStackView {
         dismissPanel()
-        buttons.forEach { $0.isHidden = true }
+        buttons.forEach {
+            $0.cancelTracking(with: nil)
+            $0.isHidden = true
+        }
         suggestions.isHidden = true
         settingsButton.isHidden = true
         dismissButton.isHidden = true
@@ -581,7 +599,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             self.sync(cursorMoved: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.settingsButton)
         }
-        buttons.forEach { $0.isHidden = true }
+        buttons.forEach {
+            $0.cancelTracking(with: nil)
+            $0.isHidden = true
+        }
         suggestions.isHidden = true
         settingsButton.isHidden = true
         dismissButton.isHidden = true
@@ -633,6 +654,8 @@ private final class ToolbarActionButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let pointSize = min(15.5, max(13, bounds.height * 0.48))
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
         iconView.frame = bounds
     }
 

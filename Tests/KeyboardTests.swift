@@ -89,6 +89,115 @@ final class KeyboardTests: XCTestCase {
     }
 
     @MainActor
+    func testKeyPressPopupGeometryStaysInsideBoundsAcrossLayouts() {
+        for compact in [false, true] {
+            for width in [320.0, 390, 466, 640, 801, 951, 1024] {
+                for heightSetting in KeyboardPreferences.Height.allCases {
+                    for numberRow in [true, false] {
+                        let height = KeyboardLayout.preferredHeight(
+                            width: width, compactHeight: compact, height: heightSetting, numberRow: numberRow
+                        )
+                        let container = CGRect(x: 0, y: 0, width: width, height: height)
+                        for layer in [Layer.letters, .symbols, .more] {
+                            let layout = KeyboardLayout(
+                                size: container.size, layer: layer, showsGlobe: true, numberRow: numberRow
+                            )
+                            for placement in layout.placements() {
+                                guard case .text = placement.key else { continue }
+                                let button = KeyButton(key: placement.key, inToolbar: false)
+                                button.frame = placement.frame
+                                button.configure(shift: .off, layer: layer, returnType: .default, showHints: true)
+                                button.layoutIfNeeded()
+                                let capRect = button.subviews.first!.frame.offsetBy(dx: placement.frame.minX, dy: placement.frame.minY)
+                                let capRadius = min(capRect.height * 0.31, capRect.width * 0.31)
+                                let geometry = KeyPopupView.layout(for: capRect, capRadius: capRadius, in: container)
+
+                                XCTAssertGreaterThanOrEqual(geometry.frame.minX, 2, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertLessThanOrEqual(geometry.frame.maxX, width - 2, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertGreaterThanOrEqual(geometry.frame.minY, 2, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertLessThanOrEqual(geometry.frame.maxY, height, "\(placement.key) at \(width)x\(height)")
+                                XCTAssertGreaterThanOrEqual(geometry.headRect.width, geometry.baseRect.width)
+                                XCTAssertLessThan(geometry.headRect.midY, geometry.baseRect.minY)
+                                XCTAssertLessThan(geometry.shoulderY, geometry.neckBottomY)
+                                XCTAssertFalse(geometry.makePath().isEmpty)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testKeyPressPopupLifecycleAndTransitions() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        buttons.forEach { $0.layoutIfNeeded() }
+
+        // Character key shows popup with active casing (uppercase when shifted).
+        let letterM = try XCTUnwrap(buttons.first { $0.key == .text("m") })
+        letterM.configure(shift: .once, layer: .letters, returnType: .default, showHints: true)
+        letterM.showsPressPopup = true
+        letterM.showPressPopup()
+        let upperPopup = try XCTUnwrap(letterM.pressPopup)
+        XCTAssertEqual(upperPopup.text, "M")
+        XCTAssertTrue(upperPopup.superview === keyboard)
+        XCTAssertEqual(upperPopup.layer.zPosition, 2)
+
+        // Transitioning to the held alternate dismisses the press popup immediately.
+        letterM.showAlternate("?")
+        XCTAssertNil(letterM.pressPopup)
+        XCTAssertNil(upperPopup.superview)
+        letterM.cancelTracking(with: nil)
+
+        // Lowercase letter shows lowercase popup; disabling preference suppresses it.
+        letterM.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        letterM.isHighlighted = true
+        letterM.showPressPopup()
+        XCTAssertEqual(letterM.pressPopup?.text, "m")
+        // Toggling Shift while a key is still held updates its popup casing.
+        letterM.configure(shift: .once, layer: .letters, returnType: .default, showHints: true)
+        XCTAssertEqual(letterM.pressPopup?.text, "M")
+        // After release, shift turning off must not alter the lingering popup.
+        letterM.isHighlighted = false
+        letterM.dismissPressPopup(immediate: false)
+        letterM.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        XCTAssertEqual(letterM.pressPopup?.text, "M")
+        letterM.dismissPressPopup(immediate: true)
+        XCTAssertNil(letterM.pressPopup)
+
+        letterM.showsPressPopup = false
+        letterM.showPressPopup()
+        XCTAssertNil(letterM.pressPopup)
+        letterM.showsPressPopup = true
+
+        // Period shows popup on touch down and dismisses it when the punctuation picker opens.
+        let period = try XCTUnwrap(buttons.first { $0.key == .text(".") })
+        period.showPressPopup()
+        XCTAssertEqual(period.pressPopup?.text, ".")
+        period.showPicker(try XCTUnwrap(Key.text(".").alternatePicker))
+        XCTAssertNil(period.pressPopup)
+        period.cancelTracking(with: nil)
+
+        // Number-row keys also show a popup cleanly inside bounds.
+        let one = try XCTUnwrap(buttons.first { $0.key == .text("1") })
+        one.showPressPopup()
+        let numberPopup = try XCTUnwrap(one.pressPopup)
+        XCTAssertEqual(numberPopup.text, "1")
+        XCTAssertGreaterThanOrEqual(numberPopup.frame.minY, 2)
+        one.dismissPressPopup(immediate: true)
+
+        // Non-text keys (Space, Shift, Backspace, Return, ?123) never show a character popup.
+        for key in [Key.space, .shift, .backspace, .enter, .symbols] {
+            let button = try XCTUnwrap(buttons.first { $0.key == key })
+            button.showPressPopup()
+            XCTAssertNil(button.pressPopup, "Unexpected press popup for \(key)")
+        }
+    }
+
+    @MainActor
     func testSpaceBarForgivingHitTesting() {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
         keyboard.showsGlobe = true
@@ -180,6 +289,7 @@ final class KeyboardTests: XCTestCase {
         var preferences = KeyboardPreferences(defaults: defaults)
         XCTAssertTrue(preferences.autoCorrect)
         XCTAssertTrue(preferences.numbers)
+        XCTAssertTrue(preferences.keyPreview)
         XCTAssertEqual(preferences.haptics, .light)
         XCTAssertEqual(preferences.hold.milliseconds, 300)
         preferences.autoCorrect = false
@@ -187,9 +297,17 @@ final class KeyboardTests: XCTestCase {
         preferences.hold = .slow
         preferences.numbers = false
         preferences.split = false
+        preferences.keyPreview = false
         preferences.save(to: defaults)
         XCTAssertEqual(preferences, KeyboardPreferences(defaults: defaults))
         XCTAssertNil(preferences.haptics.impact)
+        // Legacy serialized records without keyPreview default to enabled.
+        let legacyJSON = """
+        {"height":"Standard","tools":"Toolbar","swipe":true,"autoCorrect":true,"autoCapitalize":true,
+         "doubleSpace":true,"numbers":true,"hints":true,"split":true,"haptics":"Light","clicks":true,"hold":"Normal"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertTrue(decoded.keyPreview)
         let size = CGSize(width: 801, height: 322)
         let keys = KeyboardLayout(size: size, layer: .letters, showsGlobe: true,
                                   splitEnabled: preferences.split, numberRow: preferences.numbers).placements()
@@ -272,6 +390,84 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCompactTopRowAndIconOnlyToolbarTools() throws {
+        for width in [390.0, 801.0] {
+            let size = CGSize(width: width, height: 255)
+            let layout = KeyboardLayout(size: size, layer: .letters, showsGlobe: true, tools: .toolbar)
+            let placements = layout.placements()
+            XCTAssertLessThanOrEqual(layout.suggestionFrame.height, 34)
+            let numberKey = try XCTUnwrap(placements.first { $0.key == .text("1") })
+            let letterKey = try XCTUnwrap(placements.first { $0.key == .text("q") })
+            XCTAssertLessThanOrEqual(numberKey.frame.height, letterKey.frame.height * 0.72)
+            XCTAssertGreaterThanOrEqual(letterKey.frame.height, 45)
+            for tool in [Key.paste, .voice] {
+                let placement = try XCTUnwrap(placements.first { $0.key == tool })
+                XCTAssertLessThanOrEqual(placement.frame.width, 44)
+            }
+
+            let keyboard = KeyboardView(frame: CGRect(origin: .zero, size: size))
+            keyboard.layoutIfNeeded()
+            let keyButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+            let voice = try XCTUnwrap(keyButtons.first { $0.key == .voice })
+            let voiceLabels = voice.subviews.flatMap(\.subviews).compactMap { $0 as? UILabel }
+                .compactMap(\.text).filter { !$0.isEmpty }
+            XCTAssertTrue(voiceLabels.isEmpty, "Dictate button should be icon-only, found labels: \(voiceLabels)")
+            let voiceIcon = try XCTUnwrap(voice.subviews.flatMap(\.subviews).compactMap { $0 as? UIImageView }.first)
+            let voiceIconCenter = voice.convert(voiceIcon.center, from: voiceIcon.superview)
+            XCTAssertEqual(voiceIconCenter.x, voice.bounds.midX, accuracy: 0.5)
+            XCTAssertEqual(voiceIconCenter.y, voice.bounds.midY, accuracy: 0.5)
+            let paste = try XCTUnwrap(keyButtons.first { $0.key == .paste })
+            let pasteControl = try XCTUnwrap(paste.subviews.compactMap { $0 as? UIPasteControl }.first)
+            XCTAssertEqual(pasteControl.configuration.displayMode, .iconOnly)
+            XCTAssertGreaterThanOrEqual(pasteControl.frame.width, 40)
+            XCTAssertGreaterThanOrEqual(pasteControl.frame.height, 34)
+
+            let numberFontSizes = Set(
+                keyButtons.filter { $0.key.isNumber }.compactMap { button -> CGFloat? in
+                    button.subviews.flatMap(\.subviews).compactMap { $0 as? UILabel }
+                        .first { $0.text?.first?.isNumber == true }?.font.pointSize
+                }
+            )
+            XCTAssertEqual(numberFontSizes.count, 1)
+        }
+
+        // Preserve the 40x34 secure-paste minimum across every supported height and width in Toolbar mode.
+        for compact in [false, true] {
+            for width in [320.0, 390, 801] {
+                for setting in KeyboardPreferences.Height.allCases {
+                    for numbers in [true, false] {
+                        let height = KeyboardLayout.preferredHeight(width: width, compactHeight: compact,
+                                                                    height: setting, numberRow: numbers)
+                        let layout = KeyboardLayout(size: CGSize(width: width, height: height), layer: .letters,
+                                                    showsGlobe: true, tools: .toolbar, numberRow: numbers)
+                        let pasteFrame = try XCTUnwrap(layout.placements().first { $0.key == .paste }?.frame)
+                        XCTAssertGreaterThanOrEqual(pasteFrame.width, 40)
+                        XCTAssertGreaterThanOrEqual(pasteFrame.height, 34)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSuggestionBarUsesConsistentFontSize() throws {
+        let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 220, height: 32))
+        let swipe = try XCTUnwrap(SwipeInsertion(words: ["I", "Congratulations", "the"], before: "", after: nil, shift: .off, selected: false))
+        bar.showSwipe(swipe) { _ in }
+        bar.layoutIfNeeded()
+        let buttons = bar.subviews.flatMap(\.subviews).compactMap { $0 as? UIButton }.filter { !$0.isHidden }
+        XCTAssertEqual(buttons.count, 3)
+        let sizes = Set(buttons.compactMap { $0.titleLabel?.font.pointSize })
+        XCTAssertEqual(sizes.count, 1, "All visible suggestions in the row should share one font size, got \(sizes)")
+        let size = try XCTUnwrap(sizes.first)
+        XCTAssertLessThanOrEqual(size, 14.5)
+        XCTAssertGreaterThanOrEqual(size, 11)
+        for button in buttons {
+            XCTAssertFalse(button.titleLabel?.adjustsFontSizeToFitWidth ?? true)
+        }
+    }
+
     func testShiftDoesNotTransformAlternateOrSwitchLayers() {
         var state = TypingState()
         state.updateCapitalization(before: "", style: .sentences)
@@ -302,6 +498,131 @@ final class KeyboardTests: XCTestCase {
         _ = state.press(.space, before: "b", smartPeriod: true, at: 3)
         state.movedCursor()
         XCTAssertEqual(state.press(.space, before: "c ", smartPeriod: true, at: 3.1), .insert(" "))
+    }
+
+    func testAllowsCorrectionRespectsFieldTraits() {
+        XCTAssertTrue(TypingState.allowsCorrection())
+        XCTAssertTrue(TypingState.allowsCorrection(autocorrectionType: .default, keyboardType: .default))
+        XCTAssertTrue(TypingState.allowsCorrection(autocorrectionType: .yes, keyboardType: .twitter))
+        XCTAssertTrue(TypingState.allowsCorrection(keyboardType: .webSearch, contentType: nil))
+        XCTAssertTrue(TypingState.allowsCorrection(contentType: .name))
+        XCTAssertTrue(TypingState.allowsCorrection(contentType: .streetAddressLine1))
+
+        XCTAssertFalse(TypingState.allowsCorrection(isSecureTextEntry: true))
+        XCTAssertFalse(TypingState.allowsCorrection(autocorrectionType: .no))
+        for keyboardType: UIKeyboardType in [.emailAddress, .URL, .asciiCapable, .numbersAndPunctuation, .numberPad] {
+            XCTAssertFalse(TypingState.allowsCorrection(keyboardType: keyboardType), "\(keyboardType)")
+        }
+        let literalTypes: [UITextContentType] = [
+            .username, .password, .newPassword, .oneTimeCode,
+            .emailAddress, .URL, .telephoneNumber, .postalCode,
+            .creditCardNumber, .creditCardSecurityCode, .creditCardExpiration,
+            .creditCardExpirationMonth, .creditCardExpirationYear, .creditCardType,
+            .creditCardName, .shipmentTrackingNumber, .flightNumber,
+            .birthdate, .cellularEID, .cellularIMEI
+        ]
+        for contentType in literalTypes {
+            XCTAssertFalse(TypingState.allowsCorrection(contentType: contentType), "\(contentType.rawValue)")
+        }
+    }
+
+    @MainActor
+    func testSuggestionsHideWhenHostDisallowsCorrection() async throws {
+        final class StubHost: KeyboardHost {
+            var beforeCursor: String? = "Hel"
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var allowsCorrection = false
+            var smartPeriod: Bool { allowsCorrection && !hasSelection }
+            var returnType: UIReturnKeyType = .default
+            let isPreview = false
+            let hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let host = StubHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.host = host
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let stack = try XCTUnwrap(bar.subviews.first)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertTrue(stack.isHidden)
+
+        host.allowsCorrection = true
+        keyboard.sync()
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(stack.isHidden)
+
+        host.allowsCorrection = false
+        keyboard.sync()
+        XCTAssertTrue(stack.isHidden)
+    }
+
+    @MainActor
+    func testSwipeAlternativesHideWhenHostDisallowsCorrection() throws {
+        final class StubHost: KeyboardHost {
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var allowsCorrection = false
+            var smartPeriod: Bool { allowsCorrection && !hasSelection }
+            var returnType: UIReturnKeyType = .default
+            let isPreview = false
+            let hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {
+                switch edit {
+                case let .insert(text): beforeCursor = (beforeCursor ?? "") + text
+                case .delete: beforeCursor = String((beforeCursor ?? "").dropLast())
+                case .replaceSpaceWithPeriod:
+                    beforeCursor = String((beforeCursor ?? "").dropLast()) + ". "
+                }
+            }
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let host = StubHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.host = host
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let stack = try XCTUnwrap(bar.subviews.first)
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let tKey = try XCTUnwrap(buttons.first { $0.key == .text("t") })
+        let oKey = try XCTUnwrap(buttons.first { $0.key == .text("o") })
+        let a = CGPoint(x: tKey.frame.midX, y: tKey.frame.midY)
+        let b = CGPoint(x: oKey.frame.midX, y: oKey.frame.midY)
+        let stroke = [a, CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), b]
+
+        // Swipe while correction is disallowed: inserts text without showing suggestions.
+        tKey.onStroke?(.ended(stroke))
+        XCTAssertEqual(host.beforeCursor, "To")
+        XCTAssertTrue(stack.isHidden)
+
+        // Swipe while correction is allowed: shows alternatives, then hides them when correction turns off.
+        host.beforeCursor = ""
+        host.allowsCorrection = true
+        keyboard.sync(cursorMoved: true)
+        tKey.onStroke?(.ended(stroke))
+        XCTAssertEqual(host.beforeCursor, "To")
+        XCTAssertFalse(stack.isHidden)
+
+        host.allowsCorrection = false
+        keyboard.sync()
+        XCTAssertTrue(stack.isHidden)
     }
 }
 
@@ -432,6 +753,183 @@ final class CompletionTests: XCTestCase {
         XCTAssertNil(WordContext(before: "Hel", after: "", selected: true, shift: .off))
         XCTAssertNil(WordContext(before: "person@dep", after: "", selected: false, shift: .off))
         XCTAssertNil(WordContext(before: "some_code", after: "", selected: false, shift: .off))
+    }
+
+    @MainActor
+    func testAutoCorrectSuggestionIndex() throws {
+        let engine = Completions()
+
+        let teh = try XCTUnwrap(WordContext(before: "Teh", after: "", selected: false, shift: .off))
+        let tehAuto = engine.suggestions(for: teh, autoCorrect: true)
+        XCTAssertEqual(tehAuto.autoCorrectIndex, 1)
+        XCTAssertEqual(tehAuto.words[1], "The")
+        let tehManual = engine.suggestions(for: teh, autoCorrect: false)
+        XCTAssertNil(tehManual.autoCorrectIndex)
+        XCTAssertEqual(tehManual.words[1], "The")
+
+        let digit = try XCTUnwrap(WordContext(before: "d9nt", after: "", selected: false, shift: .off))
+        let digitAuto = engine.suggestions(for: digit, autoCorrect: true)
+        XCTAssertEqual(digitAuto.words, ["d9nt", "don't"])
+        XCTAssertEqual(digitAuto.autoCorrectIndex, 1)
+
+        let recovered = try XCTUnwrap(WordContext(before: "ctually", after: "", selected: false, shift: .off))
+        let recoveredAuto = engine.suggestions(for: recovered, autoCorrect: true)
+        XCTAssertEqual(recoveredAuto.autoCorrectIndex, 1)
+        XCTAssertEqual(recoveredAuto.words[1], "actually")
+
+        let contraction = try XCTUnwrap(WordContext(before: "its", after: "", selected: false, shift: .off))
+        let contractionAuto = engine.suggestions(for: contraction, autoCorrect: true)
+        XCTAssertTrue(contractionAuto.words.contains("it's"))
+        XCTAssertNil(contractionAuto.autoCorrectIndex)
+
+        let validPrefix = try XCTUnwrap(WordContext(before: "Work", after: "", selected: false, shift: .off))
+        let validPrefixAuto = engine.suggestions(for: validPrefix, autoCorrect: true)
+        XCTAssertEqual(validPrefixAuto.words, ["Work", "Working", "Works"])
+        XCTAssertNil(validPrefixAuto.autoCorrectIndex)
+
+        let partial = try XCTUnwrap(WordContext(before: "Hel", after: "", selected: false, shift: .off))
+        let partialAuto = engine.suggestions(for: partial, autoCorrect: true)
+        XCTAssertEqual(partialAuto.words[1], "Hello")
+        if let pending = engine.correction(for: partial) {
+            XCTAssertEqual(partialAuto.autoCorrectIndex, 2)
+            XCTAssertEqual(partialAuto.words[2], pending)
+        } else {
+            XCTAssertNil(partialAuto.autoCorrectIndex)
+        }
+
+        let allCaps = try XCTUnwrap(WordContext(before: "TEH", after: "", selected: false, shift: .off))
+        XCTAssertNil(engine.suggestions(for: allCaps, autoCorrect: true).autoCorrectIndex)
+
+        let beforePunctuation = try XCTUnwrap(WordContext(before: "I dont", after: ".", selected: false, shift: .off))
+        XCTAssertNil(engine.suggestions(for: beforePunctuation, autoCorrect: true).autoCorrectIndex)
+
+        let empty = try XCTUnwrap(WordContext(before: "", after: "", selected: false, shift: .once))
+        XCTAssertNil(engine.suggestions(for: empty, autoCorrect: true).autoCorrectIndex)
+    }
+
+    @MainActor
+    func testSuggestionBarBoldsAutoCorrection() async throws {
+        let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 320, height: 40))
+        func button(_ index: Int) -> UIButton? {
+            bar.subviews.first?.subviews
+                .compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "completion.\(index)" }
+        }
+        func isBold(_ button: UIButton?) -> Bool {
+            button?.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true
+        }
+
+        let teh = try XCTUnwrap(WordContext(before: "Teh", after: "", selected: false, shift: .off))
+        bar.update(teh, autoCorrect: true)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(isBold(button(0)))
+        XCTAssertEqual(button(1)?.title(for: .normal), "The")
+        XCTAssertTrue(isBold(button(1)))
+        XCTAssertEqual(button(0)?.titleLabel?.font.pointSize, button(1)?.titleLabel?.font.pointSize)
+        XCTAssertEqual(button(1)?.accessibilityHint, "Applied on space")
+        if button(2)?.isHidden == false {
+            XCTAssertFalse(isBold(button(2)))
+            XCTAssertNil(button(2)?.accessibilityHint)
+        }
+
+        // Turning auto-correction off for the same context unbolds the suggestion.
+        bar.update(teh, autoCorrect: false)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(button(1)?.title(for: .normal), "The")
+        XCTAssertFalse(isBold(button(1)))
+        XCTAssertNil(button(1)?.accessibilityHint)
+
+        // Regular completions that will not auto-correct on space stay unbolded.
+        let partial = try XCTUnwrap(WordContext(before: "Work", after: "", selected: false, shift: .off))
+        bar.update(partial, autoCorrect: true)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(button(1)?.title(for: .normal), "Working")
+        XCTAssertFalse(isBold(button(0)))
+        XCTAssertFalse(isBold(button(1)))
+        XCTAssertFalse(isBold(button(2)))
+
+        // Recovered spelling corrections appear in the strip and are bolded.
+        let recovered = try XCTUnwrap(WordContext(before: "ctually", after: "", selected: false, shift: .off))
+        bar.update(recovered, autoCorrect: true)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(button(1)?.title(for: .normal), "actually")
+        XCTAssertTrue(isBold(button(1)))
+    }
+
+    @MainActor
+    func testKeyboardViewSuggestionBoldingTracksCorrectionState() async throws {
+        final class MockHost: KeyboardHost {
+            var text = ""
+            var afterCursor: String? = ""
+            var beforeCursor: String? { text }
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            var returnType: UIReturnKeyType = .default
+            var isPreview = true
+            var hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {
+                switch edit {
+                case .insert(let value): text.append(value)
+                case .delete: if !text.isEmpty { text.removeLast() }
+                case .replaceSpaceWithPeriod:
+                    if !text.isEmpty { text.removeLast() }
+                    text.append(". ")
+                }
+            }
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let host = MockHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        func press(_ key: Key) {
+            let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
+            button?.onPress?(key)
+        }
+        func suggestion(_ index: Int) -> UIButton? {
+            let bar = keyboard.subviews.first { $0 is SuggestionBar }
+            return bar?.subviews.first?.subviews
+                .compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "completion.\(index)" }
+        }
+        func isBold(_ button: UIButton?) -> Bool {
+            button?.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true
+        }
+
+        // Type "Teh" with correction allowed -> "The" is bolded.
+        for letter in ["t", "e", "h"] { press(.text(letter)) }
+        XCTAssertEqual(host.text, "Teh")
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(suggestion(1)?.title(for: .normal), "The")
+        XCTAssertTrue(isBold(suggestion(1)))
+
+        // Space auto-corrects to "The "; Backspace undoes to "Teh" and unbolds "The".
+        press(.space)
+        XCTAssertEqual(host.text, "The ")
+        press(.backspace)
+        XCTAssertEqual(host.text, "Teh")
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(suggestion(1)?.title(for: .normal), "The")
+        XCTAssertFalse(isBold(suggestion(1)))
+
+        // When the host disallows correction, the suggestion bar stays hidden.
+        host.text = ""
+        host.allowsCorrection = false
+        keyboard.startEditing()
+        for letter in ["t", "e", "h"] { press(.text(letter)) }
+        try await Task.sleep(for: .milliseconds(120))
+        let bar = try XCTUnwrap(keyboard.subviews.first { $0 is SuggestionBar })
+        let stack = try XCTUnwrap(bar.subviews.first)
+        XCTAssertTrue(stack.isHidden)
     }
 }
 
