@@ -303,7 +303,7 @@ final class KeyButton: UIControl {
         // Once the hold preview opens, moving away only cancels the alternate.
         if !stroke.isEmpty, preview == nil {
             trace(touch, event: event)
-            if swiping { return true }
+            return true
         }
         if key == .space {
             let delta = point.x - cursorAnchor
@@ -322,14 +322,16 @@ final class KeyButton: UIControl {
 
     private func trace(_ touch: UITouch, event: UIEvent?) {
         guard let start = stroke.first else { return }
-        let swipeThreshold = min(15, min(bounds.width, bounds.height) * 0.42)
+        let swipeThreshold = min(13, min(bounds.width, bounds.height) * 0.36)
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
             let point = sample.location(in: superview)
             if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
             // Limit retained samples even if the user keeps tracing indefinitely.
             if stroke.count >= 512 { stroke = stride(from: 0, to: stroke.count, by: 2).map { stroke[$0] } }
             stroke.append(point)
-            if !swiping, hypot(start.x - point.x, start.y - point.y) > swipeThreshold {
+            let travel = hypot(start.x - point.x, start.y - point.y)
+            if travel > 7 { pending?.cancel() }
+            if !swiping, travel > swipeThreshold {
                 swiping = true
                 pending?.cancel()
                 isHighlighted = false

@@ -90,6 +90,41 @@ final class Completions {
         "6": ["y", "t"], "7": ["u", "y"], "8": ["i", "u"], "9": ["o", "i"], "0": ["p", "o"]
     ]
 
+    // Normalized QWERTY key centers matching KeyboardLayout's row stagger.
+    private static let keyPositions: [UInt8: (x: Double, y: Double)] = {
+        let rows: [(y: Double, offset: Double, chars: String)] = [
+            (0, 0.5, "qwertyuiop"),
+            (1, 1.0, "asdfghjkl"),
+            (2, 2.0, "zxcvbnm")
+        ]
+        var map = [UInt8: (x: Double, y: Double)]()
+        for row in rows {
+            for (i, byte) in row.chars.utf8.enumerated() {
+                map[byte] = (row.offset + Double(i), row.y)
+            }
+        }
+        return map
+    }()
+
+    private static let adjacentKeys: [UInt8: [UInt8]] = {
+        var map = [UInt8: [UInt8]]()
+        for (a, posA) in keyPositions {
+            var neighbors = [UInt8]()
+            for (b, posB) in keyPositions where a != b {
+                if hypot(posA.x - posB.x, posA.y - posB.y) <= 1.45 {
+                    neighbors.append(b)
+                }
+            }
+            map[a] = neighbors
+        }
+        return map
+    }()
+
+    private static func keyDistance(_ a: UInt8, _ b: UInt8) -> Double {
+        guard let pa = keyPositions[a], let pb = keyPositions[b] else { return 5.0 }
+        return hypot(pa.x - pb.x, pa.y - pb.y)
+    }
+
     func correction(for context: WordContext) -> String? {
         let word = context.prefix
         guard context.canCorrect, (2...24).contains(word.count),
@@ -107,23 +142,45 @@ final class Completions {
         guard lower.count > 2 else { return nil }
         let ranks = SwipeLexicon.shared.commonWords
         guard ranks[lower] == nil else { return nil }
+        guard let best = bestSpellingFix(for: lower, ranks: ranks) else { return nil }
+        return context.styled(best)
+    }
+
+    /// Scores single-typo candidates from both UITextChecker and the local frequency lexicon
+    /// using QWERTY key proximity and word frequency.
+    private func bestSpellingFix(for lower: String, ranks: [String: Int]) -> String? {
+        guard lower.count > 2, ranks[lower] == nil else { return nil }
         let range = NSRange(location: 0, length: lower.utf16.count)
         let language = "en_US"
         guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
                                              wrap: false, language: language).location != NSNotFound else { return nil }
+        var best: (word: String, score: Double)?
+        let maxThreeLetterScore = 2.60
+        func consider(_ candidate: String, rank: Int?) {
+            let candidateLower = candidate.lowercased()
+            guard let cost = Self.typoCost(lower, candidateLower) else { return }
+            if lower.count == 3 {
+                guard let rank, rank < 1_500 else { return }
+                let score = cost + 0.28 * log(Double(rank + 10))
+                if score < maxThreeLetterScore, best == nil || score < best!.score {
+                    best = (candidate, score)
+                }
+                return
+            }
+            let penalty = rank.map { 0.28 * log(Double($0 + 10)) } ?? 3.2
+            let score = cost + penalty
+            if best == nil || score < best!.score {
+                best = (candidate, score)
+            }
+        }
         let guesses = checker.guesses(forWordRange: range, in: lower, language: language) ?? []
-        let likely = guesses.prefix(6).filter {
-            $0.allSatisfy(\.isLetter) && Self.isSingleTypo(lower, $0.lowercased())
+        for guess in guesses.prefix(8) where guess.allSatisfy({ $0.isASCII && $0.isLetter }) {
+            consider(guess, rank: ranks[guess.lowercased()])
         }
-        if let familiar = likely.first(where: { ranks[$0.lowercased()] != nil }) {
-            return context.styled(familiar)
-        }
-        // An extension can get very few guesses from UITextChecker. Recover
-        // a dropped key or transposition from the local English word list.
         if let recovered = Self.recoverSpelling(lower, ranks: ranks) {
-            return context.styled(recovered)
+            consider(recovered, rank: ranks[recovered])
         }
-        return likely.first.map(context.styled)
+        return best?.word
     }
 
     /// Recovers a word when a finger hits a number-row key instead of the top-row letter below it (e.g. "d9nt" -> "don't").
@@ -158,12 +215,16 @@ final class Completions {
     }
 
     static func recoverSpelling(_ word: String, ranks: [String: Int]) -> String? {
-        guard word.count >= 4, ranks[word] == nil else { return nil }
+        guard word.count >= 3, ranks[word] == nil else { return nil }
         let bytes = Array(word.utf8)
-        var best: (String, Int)?
+        let maxRank = bytes.count == 3 ? 1_500 : 6_000
+        var best: (word: String, score: Double)?
         func consider(_ candidate: [UInt8]) {
             let value = String(decoding: candidate, as: UTF8.self)
-            if let rank = ranks[value], rank < (best?.1 ?? 6000) { best = (value, rank) }
+            guard let rank = ranks[value], rank < maxRank,
+                  let cost = typoCost(word, value) else { return }
+            let score = cost + 0.28 * log(Double(rank + 10))
+            if best == nil || score < best!.score { best = (value, score) }
         }
         for i in 0...bytes.count {
             var candidate = bytes
@@ -172,18 +233,34 @@ final class Completions {
                 consider(candidate)
                 candidate = bytes
             }
-            if i < bytes.count, i > 0, bytes[i] == bytes[i - 1] {
-                candidate.remove(at: i)
-                consider(candidate)
-                candidate = bytes
+            if i < bytes.count {
+                if let neighbors = adjacentKeys[bytes[i]] {
+                    for neighbor in neighbors {
+                        candidate[i] = neighbor
+                        consider(candidate)
+                    }
+                    candidate = bytes
+                }
+                if bytes.count >= 4 {
+                    let isDouble = (i > 0 && bytes[i] == bytes[i - 1]) || (i + 1 < bytes.count && bytes[i] == bytes[i + 1])
+                    let isAdjacent = (i > 0 && keyDistance(bytes[i], bytes[i - 1]) <= 1.45)
+                        || (i + 1 < bytes.count && keyDistance(bytes[i], bytes[i + 1]) <= 1.45)
+                    if isDouble || isAdjacent {
+                        candidate.remove(at: i)
+                        consider(candidate)
+                        candidate = bytes
+                    }
+                }
             }
-            candidate.insert(97, at: i)
-            for letter in UInt8(97)...122 {
-                candidate[i] = letter
-                consider(candidate)
+            if bytes.count >= 4 {
+                candidate.insert(97, at: i)
+                for letter in UInt8(97)...122 {
+                    candidate[i] = letter
+                    consider(candidate)
+                }
             }
         }
-        return best?.0
+        return best?.word
     }
 
     // A stray tap on the period next to Space can join two prose words.
@@ -201,15 +278,42 @@ final class Completions {
         return (token, pair.joined(separator: " "))
     }
 
-    static func isSingleTypo(_ word: String, _ suggestion: String) -> Bool {
-        let same = zip(word, suggestion).prefix(while: { $0 == $1 }).count
-        let a = word.dropFirst(same), b = suggestion.dropFirst(same)
-        guard a != b else { return false }
-        if a.count != b.count {
-            return a.dropFirst() == b || b.dropFirst() == a
+    static func typoCost(_ word: String, _ suggestion: String) -> Double? {
+        let a = Array(word.utf8), b = Array(suggestion.utf8)
+        guard a != b else { return nil }
+        let same = zip(a, b).prefix(while: { $0 == $1 }).count
+        if a.count == b.count {
+            if same + 1 < a.count && a[same] == b[same + 1] && a[same + 1] == b[same] &&
+                a[(same + 2)...] == b[(same + 2)...] {
+                return 0.55
+            }
+            if a[(same + 1)...] == b[(same + 1)...] {
+                let d = keyDistance(a[same], b[same])
+                if d <= 1.45 { return 0.32 + 0.14 * d }
+                if d <= 2.3 { return 1.25 }
+                return 2.30
+            }
+            return nil
         }
-        return a.dropFirst() == b.dropFirst() ||
-            (a.prefix(2).elementsEqual(b.prefix(2).reversed()) && a.dropFirst(2) == b.dropFirst(2))
+        if b.count == a.count + 1 {
+            guard a[same...] == b[(same + 1)...] else { return nil }
+            let doubled = (same > 0 && b[same] == b[same - 1]) || (same + 1 < b.count && b[same] == b[same + 1])
+            if doubled { return 0.50 }
+            return a.count == 3 ? 1.15 : 0.80
+        }
+        if a.count == b.count + 1 {
+            guard a[(same + 1)...] == b[same...] else { return nil }
+            let doubled = (same > 0 && a[same] == a[same - 1]) || (same + 1 < a.count && a[same] == a[same + 1])
+            if doubled { return 0.45 }
+            let adjacent = (same > 0 && keyDistance(a[same], a[same - 1]) <= 1.45)
+                || (same + 1 < a.count && keyDistance(a[same], a[same + 1]) <= 1.45)
+            return adjacent ? 0.72 : 2.30
+        }
+        return nil
+    }
+
+    static func isSingleTypo(_ word: String, _ suggestion: String) -> Bool {
+        typoCost(word, suggestion) != nil
     }
 
     func suggestions(for context: WordContext) -> [String] {
@@ -234,14 +338,36 @@ final class Completions {
         if let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
         for word in (following[context.previous] ?? []) + common where word.hasPrefix(prefix) { append(word) }
         guard words.count < 3 else { return words }
+
+        let lexicon = SwipeLexicon.shared
+        let lexiconMatches = lexicon.completions(forPrefix: prefix, limit: 6)
+        let topCompletionRank = lexiconMatches.first?.rank ?? Int.max
+        if prefix.count >= 3, lexicon.commonWords[prefix] == nil, topCompletionRank > 1_200,
+           let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords) {
+            append(fix)
+        }
+        for match in lexiconMatches { append(match.word) }
+        guard words.count < 3 else { return words }
+
         let range = NSRange(prefix.startIndex..., in: prefix)
         let language = "en_US"
-        let matches = checker.completions(forPartialWordRange: range, in: prefix, language: language)
-        for word in (matches ?? []).prefix(5) { append(word) }
-        if words.count < 3, prefix.count >= 2,
+        if prefix.count >= 2,
            checker.rangeOfMisspelledWord(in: prefix, range: range, startingAt: 0, wrap: false, language: language).location != NSNotFound {
+            if let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords) {
+                append(fix)
+            }
             let guesses = checker.guesses(forWordRange: range, in: prefix, language: language)
             for guess in (guesses ?? []).prefix(4) { append(guess) }
+        }
+        if words.count < 3 {
+            let matches = checker.completions(forPartialWordRange: range, in: prefix, language: language) ?? []
+            let sorted = matches.prefix(20).sorted { a, b in
+                let ra = lexicon.commonWords[a.lowercased()] ?? Int.max
+                let rb = lexicon.commonWords[b.lowercased()] ?? Int.max
+                if ra != rb { return ra < rb }
+                return a.count < b.count
+            }
+            for word in sorted.prefix(5) { append(word) }
         }
         return words
     }
