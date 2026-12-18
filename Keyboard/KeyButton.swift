@@ -5,7 +5,7 @@ final class KeyButton: UIControl {
     var onPress: ((Key, CGPoint?) -> Void)?
     enum Stroke {
         case drawing([CGPoint])
-        case ended([CGPoint], fallback: Key? = nil)
+        case ended([CGPoint], fallback: Key? = nil, originFrame: CGRect? = nil)
         case cancelled
     }
 
@@ -325,8 +325,12 @@ final class KeyButton: UIControl {
             let delay = holdMilliseconds
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard !Task.isCancelled else { return }
-                self?.showAlternate(alternate)
+                guard !Task.isCancelled, let self, !self.swiping else { return }
+                if let start = self.stroke.first, let current = self.stroke.last,
+                   hypot(start.x - current.x, start.y - current.y) > 10 {
+                    return
+                }
+                self.showAlternate(alternate)
             }
         }
         return true
@@ -356,11 +360,6 @@ final class KeyButton: UIControl {
         // Once the hold preview opens, moving away only cancels the alternate.
         if !stroke.isEmpty, preview == nil {
             trace(touch, event: event)
-            if swiping { return true }
-            if !Self.isWithinTrackingBounds(point: point, bounds: bounds, origin: localTouchOrigin, dx: -30, dy: -36) {
-                resetTracking()
-                return false
-            }
             return true
         }
         if key == .space {
@@ -391,7 +390,7 @@ final class KeyButton: UIControl {
 
     private func trace(_ touch: UITouch, event: UIEvent?) {
         guard let start = stroke.first else { return }
-        let swipeThreshold = max(16, min(20, min(bounds.width, bounds.height) * 0.45))
+        let swipeThreshold = min(15, min(bounds.width, bounds.height) * 0.42)
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
             let point = sample.location(in: superview)
             if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
@@ -425,10 +424,11 @@ final class KeyButton: UIControl {
         if let touch, !stroke.isEmpty, preview == nil { trace(touch, event: event) }
         if swiping {
             let points = stroke
+            let originFrame = frame
             let fallbackKey = key
             swiping = false
             resetTracking()
-            onStroke?(.ended(points, fallback: fallbackKey))
+            onStroke?(.ended(points, fallback: fallbackKey, originFrame: originFrame))
             return
         }
         let usedAlternate = preview != nil

@@ -46,6 +46,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var buttons = [KeyButton]()
     private var lastLayout: KeyboardLayout?
     private var lastReturnType = UIReturnKeyType.default
+    private var letterTop: CGFloat = 0
+    private var toolbarBottom: CGFloat = 0
+    private var keyPitch: CGFloat = 44
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -104,6 +107,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding else { return }
         lastLayout = layout
         let placements = layout.placements()
+        toolbarBottom = layout.suggestionFrame.maxY
+        let letterPlacements = placements.filter(\.key.isLetter)
+        letterTop = letterPlacements.map(\.frame.minY).min() ?? toolbarBottom
+        keyPitch = letterPlacements.first?.frame.width ?? 44
         trail.clear(animated: false)
         tapTrace.removeAll()
         if layout.layer == .letters {
@@ -130,7 +137,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             buttons = placements.map { placement in
                 let inToolbar = preferences.tools == .toolbar && [.voice, .paste].contains(placement.key)
                 let button = KeyButton(key: placement.key, inToolbar: inToolbar)
-                if placement.key.isLetter && preferences.swipe {
+                if layout.layer == .letters && (placement.key.isLetter || placement.key.isNumber) && preferences.swipe {
                     button.onStroke = { [weak self] event in self?.trackSwipe(event) }
                 }
                 button.holdMilliseconds = preferences.hold.milliseconds
@@ -199,7 +206,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 }
             }
         }
-
         let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
         guard !gridButtons.isEmpty else { return direct ?? self }
 
@@ -551,44 +557,61 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         return swipeInsertion
     }
 
+    private func isSwipeEligible(_ points: [CGPoint]) -> Bool {
+        guard let first = points.first else { return false }
+        if first.y < letterTop {
+            // Require meaningful entry into the letter rows so horizontal number-row drags never swipe.
+            return points.contains { $0.y >= letterTop + 6 }
+        }
+        return true
+    }
+
     private func trackSwipe(_ event: KeyButton.Stroke) {
         switch event {
         case .drawing(let points):
-            trail.draw(points, over: self)
+            if isSwipeEligible(points) { trail.draw(points, over: self) }
         case .cancelled:
             trail.clear(animated: false)
-        case .ended(let points, let fallbackKey):
+        case .ended(let points, let fallbackKey, let originFrame):
             trail.clear(animated: true)
-            guard let host, let decoder, state.layer == .letters, panel == nil else { return }
+            if commitSwipe(points) { return }
+            // Fall back to a tap on the starting key when a short near-key drift fails to decode,
+            // unless the gesture ended in a cancel zone (toolbar/off-keyboard) or outside letters.
+            guard state.layer == .letters, panel == nil,
+                  let fallbackKey, let first = points.first, let last = points.last,
+                  bounds.insetBy(dx: -28, dy: -16).contains(last),
+                  last.y >= toolbarBottom - 4 else { return }
             let pitch = keyMap?.pitch ?? max(32, bounds.width / 10)
-            let validEnd = points.last.map { last in
-                buttons.contains {
-                    ($0.key.isLetter || $0.key.isNumber) && $0.frame.insetBy(dx: -10, dy: -10).contains(last)
-                }
-            } ?? false
-            let words = validEnd ? decoder.candidates(for: points) : []
-            if words.isEmpty {
-                // A short thumb roll that crossed the swipe threshold without forming a word
-                // should still register as a tap instead of vanishing.
-                if let fallbackKey, let origin = points.first, Self.isShortRolledTap(points, pitch: pitch) {
-                    press(fallbackKey, at: origin)
-                }
-                return
+            let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
+            let withinOrigin = originFrame?.insetBy(dx: -14, dy: -20).contains(last) ?? true
+            if (maxDisplacement <= max(pitch * 0.65, 22) && withinOrigin) || Self.isShortRolledTap(points, pitch: pitch) {
+                press(fallbackKey, at: first)
             }
-            let before = host.beforeCursor
-            var effective = state
-            if let last = before?.last, ".!?…".contains(last) {
-                effective.updateCapitalization(before: (before ?? "") + " ", style: preferences.autoCapitalize ? host.capitalization : .none)
-            }
-            guard let result = SwipeInsertion(words: words, before: before, after: host.afterCursor,
-                                              shift: effective.shift, selected: host.hasSelection) else { return }
-            swipeInsertion = nil
-            correction = nil
-            keepSpelling = false
-            host.apply(.insert(result.text))
-            sync(cursorMoved: true)
-            showAlternatives(result)
         }
+    }
+
+    @discardableResult
+    func commitSwipe(_ points: [CGPoint]) -> Bool {
+        guard let host, let decoder, state.layer == .letters, panel == nil else { return false }
+        guard let last = points.last,
+              bounds.insetBy(dx: -28, dy: -16).contains(last),
+              last.y >= toolbarBottom - 4,
+              isSwipeEligible(points) else { return false }
+        let words = decoder.candidates(for: points)
+        let before = host.beforeCursor
+        var effective = state
+        if let lastChar = before?.last, ".!?…".contains(lastChar) {
+            effective.updateCapitalization(before: (before ?? "") + " ", style: preferences.autoCapitalize ? host.capitalization : .none)
+        }
+        guard let result = SwipeInsertion(words: words, before: before, after: host.afterCursor,
+                                          shift: effective.shift, selected: host.hasSelection) else { return false }
+        swipeInsertion = nil
+        correction = nil
+        keepSpelling = false
+        host.apply(.insert(result.text))
+        sync(cursorMoved: true)
+        showAlternatives(result)
+        return true
     }
 
     private func showAlternatives(_ result: SwipeInsertion) {

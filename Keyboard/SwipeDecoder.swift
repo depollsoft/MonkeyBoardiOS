@@ -29,11 +29,6 @@ struct SwipeLexicon: Sendable {
         let weight: Double
     }
 
-    private static let contractionFragments: Set<String> = [
-        "didn", "doesn", "isn", "wasn", "wouldn", "couldn",
-        "aren", "ain", "shouldn", "weren", "hasn", "hadn"
-    ]
-
     static let shared: SwipeLexicon = {
         let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
         guard let resource, let text = try? String(contentsOf: resource, encoding: .utf8) else {
@@ -43,11 +38,33 @@ struct SwipeLexicon: Sendable {
         return SwipeLexicon(text)
     }()
 
+    // Broken contraction stems split out of OpenSubtitles (e.g. "didn't" -> "didn").
+    private static let excludedTokens: Set<String> = [
+        "didn", "doesn", "couldn", "wouldn", "shouldn", "isn", "aren",
+        "wasn", "weren", "hasn", "hadn", "ain", "mustn", "needn", "shan"
+    ]
+
+    // Excluded from default prefix suggestions (still allowed when explicitly typed or swiped).
+    private static let excludedCompletions: Set<String> = [
+        "don", "fuck", "fucks", "fuckin", "fucking", "fucked", "fucker", "fuckers",
+        "motherfucker", "motherfuckers", "motherfucking",
+        "shit", "shits", "shite", "shitting", "shitty", "shithead", "shithole", "bullshit",
+        "bitch", "bitches", "asshole", "assholes", "bastard", "bastards",
+        "dick", "dicks", "dickhead", "cunt", "porn", "porno", "pornography",
+        "whore", "whores", "slut", "sluts", "slutty"
+    ]
+
+    private static let canonicalCompletions: [String: String] = [
+        "iphone": "iPhone", "ipad": "iPad", "ios": "iOS",
+        "github": "GitHub", "wifi": "Wi-Fi"
+    ]
+
     private(set) var buckets = Array(repeating: [Entry](), count: 26 * 26)
 
-    // Share the most frequent spellings with tap correction. No history from
-    // the host text field is stored in the lexicon.
+    // Share the most frequent spellings with tap correction and completions. No history
+    // from the host text field is stored in the lexicon.
     private(set) var commonWords = [String: Int]()
+    private var completionsByFirstLetter = Array(repeating: [(word: String, lower: String, rank: Int)](), count: 26)
 
     private let prefixEntries: [PrefixEntry]
     private let initialPrediction: PrefixPrediction
@@ -62,10 +79,16 @@ struct SwipeLexicon: Sendable {
         var bigramTotals = Array(repeating: 0.0, count: 26)
 
         for (rank, token) in text.split(separator: "\n").enumerated() {
-            let lowerWord = token.lowercased()
-            let isFragment = Self.contractionFragments.contains(lowerWord)
-            if rank < 12_000 && !isFragment { commonWords[lowerWord] = rank }
-            if rank < 20_000 && !isFragment {
+            let word = String(token)
+            let lowerWord = word.lowercased()
+            if Self.excludedTokens.contains(lowerWord) { continue }
+            if rank < 12_000 { commonWords[lowerWord] = rank }
+            if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
+               let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
+                let display = Self.canonicalCompletions[lowerWord] ?? word
+                completionsByFirstLetter[Int(firstByte - 97)].append((display, lowerWord, rank))
+            }
+            if rank < 20_000 {
                 var cleanBytes = [UInt8]()
                 cleanBytes.reserveCapacity(lowerWord.utf8.count)
                 for byte in lowerWord.utf8 {
@@ -98,7 +121,16 @@ struct SwipeLexicon: Sendable {
                 keys.append(lower - 97)
             }
             guard keys.count >= 2, let start = keys.first, let end = keys.last else { continue }
-            let entry = Entry(word: String(token), keys: keys, prior: 0.036 * log(Double(rank + 25)))
+            // Keep the slope gentle across everyday words so geometry decides between common
+            // neighbors ("the"/"there", "is"/"its", "people"/"purple"), with a steeper tail
+            // so rare subtitle tokens ("ita", "yiu", "thr") don't beat everyday words.
+            var prior = 0.08 * log(Double(rank + 180) / 180.0)
+            let tailStart = keys.count <= 3 ? 4_500 : 6_000
+            if rank >= tailStart {
+                let tail = log(Double(rank) / Double(tailStart))
+                prior += (keys.count <= 3 ? 0.42 : 0.18) * tail
+            }
+            let entry = Entry(word: word, keys: keys, prior: prior)
             buckets[Int(start) * 26 + Int(end)].append(entry)
         }
 
@@ -178,6 +210,23 @@ struct SwipeLexicon: Sendable {
         }
         return initialPrediction
     }
+
+    static func isExcludedCompletion(_ word: String) -> Bool {
+        excludedCompletions.contains(word.lowercased())
+    }
+
+    func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
+        guard limit > 0, let firstByte = prefix.utf8.first, (97...122).contains(firstByte) else { return [] }
+        var result = [(word: String, rank: Int)]()
+        result.reserveCapacity(limit)
+        for item in completionsByFirstLetter[Int(firstByte - 97)] {
+            if item.lower.hasPrefix(prefix), item.lower != prefix {
+                result.append((item.word, item.rank))
+                if result.count >= limit { break }
+            }
+        }
+        return result
+    }
 }
 
 /// Compares the finger's path to polylines through the displayed letters.
@@ -196,17 +245,19 @@ struct SwipeDecoder: Sendable {
 
     private let pitch: CGSize
     private let gapStart, gapEnd: Double
-    private let topRowY: Double
+    private let topRowY, bottomRowY: Double
     private var centers = Array(repeating: [Point](), count: 26)
 
     init(keys: [(String, CGRect)]) {
         pitch = keys.first?.1.size ?? CGSize(width: 1, height: 1)
-        // The two G centers delimit the thumb groups. Long tablet crossings
-        // otherwise outweigh the turns that distinguish two words.
+        // The two G centers delimit the thumb groups. Collapsing the empty split gap
+        // keeps cross-gap swipes close to standard QWERTY proportions.
         let g = keys.filter { $0.0 == "g" }.map { $0.1.midX }
         gapStart = g.min() ?? 0
         gapEnd = g.max() ?? 0
-        topRowY = keys.map { Double($0.1.midY) }.min() ?? 0
+        let ys = keys.map { Double($0.1.midY) }
+        topRowY = ys.min() ?? 0
+        bottomRowY = ys.max() ?? 0
         for (letter, frame) in keys {
             guard let byte = letter.utf8.first, (97...122).contains(byte) else { continue }
             let center = normalize(CGPoint(x: frame.midX, y: frame.midY))
@@ -216,21 +267,68 @@ struct SwipeDecoder: Sendable {
 
     private func normalize(_ p: CGPoint) -> Point {
         let span = gapEnd - gapStart
-        let compressed = max(0, span - 1.9 * pitch.width)
+        // Keep a small offset between duplicated left/right G and V while collapsing
+        // the wide split gap so cross-gap turns match standard QWERTY geometry.
+        let compressed = max(0, span - 0.35 * pitch.width)
         let progress = min(1, max(0, (p.x - gapStart) / max(span, 1)))
-        // Overshooting upward onto the number row projects onto the top letter row
-        // so swiping across numbers does not distort path length or letter proximity.
-        let clampedY = max(Double(p.y), topRowY)
-        return Point(x: (p.x - compressed * progress) / pitch.width, y: clampedY / pitch.height)
-    }
-
-    private func nearby(_ p: Point) -> [Int] {
-        centers.indices.filter { index in
-            centers[index].contains { p.squaredDistance($0) < 1.25 }
+        let rawY = Double(p.y)
+        // Continuous vertical compression avoids abrupt discontinuities when a finger
+        // crosses the top number-row band or mildly overshoots below the bottom row.
+        let adjustedY: Double
+        let topBand = 1.35 * pitch.height
+        let bottomBand = 1.0 * pitch.height
+        if rawY < topRowY {
+            let up = topRowY - rawY
+            if up <= topBand {
+                adjustedY = topRowY - up * 0.05
+            } else {
+                adjustedY = topRowY - topBand * 0.05 - (up - topBand)
+            }
+        } else if rawY > bottomRowY {
+            let down = rawY - bottomRowY
+            if down <= bottomBand {
+                adjustedY = bottomRowY + down * 0.35
+            } else {
+                adjustedY = bottomRowY + bottomBand * 0.35 + (down - bottomBand)
+            }
+        } else {
+            adjustedY = rawY
         }
+        return Point(x: (p.x - compressed * progress) / pitch.width, y: adjustedY / pitch.height)
     }
 
-    private static let intervals = 28
+    private func nearby(_ p: Point, radiusSq: Double = 2.4, limit: Int = 6) -> [Int] {
+        var found = [(index: Int, dist: Double)]()
+        found.reserveCapacity(8)
+        for index in centers.indices {
+            var best = Double.infinity
+            for center in centers[index] {
+                let d = p.squaredDistance(center)
+                if d < best { best = d }
+            }
+            if best < radiusSq { found.append((index, best)) }
+        }
+        found.sort { $0.dist < $1.dist }
+        if found.count > limit { found.removeSubrange(limit...) }
+        return found.map(\.index)
+    }
+
+    private func closestKey(_ p: Point) -> Int? {
+        var bestIndex: Int?
+        var bestDistance = Double.infinity
+        for index in centers.indices {
+            for center in centers[index] {
+                let d = p.squaredDistance(center)
+                if d < bestDistance {
+                    bestDistance = d
+                    bestIndex = index
+                }
+            }
+        }
+        return bestIndex
+    }
+
+    private static let intervals = 24
 
     // Uniform arc-length samples make recognition independent of finger speed.
     private static func sample(_ path: [Point], length: Double, into result: inout [Point]) {
@@ -249,35 +347,165 @@ struct SwipeDecoder: Sendable {
         }
     }
 
+    private static func pointToSegmentSquaredDistance(_ p: Point, _ a: Point, _ b: Point) -> Double {
+        let abx = b.x - a.x, aby = b.y - a.y
+        let abLenSq = abx * abx + aby * aby
+        if abLenSq < 1e-8 { return p.squaredDistance(a) }
+        let t = min(1.0, max(0.0, ((p.x - a.x) * abx + (p.y - a.y) * aby) / abLenSq))
+        return p.squaredDistance(Point(x: a.x + abx * t, y: a.y + aby * t))
+    }
+
+    private static func normalizeShape(_ points: [Point], into result: inout [Point]) {
+        result.removeAll(keepingCapacity: true)
+        var cx = 0.0, cy = 0.0
+        for p in points { cx += p.x; cy += p.y }
+        let count = Double(points.count)
+        cx /= count; cy /= count
+        var variance = 0.0
+        for p in points {
+            let dx = p.x - cx, dy = p.y - cy
+            variance += dx * dx + dy * dy
+        }
+        let scale = max(0.5, (variance / count).squareRoot())
+        for p in points {
+            result.append(Point(x: (p.x - cx) / scale, y: (p.y - cy) / scale))
+        }
+    }
+
+    private static func softSquared(_ squaredDistance: Double, deadZone: Double, cap: Double) -> Double {
+        let distance = squaredDistance.squareRoot()
+        if distance <= deadZone { return 0 }
+        let excess = distance - deadZone
+        return min(excess * excess, cap)
+    }
+
+    // Trims a short terminal lift-off hook (~0.55 keys) from multi-key strokes so a small
+    // flick while lifting off doesn't drop the intended ending letter.
+    private static func trimmedForHook(_ trace: [Point], totalLength: Double) -> (trace: [Point], length: Double)? {
+        guard trace.count >= 3, totalLength > 2.2 else { return nil }
+        let targetTrim = min(0.65, totalLength * 0.14)
+        var accumulated = 0.0
+        var index = trace.count - 1
+        while index > 1 {
+            let segment = trace[index].squaredDistance(trace[index - 1]).squareRoot()
+            if accumulated + segment >= targetTrim {
+                let remaining = targetTrim - accumulated
+                let t = remaining / max(0.0001, segment)
+                let cutPoint = trace[index].toward(trace[index - 1], by: t)
+                var trimmed = Array(trace[0..<index])
+                trimmed.append(cutPoint)
+                return (trimmed, totalLength - targetTrim)
+            }
+            accumulated += segment
+            index -= 1
+        }
+        return nil
+    }
+
+    private static func runDTW(_ samples: [Point], _ sampleShape: [Point],
+                               _ template: [Point], _ templateShape: [Point],
+                               budget: Double, prevRow: inout [Double], currRow: inout [Double]) -> Double? {
+        let count = samples.count
+        let band = 2
+        for j in 0..<count { prevRow[j] = Double.infinity }
+        let loc0 = min(samples[0].squaredDistance(template[0]), 3.8)
+        let shp0 = min(sampleShape[0].squaredDistance(templateShape[0]), 2.5)
+        prevRow[0] = 2.2 * loc0 + 0.35 * shp0
+        for i in 1..<count {
+            let jLo = max(0, i - band)
+            let jHi = min(count - 1, i + band)
+            for j in max(0, jLo - 1)...min(count - 1, jHi + 1) { currRow[j] = Double.infinity }
+            var rowMin = Double.infinity
+            let si = samples[i], ssi = sampleShape[i]
+            for j in jLo...jHi {
+                var prev = prevRow[j] + 0.09
+                if j > 0 {
+                    let diag = prevRow[j - 1]
+                    if diag < prev { prev = diag }
+                    let left = currRow[j - 1] + 0.09
+                    if left < prev { prev = left }
+                }
+                let loc = min(si.squaredDistance(template[j]), 3.8)
+                let shp = min(ssi.squaredDistance(templateShape[j]), 2.5)
+                let cost = prev + 2.2 * loc + 0.35 * shp
+                currRow[j] = cost
+                if cost < rowMin { rowMin = cost }
+            }
+            swap(&prevRow, &currRow)
+            if rowMin >= budget { return nil }
+        }
+        return prevRow[count - 1] / Double(count)
+    }
+
     func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared) -> [String] {
         guard let first = input.first, let last = input.last else { return [] }
         let origin = normalize(first), end = normalize(last)
-        let starts = nearby(origin), ends = nearby(end)
-        guard !starts.isEmpty, !ends.isEmpty else { return [] }
         var trace = [origin]
         var length = 0.0
+        var maxDisplacementSq = 0.0
         for touch in input.dropFirst() {
             let point = normalize(touch)
             let distance = trace[trace.count - 1].squaredDistance(point).squareRoot()
-            guard distance > 0.09 else { continue }
+            guard distance > 0.08 else { continue }
             trace.append(point)
             length += distance
+            let dispSq = origin.squaredDistance(point)
+            if dispSq > maxDisplacementSq { maxDisplacementSq = dispSq }
         }
-        guard length > 0.58, trace.count > 1 else { return [] }
-        var samples = [Point]()
-        Self.sample(trace, length: length, into: &samples)
-        // A word should pass close to its intermediate letters, even on
-        // strokes that have almost identical overall shape and length.
-        let misses = centers.map { locations in
-            locations.map { target in
-                trace.reduce(3.0) { min($0, target.squaredDistance($1)) }
+        guard trace.count > 1, length > 0.36 else { return [] }
+        // Reject same-key back-and-forth jitter regardless of cumulative length;
+        // real start==end words (e.g. "pop", "dad", "did") travel at least ~0.85 keys away.
+        let sameKey = closestKey(origin) == closestKey(end)
+        if sameKey && maxDisplacementSq < 0.72 { return [] }
+        if !sameKey && maxDisplacementSq < 0.18 { return [] }
+
+        let starts = nearby(origin)
+        var ends = nearby(end)
+        let hook = Self.trimmedForHook(trace, totalLength: length)
+        if let hookEnd = hook?.trace.last {
+            for index in nearby(hookEnd, radiusSq: 1.4, limit: 2) where !ends.contains(index) {
+                ends.append(index)
             }
         }
+        guard !starts.isEmpty, !ends.isEmpty else { return [] }
+
+        var samples = [Point]()
+        Self.sample(trace, length: length, into: &samples)
+        var sampleShape = [Point]()
+        Self.normalizeShape(samples, into: &sampleShape)
+
+        var hookSamples = [Point]()
+        var hookSampleShape = [Point]()
+        if let hook {
+            Self.sample(hook.trace, length: hook.length, into: &hookSamples)
+            Self.normalizeShape(hookSamples, into: &hookSampleShape)
+        }
+
+        // Segment-based proximity lets fast swipes pass over a key without landing a sample
+        // right on its center, and a small dead zone forgives grazing a key's edge.
+        let misses = centers.map { locations in
+            locations.map { target -> Double in
+                var best = 4.0
+                for i in 0..<(trace.count - 1) {
+                    let d = Self.pointToSegmentSquaredDistance(target, trace[i], trace[i + 1])
+                    if d < best { best = d }
+                }
+                return Self.softSquared(best, deadZone: 0.18, cap: 3.0)
+            }
+        }
+
+        let sampleCount = samples.count
+        var dtwPrev = Array(repeating: Double.infinity, count: sampleCount)
+        var dtwCurr = Array(repeating: Double.infinity, count: sampleCount)
+
         var best = [(word: String, score: Double)]()
         var ideal = [Point]()
         var template = [Point]()
+        var templateShape = [Point]()
         ideal.reserveCapacity(24)
-        template.reserveCapacity(Self.intervals + 1)
+        template.reserveCapacity(sampleCount)
+        templateShape.reserveCapacity(sampleCount)
+
         for start in starts {
             for finish in ends {
                 for entry in lexicon.buckets[start * 26 + finish] {
@@ -285,7 +513,7 @@ struct SwipeDecoder: Sendable {
                     // the search even for unusual words with many repetitions.
                     var variants = 1
                     var variant = 0
-                    var bestScore = best.count == 3 ? best[2].score : 1.85
+                    var bestScore = best.count == 3 ? best[2].score : 2.65
                     var matches = false
                     repeat {
                         ideal.removeAll(keepingCapacity: true)
@@ -308,26 +536,52 @@ struct SwipeDecoder: Sendable {
                         variants = min(bit, 16)
                         variant += 1
                         guard ideal.count == entry.keys.count,
-                              distance < 1.85 * length + 1.2, length < 1.65 * distance + 1.3 else { continue }
-                        let anchors = origin.squaredDistance(ideal[0]) + end.squaredDistance(ideal[ideal.count - 1])
+                              distance < 2.3 * length + 1.6, length < 2.0 * distance + 1.6 else { continue }
+                        let startError = Self.softSquared(origin.squaredDistance(ideal[0]), deadZone: 0.08, cap: 3.5)
+                        let endError = Self.softSquared(end.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
+                        let interiorCount = max(1, entry.keys.count - 2)
+                        let missTerm = entry.keys.count > 2 ? 1.10 * miss / Double(interiorCount) : 0.0
+
                         let mismatch = abs(distance - length) / max(distance, length)
-                        var score = entry.prior + 1.5 * miss / Double(entry.keys.count) + 0.54 * anchors + 0.85 * mismatch * mismatch
-                        guard score < bestScore else { continue }
-                        Self.sample(ideal, length: distance, into: &template)
-                        // Allow small deviations near corners from rounding off turns.
-                        let step = distance / Double(Self.intervals)
-                        for i in samples.indices {
-                            var error = samples[i].squaredDistance(template[i])
-                            if step <= 0.9 && i > 0 && i < Self.intervals {
-                                error = min(error, samples[i].squaredDistance(template[i - 1]) + 0.04,
-                                            samples[i].squaredDistance(template[i + 1]) + 0.04)
+                        // Corner-cutting shortens strokes; penalize traces noticeably longer than the template.
+                        let excessLength = max(0.0, length - distance - 0.6) / max(distance, length)
+                        let baseFull = entry.prior + missTerm + 0.55 * (startError + endError)
+                            + 0.65 * mismatch * mismatch + 1.15 * excessLength
+
+                        var baseHook = Double.infinity
+                        if let hook, let hookEnd = hook.trace.last {
+                            let hookEndErr = Self.softSquared(hookEnd.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
+                            if hookEndErr + 0.08 < endError {
+                                let hookMismatch = abs(distance - hook.length) / max(distance, hook.length)
+                                let hookExcess = max(0.0, hook.length - distance - 0.6) / max(distance, hook.length)
+                                baseHook = entry.prior + missTerm + 0.55 * (startError + hookEndErr)
+                                    + 0.65 * hookMismatch * hookMismatch + 1.15 * hookExcess + 0.10
                             }
-                            score += 1.7 * min(error, 3) / Double(samples.count)
-                            if score >= bestScore { break }
                         }
-                        if score < bestScore {
-                            matches = true
-                            bestScore = score
+
+                        guard min(baseFull, baseHook) < bestScore else { continue }
+                        Self.sample(ideal, length: distance, into: &template)
+                        Self.normalizeShape(template, into: &templateShape)
+
+                        if baseFull < bestScore,
+                           let dtw = Self.runDTW(samples, sampleShape, template, templateShape,
+                                                 budget: (bestScore - baseFull) * Double(sampleCount),
+                                                 prevRow: &dtwPrev, currRow: &dtwCurr) {
+                            let total = baseFull + dtw
+                            if total < bestScore {
+                                matches = true
+                                bestScore = total
+                            }
+                        }
+                        if baseHook < bestScore,
+                           let dtw = Self.runDTW(hookSamples, hookSampleShape, template, templateShape,
+                                                 budget: (bestScore - baseHook) * Double(sampleCount),
+                                                 prevRow: &dtwPrev, currRow: &dtwCurr) {
+                            let total = baseHook + dtw
+                            if total < bestScore {
+                                matches = true
+                                bestScore = total
+                            }
                         }
                     } while variant < variants
                     if matches {
