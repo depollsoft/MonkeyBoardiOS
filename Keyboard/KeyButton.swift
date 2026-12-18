@@ -2,14 +2,15 @@ import UIKit
 
 final class KeyButton: UIControl {
     let key: Key
-    var onPress: ((Key) -> Void)?
+    var onPress: ((Key, CGPoint?) -> Void)?
     enum Stroke {
         case drawing([CGPoint])
-        case ended(points: [CGPoint], originKey: Key, originFrame: CGRect)
+        case ended([CGPoint], fallback: Key? = nil, originFrame: CGRect? = nil)
         case cancelled
     }
 
     var onStroke: ((Stroke) -> Void)?
+    var hitInsets = UIEdgeInsets.zero
     private var stroke = [CGPoint]()
     private var swiping = false
     var onSettings: (() -> Void)?
@@ -34,12 +35,46 @@ final class KeyButton: UIControl {
     private var punctuationPicker: PunctuationPickerView?
     private var pickerAnchorPoint: CGPoint?
     private var pickerMoved = false
+    private var touchOrigin: CGPoint?
+    private var localTouchOrigin: CGPoint?
     private var pending: Task<Void, Never>?
     private var cursorAnchor: CGFloat = 0
     private var dragging = false
     private var cancelled = false
     private var isAction = false
     private var isNumber = false
+
+    /// Visual keycap frame expressed in superview coordinates, used by forgiving hit-testing
+    /// so asymmetric breathing gaps (Shift/Z and M/Delete) do not skew touch targets.
+    var capFrameInSuperview: CGRect {
+        let localCap = cap.frame.isEmpty ? computedCapRect(for: bounds) : cap.frame
+        return localCap.offsetBy(dx: frame.minX, dy: frame.minY)
+    }
+
+    private func computedCapRect(for rect: CGRect) -> CGRect {
+        let gap = min(5.5, max(rect.height < 26 ? 1.8 : 2.2, (rect.height - 29) * 0.22))
+        let side: CGFloat = rect.width < 44 ? 3 : 5
+        var leftInset = side
+        var rightInset = side
+        if (key == .shift || key == .more) && rect.width > 56 {
+            rightInset = min(16.5, rect.width * 0.19)
+        } else if key == .backspace && rect.width > 56 {
+            leftInset = min(16.5, rect.width * 0.19)
+        }
+        return CGRect(x: leftInset, y: gap,
+                      width: max(0, rect.width - leftInset - rightInset),
+                      height: max(0, rect.height - 2 * gap))
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let expanded = CGRect(
+            x: bounds.minX - hitInsets.left,
+            y: bounds.minY - hitInsets.top,
+            width: bounds.width + hitInsets.left + hitInsets.right,
+            height: bounds.height + hitInsets.top + hitInsets.bottom
+        )
+        return expanded.contains(point)
+    }
 
     init(key: Key, inToolbar: Bool) {
         self.inToolbar = inToolbar
@@ -90,7 +125,7 @@ final class KeyButton: UIControl {
                 let ordered = picker.reversed().flatMap { $0.reversed() }
                 accessibilityCustomActions = ordered.map { symbol in
                     UIAccessibilityCustomAction(name: "Insert \(symbol)") { [weak self] _ in
-                        self?.onPress?(.text(symbol))
+                        self?.onPress?(.text(symbol), nil)
                         return true
                     }
                 }
@@ -98,7 +133,7 @@ final class KeyButton: UIControl {
                 accessibilityHint = "Hold for \(alternate)"
                 accessibilityCustomActions = [
                     UIAccessibilityCustomAction(name: "Insert \(alternate)") { [weak self] _ in
-                        self?.onPress?(.text(alternate))
+                        self?.onPress?(.text(alternate), nil)
                         return true
                     }
                 ]
@@ -172,19 +207,8 @@ final class KeyButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let gap = min(5.5, max(bounds.height < 26 ? 1.8 : 2.2, (bounds.height - 29) * 0.22))
-        let side: CGFloat = bounds.width < 44 ? 3 : 5
         // Match Apple's wider breathing gap between Shift and Z, and between M and Delete.
-        var leftInset = side
-        var rightInset = side
-        if (key == .shift || key == .more) && bounds.width > 56 {
-            rightInset = min(16.5, bounds.width * 0.19)
-        } else if key == .backspace && bounds.width > 56 {
-            leftInset = min(16.5, bounds.width * 0.19)
-        }
-        cap.frame = CGRect(x: leftInset, y: gap,
-                           width: max(0, bounds.width - leftInset - rightInset),
-                           height: max(0, bounds.height - 2 * gap))
+        cap.frame = computedCapRect(for: bounds)
         if let pasteControl {
             if inToolbar {
                 let width = min(bounds.width, max(40, cap.bounds.width))
@@ -254,7 +278,7 @@ final class KeyButton: UIControl {
 
     override func accessibilityActivate() -> Bool {
         if key == .globe { return super.accessibilityActivate() }
-        onPress?(key)
+        onPress?(key, nil)
         return true
     }
 
@@ -264,18 +288,22 @@ final class KeyButton: UIControl {
         cancelled = false
         dragging = false
         pickerMoved = false
-        pickerAnchorPoint = touch.location(in: superview)
-        if onStroke != nil { stroke = [touch.location(in: superview)] }
-        cursorAnchor = touch.location(in: self).x
+        let locationInSuperview = touch.location(in: superview)
+        let localLocation = touch.location(in: self)
+        touchOrigin = locationInSuperview
+        localTouchOrigin = localLocation
+        pickerAnchorPoint = locationInSuperview
+        if onStroke != nil { stroke = [locationInSuperview] }
+        cursorAnchor = localLocation.x
         isHighlighted = true
         showPressPopup()
         onFeedback?()
         if key == .backspace {
-            onPress?(key)
+            onPress?(key, nil)
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(420))
                 while !Task.isCancelled {
-                    self?.onPress?(.backspace)
+                    self?.onPress?(.backspace, nil)
                     try? await Task.sleep(for: .milliseconds(80))
                 }
             }
@@ -321,6 +349,13 @@ final class KeyButton: UIControl {
             }
             return true
         }
+        // Cancel timed hold popups/settings on small finger travel even when swipe typing is disabled.
+        if key != .backspace, preview == nil, let origin = touchOrigin, let container = superview {
+            let location = touch.location(in: container)
+            if hypot(location.x - origin.x, location.y - origin.y) > 9 {
+                pending?.cancel()
+            }
+        }
         // The initial key keeps the touch even over the gap between thumb groups.
         // Once the hold preview opens, moving away only cancels the alternate.
         if !stroke.isEmpty, preview == nil {
@@ -335,11 +370,22 @@ final class KeyButton: UIControl {
                 cursorAnchor += CGFloat(steps) * 10
                 onMoveCursor?(steps)
             }
-        } else if !bounds.insetBy(dx: -12, dy: -18).contains(point) {
-            resetTracking()
-            return false
+        } else {
+            // Keep alternate-preview slide-away snappy while tolerating small thumb roll on normal taps
+            // and touches rescued from outer dead zones.
+            let (dx, dy): (CGFloat, CGFloat) = preview != nil ? (-18, -24) : (-26, -32)
+            if !Self.isWithinTrackingBounds(point: point, bounds: bounds, origin: localTouchOrigin, dx: dx, dy: dy) {
+                resetTracking()
+                return false
+            }
         }
         return true
+    }
+
+    nonisolated static func isWithinTrackingBounds(point: CGPoint, bounds: CGRect, origin: CGPoint?,
+                                                   dx: CGFloat, dy: CGFloat) -> Bool {
+        let base = origin.map { bounds.union(CGRect(origin: $0, size: .zero)) } ?? bounds
+        return base.insetBy(dx: dx, dy: dy).contains(point)
     }
 
     private func trace(_ touch: UITouch, event: UIEvent?) {
@@ -352,6 +398,9 @@ final class KeyButton: UIControl {
             if stroke.count >= 512 { stroke = stride(from: 0, to: stroke.count, by: 2).map { stroke[$0] } }
             stroke.append(point)
             let travel = hypot(start.x - point.x, start.y - point.y)
+            if travel > 9 {
+                pending?.cancel()
+            }
             if !swiping, travel > swipeThreshold {
                 swiping = true
                 pending?.cancel()
@@ -369,24 +418,27 @@ final class KeyButton: UIControl {
             }
             let selected = picker.selectedValue
             resetTracking()
-            if let selected { onPress?(.text(selected)) }
+            if let selected { onPress?(.text(selected), nil) }
             return
         }
         if let touch, !stroke.isEmpty, preview == nil { trace(touch, event: event) }
         if swiping {
             let points = stroke
             let originFrame = frame
+            let fallbackKey = key
             swiping = false
             resetTracking()
-            onStroke?(.ended(points: points, originKey: key, originFrame: originFrame))
+            onStroke?(.ended(points, fallback: fallbackKey, originFrame: originFrame))
             return
         }
+        let usedAlternate = preview != nil
         let output = preview?.text.map(Key.text) ?? key
+        let tapPoint = usedAlternate ? nil : touchOrigin
         let shouldInsert = !cancelled && !dragging && key != .globe && key != .backspace
         let lingerPopup = shouldInsert && preview == nil && pressPopup != nil
         resetTracking(keepPressPopup: lingerPopup)
         if lingerPopup { dismissPressPopup(immediate: false) }
-        if shouldInsert { onPress?(output) }
+        if shouldInsert { onPress?(output, tapPoint) }
     }
 
     override func cancelTracking(with event: UIEvent?) {
@@ -418,6 +470,8 @@ final class KeyButton: UIControl {
         punctuationPicker = nil
         pickerAnchorPoint = nil
         pickerMoved = false
+        touchOrigin = nil
+        localTouchOrigin = nil
         layer.zPosition = 0
     }
 

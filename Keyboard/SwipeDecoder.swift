@@ -12,6 +12,23 @@ struct SwipeLexicon: Sendable {
         let prior: Double
     }
 
+    struct PrefixPrediction: Sendable {
+        let letterProbabilities: [Double]
+        let endOfWordProbability: Double
+
+        func probability(for letter: Character) -> Double {
+            guard let ascii = letter.asciiValue else { return 0 }
+            let lower = ascii | 32
+            guard (97...122).contains(lower) else { return 0 }
+            return letterProbabilities[Int(lower - 97)]
+        }
+    }
+
+    private struct PrefixEntry: Sendable {
+        let word: String
+        let weight: Double
+    }
+
     static let shared: SwipeLexicon = {
         let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
         guard let resource, let text = try? String(contentsOf: resource, encoding: .utf8) else {
@@ -49,7 +66,18 @@ struct SwipeLexicon: Sendable {
     private(set) var commonWords = [String: Int]()
     private var completionsByFirstLetter = Array(repeating: [(word: String, lower: String, rank: Int)](), count: 26)
 
+    private let prefixEntries: [PrefixEntry]
+    private let initialPrediction: PrefixPrediction
+    private let bigramPredictions: [PrefixPrediction]
+
     init(_ text: String) {
+        var prefixWeights = [String: Double]()
+        prefixWeights.reserveCapacity(20_000)
+        var initialCounts = Array(repeating: 0.0, count: 26)
+        var initialTotal = 0.0
+        var bigramCounts = Array(repeating: Array(repeating: 0.0, count: 26), count: 26)
+        var bigramTotals = Array(repeating: 0.0, count: 26)
+
         for (rank, token) in text.split(separator: "\n").enumerated() {
             let word = String(token)
             let lowerWord = word.lowercased()
@@ -59,6 +87,32 @@ struct SwipeLexicon: Sendable {
                let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
                 let display = Self.canonicalCompletions[lowerWord] ?? word
                 completionsByFirstLetter[Int(firstByte - 97)].append((display, lowerWord, rank))
+            }
+            if rank < 20_000 {
+                var cleanBytes = [UInt8]()
+                cleanBytes.reserveCapacity(lowerWord.utf8.count)
+                for byte in lowerWord.utf8 {
+                    let lower = byte | 32
+                    if (97...122).contains(lower) {
+                        cleanBytes.append(lower)
+                    }
+                }
+                if !cleanBytes.isEmpty {
+                    let clean = String(decoding: cleanBytes, as: UTF8.self)
+                    let weight = 1.0 / pow(Double(rank + 20), 0.85)
+                    prefixWeights[clean, default: 0] += weight
+                    let first = Int(cleanBytes[0] - 97)
+                    initialCounts[first] += weight
+                    initialTotal += weight
+                    if cleanBytes.count >= 2 {
+                        for i in 0..<(cleanBytes.count - 1) {
+                            let a = Int(cleanBytes[i] - 97)
+                            let b = Int(cleanBytes[i + 1] - 97)
+                            bigramCounts[a][b] += weight
+                            bigramTotals[a] += weight
+                        }
+                    }
+                }
             }
             var keys = [UInt8]()
             for byte in token.utf8 {
@@ -79,6 +133,82 @@ struct SwipeLexicon: Sendable {
             let entry = Entry(word: word, keys: keys, prior: prior)
             buckets[Int(start) * 26 + Int(end)].append(entry)
         }
+
+        prefixEntries = prefixWeights
+            .map { PrefixEntry(word: $0.key, weight: $0.value) }
+            .sorted { $0.word < $1.word }
+        if initialTotal > 0 {
+            initialPrediction = PrefixPrediction(
+                letterProbabilities: initialCounts.map { $0 / initialTotal },
+                endOfWordProbability: 0
+            )
+        } else {
+            initialPrediction = PrefixPrediction(letterProbabilities: Array(repeating: 0, count: 26), endOfWordProbability: 0)
+        }
+        bigramPredictions = (0..<26).map { i in
+            let total = bigramTotals[i]
+            if total > 0 {
+                return PrefixPrediction(letterProbabilities: bigramCounts[i].map { $0 / total }, endOfWordProbability: 0)
+            }
+            return PrefixPrediction(letterProbabilities: Array(repeating: 0, count: 26), endOfWordProbability: 0)
+        }
+    }
+
+    /// Predicts next-letter and end-of-word probabilities for the lowercase ASCII prefix being typed.
+    func nextKeyPrediction(for prefix: String) -> PrefixPrediction {
+        var cleanBytes = [UInt8]()
+        cleanBytes.reserveCapacity(prefix.utf8.count)
+        for byte in prefix.utf8 {
+            let lower = byte | 32
+            if (97...122).contains(lower) { cleanBytes.append(lower) }
+        }
+        guard !cleanBytes.isEmpty else { return initialPrediction }
+        let clean = String(decoding: cleanBytes, as: UTF8.self)
+        let prefixLength = cleanBytes.count
+
+        // Binary search for the first word >= clean.
+        var lo = 0
+        var hi = prefixEntries.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if prefixEntries[mid].word < clean {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+
+        var counts = Array(repeating: 0.0, count: 26)
+        var endWeight = 0.0
+        var total = 0.0
+        var index = lo
+        while index < prefixEntries.count {
+            let entry = prefixEntries[index]
+            let utf8 = entry.word.utf8
+            guard entry.word.hasPrefix(clean) else { break }
+            total += entry.weight
+            if utf8.count == prefixLength {
+                endWeight += entry.weight
+            } else {
+                let nextByte = utf8[utf8.index(utf8.startIndex, offsetBy: prefixLength)]
+                if (97...122).contains(nextByte) {
+                    counts[Int(nextByte - 97)] += entry.weight
+                }
+            }
+            index += 1
+        }
+
+        if total > 0 {
+            return PrefixPrediction(
+                letterProbabilities: counts.map { $0 / total },
+                endOfWordProbability: endWeight / total
+            )
+        }
+        // Prefix not found (likely already contains a typo): fall back to English character bigrams.
+        if let last = cleanBytes.last {
+            return bigramPredictions[Int(last - 97)]
+        }
+        return initialPrediction
     }
 
     func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
