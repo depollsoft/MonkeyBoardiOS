@@ -2,6 +2,16 @@
 
 These are simulator captures from the companion app, Settings and Apple’s keyboard. The app and extension use the same keyboard view. System keys such as the globe depend on the host and device. The Duo runs iOS 27.1 and the other models run iOS 27.0.
 
+## Current app icon
+
+| Default | Dark | Tinted |
+| --- | --- | --- |
+| ![Default icon](Icon-Default.png) | ![Dark icon](Icon-Dark.png) | ![Tinted icon](Icon-Tinted.png) |
+
+![Current companion app](22-keyboard-icon.png)
+
+The earlier captures below show the previous icon.
+
 ## Swipe typing on the open Duo
 
 The trail follows a single gesture from T toward O, across the split. Lifting inserts “To”. Tapping “Too” changes the whole word. Delete immediately after a swipe removes the whole insertion.

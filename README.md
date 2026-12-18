@@ -1,5 +1,7 @@
 # Monkey Keyboard
 
+<img src="Screenshots/Icon-Default.png" alt="Monkey Keyboard" width="96">
+
 A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English words or type one letter at a time. Completions appear above the number row. Comma and period have dedicated keys, and every letter carries its long-press symbol. Unfold the phone for split keys with G and V under either thumb. Fold it for a single QWERTY layout.
 
 ![Swipe typing on iPhone Duo](Screenshots/15-swipe.png)
@@ -51,6 +53,10 @@ Typing works with **Allow Full Access** off. The extension declares optional [Fu
 Apple controls the microphone. [The Duo’s system dictation key can differ between hardware and Simulator](https://developer.apple.com/forums/thread/854736). The keyboard leaves the system dictation button enabled where available. It never starts recording itself.
 
 iOS may show Apple’s keyboard in secure fields, phone number fields and apps that disallow keyboard extensions. This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
+
+## CI and TestFlight
+
+[CI](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/ci.yml) runs the tests and verifies an unsigned iOS archive. [Deploy TestFlight](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/deploy-testflight.yml) runs those same checks on main before signing. See the [signing and delivery guide](fastlane/Delivery.md) for the first upload. Run `Scripts/ci.sh` locally on a Mac with Xcode and an iPhone simulator.
 
 ## Development
 

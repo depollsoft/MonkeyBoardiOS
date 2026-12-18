@@ -16,4 +16,8 @@ The editor and working keyboard are the first screen. A single setup sheet expla
 
 ## Assets
 
-The monkey and question-mark keycap were drawn for this project with Core Graphics. The icon and smaller mark in the asset catalog are two exports of that drawing. Screenshots are captured from the app in iOS simulators. Display and runtime details are in Screenshots/README.md.
+The icon inherits MonkeySSH’s monkey silhouette, green glyphs and teal background. A question mark and an exclamation point form the eyes. Five keycaps and a curved space bar form the smile. The dark rendition uses a deeper teal to keep the ears and tufts visible.
+
+Edit the two SVG layers in `App/AppIcon.icon/Assets` and the background in `App/AppIcon.icon/icon.json`. Run `swift Scripts/render-icon.swift` on macOS to regenerate the opaque 1024-pixel fallback and in-app mark from those same layers. Xcode compiles the Icon Composer document for current iOS versions.
+
+Screenshots are captured from the app in iOS simulators. Display and runtime details are in Screenshots/README.md.
