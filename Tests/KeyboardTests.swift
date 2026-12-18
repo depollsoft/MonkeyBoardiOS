@@ -357,6 +357,65 @@ final class KeyboardTests: XCTestCase {
         keyboard.sync()
         XCTAssertTrue(stack.isHidden)
     }
+
+    @MainActor
+    func testSwipeAlternativesHideWhenHostDisallowsCorrection() throws {
+        final class StubHost: KeyboardHost {
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var allowsCorrection = false
+            var smartPeriod: Bool { allowsCorrection && !hasSelection }
+            var returnType: UIReturnKeyType = .default
+            let isPreview = false
+            let hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {
+                switch edit {
+                case let .insert(text): beforeCursor = (beforeCursor ?? "") + text
+                case .delete: beforeCursor = String((beforeCursor ?? "").dropLast())
+                case .replaceSpaceWithPeriod:
+                    beforeCursor = String((beforeCursor ?? "").dropLast()) + ". "
+                }
+            }
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let host = StubHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.host = host
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let stack = try XCTUnwrap(bar.subviews.first)
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let tKey = try XCTUnwrap(buttons.first { $0.key == .text("t") })
+        let oKey = try XCTUnwrap(buttons.first { $0.key == .text("o") })
+        let a = CGPoint(x: tKey.frame.midX, y: tKey.frame.midY)
+        let b = CGPoint(x: oKey.frame.midX, y: oKey.frame.midY)
+        let stroke = [a, CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), b]
+
+        // Swipe while correction is disallowed: inserts text without showing suggestions.
+        tKey.onStroke?(.ended(stroke))
+        XCTAssertEqual(host.beforeCursor, "To")
+        XCTAssertTrue(stack.isHidden)
+
+        // Swipe while correction is allowed: shows alternatives, then hides them when correction turns off.
+        host.beforeCursor = ""
+        host.allowsCorrection = true
+        keyboard.sync(cursorMoved: true)
+        tKey.onStroke?(.ended(stroke))
+        XCTAssertEqual(host.beforeCursor, "To")
+        XCTAssertFalse(stack.isHidden)
+
+        host.allowsCorrection = false
+        keyboard.sync()
+        XCTAssertTrue(stack.isHidden)
+    }
 }
 
 final class CompletionTests: XCTestCase {

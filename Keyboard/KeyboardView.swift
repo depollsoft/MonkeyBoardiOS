@@ -265,6 +265,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if currentSwipe == nil {
             swipeInsertion = nil
             suggestions.update(wordContext)
+        } else if !host.allowsCorrection {
+            suggestions.update(nil)
         }
     }
 
@@ -306,6 +308,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func showAlternatives(_ result: SwipeInsertion) {
         swipeInsertion = result
+        guard host?.allowsCorrection == true else {
+            suggestions.update(nil)
+            return
+        }
         suggestions.showSwipe(result) { [weak self] index in
             guard let self, let host = self.host, var active = self.currentSwipe, active.index != index else { return }
             self.keyFeedback()
