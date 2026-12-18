@@ -164,6 +164,9 @@ final class KeyButton: UIControl {
         accessibilityLabel = label
         let identifier = label == "?123" ? "123" : (key == .more ? "#+=" : label.lowercased())
         accessibilityIdentifier = "key." + identifier
+        if isHighlighted, dismissPopupTask == nil, let popup = pressPopup, let text = title.text, !text.isEmpty {
+            popup.updateText(text)
+        }
         updateColor()
         setNeedsLayout()
     }
@@ -568,10 +571,15 @@ final class KeyPopupView: UIView {
                         shoulderY: shoulderY, neckBottomY: neckBottomY)
     }
 
-    let text: String
+    private(set) var text: String
     let geometry: Geometry
     private let shapeLayer = CAShapeLayer()
     private let label = UILabel()
+
+    func updateText(_ value: String) {
+        text = value
+        label.text = value
+    }
 
     init(text: String, geometry: Geometry) {
         self.text = text

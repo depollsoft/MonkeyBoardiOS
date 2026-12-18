@@ -154,8 +154,17 @@ final class KeyboardTests: XCTestCase {
 
         // Lowercase letter shows lowercase popup; disabling preference suppresses it.
         letterM.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        letterM.isHighlighted = true
         letterM.showPressPopup()
         XCTAssertEqual(letterM.pressPopup?.text, "m")
+        // Toggling Shift while a key is still held updates its popup casing.
+        letterM.configure(shift: .once, layer: .letters, returnType: .default, showHints: true)
+        XCTAssertEqual(letterM.pressPopup?.text, "M")
+        // After release, shift turning off must not alter the lingering popup.
+        letterM.isHighlighted = false
+        letterM.dismissPressPopup(immediate: false)
+        letterM.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        XCTAssertEqual(letterM.pressPopup?.text, "M")
         letterM.dismissPressPopup(immediate: true)
         XCTAssertNil(letterM.pressPopup)
 
