@@ -1104,9 +1104,10 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(fix("californai"), "California")
         XCTAssertEqual(fix("m9nday"), "Monday")
 
-        // Already-capitalized, all-caps, ambiguous lowercase words, and developer terms stay untouched.
+        // Already-capitalized, all-caps, ambiguous lowercase words, URLs/identifiers with quotes, and developer terms stay untouched.
         for untouched in ["I", "I'm", "I'll", "Monday", "Monday's", "MONDAY", "iPhone", "IPHONE",
-                          "iOS", "I'M", "march", "may", "august", "apple", "git", "vim", "ssh", "api", "url"] {
+                          "iOS", "I'M", "march", "may", "august", "apple", "git", "vim", "ssh", "api", "url",
+                          "https://example.com/'i", "https://example.com/‘i", "https://example.com/\"i", "foo_'i", "person@'i"] {
             XCTAssertNil(fix(untouched), "Expected no correction for \(untouched)")
         }
 
@@ -1221,7 +1222,23 @@ final class CompletionTests: XCTestCase {
         press(.letters)
         keyboard.layoutIfNeeded()
 
-        // Contractions and proper nouns autocorrect on Space, and sentence-start "Iphone" becomes "iPhone".
+        // Undoing a correction and switching to symbols keeps the undo suppression for the next punctuation.
+        host.text = "Hi "
+        keyboard.sync(cursorMoved: true)
+        press(.text("i"))
+        press(.space)
+        XCTAssertEqual(host.text, "Hi I ")
+        press(.backspace)
+        XCTAssertEqual(host.text, "Hi i")
+        press(.symbols)
+        keyboard.layoutIfNeeded()
+        press(.text("?"))
+        XCTAssertEqual(host.text, "Hi i?")
+        press(.letters)
+        keyboard.layoutIfNeeded()
+
+        // Contractions and proper nouns autocorrect on Space, double-space period works after correction,
+        // and sentence-start "Iphone" becomes "iPhone".
         host.text = ""
         keyboard.startEditing()
         for ch in "iphone " { press(ch == " " ? .space : .text(String(ch))) }
@@ -1231,8 +1248,11 @@ final class CompletionTests: XCTestCase {
             else { press(.text(String(ch))) }
         }
         XCTAssertEqual(host.text, "iPhone I'm ")
-        for ch in "monday " { press(ch == " " ? .space : .text(String(ch))) }
+        for ch in "monday" { press(.text(String(ch))) }
+        press(.space)
         XCTAssertEqual(host.text, "iPhone I'm Monday ")
+        press(.space)
+        XCTAssertEqual(host.text, "iPhone I'm Monday. ")
 
         // Swiping a proper noun or camelCase brand applies canonical capitalization.
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }

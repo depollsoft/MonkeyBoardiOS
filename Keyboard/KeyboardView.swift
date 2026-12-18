@@ -43,7 +43,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var tapTrace = [(character: Character, point: CGPoint)]()
     private var swipeInsertion: SwipeInsertion?
     private var correction: (original: String, replacement: String, context: String, following: String)?
-    private var keepSpelling = false
+    private var keepSpellingContext: (before: String, after: String)?
+    private var keepSpelling: Bool {
+        guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
+        return (host.beforeCursor ?? "").suffix(20) == kept.before
+            && (host.afterCursor ?? "").prefix(20) == kept.after
+    }
     private let suggestions = SuggestionBar()
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
@@ -568,7 +573,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         tapTrace.removeAll()
         state = TypingState()
         correction = nil
-        keepSpelling = false
+        keepSpellingContext = nil
         setNeedsLayout()
         sync(cursorMoved: true)
         refreshKeys()
@@ -588,6 +593,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             (host.afterCursor ?? "").prefix(20) != correction.following {
             self.correction = nil
         }
+        if !keepSpelling { keepSpellingContext = nil }
         if currentSwipe == nil {
             swipeInsertion = nil
             let context = wordContext
@@ -665,7 +671,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                                           shift: effective.shift, selected: host.hasSelection) else { return false }
         swipeInsertion = nil
         correction = nil
-        keepSpelling = false
+        keepSpellingContext = nil
         host.apply(.insert(result.text))
         sync(cursorMoved: true)
         showAlternatives(result)
@@ -720,16 +726,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             showPasteHelp()
             return
         }
+        let isLayerSwitch = key == .symbols || key == .letters || key == .more
         let undo = correction
-        correction = nil
+        if !isLayerSwitch { correction = nil }
         let skipCorrection = keepSpelling
-        keepSpelling = false
+        if !isLayerSwitch { keepSpellingContext = nil }
         if key == .backspace, let undo, !host.hasSelection,
            (host.afterCursor ?? "").prefix(20) == undo.following,
            host.beforeCursor?.hasSuffix(undo.context) == true {
             for _ in undo.replacement { host.apply(.delete) }
             host.apply(.insert(undo.original))
-            keepSpelling = true
+            keepSpellingContext = (
+                before: String((host.beforeCursor ?? "").suffix(20)),
+                after: String((host.afterCursor ?? "").prefix(20))
+            )
             sync(cursorMoved: true)
             return
         }
@@ -826,7 +836,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             setNeedsLayout()
         }
         sync(cursorMoved: true)
-        if delimiter == " " { autoSpaceContext = inserted }
+        if delimiter == " " {
+            autoSpaceContext = inserted
+            state.recordSpace(at: ProcessInfo.processInfo.systemUptime)
+        }
         correction = (original, inserted, leading + inserted, String(after.prefix(20)))
         return true
     }
