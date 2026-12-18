@@ -73,3 +73,9 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 - Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, paste, layout selection and the system keyboard handoff in the playground.
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and the Apple Dictation handoff.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
+
+The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. See [Keyboard/Words.md](Keyboard/Words.md) for the source and how to rebuild it.
