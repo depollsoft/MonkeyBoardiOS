@@ -311,6 +311,7 @@ final class KeyboardTests: XCTestCase {
         let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
         XCTAssertTrue(decoded.keyPreview)
         XCTAssertEqual(decoded.theme, .adaptive)
+        XCTAssertTrue(decoded.smartDictation)
         let size = CGSize(width: 801, height: 322)
         let keys = KeyboardLayout(size: size, layer: .letters, showsGlobe: true,
                                   splitEnabled: preferences.split, numberRow: preferences.numbers).placements()
@@ -542,7 +543,6 @@ final class KeyboardTests: XCTestCase {
             let isPreview = false
             let hasFullAccess = true
             func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
-            func startDictation() {}
             func dismissKeyboard() {}
             func apply(_ edit: TypingState.Edit) {}
             func moveCursor(by offset: Int) {}
@@ -582,7 +582,6 @@ final class KeyboardTests: XCTestCase {
             let isPreview = false
             let hasFullAccess = true
             func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
-            func startDictation() {}
             func dismissKeyboard() {}
             func apply(_ edit: TypingState.Edit) {
                 switch edit {
@@ -985,7 +984,6 @@ final class CompletionTests: XCTestCase {
             var isPreview = true
             var hasFullAccess = true
             func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
-            func startDictation() {}
             func dismissKeyboard() {}
             func apply(_ edit: TypingState.Edit) {
                 switch edit {
@@ -1488,7 +1486,6 @@ final class SwipeTests: XCTestCase {
             var isPreview: Bool { true }
             var hasFullAccess: Bool { true }
             func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
-            func startDictation() {}
             func dismissKeyboard() {}
             func apply(_ edit: TypingState.Edit) {
                 switch edit {
@@ -1603,7 +1600,6 @@ private final class MockKeyboardHost: KeyboardHost {
     var hasFullAccess = true
 
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
-    func startDictation() {}
     func dismissKeyboard() {}
     func apply(_ edit: TypingState.Edit) {
         var text = beforeCursor ?? ""
@@ -2265,5 +2261,223 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertTrue(extDict.add("delta"))
         appDict.reload()
         XCTAssertEqual(appDict.words, ["delta"])
+    }
+}
+
+final class DictationTests: XCTestCase {
+    func testRamblerFillerRemovalPreservesMeaning() {
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("um, so, uh, I think we should, you know, ship it"),
+            "I think we should ship it."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("okay, so basically, erm, let's grab lunch"),
+            "Let's grab lunch."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("I like coffee and I bought an umbrella on earth"),
+            "I like coffee and I bought an umbrella on earth."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("you know him from work"),
+            "You know him from work."
+        )
+    }
+
+    func testRamblerSelfCorrectionsAndResets() {
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("let's meet at 3, actually no, 4"),
+            "Let's meet at 4."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("send it to John wait no Sarah"),
+            "Send it to Sarah."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("go to the store, sorry I mean the park"),
+            "Go to the park."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("let's go out, actually no, let's stay home"),
+            "Let's stay home."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("First sentence. buy apples scratch that buy oranges"),
+            "First sentence. Buy oranges."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("grab coffee never mind let's get tea"),
+            "Let's get tea."
+        )
+    }
+
+    func testStutterCollapseAndIntentionalDoubles() {
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("i i think the the app is ready"),
+            "I think the app is ready."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("we should we should ship it"),
+            "We should ship it."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("that is really really good"),
+            "That is really really good."
+        )
+    }
+
+    func testSmartPunctuationQuestionsAndVerbatim() {
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("can we meet tomorrow"),
+            "Can we meet tomorrow?"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("what a great day"),
+            "What a great day."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("that works, right"),
+            "That works, right?"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("first line new line second line new paragraph third"),
+            "First line\nSecond line\n\nThird."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanVerbatim("um hello there"),
+            "Um hello there"
+        )
+    }
+
+    func testContextAwareInsertionFormatting() {
+        let start = DictationCleanupContext(beforeCursor: "", afterCursor: "", capitalization: .sentences)
+        XCTAssertEqual(DictationInsertionFormatter.format("Hello world.", context: start), "Hello world.")
+
+        let mid = DictationCleanupContext(beforeCursor: "I think", afterCursor: "", capitalization: .sentences)
+        XCTAssertEqual(DictationInsertionFormatter.format("We should go.", context: mid), " we should go.")
+
+        let midProper = DictationCleanupContext(beforeCursor: "See you", afterCursor: "", capitalization: .sentences)
+        XCTAssertEqual(DictationInsertionFormatter.format("Monday at noon.", context: midProper), " Monday at noon.")
+        XCTAssertEqual(DictationInsertionFormatter.format("I'm ready.", context: midProper), " I'm ready.")
+        XCTAssertEqual(DictationInsertionFormatter.format("iPhone is great.", context: midProper), " iPhone is great.")
+
+        let beforeWord = DictationCleanupContext(beforeCursor: "Meet ", afterCursor: "tomorrow", capitalization: .sentences)
+        XCTAssertEqual(DictationInsertionFormatter.format("At noon.", context: beforeWord), "at noon ")
+
+        let afterSentence = DictationCleanupContext(beforeCursor: "Done.", afterCursor: "", capitalization: .sentences)
+        XCTAssertEqual(DictationInsertionFormatter.format("Next step.", context: afterSentence), " Next step.")
+    }
+
+    func testLLMOutputValidationGuard() {
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Let's meet at 4.", forRaw: "um let's meet at 3 actually no 4"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("", forRaw: "hello"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Sure, here is the cleaned text: Hello.", forRaw: "hello"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I cannot assist with that request.", forRaw: "hello"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput(String(repeating: "a", count: 300), forRaw: "short"))
+    }
+
+    @MainActor
+    func testDictationControllerDirectAndExtensionFlows() async throws {
+        final class MockEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var started = false
+            var cancelled = false
+            var transcriptToReturn = "um let's meet at 3, actually no, 4"
+
+            func start(keepAudioSessionWarm: Bool) async throws {
+                started = true
+                onUpdate?(SpeechTranscriptUpdate(finalizedText: "", volatileText: transcriptToReturn, audioLevel: 0.6))
+            }
+
+            func finish() async -> String { transcriptToReturn }
+            func cancel() async { cancelled = true }
+            func releaseWarmAudioSession() {}
+        }
+
+        struct DeterministicCleaner: DictationTextRefining {
+            var supportsLocalLLM: Bool { false }
+            func prewarm() {}
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                let text = mode == .smart
+                    ? RuleBasedDictationCleaner.cleanSmart(raw, sentenceStart: context.isSentenceStart)
+                    : RuleBasedDictationCleaner.cleanVerbatim(raw, sentenceStart: context.isSentenceStart)
+                return DictationCleanupResult(text: text, raw: raw, usedLocalLLM: false)
+            }
+        }
+
+        let engine = MockEngine()
+        let controller = DictationController(engine: engine, cleaner: DeterministicCleaner())
+        let listeningExp = expectation(description: "listening")
+        var fulfilledListening = false
+        let deliveredExp = expectation(description: "delivered")
+        var delivered: DictationController.Delivery?
+        controller.onStateChange = { state in
+            if case .listening = state, !fulfilledListening {
+                fulfilledListening = true
+                listeningExp.fulfill()
+            }
+        }
+        controller.onDeliver = {
+            delivered = $0
+            deliveredExp.fulfill()
+        }
+
+        // 1. Direct capture in preview mode.
+        controller.start(
+            isPreview: true,
+            hasFullAccess: true,
+            smartCleanup: true,
+            context: DictationCleanupContext(),
+            openCompanionApp: { false }
+        )
+        await fulfillment(of: [listeningExp], timeout: 5)
+        XCTAssertTrue(engine.started)
+        if case let .listening(_, volatile, _, viaRelay) = controller.state {
+            XCTAssertEqual(volatile, "um let's meet at 3, actually no, 4")
+            XCTAssertFalse(viaRelay)
+        } else {
+            XCTFail("Expected listening state, got \(controller.state)")
+        }
+
+        controller.finish()
+        await fulfillment(of: [deliveredExp], timeout: 5)
+        let result = try XCTUnwrap(delivered)
+        XCTAssertEqual(result.insertedText, "Let's meet at 4.")
+        XCTAssertEqual(result.rawInsertion, "Um let's meet at 3, actually no, 4")
+        XCTAssertTrue(result.usedSmartCleanup)
+        XCTAssertEqual(controller.state, .idle)
+
+        // 2. Extension without Full Access shows actionable Full Access notice (never delegates to Apple keyboard).
+        controller.start(
+            isPreview: false,
+            hasFullAccess: false,
+            smartCleanup: true,
+            context: DictationCleanupContext(),
+            openCompanionApp: { false }
+        )
+        if case let .error(title, _, action) = controller.state {
+            XCTAssertEqual(title, "Turn on Full Access")
+            XCTAssertEqual(action, .openSettings)
+        } else {
+            XCTFail("Expected Full Access error, got \(controller.state)")
+        }
+
+        // 3. Extension cold start opens companion app voice relay.
+        var openedApp = false
+        controller.start(
+            isPreview: false,
+            hasFullAccess: true,
+            smartCleanup: true,
+            context: DictationCleanupContext(),
+            openCompanionApp: {
+                openedApp = true
+                return true
+            }
+        )
+        XCTAssertTrue(openedApp)
+        XCTAssertEqual(controller.state, .waitingForCompanionApp)
+        controller.cancel()
+        XCTAssertEqual(controller.state, .idle)
     }
 }
