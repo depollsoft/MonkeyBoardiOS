@@ -2,6 +2,13 @@ name: Regenerate iOS Provisioning Profiles
 
 on:
   workflow_dispatch:
+    inputs:
+      task:
+        description: 'Register IDs for cloud signing, or regenerate shared Match profiles'
+        type: choice
+        required: true
+        default: register
+        options: [register, regenerate]
 
 permissions:
   contents: read
@@ -12,7 +19,7 @@ concurrency:
 
 jobs:
   provision:
-    name: Register bundle IDs and refresh App Store profiles
+    name: Configure iOS signing
     if: github.ref == 'refs/heads/main'
     runs-on: xcode-27
     timeout-minutes: 15
@@ -27,7 +34,15 @@ jobs:
         with:
           ruby-version: '3.3'
           bundler-cache: true
+      - name: Register just the app and keyboard identifiers
+        if: inputs.task == 'register'
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+        run: bundle exec fastlane ios register_bundle_ids
       - name: Register identifiers and persist profiles in Match
+        if: inputs.task == 'regenerate'
         env:
           MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL || 'https://github.com/depollsoft/certificates.git' }}
           MATCH_GIT_WRITE_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_WRITE_BASIC_AUTHORIZATION }}

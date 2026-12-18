@@ -21,11 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      mode: ${{ steps.check.outputs.mode }}
       ready: ${{ steps.check.outputs.ready }}
     steps:
       - id: check
         name: Check required secret names
         env:
+          SIGNING_MODE: ${{ vars.IOS_SIGNING_MODE || 'match' }}
           API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID != '' }}
           API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID != '' }}
           API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT != '' }}
@@ -37,9 +39,16 @@ jobs:
           for key in API_KEY_ID API_ISSUER_ID API_KEY_CONTENT; do
             if [[ "${!key}" != true ]]; then missing+=("APP_STORE_CONNECT_$key"); fi
           done
-          for key in MATCH_PASSWORD MATCH_GIT_BASIC_AUTHORIZATION; do
-            if [[ "${!key}" != true ]]; then missing+=("$key"); fi
-          done
+          case "$SIGNING_MODE" in
+            match)
+              for key in MATCH_PASSWORD MATCH_GIT_BASIC_AUTHORIZATION; do
+                if [[ "${!key}" != true ]]; then missing+=("$key"); fi
+              done
+              ;;
+            cloud) ;;
+            *) echo "::error::IOS_SIGNING_MODE must be match or cloud"; exit 1 ;;
+          esac
+          echo "mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
           if (( ${#missing[@]} )); then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "TestFlight upload skipped. Missing repository secrets: ${missing[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -73,9 +82,10 @@ jobs:
           bundler-cache: true
       - name: Archive and upload internal beta
         env:
-          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL || 'https://github.com/depollsoft/certificates.git' }}
-          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          IOS_SIGNING_MODE: ${{ needs.readiness.outputs.mode }}
+          MATCH_GIT_URL: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_GIT_URL || 'https://github.com/depollsoft/certificates.git' }}
+          MATCH_PASSWORD: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_PASSWORD || '' }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ needs.readiness.outputs.mode == 'match' && secrets.MATCH_GIT_BASIC_AUTHORIZATION || '' }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
