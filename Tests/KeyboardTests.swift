@@ -28,7 +28,7 @@ final class KeyboardTests: XCTestCase {
                 XCTAssertEqual(textKeys.map { $0.frame.maxX }.max()!, width - 5, accuracy: 0.01)
                 let spaces = placements.filter { $0.key == .space }
                 let gap = spaces[1].frame.minX - spaces[0].frame.maxX
-                XCTAssertGreaterThanOrEqual(gap, width >= 760 ? 140 : 88)
+                XCTAssertGreaterThanOrEqual(gap, width >= 760 ? 220 : 100)
                 for item in placements {
                     XCTAssertFalse(board.suggestionFrame.intersects(item.frame))
                     XCTAssertFalse(board.dismissFrame.intersects(item.frame))
@@ -49,27 +49,29 @@ final class KeyboardTests: XCTestCase {
                     let leftHalf = placements.filter { $0.frame.midX < width / 2 }
                     let rightHalf = placements.filter { $0.frame.midX > width / 2 }
                     let leftRows = Dictionary(grouping: leftHalf) { Int($0.frame.minY.rounded()) }
+                        .sorted { $0.key < $1.key }.map(\.value)
                     let rightRows = Dictionary(grouping: rightHalf) { Int($0.frame.minY.rounded()) }
-                    let leftInnerEdges = leftRows.values.map { $0.map(\.frame.maxX).max()! }
-                    let rightInnerEdges = rightRows.values.map { $0.map(\.frame.minX).min()! }
-                    for edge in leftInnerEdges {
-                        XCTAssertEqual(edge, leftInnerEdges[0], accuracy: 0.01, "Left inner edge mismatch on \(page) at \(width)")
-                    }
-                    for edge in rightInnerEdges {
-                        XCTAssertEqual(edge, rightInnerEdges[0], accuracy: 0.01, "Right inner edge mismatch on \(page) at \(width)")
-                    }
-                    // Last two rows align flush with the outer edges too.
-                    let sortedLeft = leftRows.sorted { $0.key < $1.key }.map(\.value)
-                    let sortedRight = rightRows.sorted { $0.key < $1.key }.map(\.value)
-                    for row in sortedLeft.suffix(2) {
+                        .sorted { $0.key < $1.key }.map(\.value)
+                    // Top row and bottom row share the same 5-column inner edges (under T and Y).
+                    XCTAssertEqual(leftRows.first!.map(\.frame.maxX).max()!,
+                                   leftRows.last!.map(\.frame.maxX).max()!, accuracy: 0.01)
+                    XCTAssertEqual(rightRows.first!.map(\.frame.minX).min()!,
+                                   rightRows.last!.map(\.frame.minX).min()!, accuracy: 0.01)
+                    // Last two rows align flush with the outer edges.
+                    for row in leftRows.suffix(2) {
                         XCTAssertEqual(row.map(\.frame.minX).min()!, 5, accuracy: 0.01)
                     }
-                    for row in sortedRight.suffix(2) {
+                    for row in rightRows.suffix(2) {
                         XCTAssertEqual(row.map(\.frame.maxX).max()!, width - 5, accuracy: 0.01)
                     }
-                    // On open Duo (801pt), halves stay near the edges with a wide center gap.
+                    // On open Duo (801pt), top/bottom gap matches stock (~221pt hit / ~231pt cap)
+                    // and staggered home/ZXCV rows keep a generous >160pt gap.
                     if width == 801 {
-                        XCTAssertGreaterThan(rightInnerEdges[0] - leftInnerEdges[0], 200)
+                        let outerGap = rightRows.last!.map(\.frame.minX).min()! - leftRows.last!.map(\.frame.maxX).max()!
+                        XCTAssertEqual(outerGap, 221, accuracy: 1)
+                        let innerGap = rightRows.map { $0.map(\.frame.minX).min()! }.min()!
+                            - leftRows.map { $0.map(\.frame.maxX).max()! }.max()!
+                        XCTAssertGreaterThan(innerGap, 160)
                     }
                 }
             }
@@ -105,6 +107,32 @@ final class KeyboardTests: XCTestCase {
         // Tap in the center gap on the top rows does NOT hit Space.
         let upperGap = CGPoint(x: keyboard.bounds.midX, y: 80)
         XCTAssertFalse((keyboard.hitTest(upperGap, with: nil) as? KeyButton)?.key == .space)
+    }
+
+    @MainActor
+    func testTwoFingerPinchSplitsAndJoinsWideKeyboard() {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.layoutIfNeeded()
+        let initialSplit = keyboard.preferences.split
+        defer {
+            // Restore initial split preference.
+            if keyboard.preferences.split != initialSplit {
+                _ = keyboard.applyPinch(scale: initialSplit ? 1.4 : 0.6, distanceDelta: initialSplit ? 60 : -60)
+            }
+        }
+        if !keyboard.preferences.split {
+            XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        }
+        XCTAssertTrue(keyboard.preferences.split)
+        // Small accidental drift does not toggle.
+        XCTAssertFalse(keyboard.applyPinch(scale: 0.9, distanceDelta: -15))
+        XCTAssertTrue(keyboard.preferences.split)
+        // Deliberate pinch-in joins.
+        XCTAssertTrue(keyboard.applyPinch(scale: 0.7, distanceDelta: -60))
+        XCTAssertFalse(keyboard.preferences.split)
+        // Deliberate spread-out splits again.
+        XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        XCTAssertTrue(keyboard.preferences.split)
     }
 
     func testShorterHeightAndOptionalNumberRow() {

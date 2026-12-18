@@ -34,8 +34,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var correction: (original: String, replacement: String, context: String, following: String)?
     private var keepSpelling = false
     private let suggestions = SuggestionBar()
-    private let settingsButton = UIButton(type: .system)
-    private let dismissButton = UIButton(type: .system)
+    private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
+    private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
+    private var pinchStartDistance: CGFloat = 0
+    private var pinchHandled = false
     private var autoSpaceContext: String?
     private var panel: UIView?
     private var state = TypingState()
@@ -51,20 +53,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 ? UIColor(white: 0.16, alpha: 1)
                 : UIColor(red: 0.875, green: 0.885, blue: 0.91, alpha: 1)
         }
-        settingsButton.setImage(UIImage(systemName: "gearshape"), for: .normal)
-        settingsButton.tintColor = .secondaryLabel
-        settingsButton.accessibilityLabel = "Keyboard settings"
-        settingsButton.addAction(UIAction { [weak self] _ in self?.showSettings() }, for: .touchUpInside)
+        settingsButton.onTap = { [weak self] in
+            self?.keyFeedback()
+            self?.showSettings()
+        }
         addSubview(settingsButton)
-        dismissButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
-        dismissButton.tintColor = .secondaryLabel
-        dismissButton.accessibilityLabel = "Hide keyboard"
-        dismissButton.accessibilityIdentifier = "key.dismiss"
-        dismissButton.addAction(UIAction { [weak self] _ in
+        dismissButton.onTap = { [weak self] in
             self?.keyFeedback()
             self?.host?.dismissKeyboard()
-        }, for: .touchUpInside)
+        }
         addSubview(dismissButton)
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
+        pinch.cancelsTouchesInView = false
+        pinch.delaysTouchesBegan = false
+        pinch.delaysTouchesEnded = false
+        addGestureRecognizer(pinch)
         // UIKit's paste control snapshots its colors and size when it is created.
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (view: KeyboardView, _: UITraitCollection) in
@@ -132,6 +135,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             if let panel {
                 buttons.forEach { $0.isHidden = true }
                 bringSubviewToFront(panel)
+            } else {
+                bringSubviewToFront(settingsButton)
+                bringSubviewToFront(dismissButton)
             }
             refreshKeys()
         }
@@ -140,9 +146,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { prepareHaptics() }
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard hit === self, panel == nil else { return hit }
+        // Make settings and hide-keyboard buttons forgiving when a tap lands in adjacent empty toolbar space.
+        for control in [settingsButton, dismissButton] where !control.isHidden {
+            if control.frame.insetBy(dx: -16, dy: -10).contains(point) {
+                return control
+            }
+        }
         let spaces = buttons.filter { $0.key == .space && !$0.isHidden }
         guard !spaces.isEmpty else { return hit }
         let minY = spaces.map { $0.frame.minY }.min()! - 6
@@ -161,6 +178,51 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         return hit
     }
 
+    @objc private func pinchRecognized(_ recognizer: UIPinchGestureRecognizer) {
+        guard bounds.width >= 640, panel == nil else { return }
+        switch recognizer.state {
+        case .began:
+            pinchHandled = false
+            pinchStartDistance = Self.touchSpan(recognizer, in: self)
+        case .changed:
+            guard !pinchHandled, recognizer.numberOfTouches >= 2 else { return }
+            let delta = Self.touchSpan(recognizer, in: self) - pinchStartDistance
+            if applyPinch(scale: recognizer.scale, distanceDelta: delta) {
+                pinchHandled = true
+                buttons.forEach { $0.cancelTracking(with: nil) }
+            }
+        default:
+            pinchHandled = false
+        }
+    }
+
+    private static func touchSpan(_ recognizer: UIPinchGestureRecognizer, in view: UIView) -> CGFloat {
+        guard recognizer.numberOfTouches >= 2 else { return 0 }
+        let a = recognizer.location(ofTouch: 0, in: view)
+        let b = recognizer.location(ofTouch: 1, in: view)
+        return hypot(a.x - b.x, a.y - b.y)
+    }
+
+    @discardableResult
+    func applyPinch(scale: CGFloat, distanceDelta: CGFloat) -> Bool {
+        guard bounds.width >= 640, panel == nil else { return false }
+        let targetSplit: Bool?
+        if preferences.split && scale < 0.78 && distanceDelta < -42 {
+            targetSplit = false
+        } else if !preferences.split && scale > 1.28 && distanceDelta > 42 {
+            targetSplit = true
+        } else {
+            targetSplit = nil
+        }
+        guard let targetSplit else { return false }
+        preferences.split = targetSplit
+        preferences.save(syncShared: true)
+        lastLayout = nil
+        setNeedsLayout()
+        keyFeedback()
+        return true
+    }
+
     func reloadPreferences() {
         let latest = KeyboardPreferences.load()
         guard latest != preferences else { return }
@@ -175,6 +237,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     func startEditing() {
         dismissPanel()
         reloadPreferences()
+        prepareHaptics()
         lastLayout = nil
         autoSpaceContext = nil
         swipeInsertion = nil
@@ -423,11 +486,22 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         return content
     }
 
+    private func prepareHaptics() {
+        guard let style = preferences.haptics.impact else {
+            impact = nil
+            return
+        }
+        // Avoid the view-bound initializer, which drops haptics in remote keyboard extension scenes.
+        if impact == nil { impact = UIImpactFeedbackGenerator(style: style) }
+        impact?.prepare()
+    }
+
     private func keyFeedback() {
         if preferences.clicks { UIDevice.current.playInputClick() }
         if let style = preferences.haptics.impact {
-            if impact == nil { impact = UIImpactFeedbackGenerator(style: style, view: self) }
-            impact?.impactOccurred()
+            if impact == nil { impact = UIImpactFeedbackGenerator(style: style) }
+            impact?.prepare()
+            impact?.impactOccurred(intensity: preferences.haptics.intensity)
             impact?.prepare()
         }
     }
@@ -485,5 +559,70 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func showPasteHelp() {
         _ = panelContent("Paste text", message:
             "Copy some text first. If Paste is unavailable, touch and hold the text field and choose Paste.")
+    }
+}
+
+/// Immediate, forgiving icon button for the top toolbar so settings and dismiss trigger reliably on one tap.
+private final class ToolbarActionButton: UIControl {
+    var onTap: (() -> Void)?
+    private let iconView = UIImageView()
+    private var cancelled = false
+
+    init(systemImage: String, label: String, identifier: String? = nil) {
+        super.init(frame: .zero)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = label
+        accessibilityIdentifier = identifier
+        iconView.image = UIImage(systemName: systemImage)
+        iconView.tintColor = .secondaryLabel
+        iconView.contentMode = .center
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+        iconView.isUserInteractionEnabled = false
+        addSubview(iconView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        iconView.frame = bounds
+    }
+
+    override var isHighlighted: Bool {
+        didSet { iconView.alpha = isHighlighted ? 0.35 : 1 }
+    }
+
+    override func accessibilityActivate() -> Bool {
+        onTap?()
+        return true
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        cancelled = false
+        isHighlighted = true
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let point = touch.location(in: self)
+        if !bounds.insetBy(dx: -22, dy: -22).contains(point) {
+            cancelled = true
+            isHighlighted = false
+            return false
+        }
+        return true
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        let shouldFire = !cancelled
+        cancelled = false
+        isHighlighted = false
+        if shouldFire { onTap?() }
+    }
+
+    override func cancelTracking(with event: UIEvent?) {
+        cancelled = true
+        isHighlighted = false
     }
 }

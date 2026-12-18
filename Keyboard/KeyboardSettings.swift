@@ -17,6 +17,15 @@ struct KeyboardPreferences: Equatable, Codable {
             case .firm: .heavy
             }
         }
+
+        var intensity: CGFloat {
+            switch self {
+            case .off: 0
+            case .light: 0.75
+            case .medium: 0.9
+            case .firm: 1.0
+            }
+        }
     }
 
     enum Hold: String, CaseIterable, Codable {
@@ -208,7 +217,7 @@ final class KeyboardSettings: UIView {
         } else if fullAccess {
             footnote.text = "Applies to this keyboard in all apps."
         } else {
-            footnote.text = "Applies to this keyboard in all apps. Turn on Allow Full Access to sync with the app."
+            footnote.text = "Applies in all apps. Turn on Allow Full Access in iOS Settings for haptics and app sync."
         }
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .label.withAlphaComponent(0.7)

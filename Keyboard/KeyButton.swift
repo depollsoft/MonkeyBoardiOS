@@ -167,8 +167,19 @@ final class KeyButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let gap = min(5.5, max(2, (bounds.height - 29) * 0.2))
-        cap.frame = bounds.insetBy(dx: bounds.width < 44 ? 3 : 4.5, dy: gap)
+        let gap = min(5.5, max(2.2, (bounds.height - 29) * 0.22))
+        let side: CGFloat = bounds.width < 44 ? 3 : 5
+        // Match Apple's wider breathing gap between Shift and Z, and between M and Delete.
+        var leftInset = side
+        var rightInset = side
+        if (key == .shift || key == .more) && bounds.width > 56 {
+            rightInset = min(16.5, bounds.width * 0.19)
+        } else if key == .backspace && bounds.width > 56 {
+            leftInset = min(16.5, bounds.width * 0.19)
+        }
+        cap.frame = CGRect(x: leftInset, y: gap,
+                           width: max(0, bounds.width - leftInset - rightInset),
+                           height: max(0, bounds.height - 2 * gap))
         if let pasteControl {
             let width = min(bounds.width, max(44, cap.bounds.width))
             let height = min(bounds.height, max(44, cap.bounds.height))

@@ -92,15 +92,15 @@ struct KeyboardLayout {
     var wide: Bool { size.width >= 640 }
     var split: Bool { wide && splitEnabled }
 
-    // iOS already insets the Duo extension. Keep each split thumb cluster
-    // comfortably near the outer edges with a wide center gap across the fold.
+    // Match Apple's stock split Duo geometry: 57 pt pitch (47 pt keycaps with
+    // 10 pt gaps), 0.5-key home-row stagger, and a 231 pt top/bottom center gap.
     private var atEdges: Bool { tools == .sides && size.width - 2 * safeInset >= 720 }
     private var inset: CGFloat { wide ? max(5, safeInset) : 0 }
     private var pitch: CGFloat {
         if !split { return (size.width - 2 * inset) / 10 }
-        let columns: CGFloat = atEdges ? 12 : 10
-        let minGap: CGFloat = size.width - 2 * inset >= 720 ? 140 : 88
-        return min(56, (size.width - 2 * inset - minGap) / columns)
+        let columns: CGFloat = atEdges ? 13 : 11
+        let minInnerGap: CGFloat = size.width - 2 * inset >= 720 ? 64 : 52
+        return min(57, (size.width - 2 * inset - minInnerGap) / columns)
     }
     private var left: CGFloat { inset + (atEdges ? pitch : 0) }
     var toolbarInset: CGFloat { wide ? left : 4 }
@@ -150,41 +150,23 @@ struct KeyboardLayout {
 
         for (row, letters) in rows.enumerated() {
             let chars = Array(letters)
-            if split {
-                switch chars.count {
-                case 10:
-                    for i in 0..<5 { place(.text(String(chars[i])), row, CGFloat(i)) }
-                    for i in 5..<10 { place(.text(String(chars[i])), row, CGFloat(i - 5), onRight: true) }
-                case 9:
-                    // Keep the home row's subtle outer stagger while aligning both inner edges
-                    // cleanly to the 5-column thumb blocks (duplicating G on both sides).
-                    let homeSpan: CGFloat = 0.95
-                    for i in 0..<5 { place(.text(String(chars[i])), row, 0.25 + CGFloat(i) * homeSpan, span: homeSpan) }
-                    for i in 4..<9 { place(.text(String(chars[i])), row, CGFloat(i - 4) * homeSpan, span: homeSpan, onRight: true) }
-                default:
-                    // Seven-key row: Shift/More + 4 keys on left, 4 keys + Backspace on right
-                    // (duplicating the middle key, V on letters), all aligned to 0...5.
-                    let half = (chars.count + 1) / 2
-                    for i in 0..<half { place(.text(String(chars[i])), row, 1 + CGFloat(i)) }
-                    for i in (chars.count - half)..<chars.count {
-                        place(.text(String(chars[i])), row, CGFloat(i - (chars.count - half)), onRight: true)
-                    }
+            let rowInset = CGFloat(10 - chars.count) / 2
+            for (i, letter) in chars.enumerated() {
+                let column = CGFloat(i) + rowInset
+                let key = Key.text(String(letter))
+                if !split || column < 5 {
+                    place(key, row, column)
                 }
-            } else {
-                let inset = CGFloat(10 - chars.count) / 2
-                for (i, letter) in chars.enumerated() {
-                    place(.text(String(letter)), row, CGFloat(i) + inset)
+                // Duplicate the center key (G or V) so either thumb can reach it,
+                // matching the stock Duo's 0.5-key stagger on rows 2 and 3.
+                if split && column >= 4.5 {
+                    place(key, row, column - 5, onRight: true)
                 }
             }
         }
 
-        if split {
-            place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1)
-            place(.backspace, bottom - 1, 4, span: 1, onRight: true)
-        } else {
-            place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1.5)
-            place(.backspace, bottom - 1, 8.5, span: 1.5)
-        }
+        place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1.5)
+        place(.backspace, bottom - 1, split ? 3.5 : 8.5, span: 1.5, onRight: split)
         // Beside the thumb groups when there is room, in the last row on a narrow display.
         let inline = tools != .toolbar && !atEdges
         if atEdges {
@@ -198,8 +180,10 @@ struct KeyboardLayout {
             result.append(Placement(key: .voice, frame: CGRect(x: voiceX, y: 0, width: toolWidth, height: toolbarHeight)))
         }
         if split {
-            let leftMode: CGFloat = (inline && showsGlobe) ? 0.95 : 1.0
-            let auxSpan: CGFloat = inline ? (showsGlobe ? 0.85 : 0.9) : 1.0
+            // Keep the bottom row aligned to the 0...5 outer columns (under Q...T and Y...P),
+            // matching the stock Duo's bottom row alignment and wider Return key.
+            let leftMode: CGFloat = (inline && showsGlobe) ? 0.90 : 0.97
+            let auxSpan: CGFloat = inline ? (showsGlobe ? 0.85 : 0.92) : 0.97
             place(layer == .letters ? .symbols : .letters, bottom, 0, span: leftMode)
             var column = leftMode
             if showsGlobe {
@@ -214,9 +198,9 @@ struct KeyboardLayout {
             let leftSpaceStart = column + auxSpan
             place(.space, bottom, leftSpaceStart, span: 5 - leftSpaceStart)
 
-            let returnSpan: CGFloat = 1.0
-            let voiceSpan: CGFloat = inline ? 0.95 : 0
-            let periodSpan: CGFloat = inline ? 0.9 : 1.0
+            let returnSpan: CGFloat = 1.47
+            let voiceSpan: CGFloat = inline ? 0.97 : 0
+            let periodSpan: CGFloat = 0.97
             let periodStart = 5 - returnSpan - voiceSpan - periodSpan
             place(.space, bottom, 0, span: periodStart, onRight: true)
             place(.text(layer == .more ? ">" : "."), bottom, periodStart, span: periodSpan, onRight: true)
