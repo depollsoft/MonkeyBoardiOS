@@ -27,6 +27,7 @@ enum Key: Equatable {
     var wordDelimiter: String? {
         switch self {
         case .space: " "
+        case .enter: "\n"
         case let .text(value) where [".", ",", "!", "?", ":", ";", "…"].contains(value): value
         default: nil
         }

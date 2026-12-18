@@ -62,6 +62,14 @@ struct TypingState {
         lastShift = nil
     }
 
+    mutating func returnToLetters() {
+        layer = .letters
+    }
+
+    mutating func recordSpace(at time: TimeInterval) {
+        lastSpace = time
+    }
+
     mutating func press(_ key: Key, before: String?, smartPeriod: Bool, at time: TimeInterval) -> Edit? {
         let doubleShift = time - (lastShift ?? -.infinity) < 0.35
         let doubleSpace = time - (lastSpace ?? -.infinity) < 0.4
