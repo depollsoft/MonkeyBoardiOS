@@ -62,9 +62,9 @@ iOS switches to Apple’s keyboard in secure fields, password and username login
 
 This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
 
-## CI and TestFlight
+## CI, TestFlight, and Firebase App Distribution
 
-[CI](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/ci.yml) runs the tests and verifies an unsigned iOS archive. [Deploy TestFlight](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/deploy-testflight.yml) runs those same checks on main before signing. See the [signing and delivery guide](fastlane/Delivery.md) for the first upload. Run `Scripts/ci.sh` locally on a Mac with Xcode and an iPhone simulator.
+[CI](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/ci.yml) runs the tests and verifies an unsigned iOS archive. [Deploy TestFlight](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/deploy-testflight.yml) runs those same checks on main before signing one shared archive for both internal TestFlight and Firebase App Distribution. Adding the `ready-for-ci` label to a pull request runs [PR Preview iOS](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/preview-ios.yml) and distributes the immutable archive through [Firebase Distribution](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/firebase-distribution.yml). See the [signing and delivery guide](fastlane/Delivery.md) for setup details. Run `Scripts/ci.sh` locally on a Mac with Xcode and an iPhone simulator.
 
 ## Development
 

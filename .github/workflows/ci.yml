@@ -30,7 +30,10 @@ jobs:
       - name: Validate delivery configuration
         run: |
           ruby -c fastlane/Fastfile
+          ruby -c fastlane/delivery.rb
+          ruby -c fastlane/release_notes.rb
           ruby Scripts/test-delivery.rb
-          plutil -lint Extension/Info.plist Keyboard/PrivacyInfo.xcprivacy
+          python3 -m unittest Scripts/test-fetch-pr-commits.py
+          plutil -lint Extension/Info.plist Keyboard/PrivacyInfo.xcprivacy fastlane/CloudExport.plist fastlane/CloudAdHocExport.plist
       - name: Test on iPhone and verify the unsigned device archive
         run: Scripts/ci.sh

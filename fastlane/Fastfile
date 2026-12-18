@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
+require 'fileutils'
 require_relative 'delivery'
 require_relative 'match_git_persistence'
+require_relative 'release_notes'
 
 default_platform(:ios)
 
@@ -32,86 +34,188 @@ platform :ios do
     end
   end
 
+  private_lane :sync_match_profiles do |options|
+    key = lane_context[SharedValues::APP_STORE_CONNECT_API_KEY]
+    match_type = Delivery.match_type(options[:match_type] || 'appstore')
+    readonly = options.key?(:readonly) ? options[:readonly] : true
+    force = options[:force] == true
+
+    write_options = {}
+    unless readonly
+      require 'match'
+      storage = Match::Storage::GitStorage
+      storage.prepend(MatchGitPersistence) unless storage.ancestors.include?(MatchGitPersistence)
+      authorization = ENV['MATCH_GIT_WRITE_BASIC_AUTHORIZATION'].to_s
+      authorization = ENV.fetch('MATCH_GIT_BASIC_AUTHORIZATION') if authorization.empty?
+      write_options[:git_basic_authorization] = authorization
+    end
+
+    match(
+      **write_options,
+      type: match_type,
+      team_id: Delivery::TEAM_ID,
+      api_key: key,
+      app_identifier: Delivery::IDENTIFIERS.keys,
+      readonly: readonly,
+      force: force,
+      # Ad hoc profiles embed registered device UDIDs. Regenerate automatically
+      # on writable main deploys when a tester registers a new device.
+      force_for_new_devices: match_type == 'adhoc' && !readonly
+    )
+    lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING]
+  end
+
   desc 'Register the two Monkey Keyboard bundle IDs without touching Match or creating an app record'
   lane :register_bundle_ids do
     credentials(match: false)
     ensure_identifiers
   end
 
-  desc 'Register missing IDs and refresh only the two Monkey Keyboard App Store profiles'
-  lane :regenerate_profiles do
-    key = credentials(write: true, match: true)
+  desc 'Register missing IDs and refresh the two Monkey Keyboard Match profiles (type: appstore or adhoc)'
+  lane :regenerate_profiles do |options|
+    match_type = Delivery.match_type(options[:type] || 'appstore')
+    credentials(write: true, match: true)
     ensure_identifiers
-    require 'match'
-    storage = Match::Storage::GitStorage
-    storage.prepend(MatchGitPersistence) unless storage.ancestors.include?(MatchGitPersistence)
-    authorization = ENV['MATCH_GIT_WRITE_BASIC_AUTHORIZATION'].to_s
-    authorization = ENV.fetch('MATCH_GIT_BASIC_AUTHORIZATION') if authorization.empty?
-    match(type: 'appstore', team_id: Delivery::TEAM_ID, api_key: key,
-          app_identifier: Delivery::IDENTIFIERS.keys, readonly: false, force: true,
-          git_basic_authorization: authorization)
+    sync_match_profiles(match_type: match_type, readonly: false, force: true)
+  end
+
+  private_lane :build_unsigned_archive do |options|
+    archive = options.fetch(:archive)
+    number = options.fetch(:number)
+    FileUtils.rm_rf(archive)
+    sh('xcodebuild', '-project', File.join(Delivery::ROOT, 'MonkeyKeyboard.xcodeproj'),
+       '-scheme', 'MonkeyKeyboard', '-configuration', 'Release', '-destination', 'generic/platform=iOS',
+       '-archivePath', archive, "CURRENT_PROJECT_VERSION=#{number}",
+       "DEVELOPMENT_TEAM=#{Delivery::TEAM_ID}", 'CODE_SIGNING_ALLOWED=NO', '-quiet', 'archive')
+  end
+
+  private_lane :export_archive_ipa do |options|
+    archive = File.expand_path(options.fetch(:archive))
+    match_type = Delivery.match_type(options[:match_type] || 'appstore')
+    match_readonly = options.key?(:match_readonly) ? options[:match_readonly] : true
+    UI.user_error!("Archive not found at #{archive}") unless File.directory?(archive)
+
+    sh('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    output = File.join(Delivery::ROOT, 'build', match_type)
+    FileUtils.rm_rf(output)
+
+    if Delivery.signing_mode == 'match'
+      profiles = sync_match_profiles(match_type: match_type, readonly: match_readonly)
+      Delivery.with_manual_export(archive, output, profiles, match_type: match_type) do |arguments|
+        sh(*arguments)
+      end
+    else
+      Delivery.with_cloud_export(archive, output, lane_context[SharedValues::APP_STORE_CONNECT_API_KEY],
+                                 match_type: match_type) do |arguments|
+        sh(*arguments)
+      end
+    end
+
+    File.join(output, 'MonkeyKeyboard.ipa')
   end
 
   private_lane :match_ipa do |options|
-    key = lane_context[SharedValues::APP_STORE_CONNECT_API_KEY]
     archive = options.fetch(:archive)
     number = options.fetch(:number)
-    match(type: 'appstore', team_id: Delivery::TEAM_ID, api_key: key,
-          app_identifier: Delivery::IDENTIFIERS.keys, readonly: true)
-    profiles = lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING]
+    match_type = Delivery.match_type(options[:match_type] || 'appstore')
+    match_readonly = options.key?(:match_readonly) ? options[:match_readonly] : true
+    profiles = sync_match_profiles(match_type: match_type, readonly: match_readonly)
     build_app(
       project: 'MonkeyKeyboard.xcodeproj',
       scheme: 'MonkeyKeyboard',
       configuration: 'Release',
       destination: 'generic/platform=iOS',
       clean: true,
-      output_directory: File.join(Delivery::ROOT, 'build'),
+      output_directory: File.join(Delivery::ROOT, 'build', match_type),
       archive_path: archive,
       xcargs: Delivery.signing_arguments(profiles, number),
-      export_method: 'app-store',
+      export_method: Delivery.export_method(match_type),
       skip_profile_detection: true,
       export_options: {
-        teamID: Delivery::TEAM_ID, signingStyle: 'manual',
-        provisioningProfiles: profiles, manageAppVersionAndBuildNumber: false
+        teamID: Delivery::TEAM_ID,
+        signingStyle: 'manual',
+        provisioningProfiles: profiles,
+        manageAppVersionAndBuildNumber: false
       }
     )
   end
 
   private_lane :cloud_ipa do |options|
     archive = options.fetch(:archive)
-    output = File.join(Delivery::ROOT, 'build/cloud')
-    sh('xcodebuild', '-project', File.join(Delivery::ROOT, 'MonkeyKeyboard.xcodeproj'),
-       '-scheme', 'MonkeyKeyboard', '-configuration', 'Release', '-destination', 'generic/platform=iOS',
-       '-archivePath', archive, "CURRENT_PROJECT_VERSION=#{options.fetch(:number)}",
-       "DEVELOPMENT_TEAM=#{Delivery::TEAM_ID}", 'CODE_SIGNING_ALLOWED=NO', '-quiet', 'archive')
-    Delivery.with_cloud_export(archive, output, lane_context[SharedValues::APP_STORE_CONNECT_API_KEY]) do |arguments|
-      sh(*arguments)
-    end
-    File.join(output, 'MonkeyKeyboard.ipa')
+    match_type = Delivery.match_type(options[:match_type] || 'appstore')
+    build_unsigned_archive(archive: archive, number: options.fetch(:number))
+    export_archive_ipa(archive: archive, match_type: match_type)
   end
 
   desc 'Sign the app and extension and upload an internal TestFlight build'
-  lane :beta do
+  lane :beta do |options|
     use_match = Delivery.signing_mode == 'match'
     key = credentials(write: false, match: use_match)
     app = Spaceship::ConnectAPI::App.find(Delivery::APP)
     UI.user_error!("Create the App Store Connect record for #{Delivery::APP} before uploading.") unless app
 
-    archive = File.join(Delivery::ROOT, 'build/MonkeyKeyboard.xcarchive')
-    number = ENV.fetch('BUILD_NUMBER') { (Time.now.to_i / 10).to_s }
-    options = { archive: archive, number: number }
-    ipa = use_match ? match_ipa(options) : cloud_ipa(options)
-    sh('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    provided_archive = options[:archive_path].to_s.strip
+    ipa = if provided_archive.empty?
+            archive = File.join(Delivery::ROOT, 'build/MonkeyKeyboard.xcarchive')
+            number = ENV.fetch('BUILD_NUMBER') { (Time.now.to_i / 10).to_s }
+            build_options = { archive: archive, number: number, match_type: 'appstore', match_readonly: true }
+            exported = use_match ? match_ipa(build_options) : cloud_ipa(build_options)
+            sh('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive) if use_match
+            exported
+          else
+            export_archive_ipa(archive: provided_archive, match_type: 'appstore', match_readonly: true)
+          end
+
     UI.user_error!('Xcode did not export the iOS package') unless ipa && File.file?(ipa)
     pilot(
       api_key: key,
       app_identifier: Delivery::APP,
       ipa: ipa,
-      changelog: ENV.fetch('TESTFLIGHT_NOTES', 'Try swipe typing, hold for punctuation, and switch between split and compact layouts.'),
+      changelog: ReleaseNotes.testflight,
       skip_waiting_for_build_processing: false,
       skip_submission: false,
       distribute_external: false,
       uses_non_exempt_encryption: false
     )
+  end
+
+  desc 'Sign the app and extension with ad hoc profiles and upload to Firebase App Distribution'
+  lane :firebase do |options|
+    # Validate Firebase inputs up front so misconfiguration fails in seconds.
+    app_id = Delivery.firebase_app_id(options[:app_id])
+    groups = Delivery.firebase_tester_groups(options[:groups])
+    Delivery.check_firebase_credentials!
+
+    use_match = Delivery.signing_mode == 'match'
+    match_readonly = options[:match_readonly].to_s == 'true'
+    credentials(write: use_match && !match_readonly, match: use_match)
+
+    provided_archive = options[:archive_path].to_s.strip
+    ipa = if provided_archive.empty?
+            archive = File.join(Delivery::ROOT, 'build/MonkeyKeyboard-AdHoc.xcarchive')
+            number = ENV.fetch('BUILD_NUMBER') { (Time.now.to_i / 10).to_s }
+            build_options = {
+              archive: archive,
+              number: number,
+              match_type: 'adhoc',
+              match_readonly: match_readonly
+            }
+            exported = use_match ? match_ipa(build_options) : cloud_ipa(build_options)
+            sh('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive) if use_match
+            exported
+          else
+            export_archive_ipa(archive: provided_archive, match_type: 'adhoc', match_readonly: match_readonly)
+          end
+
+    UI.user_error!('Xcode did not export the ad hoc iOS package') unless ipa && File.file?(ipa)
+    Delivery.with_firebase_credentials do |credentials_path|
+      firebase_app_distribution(
+        app: app_id,
+        ipa_path: ipa,
+        groups: groups,
+        release_notes: ReleaseNotes.firebase,
+        service_credentials_file: credentials_path
+      )
+    end
   end
 end
