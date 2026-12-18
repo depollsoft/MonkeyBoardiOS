@@ -283,9 +283,15 @@ final class KeyboardTests: XCTestCase {
             let voiceLabels = voice.subviews.flatMap(\.subviews).compactMap { $0 as? UILabel }
                 .compactMap(\.text).filter { !$0.isEmpty }
             XCTAssertTrue(voiceLabels.isEmpty, "Dictate button should be icon-only, found labels: \(voiceLabels)")
+            let voiceIcon = try XCTUnwrap(voice.subviews.flatMap(\.subviews).compactMap { $0 as? UIImageView }.first)
+            let voiceIconCenter = voice.convert(voiceIcon.center, from: voiceIcon.superview)
+            XCTAssertEqual(voiceIconCenter.x, voice.bounds.midX, accuracy: 0.5)
+            XCTAssertEqual(voiceIconCenter.y, voice.bounds.midY, accuracy: 0.5)
             let paste = try XCTUnwrap(keyButtons.first { $0.key == .paste })
             let pasteControl = try XCTUnwrap(paste.subviews.compactMap { $0 as? UIPasteControl }.first)
             XCTAssertEqual(pasteControl.configuration.displayMode, .iconOnly)
+            XCTAssertGreaterThanOrEqual(pasteControl.frame.width, 40)
+            XCTAssertGreaterThanOrEqual(pasteControl.frame.height, 34)
 
             let numberFontSizes = Set(
                 keyButtons.filter { $0.key.isNumber }.compactMap { button -> CGFloat? in
@@ -294,6 +300,23 @@ final class KeyboardTests: XCTestCase {
                 }
             )
             XCTAssertEqual(numberFontSizes.count, 1)
+        }
+
+        // Preserve the 40x34 secure-paste minimum across every supported height and width in Toolbar mode.
+        for compact in [false, true] {
+            for width in [320.0, 390, 801] {
+                for setting in KeyboardPreferences.Height.allCases {
+                    for numbers in [true, false] {
+                        let height = KeyboardLayout.preferredHeight(width: width, compactHeight: compact,
+                                                                    height: setting, numberRow: numbers)
+                        let layout = KeyboardLayout(size: CGSize(width: width, height: height), layer: .letters,
+                                                    showsGlobe: true, tools: .toolbar, numberRow: numbers)
+                        let pasteFrame = try XCTUnwrap(layout.placements().first { $0.key == .paste }?.frame)
+                        XCTAssertGreaterThanOrEqual(pasteFrame.width, 40)
+                        XCTAssertGreaterThanOrEqual(pasteFrame.height, 34)
+                    }
+                }
+            }
         }
     }
 

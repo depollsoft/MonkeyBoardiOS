@@ -212,7 +212,7 @@ final class KeyButton: UIControl {
         if inToolbar {
             let pointSize = min(15.5, max(13, bounds.height * 0.48))
             icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-            icon.frame = bounds
+            icon.frame = cap.bounds
         } else {
             icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: min(20, height * 0.55))
             icon.frame = cap.bounds
