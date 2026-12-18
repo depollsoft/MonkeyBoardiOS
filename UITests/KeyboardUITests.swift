@@ -177,6 +177,9 @@ final class KeyboardUITests: XCTestCase {
         app.buttons["Short"].tap()
         XCTAssertTrue(numbers.exists)
         numbers.tap()
+        let classic = app.buttons["Classic"]
+        XCTAssertTrue(classic.waitForExistence(timeout: 3))
+        classic.tap()
         app.buttons["Feedback"].tap()
         XCTAssertTrue(app.switches["Key preview"].exists)
         app.buttons["Firm"].tap()
@@ -188,6 +191,8 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(app.textViews["sample"].value as? String, "?")
         settings.tap()
         XCTAssertTrue(app.buttons["Short"].isSelected)
+        XCTAssertTrue(app.buttons["Classic"].isSelected)
+        app.buttons["Adaptive"].tap()
         app.buttons["Standard"].tap()
         numbers.tap()
         app.buttons["Feedback"].tap()

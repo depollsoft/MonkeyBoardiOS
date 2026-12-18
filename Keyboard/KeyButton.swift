@@ -21,10 +21,19 @@ final class KeyButton: UIControl {
     private let inToolbar: Bool
     var onMoveCursor: ((Int) -> Void)?
 
-    private static let capColor = UIColor { traits in
+    private static let classicCapColor = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.33, alpha: 1) : .white
     }
+    private static let adaptivePasteColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.36, alpha: 0.86) : UIColor(white: 1, alpha: 0.86)
+    }
+    private(set) var theme: KeyboardPreferences.Theme
     private let cap = UIView()
+    private(set) var capEffectView: UIVisualEffectView?
+    private var capTintView: UIView?
+    private var capHighlightView: UIView?
+    private var effectAppliedAsAction: Bool?
+    private var effectAppliedStyle: UIUserInterfaceStyle?
     private let title = UILabel()
     private let hint = UILabel()
     private let icon = UIImageView()
@@ -41,9 +50,15 @@ final class KeyButton: UIControl {
     private var isAction = false
     private var isNumber = false
 
-    init(key: Key, inToolbar: Bool) {
+    private var isCharacterKey: Bool {
+        if case .text = key { return true }
+        return key == .space
+    }
+
+    init(key: Key, inToolbar: Bool, theme: KeyboardPreferences.Theme = .adaptive) {
         self.inToolbar = inToolbar
         self.key = key
+        self.theme = theme
         super.init(frame: .zero)
         isAccessibilityElement = true
         accessibilityTraits = .keyboardKey
@@ -61,7 +76,7 @@ final class KeyButton: UIControl {
             let config = UIPasteControl.Configuration()
             config.displayMode = .iconOnly
             config.baseForegroundColor = .label
-            config.baseBackgroundColor = Self.capColor
+            config.baseBackgroundColor = theme.usesAdaptiveMaterial ? Self.adaptivePasteColor : Self.classicCapColor
             config.cornerRadius = inToolbar ? 9 : 12
             let control = UIPasteControl(configuration: config)
             // Keep the icon-only control compact and independent of Dynamic Type.
@@ -72,6 +87,9 @@ final class KeyButton: UIControl {
             addSubview(control)
             pasteControl = control
             isAccessibilityElement = false
+        }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: KeyButton, _: UITraitCollection) in
+            view.updateColor()
         }
         if key == .symbols {
             accessibilityHint = "Hold for keyboard settings"
@@ -200,7 +218,23 @@ final class KeyButton: UIControl {
         }
         let width = cap.bounds.width
         let height = cap.bounds.height
-        cap.layer.cornerRadius = min(height * 0.31, width * 0.31)
+        let radius = min(height * 0.31, width * 0.31)
+        cap.layer.cornerRadius = radius
+        if let capEffectView {
+            capEffectView.frame = cap.bounds
+            if #available(iOS 26.0, *) {
+                capEffectView.cornerConfiguration = .uniformCorners(radius: .fixed(radius))
+            } else {
+                capEffectView.layer.cornerRadius = radius
+            }
+        }
+        if let capTintView {
+            capTintView.frame = cap.bounds
+        }
+        if let capHighlightView {
+            capHighlightView.frame = cap.bounds
+            capHighlightView.layer.cornerRadius = radius
+        }
         let letterSize: CGFloat = min(22, min(height * 0.56, width * 0.63))
         let numberSize: CGFloat = min(16, min(height * 0.58, width * 0.58))
         let symbolSize: CGFloat = min(22, min(height * 0.62, width * 0.66))
@@ -229,15 +263,104 @@ final class KeyButton: UIControl {
         didSet { updateColor() }
     }
 
+    func applyTheme(_ theme: KeyboardPreferences.Theme) {
+        self.theme = theme
+        effectAppliedAsAction = nil
+        effectAppliedStyle = nil
+        updateColor()
+        setNeedsLayout()
+    }
+
     private func updateColor() {
-        if key == .paste || (inToolbar && !isHighlighted) {
-            cap.backgroundColor = .clear
-        } else if isHighlighted && pressPopup == nil {
-            cap.backgroundColor = .systemGray3
-        } else if isAction {
-            cap.backgroundColor = .systemBlue
+        let adaptive = theme.usesAdaptiveMaterial
+        let usesAdaptiveCap = adaptive && key != .paste && !inToolbar
+        guard usesAdaptiveCap else {
+            capEffectView?.removeFromSuperview()
+            capEffectView = nil
+            capTintView = nil
+            capHighlightView?.removeFromSuperview()
+            capHighlightView = nil
+            effectAppliedAsAction = nil
+            effectAppliedStyle = nil
+            if key == .paste || (inToolbar && !isHighlighted) {
+                cap.backgroundColor = .clear
+            } else if isHighlighted && pressPopup == nil {
+                cap.backgroundColor = (inToolbar && adaptive)
+                    ? UIColor.label.withAlphaComponent(0.14)
+                    : .systemGray3
+            } else if isAction {
+                cap.backgroundColor = .systemBlue
+            } else {
+                cap.backgroundColor = Self.classicCapColor
+            }
+            return
+        }
+
+        cap.backgroundColor = .clear
+        let effectView: UIVisualEffectView
+        if let existing = capEffectView {
+            effectView = existing
         } else {
-            cap.backgroundColor = Self.capColor
+            effectView = UIVisualEffectView(effect: nil)
+            effectView.isUserInteractionEnabled = false
+            cap.insertSubview(effectView, at: 0)
+            capEffectView = effectView
+        }
+        let highlightView: UIView
+        if let existing = capHighlightView {
+            highlightView = existing
+        } else {
+            highlightView = UIView()
+            highlightView.isUserInteractionEnabled = false
+            highlightView.layer.cornerCurve = .continuous
+            cap.insertSubview(highlightView, aboveSubview: effectView)
+            capHighlightView = highlightView
+        }
+
+        let style = traitCollection.userInterfaceStyle
+        let dark = style == .dark
+        if effectView.effect == nil || effectAppliedAsAction != isAction || effectAppliedStyle != style {
+            effectAppliedAsAction = isAction
+            effectAppliedStyle = style
+            if #available(iOS 26.0, *) {
+                let glass = UIGlassEffect(style: .regular)
+                if isAction {
+                    glass.tintColor = UIColor.systemBlue.withAlphaComponent(0.78)
+                } else if isCharacterKey {
+                    glass.tintColor = dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 1, alpha: 0.45)
+                } else {
+                    glass.tintColor = dark ? UIColor(white: 0.05, alpha: 0.12) : UIColor(white: 0.5, alpha: 0.10)
+                }
+                effectView.effect = glass
+            } else {
+                effectView.effect = UIBlurEffect(style: .systemThinMaterial)
+                effectView.clipsToBounds = true
+                effectView.layer.cornerCurve = .continuous
+                effectView.layer.borderWidth = 0.5
+                effectView.layer.borderColor = (dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 1, alpha: 0.5)).cgColor
+                let tintView: UIView
+                if let existing = capTintView {
+                    tintView = existing
+                } else {
+                    tintView = UIView(frame: effectView.contentView.bounds)
+                    tintView.isUserInteractionEnabled = false
+                    effectView.contentView.addSubview(tintView)
+                    capTintView = tintView
+                }
+                if isAction {
+                    tintView.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.78)
+                } else if isCharacterKey {
+                    tintView.backgroundColor = dark ? UIColor(white: 1, alpha: 0.16) : UIColor(white: 1, alpha: 0.52)
+                } else {
+                    tintView.backgroundColor = dark ? UIColor(white: 1, alpha: 0.07) : UIColor(white: 0.45, alpha: 0.12)
+                }
+            }
+        }
+
+        if isHighlighted && pressPopup == nil {
+            highlightView.backgroundColor = dark ? UIColor(white: 1, alpha: 0.24) : UIColor(white: 0, alpha: 0.14)
+        } else {
+            highlightView.backgroundColor = .clear
         }
     }
 
@@ -397,6 +520,11 @@ final class KeyButton: UIControl {
         super.willMove(toWindow: newWindow)
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { updateColor() }
+    }
+
     private func resetTracking(keepPressPopup: Bool = false) {
         if swiping { onStroke?(.cancelled) }
         swiping = false
@@ -423,7 +551,7 @@ final class KeyButton: UIControl {
         dismissPressPopup(immediate: true)
         let capFrame = cap.frame.offsetBy(dx: frame.minX, dy: frame.minY)
         let geometry = KeyPopupView.layout(for: capFrame, capRadius: cap.layer.cornerRadius, in: container.bounds)
-        let popup = KeyPopupView(text: text, geometry: geometry)
+        let popup = KeyPopupView(text: text, geometry: geometry, adaptive: theme.usesAdaptiveMaterial)
         popup.layer.zPosition = 2
         container.addSubview(popup)
         pressPopup = popup
@@ -454,7 +582,9 @@ final class KeyButton: UIControl {
     func showPicker(_ rows: [[String]]) {
         dismissPressPopup(immediate: true)
         guard let container = superview else { return }
-        let picker = PunctuationPickerView(rows: rows, defaultSelection: (rows.count - 1, max(0, (rows.last?.count ?? 1) - 2)))
+        let picker = PunctuationPickerView(rows: rows,
+                                           defaultSelection: (rows.count - 1, max(0, (rows.last?.count ?? 1) - 2)),
+                                           adaptive: theme.usesAdaptiveMaterial)
         picker.place(above: frame, in: container.bounds)
         picker.layer.zPosition = 4
         container.addSubview(picker)
@@ -583,6 +713,7 @@ final class KeyPopupView: UIView {
 
     private(set) var text: String
     let geometry: Geometry
+    private let adaptive: Bool
     private let shapeLayer = CAShapeLayer()
     private let label = UILabel()
 
@@ -591,9 +722,10 @@ final class KeyPopupView: UIView {
         label.text = value
     }
 
-    init(text: String, geometry: Geometry) {
+    init(text: String, geometry: Geometry, adaptive: Bool = false) {
         self.text = text
         self.geometry = geometry
+        self.adaptive = adaptive
         super.init(frame: geometry.frame)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
@@ -638,8 +770,17 @@ final class KeyPopupView: UIView {
 
     private func applyAppearance() {
         let dark = traitCollection.userInterfaceStyle == .dark
-        shapeLayer.fillColor = (dark ? UIColor(white: 0.42, alpha: 1) : .white).cgColor
-        shapeLayer.strokeColor = (dark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.10)).cgColor
+        let fill: UIColor
+        let stroke: UIColor
+        if adaptive {
+            fill = dark ? UIColor(white: 0.34, alpha: 0.92) : UIColor(white: 0.99, alpha: 0.94)
+            stroke = dark ? UIColor.white.withAlphaComponent(0.22) : UIColor.black.withAlphaComponent(0.08)
+        } else {
+            fill = dark ? UIColor(white: 0.42, alpha: 1) : .white
+            stroke = dark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.10)
+        }
+        shapeLayer.fillColor = fill.cgColor
+        shapeLayer.strokeColor = stroke.cgColor
         layer.shadowOpacity = dark ? 0.42 : 0.22
         layer.shadowRadius = dark ? 8 : 7
         layer.shadowOffset = CGSize(width: 0, height: dark ? 3 : 2.5)
@@ -654,6 +795,8 @@ private final class PunctuationPickerView: UIView {
     }
 
     private let rows: [[String]]
+    private let adaptive: Bool
+    private var backdropView: UIVisualEffectView?
     private var cells = [[UILabel]]()
     private var selected: (row: Int, col: Int)?
     private var cellWidth: CGFloat = 42
@@ -667,17 +810,38 @@ private final class PunctuationPickerView: UIView {
         return rows[selected.row][selected.col]
     }
 
-    init(rows: [[String]], defaultSelection: (row: Int, col: Int)) {
+    init(rows: [[String]], defaultSelection: (row: Int, col: Int), adaptive: Bool = false) {
         self.rows = rows
         self.selected = defaultSelection
+        self.adaptive = adaptive
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         accessibilityIdentifier = "punctuation.picker"
-        backgroundColor = Self.surfaceColor
         layer.cornerCurve = .continuous
         layer.cornerRadius = 14
-        layer.borderWidth = 0.5
-        layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        if adaptive {
+            backgroundColor = .clear
+            let effectView: UIVisualEffectView
+            if #available(iOS 26.0, *) {
+                effectView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+                effectView.cornerConfiguration = .uniformCorners(radius: .fixed(14))
+            } else {
+                effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+                effectView.clipsToBounds = true
+                effectView.layer.cornerCurve = .continuous
+                effectView.layer.cornerRadius = 14
+                layer.borderWidth = 0.5
+                layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+            }
+            effectView.isUserInteractionEnabled = false
+            effectView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(effectView)
+            backdropView = effectView
+        } else {
+            backgroundColor = Self.surfaceColor
+            layer.borderWidth = 0.5
+            layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        }
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.22
         layer.shadowRadius = 10
@@ -714,6 +878,7 @@ private final class PunctuationPickerView: UIView {
         let x = min(max(6, rawX), max(6, container.width - width - 6))
         let y = max(2, anchor.minY - height - 6)
         frame = CGRect(x: x, y: y, width: width, height: height)
+        backdropView?.frame = bounds
 
         for (r, line) in cells.enumerated() {
             for (c, label) in line.enumerated() {

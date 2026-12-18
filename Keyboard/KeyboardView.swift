@@ -20,13 +20,22 @@ protocol KeyboardHost: AnyObject {
 }
 
 final class KeyboardView: UIView, UIInputViewAudioFeedback {
-    weak var host: KeyboardHost?
+    weak var host: KeyboardHost? {
+        didSet { applyTheme() }
+    }
     var enableInputClicksWhenVisible: Bool { preferences.clicks }
     var showsGlobe = false {
         didSet { if oldValue != showsGlobe { setNeedsLayout() } }
     }
 
+    private static let classicBackgroundColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 0.16, alpha: 1)
+            : UIColor(red: 0.875, green: 0.885, blue: 0.91, alpha: 1)
+    }
+
     private(set) var preferences = KeyboardPreferences.load()
+    private(set) var backdropView: UIVisualEffectView?
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
     private var decoder: SwipeDecoder?
@@ -48,11 +57,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     override init(frame: CGRect) {
         super.init(frame: frame)
         Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
-        backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(white: 0.16, alpha: 1)
-                : UIColor(red: 0.875, green: 0.885, blue: 0.91, alpha: 1)
-        }
         settingsButton.onTap = { [weak self] in
             self?.keyFeedback()
             self?.showSettings()
@@ -74,17 +78,66 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             view.lastLayout = nil
             view.setNeedsLayout()
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reduceTransparencyChanged),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil
+        )
         addSubview(suggestions)
         suggestions.onChoose = { [weak self] context, word in self?.choose(context, word: word) }
         layer.cornerCurve = .continuous
         layer.cornerRadius = 30
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func reduceTransparencyChanged() {
+        applyTheme()
+        lastLayout = nil
+        setNeedsLayout()
+    }
+
+    func applyTheme() {
+        let isExtension = host?.isPreview == false
+        if isExtension {
+            backdropView?.removeFromSuperview()
+            backdropView = nil
+            backgroundColor = .clear
+        } else if preferences.theme.usesAdaptiveMaterial {
+            backgroundColor = .clear
+            if backdropView == nil {
+                let effectView: UIVisualEffectView
+                if #available(iOS 26.0, *) {
+                    effectView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+                    effectView.cornerConfiguration = .uniformTopRadius(.fixed(30))
+                } else {
+                    effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+                    effectView.clipsToBounds = true
+                    effectView.layer.cornerCurve = .continuous
+                    effectView.layer.cornerRadius = 30
+                    effectView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                }
+                effectView.isUserInteractionEnabled = false
+                effectView.frame = bounds
+                insertSubview(effectView, at: 0)
+                backdropView = effectView
+            }
+        } else {
+            backdropView?.removeFromSuperview()
+            backdropView = nil
+            backgroundColor = Self.classicBackgroundColor
+        }
+        for button in buttons {
+            button.applyTheme(preferences.theme)
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        backdropView?.frame = bounds
         guard bounds.width > 0, bounds.height > 10 else { return }
         let layout = KeyboardLayout(size: bounds.size, layer: state.layer, showsGlobe: showsGlobe,
                                     tools: preferences.tools, safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
@@ -111,7 +164,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = placements.map { placement in
                 let inToolbar = preferences.tools == .toolbar && [.voice, .paste].contains(placement.key)
-                let button = KeyButton(key: placement.key, inToolbar: inToolbar)
+                let button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
                 if placement.key.isLetter && preferences.swipe {
                     button.onStroke = { [weak self] event in self?.trackSwipe(event) }
                 }
@@ -229,6 +282,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         guard latest != preferences else { return }
         preferences = latest
         impact = nil
+        applyTheme()
         lastLayout = nil
         setNeedsLayout()
         host?.applyKeyboardSize(preferences)
@@ -531,6 +585,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             newValue.save(syncShared: true)
             if old.height != newValue.height || old.numbers != newValue.numbers {
                 self.host?.applyKeyboardSize(newValue)
+            }
+            if old.theme != newValue.theme {
+                self.applyTheme()
             }
             if old.haptics != newValue.haptics || old.clicks != newValue.clicks {
                 self.impact = nil

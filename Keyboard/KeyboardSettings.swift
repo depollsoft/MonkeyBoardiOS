@@ -40,8 +40,18 @@ struct KeyboardPreferences: Equatable, Codable {
         }
     }
 
+    enum Theme: String, CaseIterable, Codable {
+        case adaptive = "Adaptive", classic = "Classic"
+
+        @MainActor
+        var usesAdaptiveMaterial: Bool {
+            self == .adaptive && !UIAccessibility.isReduceTransparencyEnabled
+        }
+    }
+
     var height: Height
     var tools: ToolPlacement
+    var theme: Theme
     var swipe: Bool
     var autoCorrect: Bool
     var autoCapitalize: Bool
@@ -60,6 +70,7 @@ struct KeyboardPreferences: Equatable, Codable {
         }
         height = Height(rawValue: defaults.string(forKey: "keyboardHeight") ?? "") ?? .standard
         tools = ToolPlacement(rawValue: defaults.string(forKey: "toolPlacement") ?? "") ?? .toolbar
+        theme = Theme(rawValue: defaults.string(forKey: "keyboardTheme") ?? "") ?? .adaptive
         swipe = enabled("swipeTyping")
         autoCorrect = enabled("autoCorrect")
         autoCapitalize = enabled("autoCapitalize")
@@ -77,6 +88,7 @@ struct KeyboardPreferences: Equatable, Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         height = try container.decodeIfPresent(Height.self, forKey: .height) ?? .standard
         tools = try container.decodeIfPresent(ToolPlacement.self, forKey: .tools) ?? .toolbar
+        theme = try container.decodeIfPresent(Theme.self, forKey: .theme) ?? .adaptive
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
         autoCorrect = try container.decodeIfPresent(Bool.self, forKey: .autoCorrect) ?? true
         autoCapitalize = try container.decodeIfPresent(Bool.self, forKey: .autoCapitalize) ?? true
@@ -95,6 +107,7 @@ struct KeyboardPreferences: Equatable, Codable {
     func save(to defaults: UserDefaults = .standard, syncShared: Bool = false) {
         defaults.set(height.rawValue, forKey: "keyboardHeight")
         defaults.set(tools.rawValue, forKey: "toolPlacement")
+        defaults.set(theme.rawValue, forKey: "keyboardTheme")
         defaults.set(swipe, forKey: "swipeTyping")
         defaults.set(autoCorrect, forKey: "autoCorrect")
         defaults.set(autoCapitalize, forKey: "autoCapitalize")
@@ -147,6 +160,7 @@ struct KeyboardPreferences: Equatable, Codable {
         func stringArg(_ key: String) -> String? { args[key] as? String }
         if let v = stringArg("keyboardHeight").flatMap(Height.init(rawValue:)) { height = v }
         if let v = stringArg("toolPlacement").flatMap(ToolPlacement.init(rawValue:)) { tools = v }
+        if let v = stringArg("keyboardTheme").flatMap(Theme.init(rawValue:)) { theme = v }
         if let v = boolArg("swipeTyping") { swipe = v }
         if let v = boolArg("autoCorrect") { autoCorrect = v }
         if let v = boolArg("autoCapitalize") { autoCapitalize = v }
@@ -299,6 +313,7 @@ final class KeyboardSettings: UIView {
             toggle(second, "Number row", \.numbers)
             toggle(second, "Symbol hints", \.hints)
             toggle(second, "Split on wide screens", \.split)
+            select(second, "Theme", KeyboardPreferences.Theme.allCases, \.theme)
         case 1:
             toggle(first, "Auto-Correction", \.autoCorrect)
             toggle(first, "Auto-Capitalization", \.autoCapitalize)
