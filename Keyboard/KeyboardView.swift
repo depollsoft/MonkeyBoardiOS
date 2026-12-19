@@ -63,6 +63,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
     private var pinchStartDistance: CGFloat = 0
     private var pinchHandled = false
+    private var pinchBlockedByActiveSwipe = false
     private var autoSpaceContext: String?
     private var panel: UIView?
     private var state = TypingState()
@@ -74,10 +75,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var keyPitch: CGFloat = 44
     private var keyRowHeight: CGFloat = 44
     private var lastSwipeCommittedAt: TimeInterval = -.infinity
+    private var tapsSinceLastSwipe = 0
     private var activeSwipeStrokes = [ObjectIdentifier: [CGPoint]]()
+    private var nextGapSequence = 0
     private struct GapStroke {
         var points: [CGPoint]
         var swiping: Bool
+        let sequence: Int
     }
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
@@ -649,25 +653,37 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     @objc private func pinchRecognized(_ recognizer: UIPinchGestureRecognizer) {
-        guard bounds.width >= 640, panel == nil else { return }
-        guard activeSwipeStrokes.isEmpty else {
-            pinchHandled = false
-            return
-        }
-        switch recognizer.state {
+        handlePinch(
+            state: recognizer.state,
+            scale: recognizer.scale,
+            span: Self.touchSpan(recognizer, in: self),
+            touchCount: recognizer.numberOfTouches
+        )
+    }
+
+    @discardableResult
+    func handlePinch(state: UIGestureRecognizer.State, scale: CGFloat, span: CGFloat, touchCount: Int) -> Bool {
+        guard bounds.width >= 640, panel == nil else { return false }
+        switch state {
         case .began:
             pinchHandled = false
-            pinchStartDistance = Self.touchSpan(recognizer, in: self)
+            pinchBlockedByActiveSwipe = !activeSwipeStrokes.isEmpty
+            pinchStartDistance = span
+            return false
         case .changed:
-            guard !pinchHandled, recognizer.numberOfTouches >= 2 else { return }
-            let delta = Self.touchSpan(recognizer, in: self) - pinchStartDistance
-            if applyPinch(scale: recognizer.scale, distanceDelta: delta) {
+            guard !pinchHandled, !pinchBlockedByActiveSwipe, touchCount >= 2 else { return false }
+            let delta = span - pinchStartDistance
+            if applyPinch(scale: scale, distanceDelta: delta) {
                 pinchHandled = true
                 cancelGapSwipe()
                 buttons.forEach { $0.cancelAllTracking() }
+                return true
             }
+            return false
         default:
             pinchHandled = false
+            pinchBlockedByActiveSwipe = false
+            return false
         }
     }
 
@@ -734,6 +750,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         cancelGapSwipe()
         activeSwipeStrokes.removeAll()
         lastSwipeCommittedAt = -.infinity
+        tapsSinceLastSwipe = 0
         lastLayout = nil
         autoSpaceContext = nil
         swipeInsertion = nil
@@ -822,7 +839,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private var isRecentSwipe: Bool {
-        currentSwipe != nil || (ProcessInfo.processInfo.systemUptime - lastSwipeCommittedAt) < 2.5
+        isFastSwipeFlowActive()
+    }
+
+    func isFastSwipeFlowActive(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        time - lastSwipeCommittedAt < 2.5
     }
 
     func canBeginRescueStroke(on button: KeyButton, at origin: CGPoint) -> Bool {
@@ -932,6 +953,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 gap.swiping = true
             }
         }
+        if !gap.swiping {
+            let maxTravel = gap.points.dropFirst().reduce(CGFloat(0)) {
+                max($0, hypot($1.x - start.x, $1.y - start.y))
+            }
+            if maxTravel > swipeThreshold, strokeEnteredLetters(gap.points) {
+                gap.swiping = true
+            }
+        }
         activeGapStrokes[id] = gap
         if gap.swiping {
             activeSwipeStrokes[id] = gap.points
@@ -948,7 +977,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         for touch in touches where touch.view === self {
             let origin = touch.location(in: self)
             guard origin.y >= minY - 6 && origin.y <= maxY else { continue }
-            activeGapStrokes[ObjectIdentifier(touch)] = GapStroke(points: [origin], swiping: false)
+            let sequence = nextGapSequence
+            nextGapSequence += 1
+            activeGapStrokes[ObjectIdentifier(touch)] = GapStroke(points: [origin], swiping: false, sequence: sequence)
         }
     }
 
@@ -964,13 +995,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        var endings = [(sequence: Int, touch: UITouch, id: ObjectIdentifier)]()
         for touch in touches {
             let id = ObjectIdentifier(touch)
-            guard activeGapStrokes[id] != nil else { continue }
-            traceGapSwipe(touch, id: id, event: event)
-            guard let gap = activeGapStrokes.removeValue(forKey: id) else { continue }
+            if let gap = activeGapStrokes[id] {
+                endings.append((gap.sequence, touch, id))
+            }
+        }
+        endings.sort { $0.sequence < $1.sequence }
+        for item in endings {
+            traceGapSwipe(item.touch, id: item.id, event: event)
+            guard let gap = activeGapStrokes.removeValue(forKey: item.id) else { continue }
             if gap.swiping {
-                activeSwipeStrokes.removeValue(forKey: id)
+                activeSwipeStrokes.removeValue(forKey: item.id)
                 refreshTrail(animated: true)
                 _ = commitSwipe(gap.points)
             }
@@ -1080,6 +1117,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         guard let result = SwipeInsertion(words: words, before: before, after: host.afterCursor,
                                           shift: effective.shift, selected: host.hasSelection) else { return false }
         lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
+        tapsSinceLastSwipe = 0
         swipeInsertion = nil
         correction = nil
         keepSpellingContext = nil
@@ -1178,6 +1216,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             return
         }
         let isLayerSwitch = key == .symbols || key == .letters || key == .more
+        if isLayerSwitch {
+            lastSwipeCommittedAt = -.infinity
+            tapsSinceLastSwipe = 0
+        } else if key != .globe && key != .shift {
+            tapsSinceLastSwipe += 1
+            if tapsSinceLastSwipe >= 2 {
+                lastSwipeCommittedAt = -.infinity
+            }
+        }
         let undoDictation = dictationInsertion
         if !isLayerSwitch { dictationInsertion = nil }
         if key == .backspace, let undoDictation, !host.hasSelection,
@@ -1217,9 +1264,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if swipe != nil && key.isLetter {
             host.apply(.insert(" "))
             clearTapTrace()
-        } else if swipe == nil && (key.isLetter || key.isNumber || isLayerSwitch) {
-            // Two consecutive taps (or switching layers) exits active swipe flow.
-            lastSwipeCommittedAt = -.infinity
         }
         let previous = state
         let edit = state.press(key, before: host.beforeCursor, smartPeriod: preferences.doubleSpace && host.smartPeriod,

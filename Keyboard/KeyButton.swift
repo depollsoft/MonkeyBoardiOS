@@ -23,10 +23,13 @@ final class KeyButton: UIControl {
     private var previewCancelledForSwipe = false
     private var deferredBackspace = false
     private var primaryTouch: UITouch?
+    private var primaryTouchSequence = 0
+    private var nextTouchSequence = 0
     private struct SecondaryStroke {
         var points: [CGPoint]
         var swiping: Bool
         let isRescue: Bool
+        let sequence: Int
     }
     private var secondaryStrokes = [ObjectIdentifier: SecondaryStroke]()
     var onSettings: (() -> Void)?
@@ -442,6 +445,8 @@ final class KeyButton: UIControl {
         var remaining = touches
         if primaryTouch == nil, let first = remaining.first {
             primaryTouch = first
+            primaryTouchSequence = nextTouchSequence
+            nextTouchSequence += 1
             remaining.remove(first)
             super.touchesBegan([first], with: event)
             if !isTracking && touchOrigin == nil { primaryTouch = nil }
@@ -473,17 +478,30 @@ final class KeyButton: UIControl {
             super.touchesEnded(touches, with: event)
             return
         }
-        var primarySet = Set<UITouch>()
+        var endings = [(sequence: Int, isPrimary: Bool, touch: UITouch, id: ObjectIdentifier)]()
         for touch in touches {
             let id = ObjectIdentifier(touch)
-            if secondaryStrokes[id] != nil {
-                endSecondaryTouch(touch, id: id, event: event)
+            if let secondary = secondaryStrokes[id] {
+                endings.append((secondary.sequence, false, touch, id))
             } else if primaryTouch == nil || touch === primaryTouch {
-                if touch === primaryTouch { primaryTouch = nil }
-                primarySet.insert(touch)
+                endings.append((primaryTouchSequence, true, touch, id))
             }
         }
-        if !primarySet.isEmpty { super.touchesEnded(primarySet, with: event) }
+        endings.sort { $0.sequence < $1.sequence }
+        for item in endings {
+            if item.isPrimary {
+                if item.touch === primaryTouch { primaryTouch = nil }
+                if isTracking {
+                    super.touchesEnded([item.touch], with: event)
+                } else if touchOrigin != nil {
+                    endTracking(item.touch, with: event)
+                } else {
+                    super.touchesEnded([item.touch], with: event)
+                }
+            } else {
+                endSecondaryTouch(item.touch, id: item.id, event: event)
+            }
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -528,7 +546,9 @@ final class KeyButton: UIControl {
             isRescue = false
         }
         let id = ObjectIdentifier(touch)
-        secondaryStrokes[id] = SecondaryStroke(points: [location], swiping: false, isRescue: isRescue)
+        let sequence = nextTouchSequence
+        nextTouchSequence += 1
+        secondaryStrokes[id] = SecondaryStroke(points: [location], swiping: false, isRescue: isRescue, sequence: sequence)
         onFeedback?()
     }
 
@@ -544,6 +564,14 @@ final class KeyButton: UIControl {
             state.points.append(point)
             let travel = hypot(start.x - point.x, start.y - point.y)
             if !state.swiping, travel > threshold, !state.isRescue || (shouldStartRescueSwipe?(state.points) ?? true) {
+                state.swiping = true
+            }
+        }
+        if !state.swiping {
+            let maxTravel = state.points.dropFirst().reduce(CGFloat(0)) {
+                max($0, hypot($1.x - start.x, $1.y - start.y))
+            }
+            if maxTravel > threshold, !state.isRescue || (shouldStartRescueSwipe?(state.points) ?? true) {
                 state.swiping = true
             }
         }
@@ -592,7 +620,11 @@ final class KeyButton: UIControl {
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         if key == .globe { return true }
-        primaryTouch = touch
+        if primaryTouch !== touch {
+            primaryTouch = touch
+            primaryTouchSequence = nextTouchSequence
+            nextTouchSequence += 1
+        }
         dismissPressPopup(immediate: true)
         cancelled = false
         dragging = false
@@ -698,10 +730,8 @@ final class KeyButton: UIControl {
         // The initial key keeps the touch even over the gap between thumb groups.
         // If a hold preview was dismissed by sliding away on a letter key, continue recording
         // so an intentional multi-key swipe still promotes while a short slide-off cancels cleanly.
-        if !stroke.isEmpty {
-            if preview != nil {
-                recordStrokeSamples(touch, event: event)
-            } else if previewCancelledForSwipe {
+        if !stroke.isEmpty, preview == nil {
+            if previewCancelledForSwipe {
                 trace(touch, event: event)
                 return true
             } else if !isRescueStroke || swiping {
@@ -768,6 +798,9 @@ final class KeyButton: UIControl {
                 resetTracking()
                 return false
             }
+            if preview != nil, !stroke.isEmpty {
+                recordStrokeSamples(touch, event: event)
+            }
         }
         return true
     }
@@ -818,6 +851,28 @@ final class KeyButton: UIControl {
                 }
             }
         }
+        if !swiping {
+            if previewCancelledForSwipe {
+                if shouldPromoteCancelledPreviewSwipe?(stroke) == true {
+                    swiping = true
+                    previewCancelledForSwipe = false
+                    pending?.cancel()
+                    isHighlighted = false
+                    dismissPressPopup(immediate: true)
+                }
+            } else {
+                let maxTravel = stroke.dropFirst().reduce(CGFloat(0)) {
+                    max($0, hypot($1.x - start.x, $1.y - start.y))
+                }
+                if maxTravel > swipeThreshold, !isRescueStroke || (shouldStartRescueSwipe?(stroke) ?? true) {
+                    swiping = true
+                    deferredBackspace = false
+                    pending?.cancel()
+                    isHighlighted = false
+                    dismissPressPopup(immediate: true)
+                }
+            }
+        }
         if swiping { onStroke?(.drawing(stroke)) }
     }
 
@@ -840,6 +895,15 @@ final class KeyButton: UIControl {
             resetTracking()
             onStroke?(.ended(points, fallback: fallbackKey, originFrame: originFrame))
             return
+        }
+        if key == .space, !cancelled, !dragging, let touch {
+            let delta = touch.location(in: self).x - cursorAnchor
+            if abs(delta) >= 28 {
+                let steps = Int(delta / 10)
+                resetTracking()
+                onMoveCursor?(steps)
+                return
+            }
         }
         let usedAlternate = preview != nil
         let output = preview?.text.map(Key.text) ?? key
