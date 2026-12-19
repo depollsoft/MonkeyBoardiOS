@@ -3386,3 +3386,243 @@ final class DictationTests: XCTestCase {
         wait(for: [exp], timeout: 3)
     }
 }
+
+final class ContextualPredictionTests: XCTestCase {
+    private func geometry(_ width: CGFloat) -> [(String, CGRect)] {
+        let size = CGSize(width: width, height: KeyboardLayout.preferredHeight(width: width, compactHeight: false))
+        let layout = KeyboardLayout(size: size, layer: .letters, showsGlobe: true)
+        return layout.placements().compactMap {
+            guard $0.key.isLetter, case .text(let label) = $0.key else { return nil }
+            return (label, $0.frame)
+        }
+    }
+
+    private func center(_ letter: String, in keys: [(String, CGRect)]) -> CGPoint {
+        let frame = keys.first { $0.0 == letter }!.1
+        return CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    func testSurroundingContextExtraction() {
+        let empty = SurroundingContext.extract(before: "", after: "")
+        XCTAssertTrue(empty.atSentenceStart)
+        XCTAssertNil(empty.previous1)
+        XCTAssertNil(empty.next1)
+        XCTAssertFalse(empty.hasNeighborWords)
+
+        let mid = SurroundingContext.extract(before: "It still feels ", after: " a good idea")
+        XCTAssertFalse(mid.atSentenceStart)
+        XCTAssertEqual(mid.previous2, "still")
+        XCTAssertEqual(mid.previous1, "feels")
+        XCTAssertEqual(mid.next1, "a")
+        XCTAssertEqual(mid.next2, "good")
+        XCTAssertFalse(mid.afterClauseBreak)
+        XCTAssertFalse(mid.beforeClauseBreak)
+        XCTAssertTrue(mid.nearbyWords.contains("still"))
+        XCTAssertTrue(mid.nearbyWords.contains("good"))
+        XCTAssertFalse(mid.nearbyWords.contains("feels"))
+
+        let curly = SurroundingContext.extract(before: "I don’t ", after: ".")
+        XCTAssertEqual(curly.previous2, "i")
+        XCTAssertEqual(curly.previous1, "don't")
+        XCTAssertTrue(curly.beforeClauseBreak)
+        XCTAssertNil(curly.next1)
+
+        let afterSentence = SurroundingContext.extract(before: "Hello world. ", after: "")
+        XCTAssertTrue(afterSentence.atSentenceStart)
+        XCTAssertNil(afterSentence.previous1)
+        XCTAssertTrue(afterSentence.nearbyWords.contains("hello"))
+        XCTAssertTrue(afterSentence.nearbyWords.contains("world"))
+
+        let afterClause = SurroundingContext.extract(before: "Actually, ", after: "")
+        XCTAssertFalse(afterClause.atSentenceStart)
+        XCTAssertTrue(afterClause.afterClauseBreak)
+        XCTAssertEqual(afterClause.previous1, "actually")
+    }
+
+    func testContextLanguageModelLoadsAndScoresSurroundings() {
+        let model = ContextLanguageModel.shared
+        XCTAssertTrue(model.isLoaded)
+
+        let feelsCtx = SurroundingContext.extract(before: "It still feels ", after: "")
+        XCTAssertGreaterThan(
+            model.contextualFit(for: "like", in: feelsCtx),
+            model.contextualFit(for: "lime", in: feelsCtx) + 5.0
+        )
+
+        let beforeMuch = SurroundingContext.extract(before: "That is ", after: " much")
+        XCTAssertGreaterThan(
+            model.contextualFit(for: "too", in: beforeMuch),
+            model.contextualFit(for: "to", in: beforeMuch) + 4.0
+        )
+
+        let wantCtx = SurroundingContext.extract(before: "I want ", after: "")
+        XCTAssertGreaterThan(
+            model.contextualFit(for: "to", in: wantCtx),
+            model.contextualFit(for: "too", in: wantCtx) + 5.0
+        )
+
+        let dontCtx = SurroundingContext.extract(before: "I don't ", after: "")
+        let nextAfterDont = model.nextWordPredictions(in: dontCtx, limit: 5)
+        XCTAssertTrue(nextAfterDont.contains("know"), "Expected 'know' after \"I don't \", got \(nextAfterDont)")
+    }
+
+    func testContextualSwipeDecodingResolvesAmbiguousAndDriftedPaths() {
+        for width in [390.0, 801.0] {
+            let keys = geometry(width)
+            let decoder = SwipeDecoder(keys: keys)
+
+            // Drifting between 'k' and 'm' while swiping "like" after "It still feels " picks "like", not "lime".
+            let l = center("l", in: keys)
+            let i = center("i", in: keys)
+            let k = center("k", in: keys)
+            let m = center("m", in: keys)
+            let e = center("e", in: keys)
+            let driftedTowardM = CGPoint(x: k.x + (m.x - k.x) * 0.62, y: k.y + (m.y - k.y) * 0.62)
+            let feelsCtx = SurroundingContext.extract(before: "It still feels ", after: "")
+            let likeCandidates = decoder.candidates(for: [l, i, driftedTowardM, e], context: feelsCtx)
+            XCTAssertEqual(likeCandidates.first, "like", "Expected 'like' after 'It still feels' on \(width), got \(likeCandidates)")
+
+            // Identical path "to" vs "too" uses both left and right context.
+            let t = center("t", in: keys), o = center("o", in: keys)
+            let toPath = [t, CGPoint(x: (t.x + o.x) / 2, y: (t.y + o.y) / 2), o]
+            XCTAssertEqual(decoder.candidates(for: toPath, context: SurroundingContext.extract(before: "I want ", after: "")).first, "to")
+            XCTAssertEqual(decoder.candidates(for: toPath, context: SurroundingContext.extract(before: "Me ", after: "")).first, "too")
+            XCTAssertEqual(decoder.candidates(for: toPath, context: SurroundingContext.extract(before: "That is ", after: " much")).first, "too")
+            XCTAssertEqual(decoder.candidates(for: toPath, context: SurroundingContext.extract(before: "Tell me ", after: "")).first, "to")
+
+            // Identical path "its" vs "it's".
+            let s = center("s", in: keys)
+            let itsPath = [i, t, s]
+            XCTAssertEqual(decoder.candidates(for: itsPath, context: SurroundingContext.extract(before: "in ", after: "")).first, "its")
+            XCTAssertEqual(decoder.candidates(for: itsPath, context: SurroundingContext.extract(before: "", after: " going to rain")).first, "it's")
+
+            // Identical path "well" vs "we'll".
+            let w = center("w", in: keys)
+            let wellPath = [w, e, l]
+            XCTAssertEqual(decoder.candidates(for: wellPath, context: SurroundingContext.extract(before: "very ", after: "")).first, "well")
+            XCTAssertEqual(decoder.candidates(for: wellPath, context: SurroundingContext.extract(before: "I hope ", after: " be there")).first, "we'll")
+
+            // Identical path "were" vs "we're".
+            let r = center("r", in: keys)
+            let werePath = [w, e, r, e]
+            XCTAssertEqual(decoder.candidates(for: werePath, context: SurroundingContext.extract(before: "they ", after: "")).first, "were")
+            XCTAssertEqual(decoder.candidates(for: werePath, context: SurroundingContext.extract(before: "", after: " going now")).first, "we're")
+
+            // Identical path "ill" vs "I'll".
+            let illPath = [i, l]
+            XCTAssertEqual(decoder.candidates(for: illPath, context: SurroundingContext.extract(before: "I feel ", after: "")).first, "ill")
+            XCTAssertEqual(decoder.candidates(for: illPath, context: SurroundingContext.extract(before: "", after: " be there")).first, "I'll")
+
+            // Deliberate exact swipes in short tests ("To by", "My my") remain intact.
+            let b = center("b", in: keys), y = center("y", in: keys)
+            XCTAssertEqual(decoder.candidates(for: [b, y], context: SurroundingContext.extract(before: "To", after: "")).first, "by")
+            XCTAssertEqual(decoder.candidates(for: [m, y], context: SurroundingContext.extract(before: "My", after: "")).first, "my")
+        }
+    }
+
+    @MainActor
+    func testKeyboardViewCommitSwipeUsesSurroundingText() throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func keyCenter(_ letter: String) throws -> CGPoint {
+            let frame = try XCTUnwrap(buttons.first { $0.key == .text(letter) }?.frame)
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+
+        // Left + right context during live KeyboardView swipe insertion.
+        host.beforeCursor = "That is "
+        host.afterCursor = " much"
+        let t = try keyCenter("t"), o = try keyCenter("o")
+        XCTAssertTrue(keyboard.commitSwipe([t, CGPoint(x: (t.x + o.x) / 2, y: (t.y + o.y) / 2), o]))
+        XCTAssertEqual(host.beforeCursor, "That is too")
+
+        // When host disallows correction, contextual reranking turns off.
+        host.beforeCursor = "That is "
+        host.afterCursor = " much"
+        host.allowsCorrection = false
+        XCTAssertTrue(keyboard.commitSwipe([t, CGPoint(x: (t.x + o.x) / 2, y: (t.y + o.y) / 2), o]))
+        XCTAssertEqual(host.beforeCursor, "That is to")
+    }
+
+    @MainActor
+    func testContextualAutocorrectionAndRealWordRecovery() throws {
+        let engine = Completions()
+        func fix(_ before: String, after: String = "") -> String? {
+            WordContext(before: before, after: after, selected: false, shift: .off).flatMap(engine.correction)
+        }
+
+        // Real-word adjacent-key slip in strong context ("feels lime" -> "like"), while genuine uses stay untouched.
+        XCTAssertEqual(fix("it still feels lime"), "like")
+        XCTAssertEqual(fix("that looks lime"), "like")
+        XCTAssertEqual(fix("that sounds lime"), "like")
+        XCTAssertNil(fix("add fresh lime"))
+        XCTAssertNil(fix("green lime", after: " juice"))
+        XCTAssertNil(fix("Add lime juice. It feels lime"))
+
+        // Ambiguous 3-letter transpositions resolve cleanly when surrounding words disambiguate.
+        XCTAssertEqual(fix("hwo", after: " much"), "how")
+        XCTAssertEqual(fix("know hwo", after: " to"), "how")
+        XCTAssertEqual(fix("the person hwo"), "who")
+        XCTAssertEqual(fix("my onw"), "own")
+        XCTAssertEqual(fix("onw", after: " of the"), "one")
+        XCTAssertNil(fix("hwo"))
+        XCTAssertNil(fix("onw"))
+
+        // Ambiguous 4-letter adjacent-key typos disambiguate using surrounding words.
+        XCTAssertEqual(fix("what fime", after: " is it"), "time")
+        XCTAssertEqual(fix("I'm fime"), "fine")
+        XCTAssertEqual(fix("better thsn"), "than")
+        XCTAssertEqual(fix("and thsn"), "then")
+        XCTAssertEqual(fix("I wsnt", after: " to go"), "want")
+        XCTAssertEqual(fix("she wsnt", after: " home"), "went")
+
+        // Ambiguous contractions resolve when context is clear, and stay literal otherwise.
+        XCTAssertEqual(fix("its", after: " going to rain"), "it's")
+        XCTAssertNil(fix("in its"))
+        XCTAssertNil(fix("its"))
+        XCTAssertEqual(fix("ill", after: " be there"), "I'll")
+        XCTAssertNil(fix("I feel ill"))
+        XCTAssertEqual(fix("lets", after: " go home"), "let's")
+        XCTAssertNil(fix("he lets"))
+        XCTAssertNil(fix("they were", after: " going"))
+
+        // Suggestion strip surfaces and bolds contextual real-word fix when autoCorrect is on.
+        let limeCtx = try XCTUnwrap(WordContext(before: "it still feels lime", after: "", selected: false, shift: .off))
+        let limeAuto = engine.suggestions(for: limeCtx, autoCorrect: true)
+        XCTAssertTrue(limeAuto.words.dropFirst().contains("like"), "Expected 'like' in \(limeAuto.words)")
+        XCTAssertNotNil(limeAuto.autoCorrectIndex)
+    }
+
+    @MainActor
+    func testContextualNextWordAndPrefixSuggestions() throws {
+        let engine = Completions()
+        func suggest(_ before: String, after: String = "") throws -> [String] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: after, selected: false, shift: .off))
+            return engine.suggestions(for: ctx)
+        }
+
+        // Next-word predictions go far beyond the old 18-word table.
+        XCTAssertTrue((try suggest("I don't ")).contains("know"))
+        XCTAssertTrue((try suggest("on my ")).contains("way"))
+        XCTAssertTrue((try suggest("thank you ")).contains("for"))
+        XCTAssertTrue((try suggest("it feels ")).contains("like"))
+
+        // Prefix completions rank contextually expected words first.
+        XCTAssertEqual((try suggest("it feels l"))[1], "like")
+        XCTAssertEqual((try suggest("good m"))[1], "morning")
+        XCTAssertEqual((try suggest("I want t"))[1], "to")
+        XCTAssertEqual((try suggest("I don't k"))[1], "know")
+        XCTAssertEqual((try suggest("I w", after: " to go"))[1], "want")
+    }
+
+    @MainActor
+    func testContextualNextKeyPredictionFavorsExpectedLetter() {
+        let feelsCtx = SurroundingContext.extract(before: "it feels ", after: "")
+        let pred = SwipeLexicon.shared.nextKeyPrediction(for: "li", in: feelsCtx)
+        XCTAssertGreaterThan(pred.probability(for: "k"), pred.probability(for: "m") * 10)
+    }
+}
