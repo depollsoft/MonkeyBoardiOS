@@ -523,10 +523,9 @@ final class KeyButton: UIControl {
             }
         }
         if key == .space {
-            // Avoid starting cursor drag while a rescue touch that began above Space's visual cap
-            // is still above the cap (e.g. starting a swipe between bottom letters and Space).
-            let aboveSpaceCap = isRescueStroke
-                && touchOrigin.map { $0.y < capFrameInSuperview.minY } == true
+            // Avoid starting cursor drag while a rescue touch is currently above Space's visual cap
+            // (e.g. crossing from Space's top edge into the split gap or letter rows).
+            let aboveSpaceCap = isRescueStroke && !dragging
                 && touch.location(in: superview).y < capFrameInSuperview.minY
             if !aboveSpaceCap {
                 let delta = point.x - cursorAnchor

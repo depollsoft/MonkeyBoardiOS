@@ -1759,6 +1759,25 @@ final class SwipeTests: XCTestCase {
                 ])
                 XCTAssertEqual(host.beforeCursor, "very", "Duo split gap above Space -> V/E/R/Y should swipe")
                 XCTAssertTrue(host.cursorMoves.isEmpty, "Split-gap Space rescue swipe must not drag cursor")
+
+                // Starting just inside Space's top edge and moving >28pt horizontally above the cap
+                // through the Duo split gap before entering V -> E -> R -> Y still promotes to a swipe.
+                let spaceTopEdge = CGPoint(x: space.frame.maxX - 4, y: space.capFrameInSuperview.minY + 3)
+                let splitGapMid = CGPoint(x: spaceTopEdge.x + 44, y: space.capFrameInSuperview.minY - 4)
+                XCTAssertTrue(keyboard.canBeginRescueStroke(on: space, at: spaceTopEdge))
+                XCTAssertFalse(keyboard.strokeEnteredLetters([spaceTopEdge, splitGapMid]))
+                host.beforeCursor = ""
+                host.cursorMoves.removeAll()
+                traceKey(space, points: [
+                    spaceTopEdge,
+                    splitGapMid,
+                    CGPoint(x: keyV.frame.midX, y: keyV.frame.midY),
+                    CGPoint(x: keyE.frame.midX, y: keyE.frame.midY),
+                    CGPoint(x: keyR.frame.midX, y: keyR.frame.midY),
+                    CGPoint(x: keyY.frame.midX, y: keyY.frame.midY)
+                ])
+                XCTAssertEqual(host.beforeCursor, "very", "Space top edge -> split gap -> V/E/R/Y should swipe")
+                XCTAssertTrue(host.cursorMoves.isEmpty, "Space top-edge rescue swipe via split gap must not drag cursor")
             }
 
             // Rescue stroke from top edge of Return crossing Backspace (>32pt above Return) into L->I->K->E.
