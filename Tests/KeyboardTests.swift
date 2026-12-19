@@ -1950,3 +1950,320 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(KeyboardView.isShortRolledTap([CGPoint(x: 100, y: 100), CGPoint(x: 132, y: 100)], pitch: 39))
     }
 }
+
+final class UserDictionaryTests: XCTestCase {
+    @MainActor
+    private func makeIsolatedDictionary() throws -> (UserDictionary, UserDefaults, String) {
+        let suite = "UserDictionaryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+        return (dictionary, defaults, suite)
+    }
+
+    @MainActor
+    func testNormalizationPersistenceAndCRUD() throws {
+        XCTAssertNil(UserDictionary.normalize(""))
+        XCTAssertNil(UserDictionary.normalize("a"))
+        XCTAssertNil(UserDictionary.normalize("123"))
+        XCTAssertNil(UserDictionary.normalize("two words"))
+        XCTAssertNil(UserDictionary.normalize("hello!"))
+        XCTAssertNil(UserDictionary.normalize(String(repeating: "a", count: 36)))
+        XCTAssertEqual(UserDictionary.normalize("  O’Brien \n"), "O'Brien")
+        XCTAssertEqual(UserDictionary.normalize("Wi-Fi"), "Wi-Fi")
+        XCTAssertEqual(UserDictionary.normalize("k8s"), "k8s")
+        XCTAssertEqual(UserDictionary.normalize("MonkeySSH"), "MonkeySSH")
+
+        let (dictionary, defaults, suite) = try makeIsolatedDictionary()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertTrue(dictionary.add("zorgblat"))
+        XCTAssertFalse(dictionary.add("zorgblat"))
+        XCTAssertTrue(dictionary.add("MonkeySSH"))
+        XCTAssertTrue(dictionary.add("alpha"))
+        XCTAssertEqual(dictionary.words, ["alpha", "MonkeySSH", "zorgblat"])
+        XCTAssertTrue(dictionary.contains("monkeyssh"))
+        XCTAssertEqual(dictionary.canonicalWord(for: "MONKEYSSH"), "MonkeySSH")
+
+        // Updating casing replaces the existing case-insensitive entry.
+        XCTAssertTrue(dictionary.add("Zorgblat"))
+        XCTAssertEqual(dictionary.words, ["alpha", "MonkeySSH", "Zorgblat"])
+
+        // Editing updates the word and keeps alphabetical order.
+        XCTAssertTrue(dictionary.update(oldWord: "Zorgblat", to: "beta"))
+        XCTAssertEqual(dictionary.words, ["alpha", "beta", "MonkeySSH"])
+        XCTAssertFalse(dictionary.contains("zorgblat"))
+
+        // Persists and reloads into a fresh instance.
+        let reloaded = UserDictionary(defaults: defaults, syncShared: false)
+        XCTAssertEqual(reloaded.words, ["alpha", "beta", "MonkeySSH"])
+
+        // Prefix completions return shorter matches first and exclude exact matches.
+        XCTAssertTrue(reloaded.add("alphabet"))
+        XCTAssertTrue(reloaded.add("alphanumeric"))
+        XCTAssertEqual(reloaded.completions(forPrefix: "alp"), ["alpha", "alphabet", "alphanumeric"])
+        XCTAssertEqual(reloaded.completions(forPrefix: "alpha"), ["alphabet", "alphanumeric"])
+
+        // Removal and clear persist.
+        XCTAssertTrue(reloaded.remove("beta"))
+        XCTAssertFalse(reloaded.contains("beta"))
+        reloaded.removeAll()
+        XCTAssertTrue(reloaded.words.isEmpty)
+        XCTAssertTrue(UserDictionary(defaults: defaults, syncShared: false).words.isEmpty)
+    }
+
+    @MainActor
+    func testCompletionsAutocorrectAndSwipeUseUserDictionary() throws {
+        let (dictionary, defaults, suite) = try makeIsolatedDictionary()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let engine = Completions(userDictionary: dictionary)
+
+        func context(_ text: String, shift: TypingState.Shift = .off) throws -> WordContext {
+            try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: shift))
+        }
+
+        // Misspelled and unknown words are flagged; real English and protected terms are not.
+        XCTAssertTrue(engine.isAssumedMisspelled(for: try context("zorgblat")))
+        XCTAssertTrue(engine.isAssumedMisspelled(for: try context("MonkeySSH")))
+        XCTAssertTrue(engine.isAssumedMisspelled(for: try context("teh")))
+        XCTAssertTrue(engine.isAssumedMisspelled(for: try context("d9nt")))
+        XCTAssertFalse(engine.isAssumedMisspelled(for: try context("hello")))
+        XCTAssertFalse(engine.isAssumedMisspelled(for: try context("serendipity")))
+        XCTAssertFalse(engine.isAssumedMisspelled(for: try context("git")))
+        XCTAssertFalse(engine.isAssumedMisspelled(for: try context("a")))
+
+        // Adding a custom word stops autocorrection, prioritizes prefix completion, and aids typo recovery.
+        dictionary.add("zorgblat")
+        XCTAssertFalse(engine.isAssumedMisspelled(for: try context("zorgblat")))
+        XCTAssertNil(engine.correction(for: try context("zorgblat")))
+        XCTAssertEqual(engine.suggestions(for: try context("zorg")).prefix(2), ["zorg", "zorgblat"])
+        XCTAssertEqual(engine.suggestions(for: try context("Zorg")).prefix(2), ["Zorg", "Zorgblat"])
+        XCTAssertEqual(engine.correction(for: try context("zorgbla")), "zorgblat")
+
+        // Saved capitalization wins over built-in capitalization during typo recovery.
+        dictionary.add("iphone")
+        XCTAssertEqual(engine.correction(for: try context("iphnoe")), "iphone")
+
+        // Mixed-case custom word preserves casing in prefix completions and offers canonical case on exact lowercase match.
+        dictionary.add("MonkeySSH")
+        XCTAssertEqual(engine.suggestions(for: try context("monk"))[1], "MonkeySSH")
+        XCTAssertEqual(engine.suggestions(for: try context("monkeyssh"))[1], "MonkeySSH")
+
+        // Adding a word that was previously in built-in substitutions stops autocorrecting it.
+        dictionary.add("teh")
+        XCTAssertNil(engine.correction(for: try context("teh")))
+        XCTAssertFalse(engine.isAssumedMisspelled(for: try context("teh")))
+
+        // Saved words take priority over built-in `following` suggestions while still
+        // preserving a slot for any pending auto-correction.
+        dictionary.add("aardvark")
+        let followingPrefix = try context("how a")
+        XCTAssertEqual(engine.suggestions(for: followingPrefix).prefix(2), ["a", "aardvark"])
+
+        // Words containing a digit (like k8s) autocomplete and avoid accidental-digit correction.
+        dictionary.add("k8s")
+        XCTAssertNil(engine.correction(for: try context("k8s")))
+        XCTAssertEqual(engine.suggestions(for: try context("k8")), ["k8", "k8s"])
+
+        // Custom words are also swipeable via extraBuckets.
+        let size = CGSize(width: 390, height: KeyboardLayout.preferredHeight(width: 390, compactHeight: false))
+        let keys = KeyboardLayout(size: size, layer: .letters, showsGlobe: true).placements().compactMap { placement -> (String, CGRect)? in
+            guard placement.key.isLetter, case .text(let label) = placement.key else { return nil }
+            return (label, placement.frame)
+        }
+        let decoder = SwipeDecoder(keys: keys)
+        var trace = [CGPoint]()
+        for letter in "zorgblat" {
+            let frame = try XCTUnwrap(keys.first { $0.0 == String(letter) }?.1)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            if let prev = trace.last {
+                for fraction in [0.25, 0.5, 0.75] {
+                    trace.append(CGPoint(x: prev.x + (point.x - prev.x) * fraction,
+                                         y: prev.y + (point.y - prev.y) * fraction))
+                }
+            }
+            trace.append(point)
+        }
+        let candidates = decoder.candidates(for: trace, extraBuckets: dictionary.swipeBuckets)
+        XCTAssertEqual(candidates.first, "zorgblat")
+    }
+
+    @MainActor
+    func testKeyboardViewLearnsExplicitlySelectedMisspelledWords() async throws {
+        final class MockHost: KeyboardHost {
+            var text = ""
+            var afterCursor: String? = ""
+            var beforeCursor: String? { text }
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            var returnType: UIReturnKeyType = .default
+            var isPreview = true
+            var hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {
+                switch edit {
+                case .insert(let value): text.append(value)
+                case .delete: if !text.isEmpty { text.removeLast() }
+                case .replaceSpaceWithPeriod:
+                    if !text.isEmpty { text.removeLast() }
+                    text.append(". ")
+                }
+            }
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        _ = SwipeLexicon.shared
+        let (dictionary, defaults, suite) = try makeIsolatedDictionary()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let host = MockHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: dictionary)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        let bar = try XCTUnwrap(keyboard.subviews.first { $0 is SuggestionBar } as? SuggestionBar)
+        func press(_ key: Key) {
+            let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
+            button?.onPress?(key, nil)
+        }
+        func suggestion(_ index: Int) -> UIButton? {
+            bar.subviews.first?.subviews
+                .compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "completion.\(index)" }
+        }
+        func tapSuggestion(_ index: Int) throws {
+            let button = try XCTUnwrap(suggestion(index))
+            button.sendActions(for: .touchUpInside)
+        }
+
+        // 1. Start-of-sentence auto-capitalized unknown word: selecting quoted slot 0 learns lowercase.
+        for ch in "zorgblat" { press(.text(String(ch))) }
+        XCTAssertEqual(host.text, "Zorgblat")
+        await bar.pendingUpdate()
+        try tapSuggestion(0)
+        XCTAssertEqual(host.text, "Zorgblat ")
+        XCTAssertEqual(dictionary.words, ["zorgblat"])
+
+        // Future typing of the prefix suggests the learned word.
+        for ch in "zorg" { press(.text(String(ch))) }
+        await bar.pendingUpdate()
+        XCTAssertEqual(suggestion(1)?.title(for: .normal), "zorgblat")
+        try tapSuggestion(1)
+        XCTAssertEqual(host.text, "Zorgblat zorgblat ")
+
+        // 2. Deliberate mid-sentence Shift preserves capitalization.
+        press(.shift)
+        for ch in "depollian" { press(.text(String(ch))) }
+        XCTAssertTrue(host.text.hasSuffix("Depollian"))
+        await bar.pendingUpdate()
+        try tapSuggestion(0)
+        XCTAssertTrue(dictionary.words.contains("Depollian"))
+
+        // 3. Selecting a valid English word in slot 0 does NOT add it to the user dictionary.
+        for ch in "hello" { press(.text(String(ch))) }
+        await bar.pendingUpdate()
+        try tapSuggestion(0)
+        XCTAssertFalse(dictionary.contains("hello"))
+
+        // 4. Undoing an autocorrection via Backspace + Space does NOT learn the word,
+        //    whereas explicitly tapping the quoted slot 0 DOES learn it.
+        host.text = ""
+        keyboard.startEditing()
+        for ch in "teh" { press(.text(String(ch))) }
+        press(.space)
+        XCTAssertEqual(host.text, "The ")
+        press(.backspace)
+        XCTAssertEqual(host.text, "Teh")
+        press(.space)
+        XCTAssertEqual(host.text, "Teh ")
+        XCTAssertFalse(dictionary.contains("teh"))
+
+        for ch in "teh" { press(.text(String(ch))) }
+        await bar.pendingUpdate()
+        try tapSuggestion(0)
+        XCTAssertTrue(dictionary.contains("teh"))
+
+        // Now typing "teh" + Space keeps "teh " instead of autocorrecting to "the ".
+        for ch in "teh" { press(.text(String(ch))) }
+        press(.space)
+        XCTAssertTrue(host.text.hasSuffix("teh "))
+
+        // 5. Swiping a built-in word preserves capitalization saved in the user dictionary.
+        dictionary.add("Hello")
+        host.text = "Say"
+        keyboard.sync(cursorMoved: true)
+        let letterButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        var swipePoints = [CGPoint]()
+        for ch in "hello" {
+            let button = try XCTUnwrap(letterButtons.first { $0.key == .text(String(ch)) })
+            let point = CGPoint(x: button.frame.midX, y: button.frame.midY)
+            if let prev = swipePoints.last {
+                for fraction in [0.25, 0.5, 0.75] {
+                    swipePoints.append(CGPoint(x: prev.x + (point.x - prev.x) * fraction,
+                                               y: prev.y + (point.y - prev.y) * fraction))
+                }
+            }
+            swipePoints.append(point)
+        }
+        XCTAssertTrue(keyboard.commitSwipe(swipePoints))
+        XCTAssertEqual(host.text, "Say Hello")
+    }
+
+    @MainActor
+    func testCrossInstanceSharedMutationsMergeWithoutDataLoss() throws {
+        final class InMemorySharedStore: UserDictionarySharedStore {
+            var stored: UserDictionary.StoredState?
+            func read() -> UserDictionary.StoredState? { stored }
+            func write(_ state: UserDictionary.StoredState) { stored = state }
+        }
+
+        let sharedStore = InMemorySharedStore()
+        let suiteA = "UserDictionaryTests.App.\(UUID().uuidString)"
+        let suiteB = "UserDictionaryTests.Ext.\(UUID().uuidString)"
+        let defaultsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+        let defaultsB = try XCTUnwrap(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let appDict = UserDictionary(defaults: defaultsA, syncShared: false, sharedStore: sharedStore)
+        let extDict = UserDictionary(defaults: defaultsB, syncShared: false, sharedStore: sharedStore)
+
+        // Extension adds "alpha"; app adds "beta" without reloading first -> both survive.
+        XCTAssertTrue(extDict.add("alpha"))
+        XCTAssertTrue(appDict.add("beta"))
+        XCTAssertEqual(appDict.words, ["alpha", "beta"])
+
+        // Extension adds "gamma" without reloading first -> all three survive.
+        XCTAssertTrue(extDict.add("gamma"))
+        XCTAssertEqual(extDict.words, ["alpha", "beta", "gamma"])
+
+        // Batch removal deletes multiple words atomically and propagates on reload.
+        XCTAssertTrue(appDict.remove(["alpha", "gamma"]))
+        XCTAssertEqual(appDict.words, ["beta"])
+        extDict.reload()
+        XCTAssertEqual(extDict.words, ["beta"])
+
+        // Deleting more than 200 words individually never resurrects stale entries on reload.
+        let bulkWords = (0..<205).map { "bulkword\($0)" }
+        for word in bulkWords { XCTAssertTrue(extDict.add(word)) }
+        appDict.reload()
+        XCTAssertTrue(appDict.remove(bulkWords))
+        extDict.reload()
+        XCTAssertEqual(extDict.words, ["beta"])
+
+        // Clear propagates, and words added afterward survive the clear timestamp.
+        appDict.removeAll()
+        extDict.reload()
+        XCTAssertTrue(extDict.words.isEmpty)
+        XCTAssertTrue(extDict.add("delta"))
+        appDict.reload()
+        XCTAssertEqual(appDict.words, ["delta"])
+    }
+}

@@ -45,7 +45,7 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 
 ## Type and edit
 
-- Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling. The keyboard can suggest a contraction or a spelling fix. Typing punctuation after a completed word removes the space the keyboard just added.
+- Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling, and when the keyboard assumed that word was misspelled, adds it to your local dictionary for future autocompletion. Manage saved words from the Dictionary button in the companion app. Typing punctuation after a completed word removes the space the keyboard just added.
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
 - Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
@@ -60,7 +60,7 @@ Apple controls the microphone. [The Duo’s system dictation key can differ betw
 
 iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to Monkey Keyboard afterward. On standalone email fields and one-time code fields where Monkey Keyboard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. Monkey Keyboard turns off auto-correction, double-space period and word suggestions on those literal fields.
 
-This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary with a short list of common words and phrases. They are independent of Apple QuickType and contain no personal typing history.
+This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, a short list of common words and phrases, and any words you explicitly save to your local dictionary in the app. They are independent of Apple QuickType and do not record general typing history.
 
 ## CI, TestFlight, and Firebase App Distribution
 

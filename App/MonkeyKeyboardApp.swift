@@ -38,6 +38,7 @@ private extension Color {
 private struct Playground: View {
     let sample: SampleDocument
     @State private var showSetup = false
+    @State private var showDictionary = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
 
@@ -62,11 +63,20 @@ private struct Playground: View {
                             .accessibilityAddTraits(.isHeader)
                             .layoutPriority(1)
                         Spacer(minLength: 0)
-                        Button("Settings", systemImage: "slider.horizontal.3") {
-                            sample.keyboard.showSettings()
+                        HStack(spacing: 4) {
+                            Button("Dictionary", systemImage: "text.book.closed") {
+                                sample.editor.resignFirstResponder()
+                                showDictionary = true
+                            }
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                            .accessibilityIdentifier("openDictionary")
+                            Button("Settings", systemImage: "slider.horizontal.3") {
+                                sample.keyboard.showSettings()
+                            }
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
                         }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
                         Button("Set Up") {
                             sample.editor.resignFirstResponder()
                             showSetup = true
@@ -132,6 +142,166 @@ private struct Playground: View {
         .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
             SetupGuide()
         }
+        .sheet(isPresented: $showDictionary, onDismiss: {
+            sample.reloadUserDictionary()
+            sample.focus()
+        }) {
+            UserDictionaryView(dictionary: UserDictionary.shared)
+        }
+    }
+}
+
+private struct UserDictionaryView: View {
+    let dictionary: UserDictionary
+    @Environment(\.dismiss) private var dismiss
+    @State private var newWord = ""
+    @State private var searchText = ""
+    @State private var validationMessage: String?
+    @State private var editingOriginal: String?
+    @State private var editingText = ""
+    @State private var isEditingWord = false
+    @State private var confirmClear = false
+
+    private var filteredWords: [String] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return dictionary.words }
+        return dictionary.words.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 10) {
+                        TextField("Add a word", text: $newWord)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .accessibilityIdentifier("dictionary.addField")
+                            .onSubmit(addWord)
+                            .onChange(of: newWord) { _, _ in
+                                if validationMessage != nil { validationMessage = nil }
+                            }
+                        Button("Add", action: addWord)
+                            .font(.headline)
+                            .disabled(newWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("dictionary.addButton")
+                    }
+                } footer: {
+                    if let validationMessage {
+                        Text(validationMessage)
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("Words you keep from the suggestion bar when flagged as misspelled are saved here for future autocompletion.")
+                    }
+                }
+
+                if dictionary.words.isEmpty {
+                    Section {
+                        ContentUnavailableView(
+                            "No saved words",
+                            systemImage: "text.book.closed",
+                            description: Text("Add a word above, or tap a quoted word in the suggestion bar while typing.")
+                        )
+                        .listRowBackground(Color.clear)
+                    }
+                } else if filteredWords.isEmpty {
+                    Section {
+                        ContentUnavailableView.search(text: searchText)
+                            .listRowBackground(Color.clear)
+                    }
+                } else {
+                    Section {
+                        ForEach(filteredWords, id: \.self) { word in
+                            Button {
+                                editingOriginal = word
+                                editingText = word
+                                isEditingWord = true
+                            } label: {
+                                HStack {
+                                    Text(word)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "pencil")
+                                        .font(.footnote)
+                                        .foregroundStyle(.tertiary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .accessibilityIdentifier("dictionary.word.\(word)")
+                            .accessibilityHint("Tap to edit")
+                        }
+                        .onDelete { offsets in
+                            let selected = offsets.map { filteredWords[$0] }
+                            dictionary.remove(selected)
+                        }
+                    } header: {
+                        Text(dictionary.words.count == 1 ? "1 saved word" : "\(dictionary.words.count) saved words")
+                    } footer: {
+                        Text("Saved words stay on this device and are never sent anywhere. Turn on Allow Full Access in iOS Settings to share them with the installed keyboard.")
+                    }
+
+                    if searchText.isEmpty {
+                        Section {
+                            Button("Clear Dictionary", role: .destructive) {
+                                confirmClear = true
+                            }
+                            .accessibilityIdentifier("dictionary.clearAll")
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search words")
+            .navigationTitle("Dictionary")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !dictionary.words.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        EditButton()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("dictionary.done")
+                }
+            }
+            .alert("Edit word", isPresented: $isEditingWord) {
+                TextField("Word", text: $editingText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Cancel", role: .cancel) {}
+                Button("Save") {
+                    if let original = editingOriginal {
+                        dictionary.update(oldWord: original, to: editingText)
+                    }
+                }
+                .disabled(UserDictionary.normalize(editingText) == nil)
+            } message: {
+                Text("Change the spelling or capitalization.")
+            }
+            .confirmationDialog("Remove all saved words?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Remove All Words", role: .destructive) {
+                    dictionary.removeAll()
+                }
+            }
+            .onAppear {
+                dictionary.reload()
+            }
+        }
+    }
+
+    private func addWord() {
+        guard let normalized = UserDictionary.normalize(newWord) else {
+            validationMessage = "Enter a single word (2 to 35 characters, no spaces, at least one letter)."
+            return
+        }
+        if dictionary.canonicalWord(for: normalized) == normalized {
+            validationMessage = "That word is already in your dictionary."
+            return
+        }
+        dictionary.add(normalized)
+        newWord = ""
+        validationMessage = nil
     }
 }
 
@@ -154,10 +324,11 @@ private struct SetupGuide: View {
                 } header: {
                     Text("Use Monkey Keyboard in other apps")
                 } footer: {
-                    Text("Typing works without Full Access. Turn on Allow Full Access to sync settings from this app and use the Paste key. Monkey Keyboard never saves or sends your typing.")
+                    Text("Typing works without Full Access. Turn on Allow Full Access to sync settings and your dictionary with this app and use the Paste key. Everything stays on your device.")
                 }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
+                    Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
                     Label("Tap the gear or hold ?123 for layout, typing and feedback.", systemImage: "slider.horizontal.3")
                     Label("For dictation, switch to Apple’s keyboard and tap its microphone.", systemImage: "mic")
@@ -341,6 +512,10 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     func reloadPreferences() {
         keyboard.reloadPreferences()
         sizing = keyboard.preferences
+    }
+
+    func reloadUserDictionary() {
+        keyboard.reloadUserDictionary()
     }
 
     func dismissKeyboard() {

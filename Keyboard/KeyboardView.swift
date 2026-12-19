@@ -35,6 +35,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private(set) var preferences = KeyboardPreferences.load()
+    private let userDictionary: UserDictionary
     private(set) var backdropView: UIVisualEffectView?
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
@@ -49,7 +50,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         return (host.beforeCursor ?? "").suffix(20) == kept.before
             && (host.afterCursor ?? "").prefix(20) == kept.after
     }
-    private let suggestions = SuggestionBar()
+    private let suggestions: SuggestionBar
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
     private var pinchStartDistance: CGFloat = 0
@@ -65,7 +66,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var keyPitch: CGFloat = 44
     private var keyRowHeight: CGFloat = 44
 
-    override init(frame: CGRect) {
+    init(frame: CGRect, userDictionary: UserDictionary) {
+        self.userDictionary = userDictionary
+        self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
         Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
         settingsButton.onTap = { [weak self] in
@@ -96,11 +99,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             object: nil
         )
         addSubview(suggestions)
-        suggestions.onChoose = { [weak self] context, word in self?.choose(context, word: word) }
+        suggestions.onChoose = { [weak self] context, word, isLiteral in
+            self?.choose(context, word: word, isLiteral: isLiteral)
+        }
         layer.cornerCurve = .continuous
         layer.cornerRadius = 30
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         applyTheme()
+    }
+
+    override convenience init(frame: CGRect) {
+        self.init(frame: frame, userDictionary: .shared)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -586,17 +595,30 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func reloadPreferences() {
+        userDictionary.reload()
         let latest = KeyboardPreferences.load()
-        guard latest != preferences else { return }
-        preferences = latest
-        impact = nil
-        applyTheme()
-        lastLayout = nil
-        setNeedsLayout()
-        host?.applyKeyboardSize(preferences)
-        refreshKeys()
+        if latest != preferences {
+            preferences = latest
+            impact = nil
+            applyTheme()
+            lastLayout = nil
+            setNeedsLayout()
+            host?.applyKeyboardSize(preferences)
+            refreshKeys()
+        }
         if currentSwipe == nil {
-            suggestions.update(wordContext, autoCorrect: canAutoCorrect)
+            let context = wordContext
+            suggestions.update(context, autoCorrect: canAutoCorrect,
+                               tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+        }
+    }
+
+    func reloadUserDictionary() {
+        userDictionary.reload()
+        if currentSwipe == nil {
+            let context = wordContext
+            suggestions.update(context, autoCorrect: canAutoCorrect,
+                               tapPoints: activeTapPoints(for: context), keyMap: keyMap)
         }
     }
 
@@ -696,9 +718,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
               bounds.insetBy(dx: -28, dy: -16).contains(last),
               last.y >= toolbarBottom - 4,
               isSwipeEligible(points) else { return false }
-        var words = decoder.candidates(for: points)
-        if preferences.autoCorrect && host.allowsCorrection {
-            words = words.map { suggestions.completions.capitalizedForm(for: $0) }
+        let words = decoder.candidates(for: points, extraBuckets: userDictionary.swipeBuckets).map { word in
+            if let saved = userDictionary.canonicalWord(for: word) {
+                return saved
+            }
+            if preferences.autoCorrect && host.allowsCorrection {
+                return suggestions.completions.capitalizedForm(for: word)
+            }
+            return word
         }
         let before = host.beforeCursor
         var effective = state
@@ -744,14 +771,40 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                            selected: host.hasSelection, shift: state.shift)
     }
 
-    private func choose(_ context: WordContext, word: String) {
+    private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
         guard let host, wordContext == context else { return }
         keyFeedback()
+        if isLiteral, host.allowsCorrection {
+            learnIfAssumedMisspelled(word, context: context)
+        }
         let edit = context.edit(for: word)
         for _ in 0..<edit.deletions { host.apply(.delete) }
         if !edit.text.isEmpty { host.apply(.insert(edit.text)) }
         sync(cursorMoved: true)
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
+    }
+
+    private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {
+        let taps = activeTapPoints(for: context)
+        guard suggestions.completions.isAssumedMisspelled(for: context, tapPoints: taps, keyMap: keyMap) else {
+            return
+        }
+        let learned = wordToLearn(word, before: host?.beforeCursor)
+        userDictionary.add(learned)
+    }
+
+    private func wordToLearn(_ word: String, before: String?) -> String {
+        guard preferences.autoCapitalize,
+              let host, host.capitalization == .sentences,
+              word.count >= 2,
+              word.first?.isUppercase == true,
+              word.dropFirst().allSatisfy({ !$0.isUppercase }) else {
+            return word
+        }
+        let preceding = before.map { String($0.dropLast(word.count)) }
+        var probe = TypingState()
+        probe.updateCapitalization(before: preceding, style: .sentences)
+        return probe.shift == .once ? word.lowercased() : word
     }
 
     private func press(_ key: Key, at point: CGPoint? = nil) {
