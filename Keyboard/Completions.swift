@@ -474,34 +474,22 @@ final class Completions {
         let likely = guesses.prefix(8).filter {
             $0.allSatisfy({ $0.isASCII && $0.isLetter }) && Self.isSingleTypo(lower, $0.lowercased())
         }
-        var ranked = lower.count <= 24
+        var singleRanked = lower.count <= 24
             ? Self.scoredCandidates(for: lower, ranks: ranks, checkerGuesses: likely,
                                     tapPoints: tapPoints, keyMap: keyMap,
                                     surrounding: surrounding, contextModel: contextModel)
             : []
-        if lower.count >= 4 {
-            let userMatches = lower.count <= 24
-                ? Self.scoredUserCandidates(for: lower, userWords: userDictionary.words,
-                                            tapPoints: tapPoints, keyMap: keyMap)
-                : []
-            let bigramMatches = scoredBigramSplits(for: lower, ranks: ranks,
-                                                   tapPoints: tapPoints, keyMap: keyMap,
-                                                   surrounding: surrounding)
-                .filter { $0.score < Self.bigramAutoCorrectThreshold }
+        if lower.count >= 4, lower.count <= 24 {
+            let userMatches = Self.scoredUserCandidates(for: lower, userWords: userDictionary.words,
+                                                        tapPoints: tapPoints, keyMap: keyMap)
             if !userMatches.isEmpty {
-                ranked.append(contentsOf: userMatches)
-            }
-            if !bigramMatches.isEmpty {
-                ranked.append(contentsOf: bigramMatches)
-            }
-            if !userMatches.isEmpty || !bigramMatches.isEmpty {
-                ranked.sort { lhs, rhs in
+                singleRanked.append(contentsOf: userMatches)
+                singleRanked.sort { lhs, rhs in
                     if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score < rhs.score }
                     return (ranks[lhs.word.lowercased()] ?? 250) < (ranks[rhs.word.lowercased()] ?? 250)
                 }
             }
         }
-        guard let top = ranked.first else { return nil }
         func resolvedWordCasing(_ candidate: String) -> String {
             if let saved = userDictionary.canonicalWord(for: candidate) { return saved }
             if candidate == "i" { return "I" }
@@ -521,16 +509,38 @@ final class Completions {
             return resolvedWordCasing(candidate)
         }
         if lower.count == 3 {
-            guard let rank = ranks[top.word], rank < 1_500, top.score < 2.35 else { return nil }
+            guard let top = singleRanked.first,
+                  let rank = ranks[top.word], rank < 1_500, top.score < 2.35 else { return nil }
             // Require separation from runner-up on 3-letter typos even when tap points are present,
             // so ambiguous transpositions like "hwo" (how/who) are not silently forced unless taps or context disambiguate.
-            if ranked.count > 1, ranked[1].score - top.score < 0.34 { return nil }
+            if singleRanked.count > 1, singleRanked[1].score - top.score < 0.34 { return nil }
             return resolvedCasing(top.word)
         }
-        guard top.score < 3.25 else { return nil }
-        return resolvedCasing(top.word)
+        let singleTop = singleRanked.first.flatMap { $0.score < 3.25 ? $0 : nil }
+        // Preserve strong single-word spelling fixes (e.g. "befor" -> "before", "intoo" -> "into")
+        // rather than letting differently calibrated two-word splits override them.
+        if let singleTop, singleTop.score < Self.strongSingleWordThreshold {
+            return resolvedCasing(singleTop.word)
+        }
+        let bigramTop = scoredBigramSplits(for: lower, ranks: ranks,
+                                           tapPoints: tapPoints, keyMap: keyMap,
+                                           surrounding: surrounding)
+            .first
+            .flatMap { $0.score < Self.bigramAutoCorrectThreshold ? $0 : nil }
+        if let singleTop {
+            if let bigramTop,
+               bigramTop.score < Self.strongBigramOverrideThreshold,
+               bigramTop.score + 0.60 < singleTop.score {
+                return resolvedCasing(bigramTop.word)
+            }
+            return resolvedCasing(singleTop.word)
+        }
+        guard let bigramTop else { return nil }
+        return resolvedCasing(bigramTop.word)
     }
 
+    private static let strongSingleWordThreshold = 2.55
+    private static let strongBigramOverrideThreshold = 1.85
     private static let bigramAutoCorrectThreshold = 2.85
 
     private static let spaceAdjacentBaseCosts: [Character: Double] = [
@@ -590,6 +600,7 @@ final class Completions {
 
     private func spaceSeparatorCost(for separator: Character, at index: Int,
                                     tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> (cost: Double, confirmedNearSpace: Bool)? {
+        guard "zxcvbnm".contains(separator) else { return nil }
         if let tapPoints, let keyMap, index < tapPoints.count,
            let spaceD2 = keyMap.normalizedDistanceSquaredToSpace(from: tapPoints[index]) {
             guard spaceD2 <= 1.75 else { return nil }
@@ -757,7 +768,8 @@ final class Completions {
             if sep == "m" && !sepInfo.confirmedNearSpace { continue }
             let left = String(chars[..<sepIdx])
             let rightPrefix = String(chars[(sepIdx + 1)...])
-            guard !rightPrefix.isEmpty, rightPrefix.allSatisfy({ $0.isASCII && $0.isLetter }) else { continue }
+            guard let firstRight = rightPrefix.first, firstRight.isASCII && firstRight.isLetter,
+                  rightPrefix.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) else { continue }
             if left.count == 1 && rightPrefix.count < 2 { continue }
             let leftParts = resolveSplitPart(left, ranks: ranks)
             guard !leftParts.isEmpty else { continue }
@@ -796,7 +808,8 @@ final class Completions {
             for splitIdx in 2..<(n) {
                 let left = String(chars[..<splitIdx])
                 let rightPrefix = String(chars[splitIdx...])
-                guard !rightPrefix.isEmpty, rightPrefix.allSatisfy({ $0.isASCII && $0.isLetter }) else { continue }
+                guard let firstRight = rightPrefix.first, firstRight.isASCII && firstRight.isLetter,
+                      rightPrefix.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) else { continue }
                 if rightPrefix.count == 1 && left.count < 4 { continue }
                 let leftParts = resolveSplitPart(left, ranks: ranks)
                 guard !leftParts.isEmpty else { continue }

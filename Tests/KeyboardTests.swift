@@ -4144,6 +4144,9 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(fix("phonebnumber"), "phone number")
 
         // Single-word typos still win over bigram splits.
+        XCTAssertEqual(fix("befor"), "before")
+        XCTAssertEqual(fix("intoo"), "into")
+        XCTAssertEqual(fix("ontoo"), "onto")
         XCTAssertEqual(fix("somthing"), "something")
         XCTAssertEqual(fix("gona"), "gonna")
         XCTAssertEqual(fix("tghis"), "this")
@@ -4200,6 +4203,8 @@ final class ContextualPredictionTests: XCTestCase {
             ("dontbk", "don't know"),
             ("dontbkno", "don't know"),
             ("don'tbk", "don't know"),
+            ("youbdon'", "you don't"),
+            ("youdon'", "you don't"),
             ("ofbcour", "of course"),
             ("rightbno", "right now"),
             ("lunchbtod", "lunch today")
@@ -4270,6 +4275,13 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Sobmuch")
         press(.space)
         XCTAssertEqual(host.beforeCursor, "Sobmuch ")
+
+        // Debounce matcher normalizes apostrophes in both words and accepts any bottom-row separator.
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youbdont"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youbdon't"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youdont"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sozmuc"))
+        XCTAssertFalse(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sobmucx"))
 
         // 2. Type "Sobmuc", let suggestion bar show "So much", type "h" and tap immediately during debounce.
         host.beforeCursor = ""
