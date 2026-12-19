@@ -2019,6 +2019,189 @@ final class SwipeTests: XCTestCase {
             XCTAssertEqual(host.beforeCursor, "hello", "Space cursor drag should not insert a space (\(width))")
         }
     }
+
+    @MainActor
+    func testConsecutiveSwipesHitTestingShortSecondSwipeAndOverlappingTouches() throws {
+        _ = SwipeLexicon.shared
+        for width in [390.0, 801.0] {
+            let host = MockKeyboardHost()
+            host.capitalization = .none
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.host = host
+            keyboard.showsGlobe = true
+            keyboard.layoutIfNeeded()
+            let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+            func button(_ key: Key, right: Bool = false) throws -> KeyButton {
+                let matches = buttons.filter { $0.key == key }.sorted { $0.frame.minX < $1.frame.minX }
+                return try XCTUnwrap(right ? matches.last : matches.first)
+            }
+            func center(_ letter: String, right: Bool = false) throws -> CGPoint {
+                let b = try button(.text(letter), right: right)
+                return CGPoint(x: b.frame.midX, y: b.frame.midY)
+            }
+            func traceSwipe(_ points: [CGPoint]) throws {
+                let target = try XCTUnwrap(keyboard.hitTest(points[0], with: nil) as? KeyButton)
+                let touch = StubTouch(view: keyboard, point: points[0])
+                XCTAssertTrue(target.beginTracking(touch, with: nil))
+                var tracking = true
+                for pt in points.dropFirst() {
+                    touch.pointInReference = pt
+                    tracking = target.continueTracking(touch, with: nil)
+                    if !tracking { break }
+                }
+                if tracking { target.endTracking(touch, with: nil) }
+            }
+
+            // 1. After swiping word 1 ("the"), hitTest on lower bottom-row letters (v/b/n) must NOT
+            //    be stolen by Space via stale end-of-word language bias.
+            host.beforeCursor = ""
+            try traceSwipe([try center("t"), try center("h"), try center("e")])
+            XCTAssertEqual(host.beforeCursor, "the", "First swipe failed on \(width)")
+            let keyV = try button(.text("v"))
+            let keyB = try button(.text("b"))
+            let keyN = try button(.text("n"))
+            let space = try button(.space)
+            let bottomOfV = CGPoint(x: keyV.frame.midX, y: keyV.frame.maxY - 3)
+            let bottomOfB = CGPoint(x: keyB.frame.midX, y: keyB.frame.maxY - 3)
+            let bottomOfN = CGPoint(x: keyN.frame.midX, y: keyN.frame.maxY - 3)
+            XCTAssertTrue(keyboard.hitTest(bottomOfV, with: nil) === keyV, "Post-swipe V near bottom stolen on \(width)")
+            XCTAssertTrue(keyboard.hitTest(bottomOfB, with: nil) === keyB, "Post-swipe B near bottom stolen on \(width)")
+            XCTAssertTrue(keyboard.hitTest(bottomOfN, with: nil) === keyN, "Post-swipe N near bottom stolen on \(width)")
+            XCTAssertTrue(keyboard.hitTest(CGPoint(x: space.capFrameInSuperview.midX, y: space.capFrameInSuperview.midY), with: nil) === space)
+
+            // 2. Compact adjacent-key second swipe ("we") right after swipe 1 triggers reliably
+            //    even with short travel (~15pt on iPhone, ~21pt on Duo) that previously failed.
+            let keyW = try button(.text("w"))
+            let keyE = try button(.text("e"))
+            let pitch = keyW.frame.width
+            let shortWeStart = CGPoint(x: keyW.frame.midX + pitch * 0.28, y: keyW.frame.midY)
+            let shortWeEnd = CGPoint(x: keyE.frame.midX - pitch * 0.34, y: keyE.frame.midY)
+            try traceSwipe([shortWeStart, shortWeEnd])
+            XCTAssertEqual(host.beforeCursor, "the we", "Short second swipe 'we' failed on \(width)")
+
+            // 3. Corner-cut same-key swipe ("pop" reaching ~0.78 keys from P toward O) decodes cleanly.
+            let keyP = try button(.text("p"))
+            let keyO = try button(.text("o"))
+            let cutO = CGPoint(x: keyP.frame.midX - pitch * 0.78, y: keyO.frame.midY)
+            try traceSwipe([try center("p"), cutO, try center("p")])
+            XCTAssertEqual(host.beforeCursor, "the we pop", "Corner-cut 'pop' failed on \(width)")
+
+            // 4. Overlapping two-touch swipe starting on the SAME KeyButton ("the" -> "to"):
+            //    Touch 2 lands on T while Touch 1 is already mid-swipe from T -> H -> E.
+            host.beforeCursor = ""
+            let keyT = try button(.text("t"))
+            let touch1 = StubTouch(view: keyboard, point: try center("t"))
+            XCTAssertTrue(keyT.beginTracking(touch1, with: nil))
+            touch1.pointInReference = try center("h")
+            XCTAssertTrue(keyT.continueTracking(touch1, with: nil))
+            touch1.pointInReference = try center("e")
+            XCTAssertTrue(keyT.continueTracking(touch1, with: nil))
+
+            let touch2 = StubTouch(view: keyboard, point: try center("t"))
+            keyT.touchesBegan([touch2], with: nil)
+            touch2.pointInReference = CGPoint(x: (try center("t").x + center("o").x) / 2, y: try center("t").y)
+            keyT.touchesMoved([touch2], with: nil)
+
+            // Lift Touch 1 first, then finish Touch 2 -> both words must insert!
+            keyT.endTracking(touch1, with: nil)
+            XCTAssertEqual(host.beforeCursor, "the", "First overlapping swipe on T failed on \(width)")
+            touch2.pointInReference = try center("o")
+            keyT.touchesMoved([touch2], with: nil)
+            keyT.touchesEnded([touch2], with: nil)
+            XCTAssertEqual(host.beforeCursor, "the to", "Second overlapping swipe on same key T failed on \(width)")
+
+            // 5. Overlapping swipes on DIFFERENT keys ("hello" then "world"): both commit cleanly.
+            host.beforeCursor = ""
+            let keyH = try button(.text("h"))
+            let t1 = StubTouch(view: keyboard, point: try center("h"))
+            let t2 = StubTouch(view: keyboard, point: try center("w"))
+            XCTAssertTrue(keyH.beginTracking(t1, with: nil))
+            for ch in ["e", "l", "o"] {
+                t1.pointInReference = try center(ch)
+                XCTAssertTrue(keyH.continueTracking(t1, with: nil))
+            }
+            XCTAssertTrue(keyW.beginTracking(t2, with: nil))
+            for ch in ["o", "r"] {
+                t2.pointInReference = try center(ch)
+                XCTAssertTrue(keyW.continueTracking(t2, with: nil))
+            }
+            keyH.endTracking(t1, with: nil)
+            XCTAssertEqual(host.beforeCursor, "hello", "Overlapping first word failed on \(width)")
+            for ch in ["l", "d"] {
+                t2.pointInReference = try center(ch)
+                XCTAssertTrue(keyW.continueTracking(t2, with: nil))
+            }
+            keyW.endTracking(t2, with: nil)
+            XCTAssertEqual(host.beforeCursor, "hello world", "Overlapping second word failed on \(width)")
+
+            // 6. Post-preview swipe rescue vs deliberate alternate cancel:
+            //    Holding T until its alternate '[' opens, then sliding slightly off cancels cleanly;
+            //    continuing across T -> H -> E -> R -> E promotes to a swipe and inserts "there".
+            host.beforeCursor = ""
+            let cancelTouch = StubTouch(view: keyboard, point: try center("t"))
+            XCTAssertTrue(keyT.beginTracking(cancelTouch, with: nil))
+            keyT.showAlternate("[")
+            cancelTouch.pointInReference = CGPoint(x: keyT.frame.midX, y: keyT.frame.maxY + 26)
+            _ = keyT.continueTracking(cancelTouch, with: nil)
+            keyT.endTracking(cancelTouch, with: nil)
+            XCTAssertEqual(host.beforeCursor, "", "Short slide-off after alternate preview must cancel cleanly on \(width)")
+
+            host.beforeCursor = ""
+            let rescueTouch = StubTouch(view: keyboard, point: try center("t"))
+            XCTAssertTrue(keyT.beginTracking(rescueTouch, with: nil))
+            keyT.showAlternate("[")
+            for ch in ["h", "e", "r", "e"] {
+                rescueTouch.pointInReference = try center(ch)
+                XCTAssertTrue(keyT.continueTracking(rescueTouch, with: nil))
+            }
+            keyT.endTracking(rescueTouch, with: nil)
+            XCTAssertEqual(host.beforeCursor, "there", "Full swipe after accidental hold preview should rescue on \(width)")
+
+            // 7. Broader upper-half Space rescue and diagonal-upward drag without Space cursor hijack.
+            let upperHalfSpace = CGPoint(x: keyB.frame.midX, y: space.capFrameInSuperview.minY + space.capFrameInSuperview.height * 0.35)
+            XCTAssertTrue(keyboard.canBeginRescueStroke(on: space, at: upperHalfSpace), "Upper half of Space should rescue on \(width)")
+            host.beforeCursor = ""
+            host.cursorMoves.removeAll()
+            let diagTouch = StubTouch(view: keyboard, point: upperHalfSpace)
+            XCTAssertTrue(space.beginTracking(diagTouch, with: nil))
+            // Move diagonally up-right toward B/U/T before crossing above Space's cap: must not drag cursor.
+            diagTouch.pointInReference = CGPoint(x: upperHalfSpace.x + 29, y: upperHalfSpace.y - 12)
+            XCTAssertTrue(space.continueTracking(diagTouch, with: nil))
+            for ch in ["b", "u", "t"] {
+                diagTouch.pointInReference = try center(ch)
+                XCTAssertTrue(space.continueTracking(diagTouch, with: nil))
+            }
+            space.endTracking(diagTouch, with: nil)
+            XCTAssertTrue(host.cursorMoves.isEmpty, "Diagonal upward swipe from Space must not move cursor on \(width)")
+            XCTAssertEqual(host.beforeCursor, "but", "Diagonal upward swipe from Space should decode 'but' on \(width)")
+
+            // Pure horizontal drag on Space still moves the cursor cleanly.
+            host.beforeCursor = "hello"
+            host.cursorMoves.removeAll()
+            let horizTouch = StubTouch(view: keyboard, point: upperHalfSpace)
+            XCTAssertTrue(space.beginTracking(horizTouch, with: nil))
+            horizTouch.pointInReference = CGPoint(x: upperHalfSpace.x + 36, y: upperHalfSpace.y)
+            XCTAssertTrue(space.continueTracking(horizTouch, with: nil))
+            space.endTracking(horizTouch, with: nil)
+            XCTAssertFalse(host.cursorMoves.isEmpty, "Horizontal Space drag should still move cursor on \(width)")
+            XCTAssertEqual(host.beforeCursor, "hello", "Horizontal Space drag should not insert space on \(width)")
+
+            // 8. Six consecutive touch-driven swipes in a row (mixing bottom-row starts, short words, and standard words).
+            host.beforeCursor = ""
+            let sentence: [(word: String, path: [CGPoint])] = [
+                ("this", try ["t", "h", "i", "s"].map { try center($0) }),
+                ("is", try ["i", "s"].map { try center($0) }),
+                ("not", [bottomOfN, try center("o"), try center("t")]),
+                ("very", [bottomOfV, try center("e"), try center("r"), try center("y")]),
+                ("bad", [bottomOfB, try center("a"), try center("d")]),
+                ("now", [bottomOfN, try center("o"), try center("w")])
+            ]
+            for item in sentence {
+                try traceSwipe(item.path)
+            }
+            XCTAssertEqual(host.beforeCursor, "this is not very bad now", "Six consecutive swipes failed on \(width)")
+        }
+    }
 }
 
 @MainActor
