@@ -69,6 +69,12 @@ final class KeyButton: UIControl {
         computedCapRect(for: bounds).offsetBy(dx: frame.minX, dy: frame.minY)
     }
 
+    /// Preferred view to receive toolbar-strip touches routed to this button.
+    var preferredToolbarHitTarget: UIView {
+        if let pasteControl, pasteControl.isEnabled { return pasteControl }
+        return self
+    }
+
     static func horizontalInset(forPitch pitch: CGFloat) -> CGFloat {
         pitch < 36 ? 2.0 : 2.5
     }
@@ -238,8 +244,8 @@ final class KeyButton: UIControl {
         cap.frame = computedCapRect(for: bounds)
         if let pasteControl {
             if inToolbar {
-                let width = min(bounds.width, max(40, cap.bounds.width))
-                let height = min(bounds.height, max(34, cap.bounds.height))
+                let width = max(40, bounds.width)
+                let height = max(34, bounds.height)
                 pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
                                             width: width, height: height)
             } else {
@@ -403,6 +409,7 @@ final class KeyButton: UIControl {
             let value = object as? String
             Task { @MainActor in
                 guard let self, self.window != nil, let value, !value.isEmpty else { return }
+                self.onFeedback?()
                 self.onPaste?(value)
             }
         }
@@ -545,9 +552,9 @@ final class KeyButton: UIControl {
                 }
             }
         } else {
-            // Keep alternate-preview slide-away snappy while tolerating small thumb roll on normal taps
-            // and touches rescued from outer dead zones.
-            let (dx, dy): (CGFloat, CGFloat) = preview != nil ? (-18, -24) : (-26, -32)
+            // Keep alternate-preview slide-away snappy while tolerating small thumb roll on normal taps,
+            // toolbar controls, and touches rescued from outer dead zones.
+            let (dx, dy): (CGFloat, CGFloat) = preview != nil ? (-18, -24) : (inToolbar ? (-36, -44) : (-26, -32))
             if !Self.isWithinTrackingBounds(point: point, bounds: bounds, origin: localTouchOrigin, dx: dx, dy: dy) {
                 if isRescueStroke, preview == nil {
                     // Cancel the pending key tap/hold while continuing to track the stroke

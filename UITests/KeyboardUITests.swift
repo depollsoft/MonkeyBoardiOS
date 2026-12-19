@@ -548,4 +548,63 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(settingsVersion.label, "Version \(versionText) (\(buildText))")
         app.buttons["Done"].tap()
     }
+
+    func testToolbarRowButtonsRespondToEdgeAndSeamTaps() {
+        let app = XCUIApplication()
+        app.launchEnvironment["MONKEY_DICTATION_TEST_TRANSCRIPT"] = "testing toolbar"
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let controls = app.descendants(matching: .any)
+
+        // 1. Settings responds to a tap at its very top edge.
+        let settings = app.buttons["Keyboard settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.02)).tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
+        app.buttons["Done"].tap()
+
+        // 2. Dictate responds to a tap at its upper-right edge without Dismiss stealing it.
+        let mic = controls["key.dictate"].firstMatch
+        XCTAssertTrue(mic.waitForExistence(timeout: 4))
+        mic.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.02)).tap()
+        let panel = controls["dictation.panel"].firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 4))
+        app.buttons["Cancel dictation"].tap()
+        XCTAssertTrue(mic.waitForExistence(timeout: 4))
+
+        // 3. Suggestion bar button responds to a tap at its very top seam.
+        for key in ["h", "e", "l"] {
+            controls["key." + key].firstMatch.tap()
+        }
+        let complete = app.buttons["Insert Hello"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 4))
+        complete.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+        XCTAssertEqual(editor.value as? String, "Hello ")
+
+        // 4. Paste responds to an edge tap and rescued outer-margin / top-seam taps without falling through to Paste help.
+        app.buttons["Copy"].tap()
+        app.buttons["Clear"].tap()
+        let paste = controls["pasteText"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 4))
+        paste.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "Hello ")
+
+        // Rescued outer left margin (left of Paste's frame) and top 2pt strip above Paste.
+        app.buttons["Clear"].tap()
+        paste.coordinate(withNormalizedOffset: CGVector(dx: -0.08, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4), "Outer left margin tap beside Paste should paste")
+        XCTAssertEqual(editor.value as? String, "Hello ")
+
+        app.buttons["Clear"].tap()
+        paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.03)).tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4), "Top-seam tap above Paste should paste")
+        XCTAssertEqual(editor.value as? String, "Hello ")
+
+        app.buttons["Clear"].tap()
+        paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.008)).tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4), "Bottom-seam tap below Paste should paste")
+        XCTAssertEqual(editor.value as? String, "Hello ")
+    }
 }
