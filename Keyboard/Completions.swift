@@ -152,14 +152,15 @@ final class Completions {
         "good": ["morning", "night", "luck"], "at": ["the", "home", "work"], "what": ["is", "do", "a"],
         "have": ["a", "to", "been"], "are": ["you", "we", "the"], "let's": ["meet", "go", "do"]
     ]
-    private let suggestedContractions = [
+    // Avoid turning real words (its, well, were, ill, lets, wed) into contractions.
+    // They remain available to choose explicitly in the suggestion strip.
+    private static let suggestedContractionsMap = [
         "ill": "I'll", "id": "I'd", "lets": "let's", "its": "it's",
         "well": "we'll", "were": "we're", "wed": "we'd"
     ]
+    private var suggestedContractions: [String: String] { Self.suggestedContractionsMap }
 
-    // Avoid turning real words (its, well, were, ill, lets, wed) into contractions.
-    // They remain available to choose explicitly in the suggestion strip.
-    private let substitutions = [
+    private static let substitutionsMap = [
         "te": "the", "teh": "the", "thsi": "this", "adn": "and", "alot": "a lot",
         "im": "I'm", "ive": "I've", "dont": "don't", "cant": "can't",
         "wont": "won't", "isnt": "isn't", "arent": "aren't", "doesnt": "doesn't",
@@ -171,6 +172,62 @@ final class Completions {
         "wouldnt": "wouldn't", "couldnt": "couldn't", "shouldnt": "shouldn't", "mustnt": "mustn't",
         "wasnt": "wasn't", "werent": "weren't", "hasnt": "hasn't", "havent": "haven't", "hadnt": "hadn't"
     ]
+    private var substitutions: [String: String] { Self.substitutionsMap }
+
+    private static func isExcludedPhrase(_ value: String) -> Bool {
+        value.split(separator: " ").contains { SwipeLexicon.isExcludedCompletion(String($0)) }
+    }
+
+    /// Revalidates whether a previously offered single-word or two-word completion still matches
+    /// an extended typed prefix during suggestion-bar debounce, including split-part substitutions,
+    /// apostrophe normalization, and bottom-row space separators.
+    static func matchesTypedPrefix(_ completion: String, typed: String) -> Bool {
+        let lowerCompletion = completion.replacingOccurrences(of: "’", with: "'").lowercased()
+        let lowerTyped = typed.replacingOccurrences(of: "’", with: "'").lowercased()
+        if lowerCompletion.hasPrefix(lowerTyped) { return true }
+        let strippedCompletion = lowerCompletion.replacingOccurrences(of: "'", with: "")
+        let strippedTyped = lowerTyped.replacingOccurrences(of: "'", with: "")
+        if strippedCompletion.hasPrefix(strippedTyped) { return true }
+        guard let spaceIndex = lowerCompletion.firstIndex(of: " ") else { return false }
+        let first = String(lowerCompletion[..<spaceIndex])
+        let second = String(lowerCompletion[lowerCompletion.index(after: spaceIndex)...])
+        let firstStripped = first.replacingOccurrences(of: "'", with: "")
+        let secondStripped = second.replacingOccurrences(of: "'", with: "")
+
+        func firstPartMatches(_ rawLeft: String) -> Bool {
+            if rawLeft == first || rawLeft == firstStripped { return true }
+            if let sub = substitutionsMap[rawLeft], sub.lowercased() == first { return true }
+            if let contr = suggestedContractionsMap[rawLeft], contr.lowercased() == first { return true }
+            return false
+        }
+
+        func secondPartMatches(_ rawRight: String) -> Bool {
+            if second.hasPrefix(rawRight) { return true }
+            let rightStripped = rawRight.replacingOccurrences(of: "'", with: "")
+            if secondStripped.hasPrefix(rightStripped) { return true }
+            return false
+        }
+
+        let chars = Array(lowerTyped)
+        let n = chars.count
+        guard n >= 2 else { return false }
+
+        // Mode 1: Bottom-row separator between first word and second-word prefix.
+        if n >= 3 {
+            for sepIdx in 1..<(n - 1) where "zxcvbnm".contains(chars[sepIdx]) {
+                let rawLeft = String(chars[..<sepIdx])
+                let rawRight = String(chars[(sepIdx + 1)...])
+                if firstPartMatches(rawLeft) && secondPartMatches(rawRight) { return true }
+            }
+        }
+        // Mode 2: Omitted space between first word and second-word prefix.
+        for splitIdx in 1..<n {
+            let rawLeft = String(chars[..<splitIdx])
+            let rawRight = String(chars[splitIdx...])
+            if firstPartMatches(rawLeft) && secondPartMatches(rawRight) { return true }
+        }
+        return false
+    }
 
     // Keep common short developer terms and chat abbreviations literal when pressing Space.
     private static let protectedTerms: Set<String> = [
@@ -742,6 +799,8 @@ final class Completions {
         func recordCompletion(display1: String, key1: String, rank1: Int,
                               display2: String, key2: String, rank2: Int,
                               sepCost: Double, gain: Double) {
+            guard !SwipeLexicon.isExcludedCompletion(key1),
+                  !SwipeLexicon.isExcludedCompletion(key2) else { return }
             let freq1 = 0.16 * log(Double(rank1 + 10))
             let freq2 = 0.16 * log(Double(rank2 + 10))
             let bigramBonus = gain > 0 ? 0.95 * tanh(gain / 11.0) : 0
@@ -1217,7 +1276,7 @@ final class Completions {
         func append(_ value: String, allowExcluded: Bool = false) {
             let word = context.styled(value)
             guard words.count < 3, !word.isEmpty else { return }
-            if !allowExcluded && SwipeLexicon.isExcludedCompletion(word) { return }
+            if !allowExcluded && Self.isExcludedPhrase(word) { return }
             guard word != raw,
                   !words.dropFirst().contains(where: { $0.lowercased() == word.lowercased() }) else { return }
             words.append(word)
@@ -1253,7 +1312,7 @@ final class Completions {
         let lexicon = SwipeLexicon.shared
         // Show the exact spelling fix that Space would apply so autocorrection never surprises the user.
         if let pending, !pending.isEmpty, pending != raw,
-           (!SwipeLexicon.isExcludedCompletion(pending) || userDictionary.contains(pending)) {
+           (!Self.isExcludedPhrase(pending) || userDictionary.contains(pending)) {
             if !words.dropFirst().contains(where: { $0.lowercased() == pending.lowercased() }) {
                 if words.count < 3 {
                     words.append(pending)

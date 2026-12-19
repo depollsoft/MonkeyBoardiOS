@@ -4214,6 +4214,10 @@ final class ContextualPredictionTests: XCTestCase {
                           "Expected '\(expected)' for '\(input)', got \(res.words)")
         }
 
+        // Excluded profanity words never leak into bigram completions.
+        XCTAssertFalse((try suggest("shitbhapp")).words.dropFirst().contains("shit happens"))
+        XCTAssertFalse((try suggest("fuckbth")).words.dropFirst().contains(where: { $0.lowercased().hasPrefix("fuck ") }))
+
         // Real single-word prefixes are not displaced by bigram completions.
         let forb = try suggest("forb")
         XCTAssertTrue(forb.words.dropFirst().contains("forbidden"), "Unexpected 'forb' suggestions: \(forb.words)")
@@ -4276,10 +4280,12 @@ final class ContextualPredictionTests: XCTestCase {
         press(.space)
         XCTAssertEqual(host.beforeCursor, "Sobmuch ")
 
-        // Debounce matcher normalizes apostrophes in both words and accepts any bottom-row separator.
+        // Debounce matcher normalizes apostrophes, split-part substitutions, and any bottom-row separator.
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youbdont"))
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youbdon't"))
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youdont"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("the morning", typed: "tehbmorn"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("the morning", typed: "tehmorn"))
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sozmuc"))
         XCTAssertFalse(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sobmucx"))
 

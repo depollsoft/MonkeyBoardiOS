@@ -1270,33 +1270,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     static func completionMatchesTypedPrefix(_ completion: String, typed: String) -> Bool {
-        let lowerCompletion = completion.replacingOccurrences(of: "’", with: "'").lowercased()
-        let lowerTyped = typed.replacingOccurrences(of: "’", with: "'").lowercased()
-        if lowerCompletion.hasPrefix(lowerTyped) { return true }
-        let strippedCompletion = lowerCompletion.replacingOccurrences(of: "'", with: "")
-        let strippedTyped = lowerTyped.replacingOccurrences(of: "'", with: "")
-        if strippedCompletion.hasPrefix(strippedTyped) { return true }
-        guard let spaceIndex = lowerCompletion.firstIndex(of: " ") else { return false }
-        let first = String(lowerCompletion[..<spaceIndex])
-        let second = String(lowerCompletion[lowerCompletion.index(after: spaceIndex)...])
-        let firstVariants = first.contains("'") ? [first, first.replacingOccurrences(of: "'", with: "")] : [first]
-        let secondVariants = second.contains("'") ? [second, second.replacingOccurrences(of: "'", with: "")] : [second]
-        let typedVariants = lowerTyped.contains("'") ? [lowerTyped, strippedTyped] : [lowerTyped]
-        for candidateTyped in typedVariants {
-            for w1 in firstVariants {
-                for w2 in secondVariants {
-                    if (w1 + w2).hasPrefix(candidateTyped) { return true }
-                    if candidateTyped.hasPrefix(w1), candidateTyped.count > w1.count {
-                        let afterFirst = candidateTyped.dropFirst(w1.count)
-                        if let sep = afterFirst.first, "zxcvbnm".contains(sep),
-                           w2.hasPrefix(String(afterFirst.dropFirst())) {
-                            return true
-                        }
-                    }
-                }
-            }
-        }
-        return false
+        Completions.matchesTypedPrefix(completion, typed: typed)
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {
