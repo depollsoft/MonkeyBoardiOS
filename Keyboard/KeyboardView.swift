@@ -81,13 +81,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
         Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
+        settingsButton.onFeedback = { [weak self] in self?.keyFeedback() }
         settingsButton.onTap = { [weak self] in
-            self?.keyFeedback()
             self?.showSettings()
         }
         addSubview(settingsButton)
+        dismissButton.onFeedback = { [weak self] in self?.keyFeedback() }
         dismissButton.onTap = { [weak self] in
-            self?.keyFeedback()
             self?.host?.dismissKeyboard()
         }
         addSubview(dismissButton)
@@ -166,6 +166,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         for button in buttons {
             button.applyTheme(preferences.theme)
         }
+        settingsButton.applyTheme(preferences.theme)
+        dismissButton.applyTheme(preferences.theme)
+        suggestions.applyTheme(preferences.theme)
     }
 
     override func layoutSubviews() {
@@ -301,18 +304,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             return direct
         }
         if let button = direct as? KeyButton, button.frame.minY < 16 {
-            return button
+            return button.preferredToolbarHitTarget
         }
         let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
         let keyGridMinY = gridButtons.map(\.frame.minY).min() ?? bounds.maxY
-        // Make settings and hide-keyboard buttons forgiving only inside the toolbar strip,
-        // never stealing touches from the top key row or its outer margins.
-        if (direct === self || direct == nil), point.y < keyGridMinY {
-            for control in [settingsButton, dismissButton] where !control.isHidden {
-                if control.frame.insetBy(dx: -16, dy: -10).contains(point) {
-                    return control
-                }
-            }
+        // Resolve touches across the entire toolbar strip (0 ..< keyGridMinY) to the nearest
+        // visible toolbar control so top/bottom seams, outer margins, and inter-button gaps
+        // never drop taps or let one control steal touches from a neighbor.
+        if (direct === self || direct == nil), point.y < keyGridMinY,
+           let target = resolveToolbarHit(at: point) {
+            return target
         }
         guard !gridButtons.isEmpty else { return direct ?? self }
 
@@ -442,6 +443,44 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 && Self.verticalDistance(from: point.y, to: button.frame) <= rowHeight * 0.75
         }
         return disambiguateKey(at: point, candidates: nearby, pitch: pitch, rowHeight: rowHeight) ?? direct ?? self
+    }
+
+    private func resolveToolbarHit(at point: CGPoint) -> UIView? {
+        var targets = [(view: UIView, frame: CGRect)]()
+        if !settingsButton.isHidden {
+            targets.append((settingsButton, settingsButton.frame))
+        }
+        if !dismissButton.isHidden {
+            targets.append((dismissButton, dismissButton.frame))
+        }
+        for button in buttons where !button.isHidden && button.frame.minY < 16 {
+            targets.append((button.preferredToolbarHitTarget, button.frame))
+        }
+        if !suggestions.isHidden {
+            for button in suggestions.visibleButtons {
+                let frameInSelf = convert(button.bounds, from: button)
+                if !frameInSelf.isEmpty {
+                    targets.append((button, frameInSelf))
+                }
+            }
+        }
+        guard !targets.isEmpty else { return nil }
+        if let leftmost = targets.min(by: { $0.frame.minX < $1.frame.minX }),
+           point.x < leftmost.frame.minX {
+            return leftmost.view
+        }
+        if let rightmost = targets.max(by: { $0.frame.maxX < $1.frame.maxX }),
+           point.x > rightmost.frame.maxX {
+            return rightmost.view
+        }
+        let reach: CGFloat = 16
+        let candidates = targets.filter { Self.horizontalDistance(from: point.x, to: $0.frame) <= reach }
+        return candidates.min { lhs, rhs in
+            let dL = Self.horizontalDistance(from: point.x, to: lhs.frame)
+            let dR = Self.horizontalDistance(from: point.x, to: rhs.frame)
+            if abs(dL - dR) > 0.001 { return dL < dR }
+            return abs(point.x - lhs.frame.midX) < abs(point.x - rhs.frame.midX)
+        }?.view
     }
 
     private func nearestSpace(for x: CGFloat, spaces: [KeyButton], outerMargin: CGFloat) -> KeyButton? {
@@ -923,12 +962,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
-        guard let host, wordContext == context else { return }
+        guard let host, let liveContext = wordContext else { return }
+        let effectiveContext: WordContext
+        if liveContext == context {
+            effectiveContext = liveContext
+        } else if !isLiteral,
+                  liveContext.previous == context.previous,
+                  liveContext.atEnd == context.atEnd,
+                  !liveContext.prefix.isEmpty,
+                  liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
+                  word.lowercased().hasPrefix(liveContext.prefix.lowercased()) {
+            effectiveContext = liveContext
+        } else {
+            return
+        }
         keyFeedback()
         if isLiteral, host.allowsCorrection {
-            learnIfAssumedMisspelled(word, context: context)
+            learnIfAssumedMisspelled(word, context: effectiveContext)
         }
-        let edit = context.edit(for: word)
+        let edit = effectiveContext.edit(for: word)
         for _ in 0..<edit.deletions { host.apply(.delete) }
         if !edit.text.isEmpty { host.apply(.insert(edit.text)) }
         sync(cursorMoved: true)
@@ -1428,8 +1480,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
 /// Immediate, forgiving icon button for the top toolbar so settings and dismiss trigger reliably on one tap.
 private final class ToolbarActionButton: UIControl {
+    var onFeedback: (() -> Void)?
     var onTap: (() -> Void)?
+    private let highlightView = UIView()
     private let iconView = UIImageView()
+    private var theme: KeyboardPreferences.Theme = .adaptive
     private var localOrigin: CGPoint?
     private var cancelled = false
 
@@ -1439,6 +1494,9 @@ private final class ToolbarActionButton: UIControl {
         accessibilityTraits = .button
         accessibilityLabel = label
         accessibilityIdentifier = identifier
+        highlightView.isUserInteractionEnabled = false
+        highlightView.layer.cornerCurve = .continuous
+        addSubview(highlightView)
         iconView.image = UIImage(systemName: systemImage)
         iconView.tintColor = .secondaryLabel
         iconView.contentMode = .center
@@ -1449,18 +1507,42 @@ private final class ToolbarActionButton: UIControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func applyTheme(_ theme: KeyboardPreferences.Theme) {
+        self.theme = theme
+        updateHighlight()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        let gap = min(5.5, max(bounds.height < 26 ? 1.8 : 2.2, (bounds.height - 29) * 0.22))
+        let side: CGFloat = bounds.width < 44 ? 3 : 5
+        let capRect = CGRect(x: side, y: gap,
+                             width: max(0, bounds.width - 2 * side),
+                             height: max(0, bounds.height - 2 * gap))
+        highlightView.frame = capRect
+        highlightView.layer.cornerRadius = min(capRect.height * 0.31, capRect.width * 0.31)
         let pointSize = min(15.5, max(13, bounds.height * 0.48))
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
         iconView.frame = bounds
     }
 
     override var isHighlighted: Bool {
-        didSet { iconView.alpha = isHighlighted ? 0.35 : 1 }
+        didSet { updateHighlight() }
+    }
+
+    private func updateHighlight() {
+        iconView.alpha = isHighlighted ? 0.6 : 1
+        guard isHighlighted else {
+            highlightView.backgroundColor = .clear
+            return
+        }
+        highlightView.backgroundColor = theme.usesAdaptiveMaterial
+            ? UIColor.label.withAlphaComponent(0.14)
+            : .systemGray3
     }
 
     override func accessibilityActivate() -> Bool {
+        onFeedback?()
         onTap?()
         return true
     }
@@ -1469,12 +1551,13 @@ private final class ToolbarActionButton: UIControl {
         cancelled = false
         localOrigin = touch.location(in: self)
         isHighlighted = true
+        onFeedback?()
         return true
     }
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let point = touch.location(in: self)
-        if !KeyButton.isWithinTrackingBounds(point: point, bounds: bounds, origin: localOrigin, dx: -22, dy: -22) {
+        if !KeyButton.isWithinTrackingBounds(point: point, bounds: bounds, origin: localOrigin, dx: -36, dy: -44) {
             cancelled = true
             localOrigin = nil
             isHighlighted = false

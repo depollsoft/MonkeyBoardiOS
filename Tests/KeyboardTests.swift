@@ -2255,6 +2255,175 @@ final class TouchDisambiguationTests: XCTestCase {
         // Narrow iPhone single-key roll (32pt on 39pt pitch) counts as a short rolled tap.
         XCTAssertTrue(KeyboardView.isShortRolledTap([CGPoint(x: 100, y: 100), CGPoint(x: 132, y: 100)], pitch: 39))
     }
+
+    @MainActor
+    func testToolbarRowHitTestingZeroDeadSpaceAndNoStealing() async throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Hel"
+        for width in [390.0, 801.0] {
+            let keyboard = makeKeyboard(width: width, height: 271, host: host)
+            let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+            keyboard.sync()
+            await bar.pendingUpdate()
+            keyboard.layoutIfNeeded()
+
+            let settings = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityLabel == "Keyboard settings" })
+            let dismiss = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.dismiss" })
+            let paste = button(.paste, in: keyboard)
+            let voice = button(.voice, in: keyboard)
+            let pasteControl = try XCTUnwrap(paste.subviews.compactMap { $0 as? UIPasteControl }.first)
+            let suggestions = bar.visibleButtons
+            XCTAssertEqual(suggestions.count, 3, "width=\(width)")
+
+            // Paste control fills its toolbar button bounds so outer 2pt edges never fall through to Paste help.
+            XCTAssertEqual(pasteControl.frame.width, paste.bounds.width, accuracy: 0.01, "width=\(width)")
+            XCTAssertEqual(pasteControl.frame.height, paste.bounds.height, accuracy: 0.01, "width=\(width)")
+
+            func isTarget(_ hit: UIView?, for expected: UIView) -> Bool {
+                if expected === paste {
+                    return hit === paste || hit === pasteControl
+                }
+                return hit === expected
+            }
+
+            // Top 2pt strip and bottom 1pt seam directly above/below every toolbar control resolve to that exact control.
+            let toolbarControls: [(String, UIView, CGRect)] = [
+                ("paste", paste, paste.frame),
+                ("voice", voice, voice.frame),
+                ("settings", settings, settings.frame),
+                ("dismiss", dismiss, dismiss.frame),
+            ] + suggestions.enumerated().map { idx, btn in
+                ("completion.\(idx)", btn, keyboard.convert(btn.bounds, from: btn))
+            }
+            for (name, control, frame) in toolbarControls {
+                for y in [CGFloat(0.5), CGFloat(1.5), frame.maxY + 0.5] {
+                    for x in [frame.minX + 4, frame.midX, frame.maxX - 4] {
+                        let hit = keyboard.hitTest(CGPoint(x: x, y: y), with: nil)
+                        XCTAssertTrue(
+                            isTarget(hit, for: control),
+                            "width=\(width) \(name) missed at (\(x), \(y)): got \(String(describing: hit))"
+                        )
+                    }
+                }
+            }
+
+            // Outer left and right margins in the toolbar strip route to Paste and Dismiss.
+            XCTAssertTrue(isTarget(keyboard.hitTest(CGPoint(x: 1, y: 18), with: nil), for: paste), "width=\(width)")
+            XCTAssertTrue(keyboard.hitTest(CGPoint(x: width - 1, y: 18), with: nil) === dismiss, "width=\(width)")
+
+            if width >= 640 {
+                // Inter-button 4pt gaps on Duo split 50/50 instead of being dead or stolen by one side.
+                let pasteVoiceMid = (paste.frame.maxX + voice.frame.minX) / 2
+                XCTAssertTrue(isTarget(keyboard.hitTest(CGPoint(x: pasteVoiceMid - 0.5, y: 18), with: nil), for: paste))
+                XCTAssertTrue(keyboard.hitTest(CGPoint(x: pasteVoiceMid + 0.5, y: 18), with: nil) === voice)
+
+                let voiceSettingsMid = (voice.frame.maxX + settings.frame.minX) / 2
+                XCTAssertTrue(keyboard.hitTest(CGPoint(x: voiceSettingsMid - 0.5, y: 18), with: nil) === voice)
+                XCTAssertTrue(keyboard.hitTest(CGPoint(x: voiceSettingsMid + 0.5, y: 18), with: nil) === settings)
+
+                let lastSuggestion = try XCTUnwrap(suggestions.last)
+                let lastSuggestionFrame = keyboard.convert(lastSuggestion.bounds, from: lastSuggestion)
+                let sugDismissMid = (lastSuggestionFrame.maxX + dismiss.frame.minX) / 2
+                XCTAssertTrue(keyboard.hitTest(CGPoint(x: sugDismissMid - 0.5, y: 18), with: nil) === lastSuggestion)
+                XCTAssertTrue(keyboard.hitTest(CGPoint(x: sugDismissMid + 0.5, y: 18), with: nil) === dismiss)
+            } else {
+                // Full pixel sweep across the narrow iPhone toolbar strip has zero dead spots.
+                let keyGridMinY = keyboard.subviews.compactMap { $0 as? KeyButton }
+                    .filter { $0.frame.minY >= 16 }.map(\.frame.minY).min()!
+                var deadPoints = [CGPoint]()
+                var y: CGFloat = 0.5
+                while y < keyGridMinY {
+                    var x: CGFloat = 1
+                    while x <= width - 1 {
+                        let hit = keyboard.hitTest(CGPoint(x: x, y: y), with: nil)
+                        if hit == nil || hit === keyboard {
+                            deadPoints.append(CGPoint(x: x, y: y))
+                        }
+                        x += 4
+                    }
+                    y += 4
+                }
+                XCTAssertTrue(deadPoints.isEmpty, "Found \(deadPoints.count) dead points in iPhone toolbar: \(deadPoints.prefix(10))")
+            }
+        }
+    }
+
+    @MainActor
+    func testToolbarTrackingSlopAndSuggestionBarResponsiveness() async throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .sentences
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        keyboard.startEditing()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+
+        func pressKey(_ key: Key) {
+            button(key, in: keyboard).onPress?(key, nil)
+        }
+
+        // 1. Suggestion tapped during the 55ms debounce after typing another matching letter still completes on one tap.
+        for ch in "hel" { pressKey(.text(String(ch))) }
+        await bar.pendingUpdate()
+        let helloButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Hello" })
+        // Trigger debounce with a 4th matching letter ("l") and tap immediately without awaiting pendingUpdate.
+        pressKey(.text("l"))
+        XCTAssertFalse(bar.visibleButtons.isEmpty, "Suggestion bar must stay interactive during debounce")
+        let helloFrame = keyboard.convert(helloButton.bounds, from: helloButton)
+        // Start from the top 1.5pt seam outside the button's own bounds and roll 28pt downward before lifting.
+        let touch = StubTouch(view: keyboard, point: CGPoint(x: helloFrame.midX, y: helloFrame.minY - 1.5))
+        helloButton.touchesBegan([touch], with: nil)
+        touch.pointInReference = CGPoint(x: helloFrame.midX + 8, y: helloFrame.maxY + 28)
+        helloButton.touchesMoved([touch], with: nil)
+        helloButton.touchesEnded([touch], with: nil)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+
+        // 2. Async host selectionDidChange (sync(cursorMoved: true)) does not disable or drop the visible suggestions.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        for ch in "hel" { pressKey(.text(String(ch))) }
+        await bar.pendingUpdate()
+        let beforeSyncButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Hello" })
+        keyboard.sync(cursorMoved: true)
+        XCTAssertFalse(bar.visibleButtons.isEmpty)
+        let syncFrame = keyboard.convert(beforeSyncButton.bounds, from: beforeSyncButton)
+        let syncTouch = StubTouch(view: keyboard, point: CGPoint(x: syncFrame.midX, y: syncFrame.midY))
+        beforeSyncButton.touchesBegan([syncTouch], with: nil)
+        beforeSyncButton.touchesEnded([syncTouch], with: nil)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+
+        // 3. In-flight touch on a suggestion button is not disrupted when a debounced update finishes mid-tap.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        for ch in "hel" { pressKey(.text(String(ch))) }
+        await bar.pendingUpdate()
+        let heldButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Hello" })
+        let heldFrame = keyboard.convert(heldButton.bounds, from: heldButton)
+        let heldTouch = StubTouch(view: keyboard, point: CGPoint(x: heldFrame.midX, y: heldFrame.midY))
+        heldButton.touchesBegan([heldTouch], with: nil)
+        // Trigger a new letter update while finger is held down and let the 55ms debounce complete.
+        pressKey(.text("l"))
+        await bar.pendingUpdate()
+        XCTAssertEqual(heldButton.title(for: .normal), "Hello", "Displayed title should not swap under an active finger")
+        heldButton.touchesEnded([heldTouch], with: nil)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+
+        // 4. ToolbarActionButton (Settings/Dismiss) tolerates a 30pt thumb roll and cancels on a 55pt drag-away.
+        let settingsControl = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityLabel == "Keyboard settings" } as? UIControl)
+        let rollTouch = StubTouch(view: keyboard, point: CGPoint(x: settingsControl.frame.midX, y: settingsControl.frame.midY))
+        XCTAssertTrue(settingsControl.beginTracking(rollTouch, with: nil))
+        rollTouch.pointInReference = CGPoint(x: settingsControl.frame.midX + 10, y: settingsControl.frame.maxY + 30)
+        XCTAssertTrue(settingsControl.continueTracking(rollTouch, with: nil), "30pt thumb roll on toolbar button should not cancel")
+        rollTouch.pointInReference = CGPoint(x: settingsControl.frame.midX, y: settingsControl.frame.maxY + 55)
+        XCTAssertFalse(settingsControl.continueTracking(rollTouch, with: nil), "55pt drag-away on toolbar button should cancel")
+
+        // 5. Toolbar KeyButton (Dictate) also tolerates a 30pt thumb roll and cancels on a 55pt drag-away.
+        let voiceButton = button(.voice, in: keyboard)
+        let voiceTouch = StubTouch(view: keyboard, point: CGPoint(x: voiceButton.frame.midX, y: voiceButton.frame.midY))
+        XCTAssertTrue(voiceButton.beginTracking(voiceTouch, with: nil))
+        voiceTouch.pointInReference = CGPoint(x: voiceButton.frame.midX - 10, y: voiceButton.frame.maxY + 30)
+        XCTAssertTrue(voiceButton.continueTracking(voiceTouch, with: nil), "30pt thumb roll on Dictate toolbar button should not cancel")
+        voiceTouch.pointInReference = CGPoint(x: voiceButton.frame.midX, y: voiceButton.frame.maxY + 55)
+        XCTAssertFalse(voiceButton.continueTracking(voiceTouch, with: nil), "55pt drag-away on Dictate toolbar button should cancel")
+    }
 }
 
 final class UserDictionaryTests: XCTestCase {

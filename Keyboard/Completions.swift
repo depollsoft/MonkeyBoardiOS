@@ -803,10 +803,19 @@ final class SuggestionBar: UIView {
     private var lastDictionaryVersion = -1
     private var showingSwipe = false
     private var updateTask: Task<Void, Never>?
+    private var pendingDisplay: (() -> Void)?
     private var displayedTitles = [String]()
     private var selectedIndex: Int?
     private var autoCorrectIndex: Int?
     private let stack = UIStackView()
+
+    var visibleButtons: [UIButton] {
+        guard !isHidden, !stack.isHidden, stack.isUserInteractionEnabled else { return [] }
+        return stack.arrangedSubviews.compactMap { view in
+            guard let button = view as? UIButton, !button.isHidden else { return nil }
+            return button
+        }
+    }
 
     init(frame: CGRect, userDictionary: UserDictionary) {
         completions = Completions(userDictionary: userDictionary)
@@ -817,13 +826,16 @@ final class SuggestionBar: UIView {
         stack.isHidden = true
         addSubview(stack)
         for index in 0..<3 {
-            let button = UIButton(type: .system)
+            let button = SuggestionButton(frame: .zero)
             button.accessibilityIdentifier = "completion.\(index)"
             button.titleLabel?.font = .systemFont(ofSize: 14)
             button.titleLabel?.numberOfLines = 1
             button.titleLabel?.lineBreakMode = .byTruncatingTail
             button.titleLabel?.adjustsFontSizeToFitWidth = false
             button.setTitleColor(.label, for: .normal)
+            button.onTrackingEnded = { [weak self] in
+                self?.flushPendingDisplayIfIdle()
+            }
             stack.addArrangedSubview(button)
             if index > 0 {
                 let divider = UIView()
@@ -838,6 +850,12 @@ final class SuggestionBar: UIView {
                     divider.centerYAnchor.constraint(equalTo: button.centerYAnchor)
                 ])
             }
+        }
+    }
+
+    func applyTheme(_ theme: KeyboardPreferences.Theme) {
+        for case let button as SuggestionButton in stack.arrangedSubviews {
+            button.applyTheme(theme)
         }
     }
 
@@ -864,6 +882,7 @@ final class SuggestionBar: UIView {
 
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
         updateTask?.cancel()
+        pendingDisplay = nil
         showingSwipe = true
         display(insertion.choices, selected: insertion.index, choose: choose)
     }
@@ -874,6 +893,7 @@ final class SuggestionBar: UIView {
         choose: @escaping (Int) -> Void
     ) {
         updateTask?.cancel()
+        pendingDisplay = nil
         showingSwipe = true
         display(items.map(\.title), selected: selected, accessibilityLabels: items.map(\.accessibilityLabel), choose: choose)
     }
@@ -884,6 +904,13 @@ final class SuggestionBar: UIView {
         guard showingSwipe || newContext != context || autoCorrect != self.autoCorrect
                 || tapPoints != lastTapPoints || keyMap != lastKeyMap
                 || dictVersion != lastDictionaryVersion else { return }
+        // Host selectionDidChange callbacks clear tapTrace after our own keystrokes; keep the
+        // already-computed tap-informed suggestions for the same word instead of re-debouncing.
+        if !showingSwipe && newContext == context && autoCorrect == self.autoCorrect
+            && keyMap == lastKeyMap && dictVersion == lastDictionaryVersion
+            && tapPoints == nil && lastTapPoints != nil {
+            return
+        }
         showingSwipe = false
         context = newContext
         self.autoCorrect = autoCorrect
@@ -891,7 +918,7 @@ final class SuggestionBar: UIView {
         lastKeyMap = keyMap
         lastDictionaryVersion = dictVersion
         updateTask?.cancel()
-        stack.isUserInteractionEnabled = false
+        pendingDisplay = nil
         guard let newContext else {
             stack.isHidden = true
             return
@@ -910,9 +937,35 @@ final class SuggestionBar: UIView {
         }
     }
 
+    private var isTrackingSuggestion: Bool {
+        stack.arrangedSubviews.contains { ($0 as? SuggestionButton)?.isTrackingTouch == true }
+    }
+
+    private func flushPendingDisplayIfIdle() {
+        guard !isTrackingSuggestion, let pending = pendingDisplay else { return }
+        pendingDisplay = nil
+        pending()
+    }
+
     private func display(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
                          autoCorrect: Int? = nil, accessibilityLabels: [String]? = nil,
                          choose: @escaping (Int) -> Void) {
+        let apply: () -> Void = { [weak self] in
+            self?.applyDisplay(words, quoteFirst: quoteFirst, selected: selected,
+                               autoCorrect: autoCorrect, accessibilityLabels: accessibilityLabels,
+                               choose: choose)
+        }
+        if isTrackingSuggestion {
+            pendingDisplay = apply
+        } else {
+            pendingDisplay = nil
+            apply()
+        }
+    }
+
+    private func applyDisplay(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
+                              autoCorrect: Int? = nil, accessibilityLabels: [String]? = nil,
+                              choose: @escaping (Int) -> Void) {
         stack.isHidden = false
         selectedIndex = selected
         autoCorrectIndex = autoCorrect
@@ -972,5 +1025,103 @@ final class SuggestionBar: UIView {
             guard let button = view as? UIButton, index < visibleCount else { continue }
             button.titleLabel?.font = .systemFont(ofSize: fittedSize, weight: fontWeight(at: index))
         }
+    }
+}
+
+/// Forgiving suggestion button whose touch tracking anchors to the initial touch point so
+/// taps routed from the top/bottom toolbar seams or adjacent gaps highlight and fire cleanly.
+private final class SuggestionButton: UIButton {
+    var onTrackingEnded: (() -> Void)?
+    var isTrackingTouch: Bool { activeTouch != nil }
+    private var activeTouch: UITouch?
+    private var localOrigin: CGPoint?
+    private var cancelled = false
+    private var theme: KeyboardPreferences.Theme = .adaptive
+    private let highlightView = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        highlightView.isUserInteractionEnabled = false
+        highlightView.layer.cornerCurve = .continuous
+        insertSubview(highlightView, at: 0)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func applyTheme(_ theme: KeyboardPreferences.Theme) {
+        self.theme = theme
+        updateHighlight()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let rect = bounds.insetBy(dx: 2, dy: 2)
+        highlightView.frame = rect
+        highlightView.layer.cornerRadius = min(rect.height * 0.31, rect.width * 0.31)
+    }
+
+    override var isHighlighted: Bool {
+        didSet { updateHighlight() }
+    }
+
+    private func updateHighlight() {
+        guard isHighlighted else {
+            highlightView.backgroundColor = .clear
+            return
+        }
+        highlightView.backgroundColor = theme.usesAdaptiveMaterial
+            ? UIColor.label.withAlphaComponent(0.14)
+            : .systemGray3
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, activeTouch == nil, let touch = touches.first else { return }
+        activeTouch = touch
+        localOrigin = touch.location(in: self)
+        cancelled = false
+        isHighlighted = true
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        let point = activeTouch.location(in: self)
+        if !KeyButton.isWithinTrackingBounds(point: point, bounds: bounds, origin: localOrigin, dx: -36, dy: -44) {
+            self.activeTouch = nil
+            localOrigin = nil
+            cancelled = true
+            isHighlighted = false
+            onTrackingEnded?()
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        let shouldFire = !cancelled
+        self.activeTouch = nil
+        localOrigin = nil
+        cancelled = false
+        isHighlighted = false
+        if shouldFire { sendActions(for: .touchUpInside) }
+        onTrackingEnded?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        localOrigin = nil
+        cancelled = true
+        isHighlighted = false
+        onTrackingEnded?()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil, activeTouch != nil {
+            activeTouch = nil
+            localOrigin = nil
+            cancelled = true
+            isHighlighted = false
+            onTrackingEnded?()
+        }
+        super.willMove(toWindow: newWindow)
     }
 }
