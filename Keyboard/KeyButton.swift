@@ -524,9 +524,10 @@ final class KeyButton: UIControl {
             }
         }
         if key == .space {
-            // Avoid starting cursor drag while a touch that began above Space's visual cap
+            // Avoid starting cursor drag while a rescue touch that began above Space's visual cap
             // is still above the cap (e.g. starting a swipe between bottom letters and Space).
-            let aboveSpaceCap = touchOrigin.map { $0.y < capFrameInSuperview.minY } == true
+            let aboveSpaceCap = isRescueStroke
+                && touchOrigin.map { $0.y < capFrameInSuperview.minY } == true
                 && touch.location(in: superview).y < capFrameInSuperview.minY
             if !aboveSpaceCap {
                 let delta = point.x - cursorAnchor
@@ -544,6 +545,17 @@ final class KeyButton: UIControl {
             // and touches rescued from outer dead zones.
             let (dx, dy): (CGFloat, CGFloat) = preview != nil ? (-18, -24) : (-26, -32)
             if !Self.isWithinTrackingBounds(point: point, bounds: bounds, origin: localTouchOrigin, dx: dx, dy: dy) {
+                if isRescueStroke, preview == nil {
+                    // Cancel the pending key tap/hold while continuing to track the stroke
+                    // across intervening non-letter keys (e.g. Return -> Backspace -> L).
+                    cancelled = true
+                    deferredBackspace = false
+                    pending?.cancel()
+                    pending = nil
+                    isHighlighted = false
+                    dismissPressPopup(immediate: true)
+                    return true
+                }
                 resetTracking()
                 return false
             }

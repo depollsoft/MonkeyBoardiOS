@@ -1448,29 +1448,140 @@ final class SwipeTests: XCTestCase {
             ]))
             XCTAssertEqual(host.beforeCursor, "my", "M/Backspace gap on \(width)")
 
-            // On Duo split layout, a swipe starting inside the split gap decodes once it enters letters.
+            // On Duo split layout, a touch-driven swipe starting in the neutral split gap
+            // (where hitTest returns KeyboardView) inserts on release and stays inert on tap/cancel.
             if width >= 640 {
                 let splitGapStart = CGPoint(x: keyT.frame.maxX + 32, y: keyT.frame.midY)
                 XCTAssertTrue(keyboard.hitTest(splitGapStart, with: nil) === keyboard)
-                XCTAssertTrue(keyboard.strokeEnteredLetters([splitGapStart, CGPoint(x: keyT.frame.midX, y: keyT.frame.midY)]))
+
+                func sendGapSwipe(_ points: [CGPoint], cancel: Bool = false) {
+                    let touch = StubTouch(view: keyboard, point: points[0])
+                    keyboard.touchesBegan([touch], with: nil)
+                    for point in points.dropFirst() {
+                        touch.pointInReference = point
+                        keyboard.touchesMoved([touch], with: nil)
+                    }
+                    if cancel {
+                        keyboard.touchesCancelled([touch], with: nil)
+                    } else {
+                        keyboard.touchesEnded([touch], with: nil)
+                    }
+                }
+
+                // Tap in the neutral split gap inserts nothing.
                 host.beforeCursor = ""
-                XCTAssertTrue(keyboard.commitSwipe([
+                sendGapSwipe([splitGapStart])
+                XCTAssertEqual(host.beforeCursor, "", "Neutral split-gap tap should insert nothing")
+
+                // Drag from split gap into letters and release inserts the decoded word.
+                host.beforeCursor = ""
+                sendGapSwipe([
                     splitGapStart,
                     CGPoint(x: keyT.frame.midX, y: keyT.frame.midY),
                     CGPoint(x: keyH.frame.midX, y: keyH.frame.midY),
                     CGPoint(x: keyE.frame.midX, y: keyE.frame.midY)
-                ]))
-                XCTAssertEqual(host.beforeCursor, "the", "Duo split gap start")
+                ])
+                XCTAssertEqual(host.beforeCursor, "the", "Duo split gap touch-driven 'the'")
 
                 host.beforeCursor = ""
-                XCTAssertTrue(keyboard.commitSwipe([
+                sendGapSwipe([
                     splitGapStart,
                     CGPoint(x: keyT.frame.midX, y: keyT.frame.midY),
                     CGPoint(x: keyO.frame.midX, y: keyO.frame.midY)
-                ]))
-                XCTAssertEqual(host.beforeCursor, "to", "Duo split gap to")
+                ])
+                XCTAssertEqual(host.beforeCursor, "to", "Duo split gap touch-driven 'to'")
+
+                // Cancelled drag from split gap inserts nothing.
+                host.beforeCursor = ""
+                sendGapSwipe([
+                    splitGapStart,
+                    CGPoint(x: keyT.frame.midX, y: keyT.frame.midY),
+                    CGPoint(x: keyO.frame.midX, y: keyO.frame.midY)
+                ], cancel: true)
+                XCTAssertEqual(host.beforeCursor, "", "Cancelled split-gap swipe should insert nothing")
             }
+
+            // Rescue stroke from top edge of Return crossing Backspace (>32pt above Return) into L->I->K->E.
+            let enter = try button(.enter)
+            let keyL = try button(.text("l"))
+            let keyI = try button(.text("i"))
+            let keyK = try button(.text("k"))
+            let enterTopLeft = CGPoint(x: enter.frame.minX + 2, y: enter.frame.minY + 1)
+            XCTAssertTrue(keyboard.canBeginRescueStroke(on: enter, at: enterTopLeft), "width=\(width)")
+
+            func traceKey(_ keyButton: KeyButton, points: [CGPoint]) {
+                let touch = StubTouch(view: keyboard, point: points[0])
+                XCTAssertTrue(keyButton.beginTracking(touch, with: nil))
+                var tracking = true
+                for point in points.dropFirst() {
+                    touch.pointInReference = point
+                    tracking = keyButton.continueTracking(touch, with: nil)
+                    if !tracking { break }
+                }
+                if tracking {
+                    keyButton.endTracking(touch, with: nil)
+                }
+            }
+
+            host.beforeCursor = ""
+            let backspaceIntermediate = CGPoint(x: backspace.frame.midX, y: enter.frame.minY - 36)
+            XCTAssertTrue(backspace.frame.contains(backspaceIntermediate), "width=\(width)")
+            traceKey(enter, points: [
+                enterTopLeft,
+                // Intermediate point in Backspace > 32pt above enter.frame.minY before entering L.
+                backspaceIntermediate,
+                CGPoint(x: keyL.frame.midX, y: keyL.frame.midY),
+                CGPoint(x: keyI.frame.midX, y: keyI.frame.midY),
+                CGPoint(x: keyK.frame.midX, y: keyK.frame.midY),
+                CGPoint(x: keyE.frame.midX, y: keyE.frame.midY)
+            ])
+            XCTAssertTrue(["like", "mike"].contains(host.beforeCursor ?? ""),
+                          "Return -> Backspace -> L rescue swipe on \(width), got \(host.beforeCursor ?? "nil")")
+
+            // Dragging off Return downward without entering letters cancels cleanly without inserting newline.
+            host.beforeCursor = ""
+            traceKey(enter, points: [
+                enterTopLeft,
+                CGPoint(x: enterTopLeft.x, y: enter.frame.maxY + 42)
+            ])
+            XCTAssertEqual(host.beforeCursor, "", "Cancelled Return rescue drag should not insert newline on \(width)")
+
+            // On the symbols layer (where rescue swipes are off), horizontal dragging starting
+            // inside Space's hit area above its visual cap still moves the cursor.
+            let symbols = try button(.symbols)
+            symbols.onPress?(.symbols, nil)
+            keyboard.layoutIfNeeded()
+            let symbolsSpace = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .space })
+            host.beforeCursor = "hello"
+            host.cursorMoves.removeAll()
+            let aboveSymbolsSpaceCap = CGPoint(x: symbolsSpace.frame.midX, y: symbolsSpace.frame.minY + 1)
+            XCTAssertLessThan(aboveSymbolsSpaceCap.y, symbolsSpace.capFrameInSuperview.minY)
+            traceKey(symbolsSpace, points: [
+                aboveSymbolsSpaceCap,
+                CGPoint(x: aboveSymbolsSpaceCap.x + 36, y: aboveSymbolsSpaceCap.y)
+            ])
+            XCTAssertFalse(host.cursorMoves.isEmpty, "Space cursor drag above cap should work on symbols layer (\(width))")
+            XCTAssertEqual(host.beforeCursor, "hello", "Space cursor drag should not insert a space (\(width))")
         }
+    }
+}
+
+@MainActor
+private final class StubTouch: UITouch {
+    private let targetView: UIView
+    var pointInReference: CGPoint
+
+    init(view: UIView, point: CGPoint) {
+        self.targetView = view
+        self.pointInReference = point
+        super.init()
+    }
+
+    override var view: UIView? { targetView }
+
+    override func location(in view: UIView?) -> CGPoint {
+        guard let view else { return pointInReference }
+        return targetView.convert(pointInReference, to: view)
     }
 }
 
@@ -1500,7 +1611,8 @@ private final class MockKeyboardHost: KeyboardHost {
         }
         beforeCursor = text
     }
-    func moveCursor(by offset: Int) {}
+    var cursorMoves = [Int]()
+    func moveCursor(by offset: Int) { cursorMoves.append(offset) }
     func configureGlobe(_ button: UIControl) {}
 }
 
