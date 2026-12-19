@@ -24,7 +24,14 @@ def stamp_archive(archive: Path, build_number: str) -> None:
     if not archive.is_dir():
         sys.exit(f"Archive not found at {archive}")
 
-    app = archive / "Products/Applications/MonkeyBoard.app"
+    app_candidates = [
+        candidate
+        for name in ("MonkeyBoard.app", "MonkeyKeyboard.app")
+        if (candidate := archive / "Products/Applications" / name).is_dir()
+    ]
+    if len(app_candidates) != 1:
+        sys.exit(f"Expected exactly one app bundle (MonkeyBoard.app or MonkeyKeyboard.app) in {archive}")
+    app = app_candidates[0]
     extension = app / "PlugIns/KeyboardExtension.appex"
     for bundle in (app, extension):
         if (bundle / "_CodeSignature").exists():

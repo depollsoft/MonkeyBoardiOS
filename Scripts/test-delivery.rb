@@ -220,81 +220,87 @@ assert(
 puts 'Verified delivery workflow concurrency and job dependencies.'
 
 Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
-  archive = File.join(dir, 'MonkeyBoard.xcarchive')
-  app = File.join(archive, 'Products/Applications/MonkeyBoard.app')
-  ext = File.join(app, 'PlugIns/KeyboardExtension.appex')
-  dsym = File.join(archive, 'dSYMs/MonkeyBoard.app.dSYM/Contents')
-  FileUtils.mkdir_p([app, ext, dsym])
+  %w[MonkeyBoard MonkeyKeyboard].each do |app_name|
+    archive = File.join(dir, "#{app_name}.xcarchive")
+    app = File.join(archive, "Products/Applications/#{app_name}.app")
+    ext = File.join(app, 'PlugIns/KeyboardExtension.appex')
+    dsym = File.join(archive, "dSYMs/#{app_name}.app.dSYM/Contents")
+    FileUtils.mkdir_p([app, ext, dsym])
 
-  File.write(File.join(app, 'MonkeyBoard'), 'bin')
-  File.write(File.join(ext, 'KeyboardExtension'), 'bin')
-  File.write(File.join(app, 'Assets.car'), 'assets')
-  words = File.read(File.join(Delivery::ROOT, 'Keyboard/English.txt'))
-  File.write(File.join(app, 'English.txt'), words)
-  File.write(File.join(ext, 'English.txt'), words)
-  privacy = File.read(File.join(Delivery::ROOT, 'Keyboard/PrivacyInfo.xcprivacy'))
-  File.write(File.join(app, 'PrivacyInfo.xcprivacy'), privacy)
-  File.write(File.join(ext, 'PrivacyInfo.xcprivacy'), privacy)
+    File.write(File.join(app, app_name), 'bin')
+    File.write(File.join(ext, 'KeyboardExtension'), 'bin')
+    File.write(File.join(app, 'Assets.car'), 'assets')
+    words = File.read(File.join(Delivery::ROOT, 'Keyboard/English.txt'))
+    File.write(File.join(app, 'English.txt'), words)
+    File.write(File.join(ext, 'English.txt'), words)
+    privacy = File.read(File.join(Delivery::ROOT, 'Keyboard/PrivacyInfo.xcprivacy'))
+    File.write(File.join(app, 'PrivacyInfo.xcprivacy'), privacy)
+    File.write(File.join(ext, 'PrivacyInfo.xcprivacy'), privacy)
 
-  setup_script = <<~PY
-    import plistlib, sys
-    from pathlib import Path
-    archive = Path(sys.argv[1])
-    app = archive / "Products/Applications/MonkeyBoard.app"
-    ext = app / "PlugIns/KeyboardExtension.appex"
-    dsym = archive / "dSYMs/MonkeyBoard.app.dSYM/Contents"
-    (archive / "Info.plist").write_bytes(plistlib.dumps({
-        "ApplicationProperties": {"CFBundleShortVersionString": "1.0", "CFBundleVersion": "100"}
-    }, fmt=plistlib.FMT_XML))
-    (app / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard",
-        "CFBundleExecutable": "MonkeyBoard",
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "100",
-        "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}},
-    }, fmt=plistlib.FMT_BINARY))
-    (ext / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard.keyboard",
-        "CFBundleExecutable": "KeyboardExtension",
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "100",
-        "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
-    }, fmt=plistlib.FMT_BINARY))
-    (dsym / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": "com.apple.xcode.dsym.xyz.depollsoft.monkeykeyboard",
-        "CFBundleVersion": "100",
-    }, fmt=plistlib.FMT_XML))
-  PY
-  out, status = Open3.capture2e('python3', '-c', setup_script, archive)
-  assert(status.success?, "Failed to create synthetic archive: #{out}")
+    setup_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      archive = Path(sys.argv[1])
+      app_name = sys.argv[2]
+      app = archive / f"Products/Applications/{app_name}.app"
+      ext = app / "PlugIns/KeyboardExtension.appex"
+      dsym = archive / f"dSYMs/{app_name}.app.dSYM/Contents"
+      (archive / "Info.plist").write_bytes(plistlib.dumps({
+          "ApplicationProperties": {"CFBundleShortVersionString": "1.0", "CFBundleVersion": "100"}
+      }, fmt=plistlib.FMT_XML))
+      (app / "Info.plist").write_bytes(plistlib.dumps({
+          "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard",
+          "CFBundleExecutable": app_name,
+          "CFBundleShortVersionString": "1.0",
+          "CFBundleVersion": "100",
+          "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}},
+      }, fmt=plistlib.FMT_BINARY))
+      (ext / "Info.plist").write_bytes(plistlib.dumps({
+          "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard.keyboard",
+          "CFBundleExecutable": "KeyboardExtension",
+          "CFBundleShortVersionString": "1.0",
+          "CFBundleVersion": "100",
+          "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
+      }, fmt=plistlib.FMT_BINARY))
+      (dsym / "Info.plist").write_bytes(plistlib.dumps({
+          "CFBundleIdentifier": "com.apple.xcode.dsym.xyz.depollsoft.monkeykeyboard",
+          "CFBundleVersion": "100",
+      }, fmt=plistlib.FMT_XML))
+    PY
+    out, status = Open3.capture2e('python3', '-c', setup_script, archive, app_name)
+    assert(status.success?, "Failed to create synthetic archive for #{app_name}: #{out}")
 
-  stamp_tool = File.join(Delivery::ROOT, 'Scripts/set-archive-build-number.py')
-  out, status = Open3.capture2e('python3', stamp_tool, archive, '179765999')
-  assert(status.success?, "set-archive-build-number.py failed: #{out}")
+    stamp_tool = File.join(Delivery::ROOT, 'Scripts/set-archive-build-number.py')
+    out, status = Open3.capture2e('python3', stamp_tool, archive, '179765999')
+    assert(status.success?, "set-archive-build-number.py failed for #{app_name}: #{out}")
 
-  verify_out, verify_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
-  assert(verify_status.success?, "verify-archive.py failed after stamping: #{verify_out}")
-  assert(verify_out.include?('(179765999)'), "verify-archive.py did not see stamped build number: #{verify_out}")
+    verify_out, verify_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    assert(verify_status.success?, "verify-archive.py failed after stamping #{app_name}: #{verify_out}")
+    assert(verify_out.include?('(179765999)'), "verify-archive.py did not see stamped build number: #{verify_out}")
 
-  check_script = <<~PY
-    import plistlib, sys
-    from pathlib import Path
-    archive = Path(sys.argv[1])
-    assert plistlib.loads((archive / "Info.plist").read_bytes())["ApplicationProperties"]["CFBundleVersion"] == "179765999"
-    assert (archive / "Products/Applications/MonkeyBoard.app/Info.plist").read_bytes().startswith(b"bplist")
-    assert plistlib.loads((archive / "dSYMs/MonkeyBoard.app.dSYM/Contents/Info.plist").read_bytes())["CFBundleVersion"] == "179765999"
-  PY
-  out, status = Open3.capture2e('python3', '-c', check_script, archive)
-  assert(status.success?, "Stamped plist verification failed: #{out}")
+    check_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      archive = Path(sys.argv[1])
+      app_name = sys.argv[2]
+      assert plistlib.loads((archive / "Info.plist").read_bytes())["ApplicationProperties"]["CFBundleVersion"] == "179765999"
+      assert (archive / f"Products/Applications/{app_name}.app/Info.plist").read_bytes().startswith(b"bplist")
+      assert plistlib.loads((archive / f"dSYMs/{app_name}.app.dSYM/Contents/Info.plist").read_bytes())["CFBundleVersion"] == "179765999"
+    PY
+    out, status = Open3.capture2e('python3', '-c', check_script, archive, app_name)
+    assert(status.success?, "Stamped plist verification failed for #{app_name}: #{out}")
 
-  out, status = Open3.capture2e('python3', stamp_tool, archive, 'not-a-number')
-  assert(!status.success? && out.include?('Invalid build number'), 'Invalid build number should fail')
+    next unless app_name == 'MonkeyBoard'
 
-  out, status = Open3.capture2e('python3', stamp_tool, archive, "179765999\n")
-  assert(!status.success? && out.include?('Invalid build number'), 'Trailing newline in build number should fail')
+    out, status = Open3.capture2e('python3', stamp_tool, archive, 'not-a-number')
+    assert(!status.success? && out.include?('Invalid build number'), 'Invalid build number should fail')
 
-  FileUtils.mkdir_p(File.join(app, '_CodeSignature'))
-  out, status = Open3.capture2e('python3', stamp_tool, archive, '179766000')
-  assert(!status.success? && out.include?('signed bundle'), 'Signed archive mutation should fail')
+    out, status = Open3.capture2e('python3', stamp_tool, archive, "179765999\n")
+    assert(!status.success? && out.include?('Invalid build number'), 'Trailing newline in build number should fail')
+
+    FileUtils.mkdir_p(File.join(app, '_CodeSignature'))
+    out, status = Open3.capture2e('python3', stamp_tool, archive, '179766000')
+    assert(!status.success? && out.include?('signed bundle'), 'Signed archive mutation should fail')
+  end
 end
 puts 'Verified archive build-number stamping.'

@@ -96,6 +96,11 @@ platform :ios do
     UI.user_error!("Archive not found at #{archive}") unless File.directory?(archive)
 
     sh('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    app_candidates = %w[MonkeyBoard MonkeyKeyboard].select do |name|
+      File.directory?(File.join(archive, 'Products/Applications', "#{name}.app"))
+    end
+    UI.user_error!("Expected exactly one app bundle in #{archive}") unless app_candidates.length == 1
+    app_name = app_candidates.first
     output = File.join(Delivery::ROOT, 'build', match_type)
     FileUtils.rm_rf(output)
 
@@ -111,7 +116,7 @@ platform :ios do
       end
     end
 
-    File.join(output, 'MonkeyBoard.ipa')
+    File.join(output, "#{app_name}.ipa")
   end
 
   private_lane :match_ipa do |options|

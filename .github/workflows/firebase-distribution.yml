@@ -244,6 +244,7 @@ jobs:
           path: ${{ runner.temp }}/preview-artifact
 
       - name: Extract and verify unsigned archive
+        id: extract
         if: steps.revalidate.outputs.still-current == 'true'
         env:
           ARTIFACT_NAME: ${{ needs.resolve-preview.outputs.archive-artifact }}
@@ -259,13 +260,18 @@ jobs:
           EXTRACT_DIR="$RUNNER_TEMP/preview-unpacked"
           rm -rf "$EXTRACT_DIR"
           mkdir -p "$EXTRACT_DIR"
-          python3 -c '
+          ARCHIVE_ROOT="$(python3 -c '
           import os, posixpath, sys, tarfile
           if not hasattr(tarfile, "data_filter"):
               sys.exit("Python tarfile.data_filter is required for safe archive extraction")
           tar_path, dest = sys.argv[1], os.path.realpath(sys.argv[2])
+          allowed_roots = ("MonkeyBoard.xcarchive", "MonkeyKeyboard.xcarchive")
+          archive_root = None
           with tarfile.open(tar_path, "r:gz") as tf:
-              for member in tf.getmembers():
+              members = tf.getmembers()
+              if not members:
+                  sys.exit("Archive tarball is empty")
+              for member in members:
                   if not (member.isreg() or member.isdir()):
                       sys.exit(f"Unsupported non-file entry in archive: {member.name}")
                   if member.name.startswith("/") or member.name.startswith("\\"):
@@ -273,13 +279,20 @@ jobs:
                   normalized = posixpath.normpath(member.name)
                   if normalized in (".", "..") or normalized.startswith("../"):
                       sys.exit(f"Unsafe path in archive: {member.name}")
-                  if normalized != "MonkeyBoard.xcarchive" and not normalized.startswith("MonkeyBoard.xcarchive/"):
+                  root = normalized.split("/", 1)[0]
+                  if root not in allowed_roots:
                       sys.exit(f"Unexpected root entry in archive: {member.name}")
+                  if archive_root is None:
+                      archive_root = root
+                  elif root != archive_root:
+                      sys.exit(f"Mixed archive roots in tarball: {archive_root} and {root}")
                   target = os.path.realpath(os.path.join(dest, normalized))
                   if not (target == dest or target.startswith(dest + os.sep)):
                       sys.exit(f"Unsafe resolved path in archive: {member.name}")
               tf.extractall(dest, filter="data")
-          ' "$ARCHIVE_TAR" "$EXTRACT_DIR"
+          print(archive_root)
+          ' "$ARCHIVE_TAR" "$EXTRACT_DIR")"
+          echo "archive-root=$ARCHIVE_ROOT" >> "$GITHUB_OUTPUT"
           # Fetch the expected vocabulary from the validated PR commit as data
           # so PRs updating Keyboard/English.txt verify against their own word list.
           gh api \
@@ -287,7 +300,7 @@ jobs:
             "repos/${GITHUB_REPOSITORY}/contents/Keyboard/English.txt?ref=${SOURCE_SHA}" \
             > "$RUNNER_TEMP/expected-English.txt"
           MB_EXPECTED_WORDS_PATH="$RUNNER_TEMP/expected-English.txt" \
-            python3 Scripts/verify-archive.py "$EXTRACT_DIR/MonkeyBoard.xcarchive"
+            python3 Scripts/verify-archive.py "$EXTRACT_DIR/$ARCHIVE_ROOT"
 
       - name: Fetch PR commits
         if: steps.revalidate.outputs.still-current == 'true'
@@ -317,13 +330,14 @@ jobs:
           MB_BUILD_NAME: ${{ needs.resolve-preview.outputs.build-name }}
           MB_BUILD_NUMBER: ${{ needs.resolve-preview.outputs.build-number }}
           MB_SOURCE_SHA: ${{ needs.resolve-preview.outputs.source-sha }}
+          ARCHIVE_ROOT: ${{ steps.extract.outputs.archive-root }}
         run: |
           set -euo pipefail
           umask 077
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
           bundle exec fastlane ios firebase \
-            archive_path:"$RUNNER_TEMP/preview-unpacked/MonkeyBoard.xcarchive" \
+            archive_path:"$RUNNER_TEMP/preview-unpacked/$ARCHIVE_ROOT" \
             match_readonly:true
           echo "Distributed PR #${MB_PR_NUMBER} build ${MB_BUILD_NAME} (${MB_BUILD_NUMBER}) from ${MB_SOURCE_SHA:0:7} to Firebase App Distribution." >> "$GITHUB_STEP_SUMMARY"
 
