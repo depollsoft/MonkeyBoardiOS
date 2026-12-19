@@ -744,6 +744,11 @@ final class SuggestionBar: UIView {
         applyConsistentFonts()
     }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return (hit === self || hit === stack) ? nil : hit
+    }
+
     /// Waits for the debounced update in flight, so tests need not guess its timing.
     func pendingUpdate() async {
         await updateTask?.value
