@@ -93,8 +93,8 @@ struct KeyboardLayout {
     var wide: Bool { size.width >= 640 }
     var split: Bool { wide && splitEnabled }
 
-    // Match Apple's stock split Duo geometry: 57 pt pitch (47 pt keycaps with
-    // 10 pt gaps), 0.5-key home-row stagger, and a 231 pt top/bottom center gap.
+    // Match Apple's stock split Duo geometry: 57 pt pitch, 0.5-key home-row
+    // stagger, and a 221 pt top/bottom center hit gap.
     private var atEdges: Bool { tools == .sides && size.width - 2 * safeInset >= 720 }
     private var inset: CGFloat { wide ? max(5, safeInset) : 0 }
     private var pitch: CGFloat {
@@ -103,6 +103,7 @@ struct KeyboardLayout {
         let minInnerGap: CGFloat = size.width - 2 * inset >= 720 ? 64 : 52
         return min(57, (size.width - 2 * inset - minInnerGap) / columns)
     }
+    var columnPitch: CGFloat { pitch }
     private var left: CGFloat { inset + (atEdges ? pitch : 0) }
     var toolbarInset: CGFloat { wide ? left : (size.width >= 360 ? 8 : 4) }
     private var toolbarTop: CGFloat { 2 }

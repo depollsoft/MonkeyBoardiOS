@@ -268,7 +268,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             refreshKeys()
         }
         for (button, placement) in zip(buttons, placements) {
+            button.columnPitch = layout.columnPitch
             button.frame = placement.frame
+            button.setNeedsLayout()
             if placement.frame.minY >= bottomRowMinY - 4 {
                 let extraBottom = max(0, bounds.maxY - placement.frame.maxY)
                 button.hitInsets = UIEdgeInsets(top: 0, left: 0, bottom: extraBottom, right: 0)
@@ -475,7 +477,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         var bestButton: KeyButton?
         var bestScore = Double.infinity
 
-        let standardHalfCap = max(12, (pitch - (pitch < 44 ? 6 : 10)) / 2)
+        let standardHalfCap = max(12, (pitch - 2 * KeyButton.horizontalInset(forPitch: pitch)) / 2)
         for button in candidates {
             let cap = button.capFrameInSuperview
             // Measure horizontal offset against a horizontal core segment so wide Space bars stay
