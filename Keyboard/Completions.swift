@@ -356,6 +356,7 @@ final class Completions {
         }
         guard let top = ranked.first else { return nil }
         func resolvedCasing(_ candidate: String) -> String {
+            if let saved = userDictionary.canonicalWord(for: candidate) { return saved }
             if let canonical = SwipeLexicon.canonicalCompletions[candidate] { return canonical }
             if let matched = likely.first(where: { $0.lowercased() == candidate && $0 != candidate && $0.uppercased() != $0 }) {
                 return matched

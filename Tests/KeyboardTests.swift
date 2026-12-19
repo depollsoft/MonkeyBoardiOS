@@ -1920,6 +1920,10 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertEqual(engine.suggestions(for: try context("Zorg")).prefix(2), ["Zorg", "Zorgblat"])
         XCTAssertEqual(engine.correction(for: try context("zorgbla")), "zorgblat")
 
+        // Saved capitalization wins over built-in capitalization during typo recovery.
+        dictionary.add("iphone")
+        XCTAssertEqual(engine.correction(for: try context("iphnoe")), "iphone")
+
         // Mixed-case custom word preserves casing in prefix completions and offers canonical case on exact lowercase match.
         dictionary.add("MonkeySSH")
         XCTAssertEqual(engine.suggestions(for: try context("monk"))[1], "MonkeySSH")
