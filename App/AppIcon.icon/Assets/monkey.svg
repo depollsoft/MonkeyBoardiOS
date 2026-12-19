@@ -7,19 +7,16 @@
     <ellipse cx="520" cy="234" rx="16" ry="52" transform="rotate(30 520 234)"/>
     <ellipse cx="572" cy="231" rx="15" ry="48" transform="rotate(38 572 231)"/>
   </g>
-  <rect x="293" y="406" width="438" height="256" rx="51" fill="#7CFF8A"/>
-  <g fill="#121417">
-    <rect x="328" y="443" width="56" height="46" rx="12"/>
-    <rect x="406" y="443" width="56" height="46" rx="12"/>
-    <rect x="484" y="443" width="56" height="46" rx="12"/>
-    <rect x="562" y="443" width="56" height="46" rx="12"/>
-    <rect x="640" y="443" width="56" height="46" rx="12"/>
-    <rect x="367" y="511" width="56" height="46" rx="12"/>
-    <rect x="445" y="511" width="56" height="46" rx="12"/>
-    <rect x="523" y="511" width="56" height="46" rx="12"/>
-    <rect x="601" y="511" width="56" height="46" rx="12"/>
-    <rect x="328" y="579" width="56" height="46" rx="12"/>
-    <rect x="406" y="579" width="212" height="46" rx="12"/>
-    <rect x="640" y="579" width="56" height="46" rx="12"/>
+  <g>
+    <rect x="289" y="438" width="194" height="170" rx="38" fill="#7CFF8A"/>
+    <rect x="285" y="412" width="202" height="175" rx="40" fill="#121417"/>
+    <rect x="289" y="414" width="194" height="158" rx="34" fill="#7CFF8A"/>
+    <polyline points="342,516 386,468 430,516" fill="none" stroke="#121417" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g>
+    <rect x="541" y="452" width="194" height="156" rx="38" fill="#7CFF8A"/>
+    <rect x="537" y="426" width="202" height="171" rx="40" fill="#121417"/>
+    <rect x="541" y="428" width="194" height="158" rx="34" fill="#7CFF8A"/>
+    <line x1="594" y1="507" x2="682" y2="507" stroke="#121417" stroke-width="26" stroke-linecap="round"/>
   </g>
 </svg>
