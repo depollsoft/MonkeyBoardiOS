@@ -72,7 +72,7 @@ struct SurroundingContext: Equatable, Sendable {
     }
 
     private static func isSentenceBoundary(_ c: Character) -> Bool {
-        c == "\n" || c == "\r" || ".!?…".contains(c)
+        c.isNewline || ".!?…".contains(c)
     }
 
     private static func isClausePunctuation(_ c: Character) -> Bool {

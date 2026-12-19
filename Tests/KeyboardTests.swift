@@ -3450,6 +3450,14 @@ final class ContextualPredictionTests: XCTestCase {
         let closeDoubleAfter = SurroundingContext.extract(before: "We ", after: "\" and then")
         XCTAssertTrue(closeDoubleAfter.beforeClauseBreak)
         XCTAssertNil(closeDoubleAfter.next1)
+
+        // CRLF and Unicode line separators act as sentence/clause boundaries.
+        let afterCRLF = SurroundingContext.extract(before: "Hello\r\n", after: "")
+        XCTAssertTrue(afterCRLF.atSentenceStart)
+        XCTAssertNil(afterCRLF.previous1)
+        let beforeCRLF = SurroundingContext.extract(before: "Hello ", after: "\r\nnext")
+        XCTAssertTrue(beforeCRLF.beforeClauseBreak)
+        XCTAssertNil(beforeCRLF.next1)
     }
 
     func testContextLanguageModelLoadsAndScoresSurroundings() {
@@ -3606,8 +3614,10 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertNil(fix("He lets us go. lets", after: " go home"))
         XCTAssertNil(fix("they were", after: " going"))
 
-        // Accidental digit recovery preserves nearest-letter priority when no surrounding context exists.
+        // Accidental digit recovery preserves nearest-letter priority when context is absent or neutral.
         XCTAssertEqual(fix("b8t"), "bit")
+        XCTAssertEqual(fix("m8st"), "mist")
+        XCTAssertEqual(fix("Zorgblat m8st"), "mist")
 
         // Suggestion strip surfaces and bolds contextual real-word fix when autoCorrect is on.
         let limeCtx = try XCTUnwrap(WordContext(before: "it still feels lime", after: "", selected: false, shift: .off))
@@ -3658,5 +3668,13 @@ final class ContextualPredictionTests: XCTestCase {
         let hopeCtx = SurroundingContext.extract(before: "I hope ", after: "")
         let illPred = SwipeLexicon.shared.nextKeyPrediction(for: "i'l", in: hopeCtx)
         XCTAssertGreaterThan(illPred.probability(for: "l"), 0.25)
+
+        // Blended letter probabilities and endOfWordProbability stay normalized (sum <= 1.0).
+        let completeWordPred = SwipeLexicon.shared.nextKeyPrediction(for: "like", in: feelsCtx)
+        let totalMass = completeWordPred.letterProbabilities.reduce(0, +) + completeWordPred.endOfWordProbability
+        XCTAssertEqual(totalMass, 1.0, accuracy: 0.001)
+        let withContPred = SwipeLexicon.shared.nextKeyPrediction(for: "to", in: SurroundingContext.extract(before: "I want ", after: ""))
+        let contMass = withContPred.letterProbabilities.reduce(0, +) + withContPred.endOfWordProbability
+        XCTAssertEqual(contMass, 1.0, accuracy: 0.001)
     }
 }

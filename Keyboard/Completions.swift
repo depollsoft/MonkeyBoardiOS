@@ -114,12 +114,13 @@ struct WordContext: Equatable {
 @MainActor
 final class Completions {
     let userDictionary: UserDictionary
-    let contextModel: ContextLanguageModel
+    private let injectedContextModel: ContextLanguageModel?
+    var contextModel: ContextLanguageModel { injectedContextModel ?? .shared }
     private lazy var checker = UITextChecker()
 
-    init(userDictionary: UserDictionary = .shared, contextModel: ContextLanguageModel = .shared) {
+    init(userDictionary: UserDictionary = .shared, contextModel: ContextLanguageModel? = nil) {
         self.userDictionary = userDictionary
-        self.contextModel = contextModel
+        self.injectedContextModel = contextModel
     }
     private let following = [
         "i": ["am", "have", "will"], "i'm": ["going", "not", "in"], "can": ["you", "we", "I"],
@@ -475,9 +476,8 @@ final class Completions {
         let isInterior = index > 0 && index < chars.count - 1
         let maxRank = isInterior ? 12_000 : 3000
         let ranks = SwipeLexicon.shared.commonWords
-        let useContext = surrounding.hasNeighborWords && contextModel.isLoaded
-        var bestPlain: (word: String, priority: Int, rank: Int)?
-        var bestContextual: (word: String, score: Double)?
+        let modelAvailable = surrounding.hasNeighborWords && contextModel.isLoaded
+        var candidates = [(word: String, priority: Int, rank: Int, contextAdj: Double)]()
         for (priority, replacement) in letters.enumerated() {
             var candidate = chars
             candidate[index] = replacement
@@ -495,19 +495,25 @@ final class Completions {
                 resolvedRank = nil
             }
             guard let resolvedRank else { continue }
-            if useContext {
-                let contextAdj = contextModel.correctionCostAdjustment(for: text, in: surrounding)
-                let score = Double(priority) * 0.75 + 0.24 * log(Double(resolvedRank + 10)) + contextAdj
-                if bestContextual == nil || score < bestContextual!.score {
-                    bestContextual = (text, score)
-                }
-            } else {
-                if bestPlain == nil || (priority, resolvedRank) < (bestPlain!.priority, bestPlain!.rank) {
-                    bestPlain = (text, priority, resolvedRank)
-                }
-            }
+            let contextAdj = modelAvailable
+                ? contextModel.correctionCostAdjustment(for: text, in: surrounding)
+                : 0
+            candidates.append((text, priority, resolvedRank, contextAdj))
         }
-        if let direct = useContext ? bestContextual?.word : bestPlain?.word {
+        if !candidates.isEmpty {
+            let firstAdj = candidates[0].contextAdj
+            let hasContextSignal = modelAvailable && candidates.contains { abs($0.contextAdj - firstAdj) > 0.0001 }
+            let direct: String
+            if hasContextSignal {
+                direct = candidates.min { lhs, rhs in
+                    let ls = Double(lhs.priority) * 0.75 + 0.24 * log(Double(lhs.rank + 10)) + lhs.contextAdj
+                    let rs = Double(rhs.priority) * 0.75 + 0.24 * log(Double(rhs.rank + 10)) + rhs.contextAdj
+                    if abs(ls - rs) > 0.0001 { return ls < rs }
+                    return (lhs.priority, lhs.rank) < (rhs.priority, rhs.rank)
+                }!.word
+            } else {
+                direct = candidates.min { ($0.priority, $0.rank) < ($1.priority, $1.rank) }!.word
+            }
             return dictionaryCapitalization(for: direct) ?? direct
         }
         // For longer words with an interior accidental digit plus one missed/swapped letter

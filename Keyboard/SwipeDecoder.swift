@@ -298,12 +298,23 @@ struct SwipeLexicon: Sendable {
         if exactFit > 2.5 && commonWords[lookup] != nil {
             endProb = min(0.95, max(endProb, 0.25 + min(0.55, exactFit * 0.05)))
         }
+        let remainingMass = max(0.0, 1.0 - endProb)
+        let baseLetterSum = base.letterProbabilities.reduce(0, +)
 
         guard contextTotal > 0 else {
+            if baseLetterSum > 0 && abs(baseLetterSum - remainingMass) > 0.0001 {
+                let scale = remainingMass / baseLetterSum
+                return PrefixPrediction(
+                    letterProbabilities: base.letterProbabilities.map { $0 * scale },
+                    endOfWordProbability: endProb
+                )
+            }
             return PrefixPrediction(letterProbabilities: base.letterProbabilities, endOfWordProbability: endProb)
         }
-        let blended = (0..<26).map { i in
-            0.50 * base.letterProbabilities[i] + 0.50 * (contextCounts[i] / contextTotal)
+        let blended = (0..<26).map { i -> Double in
+            let baseNorm = baseLetterSum > 0 ? base.letterProbabilities[i] / baseLetterSum : 0
+            let contextNorm = contextCounts[i] / contextTotal
+            return remainingMass * (0.50 * baseNorm + 0.50 * contextNorm)
         }
         return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb)
     }
