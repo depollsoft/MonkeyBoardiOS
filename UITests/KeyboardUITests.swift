@@ -112,6 +112,10 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Teh don't ")
         tap("delete")
         XCTAssertEqual(editor.value as? String, "Teh d9nt")
+        for key in ["space", "i", "space"] { tap(key) }
+        XCTAssertEqual(editor.value as? String, "Teh d9nt I ")
+        tap("delete")
+        XCTAssertEqual(editor.value as? String, "Teh d9nt i")
         XCTAssertTrue(app.buttons["Hide keyboard"].exists)
     }
 
@@ -318,5 +322,80 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(Set(tops).count, 3)
         XCTAssertEqual(heights, heights.sorted(), "A taller keyboard has taller keys")
         XCTAssertEqual(Set(heights).count, 3)
+    }
+
+    func testTapsBetweenKeysAlwaysRegister() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+
+        func key(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)["key." + id].firstMatch
+        }
+
+        func clearIfNeeded() {
+            if app.buttons["Clear"].exists { app.buttons["Clear"].tap() }
+        }
+
+        // 1. Tap in the outer left dead zone beside A -> must register 'A'.
+        let keyA = key("a")
+        XCTAssertTrue(keyA.waitForExistence(timeout: 5))
+        keyA.coordinate(withNormalizedOffset: CGVector(dx: -0.25, dy: 0.5)).tap()
+        XCTAssertEqual(editor.value as? String, "A", "Outer left dead zone beside A dropped tap")
+
+        // 2. Tap in the outer right dead zone beside L -> must register 'l'.
+        key("l").coordinate(withNormalizedOffset: CGVector(dx: 1.25, dy: 0.5)).tap()
+        XCTAssertEqual(editor.value as? String, "Al", "Outer right dead zone beside L dropped tap")
+
+        clearIfNeeded()
+
+        // 3. Disambiguated border tap: type "th", then tap right edge of W (routes to E).
+        key("t").tap()
+        key("h").tap()
+        key("w").coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+        XCTAssertEqual(editor.value as? String, "The", "Disambiguated border tap between W and E dropped tap")
+
+        clearIfNeeded()
+
+        // 4. Breathing gap between Shift and Z (inside Shift's frame, closer to Z's cap -> routes to Z).
+        key("shift").coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        XCTAssertEqual(editor.value as? String, "Z", "Gap between Shift and Z dropped tap")
+
+        // 5. Breathing gap between M and Delete (inside Delete's frame, closer to M's cap -> routes to M).
+        key("delete").coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        XCTAssertEqual(editor.value as? String, "Zm", "Gap between M and Delete dropped tap")
+
+        clearIfNeeded()
+
+        // 6. Disambiguated vertical border tap: type "forg", then tap lower edge of 8 (routes to I).
+        for ch in ["f", "o", "r", "g"] { key(ch).tap() }
+        key("8").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.90)).tap()
+        XCTAssertEqual(editor.value as? String, "Forgi", "Lower edge of 8 mid-word dropped tap")
+
+        clearIfNeeded()
+
+        // 7. Every seam between adjacent keys (horizontal, vertical, diagonal) must insert a character.
+        let seamPairs: [(String, CGVector)] = [
+            ("q", CGVector(dx: 0.99, dy: 0.5)),
+            ("w", CGVector(dx: 0.01, dy: 0.5)),
+            ("d", CGVector(dx: 0.5, dy: 0.99)),
+            ("f", CGVector(dx: 0.5, dy: 0.01)),
+            ("s", CGVector(dx: 0.99, dy: 0.99)),
+        ]
+        var expectedCount = 0
+        for (id, offset) in seamPairs {
+            key(id).coordinate(withNormalizedOffset: offset).tap()
+            expectedCount += 1
+            let text = (editor.value as? String) ?? ""
+            XCTAssertEqual(text.count, expectedCount, "Seam tap at \(id) \(offset) dropped (text='\(text)')")
+        }
+
+        // 8. A small rolled tap starting in an inter-key seam still registers a character.
+        clearIfNeeded()
+        let seamStart = key("g").coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        let seamRoll = key("g").coordinate(withNormalizedOffset: CGVector(dx: 1.25, dy: 0.5))
+        seamStart.press(forDuration: 0.02, thenDragTo: seamRoll, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertFalse(((editor.value as? String) ?? "").isEmpty, "Small rolled tap across inter-key seam dropped")
     }
 }
