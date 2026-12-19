@@ -1834,14 +1834,8 @@ final class TouchDisambiguationTests: XCTestCase {
     @MainActor
     func testZeroDeadSpacePixelSweepAcrossLayouts() throws {
         let host = MockKeyboardHost()
-        let probe = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 271))
-        probe.layoutIfNeeded()
-        let initialSplit = probe.preferences.split
-        defer {
-            if probe.preferences.split != initialSplit {
-                _ = probe.applyPinch(scale: initialSplit ? 1.4 : 0.6, distanceDelta: initialSplit ? 60 : -60)
-            }
-        }
+        let initialPreferences = KeyboardPreferences.load()
+        defer { initialPreferences.save(syncShared: true) }
 
         let configs: [(name: String, width: CGFloat, height: CGFloat, split: Bool)] = [
             ("iPhone390-std", 390, 271, true),
