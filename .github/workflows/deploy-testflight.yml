@@ -233,6 +233,23 @@ jobs:
           rm -rf "$RUNNER_TEMP/main-unpacked"
           mkdir -p "$RUNNER_TEMP/main-unpacked"
           tar -C "$RUNNER_TEMP/main-unpacked" -xzf "$RUNNER_TEMP/main-artifact/$ARTIFACT_NAME"
+      - name: Allocate and stamp TestFlight build number
+        id: build-number
+        run: |
+          set -euo pipefail
+          # Allocate inside the serialized testflight-monkey-keyboard job so
+          # TestFlight always receives strictly increasing build numbers in
+          # upload order, even if earlier readiness and CI jobs overlap.
+          now="$(date +%s)"
+          target=$(( (now / 10 + 1) * 10 ))
+          while (( $(date +%s) < target )); do
+            sleep 1
+          done
+          BUILD_NUMBER="$(( $(date +%s) / 10 ))"
+          python3 Scripts/set-archive-build-number.py \
+            "$RUNNER_TEMP/main-unpacked/MonkeyKeyboard.xcarchive" \
+            "$BUILD_NUMBER"
+          echo "build-number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
       - name: Fetch PR commits
         if: needs.readiness.outputs.pr-number != ''
         continue-on-error: true
@@ -253,7 +270,7 @@ jobs:
           MK_PR_TITLE: ${{ needs.readiness.outputs.pr-title }}
           MK_BRANCH_NAME: main
           MK_BUILD_NAME: ${{ needs.build-archive.outputs.build-name }}
-          MK_BUILD_NUMBER: ${{ needs.readiness.outputs.build-number }}
+          MK_BUILD_NUMBER: ${{ steps.build-number.outputs.build-number }}
           MK_SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
