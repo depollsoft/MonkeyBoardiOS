@@ -49,6 +49,18 @@
 		F64BD89E281A25A2B5CDF646 /* KeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */; };
 		F870B9029264CCAA0B49AC5C /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92863047F040D5CF0A8090AB /* KeyboardView.swift */; };
 		FB851B6466E128E23E26AA39 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 39B154558F403E2E4BF49261 /* Assets.xcassets */; };
+		D1C700010000000000000001 /* DictationCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0010000000000000001 /* DictationCleaner.swift */; };
+		D1C700010000000000000002 /* DictationCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0010000000000000001 /* DictationCleaner.swift */; };
+		D1C700010000000000000003 /* DictationCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0010000000000000001 /* DictationCleaner.swift */; };
+		D1C700020000000000000001 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
+		D1C700020000000000000002 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
+		D1C700020000000000000003 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
+		D1C700030000000000000001 /* DictationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationBridge.swift */; };
+		D1C700030000000000000002 /* DictationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationBridge.swift */; };
+		D1C700030000000000000003 /* DictationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationBridge.swift */; };
+		D1C700040000000000000001 /* DictationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0040000000000000001 /* DictationPanel.swift */; };
+		D1C700040000000000000002 /* DictationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0040000000000000001 /* DictationPanel.swift */; };
+		D1C700040000000000000003 /* DictationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0040000000000000001 /* DictationPanel.swift */; };
 		FB9EAE8BE864E55041407BAB /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 575DA5DC1870B0FDFE9A8107 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
@@ -109,6 +121,11 @@
 		D377B68DC24BB871CFADFC07 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		E227CD36753A2D9438472498 /* KeyButton.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyButton.swift; sourceTree = "<group>"; };
 		F31206BC8659F1581951EF1E /* TypingState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TypingState.swift; sourceTree = "<group>"; };
+		D1C7F0010000000000000001 /* DictationCleaner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationCleaner.swift; sourceTree = "<group>"; };
+		D1C7F0020000000000000001 /* SpeechRecognizer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SpeechRecognizer.swift; sourceTree = "<group>"; };
+		D1C7F0030000000000000001 /* DictationBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationBridge.swift; sourceTree = "<group>"; };
+		D1C7F0040000000000000001 /* DictationPanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationPanel.swift; sourceTree = "<group>"; };
+		D1C7F0050000000000000001 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F5F2E67FC97BE37420CDF040 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -176,6 +193,10 @@
 				50C12E6D32606AA9635AC1DE /* Words.md */,
 				BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */,
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
+				D1C7F0010000000000000001 /* DictationCleaner.swift */,
+				D1C7F0020000000000000001 /* SpeechRecognizer.swift */,
+				D1C7F0030000000000000001 /* DictationBridge.swift */,
+				D1C7F0040000000000000001 /* DictationPanel.swift */,
 			);
 			name = Keyboard;
 			path = Keyboard;
@@ -187,6 +208,7 @@
 				39B154558F403E2E4BF49261 /* Assets.xcassets */,
 				90D5BA610510ADA399E49F5A /* MonkeyKeyboardApp.swift */,
 				8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */,
+				D1C7F0050000000000000001 /* Info.plist */,
 				A1B2C3D4E5F60718293A4B5C /* MonkeyKeyboard.entitlements */,
 			);
 			name = App;
@@ -408,6 +430,10 @@
 				4DB82FFDAA48C8CAA58B7DDA /* SwipeInput.swift in Sources */,
 				38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */,
+				D1C700010000000000000001 /* DictationCleaner.swift in Sources */,
+				D1C700020000000000000001 /* SpeechRecognizer.swift in Sources */,
+				D1C700030000000000000001 /* DictationBridge.swift in Sources */,
+				D1C700040000000000000001 /* DictationPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -425,6 +451,10 @@
 				587510428E9FD2812B3D0051 /* SwipeInput.swift in Sources */,
 				81ED621F054FF1CADED64D60 /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */,
+				D1C700010000000000000002 /* DictationCleaner.swift in Sources */,
+				D1C700020000000000000002 /* SpeechRecognizer.swift in Sources */,
+				D1C700030000000000000002 /* DictationBridge.swift in Sources */,
+				D1C700040000000000000002 /* DictationPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -450,6 +480,10 @@
 				73ABDEC6A3857550C4BBB9D4 /* SwipeInput.swift in Sources */,
 				D3735F460C3755BD78C42E2E /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */,
+				D1C700010000000000000003 /* DictationCleaner.swift in Sources */,
+				D1C700020000000000000003 /* SpeechRecognizer.swift in Sources */,
+				D1C700030000000000000003 /* DictationBridge.swift in Sources */,
+				D1C700040000000000000003 /* DictationPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -599,6 +633,7 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = App/MonkeyKeyboard.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Monkey Keyboard";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
@@ -722,6 +757,7 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = App/MonkeyKeyboard.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Monkey Keyboard";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";

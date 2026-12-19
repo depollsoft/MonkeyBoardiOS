@@ -94,11 +94,37 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
     }
 
-    func startDictation() { keyboard.showDictationHelp() }
+    func openURL(_ url: URL) -> Bool {
+        // Allow opening Settings even when Full Access is off so the Full Access prompt button can try it.
+        if !hasFullAccess && url.absoluteString != UIApplication.openSettingsURLString {
+            return false
+        }
+        let selector = #selector(URLOpeningResponder.openURL(_:options:completionHandler:))
+        var responder: UIResponder? = self
+        while let current = responder {
+            if current.responds(to: selector) {
+                // Dispatch through objc_msgSend via an @objc protocol instead of casting an IMP,
+                // which would fail pointer authentication (PAC) on arm64e devices.
+                (current as AnyObject).openURL?(url, options: [:], completionHandler: nil)
+                return true
+            }
+            responder = current.next
+        }
+        return false
+    }
 
     let isPreview = false
 
     func configureGlobe(_ button: UIControl) {
         button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
     }
+}
+
+@objc private protocol URLOpeningResponder {
+    @objc(openURL:options:completionHandler:)
+    optional func openURL(
+        _ url: URL,
+        options: [UIApplication.OpenExternalURLOptionsKey: Any],
+        completionHandler: ((Bool) -> Void)?
+    )
 }

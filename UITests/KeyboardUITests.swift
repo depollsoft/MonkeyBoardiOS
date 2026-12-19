@@ -80,20 +80,53 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Hello!")
     }
 
-    func testSystemKeyboardHandoff() {
+    func testOnDeviceDictationCleanupRawToggleAndUndo() {
         let app = XCUIApplication()
+        app.launchEnvironment["MONKEY_DICTATION_TEST_TRANSCRIPT"] = "um let's meet at 3, actually no, 4"
         app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
         let controls = app.descendants(matching: .any)
         let mic = controls["key.dictate"].firstMatch
-        XCTAssertTrue(mic.waitForExistence(timeout: 10))
-        mic.tap()
-        let back = app.buttons["Back to Monkey"]
-        XCTAssertTrue(back.waitForExistence(timeout: 8))
-        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
-        back.tap()
         XCTAssertTrue(mic.waitForExistence(timeout: 8))
+
+        // Open on-device dictation panel and cancel back to keyboard.
+        mic.tap()
+        let panel = controls["dictation.panel"].firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Back to Monkey"].exists)
+        app.buttons["Cancel dictation"].tap()
+        XCTAssertTrue(mic.waitForExistence(timeout: 4))
+
+        // Open dictation again, insert cleaned text, toggle raw/cleaned, then undo.
+        mic.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["dictation.mode"].exists)
+        app.buttons["dictation.action"].tap()
+        XCTAssertTrue(mic.waitForExistence(timeout: 4))
+        let cleanedValue = editor.value as? String ?? ""
+        XCTAssertTrue(
+            cleanedValue.contains("4") && !cleanedValue.lowercased().contains("um"),
+            "Expected cleaned dictation text, got: \(cleanedValue)"
+        )
+
+        let useRaw = app.buttons["Use raw transcript"]
+        XCTAssertTrue(useRaw.waitForExistence(timeout: 4))
+        useRaw.tap()
+        XCTAssertEqual(editor.value as? String, "Um let's meet at 3, actually no, 4")
+
+        let useCleaned = app.buttons["Use cleaned transcript"]
+        XCTAssertTrue(useCleaned.waitForExistence(timeout: 4))
+        useCleaned.tap()
+        XCTAssertEqual(editor.value as? String, cleanedValue)
+
+        let undo = app.buttons["Undo dictation"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+        undo.tap()
+        XCTAssertEqual(editor.value as? String, "")
+
         controls["key.m"].firstMatch.tap()
-        XCTAssertEqual(app.textViews["sample"].value as? String, "M")
+        XCTAssertEqual(editor.value as? String, "M")
     }
 
     func testDefaultCorrectionAndUndo() {

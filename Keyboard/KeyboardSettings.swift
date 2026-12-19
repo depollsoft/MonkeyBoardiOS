@@ -53,6 +53,7 @@ struct KeyboardPreferences: Equatable, Codable {
     var tools: ToolPlacement
     var theme: Theme
     var swipe: Bool
+    var smartDictation: Bool
     var autoCorrect: Bool
     var autoCapitalize: Bool
     var doubleSpace: Bool
@@ -72,6 +73,7 @@ struct KeyboardPreferences: Equatable, Codable {
         tools = ToolPlacement(rawValue: defaults.string(forKey: "toolPlacement") ?? "") ?? .toolbar
         theme = Theme(rawValue: defaults.string(forKey: "keyboardTheme") ?? "") ?? .adaptive
         swipe = enabled("swipeTyping")
+        smartDictation = enabled("smartDictation")
         autoCorrect = enabled("autoCorrect")
         autoCapitalize = enabled("autoCapitalize")
         doubleSpace = enabled("doubleSpacePeriod")
@@ -90,6 +92,7 @@ struct KeyboardPreferences: Equatable, Codable {
         tools = try container.decodeIfPresent(ToolPlacement.self, forKey: .tools) ?? .toolbar
         theme = try container.decodeIfPresent(Theme.self, forKey: .theme) ?? .adaptive
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
+        smartDictation = try container.decodeIfPresent(Bool.self, forKey: .smartDictation) ?? true
         autoCorrect = try container.decodeIfPresent(Bool.self, forKey: .autoCorrect) ?? true
         autoCapitalize = try container.decodeIfPresent(Bool.self, forKey: .autoCapitalize) ?? true
         doubleSpace = try container.decodeIfPresent(Bool.self, forKey: .doubleSpace) ?? true
@@ -109,6 +112,7 @@ struct KeyboardPreferences: Equatable, Codable {
         defaults.set(tools.rawValue, forKey: "toolPlacement")
         defaults.set(theme.rawValue, forKey: "keyboardTheme")
         defaults.set(swipe, forKey: "swipeTyping")
+        defaults.set(smartDictation, forKey: "smartDictation")
         defaults.set(autoCorrect, forKey: "autoCorrect")
         defaults.set(autoCapitalize, forKey: "autoCapitalize")
         defaults.set(doubleSpace, forKey: "doubleSpacePeriod")
@@ -162,6 +166,7 @@ struct KeyboardPreferences: Equatable, Codable {
         if let v = stringArg("toolPlacement").flatMap(ToolPlacement.init(rawValue:)) { tools = v }
         if let v = stringArg("keyboardTheme").flatMap(Theme.init(rawValue:)) { theme = v }
         if let v = boolArg("swipeTyping") { swipe = v }
+        if let v = boolArg("smartDictation") { smartDictation = v }
         if let v = boolArg("autoCorrect") { autoCorrect = v }
         if let v = boolArg("autoCapitalize") { autoCapitalize = v }
         if let v = boolArg("doubleSpacePeriod") { doubleSpace = v }
@@ -317,6 +322,7 @@ final class KeyboardSettings: UIView {
         case 1:
             toggle(first, "Auto-Correction", \.autoCorrect)
             toggle(first, "Auto-Capitalization", \.autoCapitalize)
+            toggle(first, "Smart dictation", \.smartDictation)
             toggle(second, "Swipe typing", \.swipe)
             toggle(second, "Double-space period", \.doubleSpace)
         default:
