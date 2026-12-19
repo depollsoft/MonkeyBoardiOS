@@ -232,7 +232,6 @@ FORMAL_TO_CONTRACTED = {
     ("does", "not"): "doesn't",
     ("did", "not"): "didn't",
     ("can", "not"): "can't",
-    ("cannot",): "can't",
     ("will", "not"): "won't",
     ("would", "not"): "wouldn't",
     ("could", "not"): "couldn't",
@@ -882,9 +881,17 @@ def normalize_gb_tokens(raw_tokens: list[str]) -> list[str]:
     return out
 
 
+SINGLE_TOKEN_CONTRACTIONS = {
+    "cannot": "can't",
+}
+
+
 def derive_contracted_variants(tokens: list[str]) -> list[list[str]]:
-    """Also emit conversational contracted form when formal two-word form appears (e.g. 'do not' -> \"don't\")."""
+    """Also emit conversational contracted forms from formal phrases (e.g. 'do not' or 'cannot')."""
     variants: list[list[str]] = []
+    for i, tok in enumerate(tokens):
+        if tok in SINGLE_TOKEN_CONTRACTIONS:
+            variants.append(tokens[:i] + [SINGLE_TOKEN_CONTRACTIONS[tok]] + tokens[i + 1:])
     for i in range(len(tokens) - 1):
         pair = (tokens[i], tokens[i + 1])
         if pair in FORMAL_TO_CONTRACTED:
@@ -1027,6 +1034,9 @@ def build_model(
                 toks = normalize_gb_tokens(row["ngram"].split())
                 if len(toks) == 2 and all(is_valid_token(t, allowed) for t in toks):
                     raw_bigrams[(toks[0], toks[1])] += freq
+                for variant in derive_contracted_variants(toks):
+                    if len(variant) == 2 and all(is_valid_token(t, allowed) for t in variant):
+                        raw_bigrams[(variant[0], variant[1])] += int(freq * 0.45)
 
     for filename, mult in [
         ("3grams_english.csv", 0.6 * gb_scale),
@@ -1049,6 +1059,10 @@ def build_model(
                 for variant in derive_contracted_variants(toks):
                     if len(variant) == 2 and all(is_valid_token(t, allowed) for t in variant):
                         raw_bigrams[(variant[0], variant[1])] += int(freq * 0.45)
+                    elif len(variant) == 3 and all(is_valid_token(t, allowed) for t in variant):
+                        raw_trigrams[(variant[0], variant[1], variant[2])] += int(freq * 0.45)
+                        raw_bigrams[(variant[0], variant[1])] += int(freq * 0.25)
+                        raw_bigrams[(variant[1], variant[2])] += int(freq * 0.25)
 
     for filename, mult in [
         ("4grams_english.csv", 0.6 * gb_scale),
@@ -1074,6 +1088,9 @@ def build_model(
                         raw_trigrams[(variant[0], variant[1], variant[2])] += int(freq * 0.65)
                         raw_bigrams[(variant[0], variant[1])] += int(freq * 0.4)
                         raw_bigrams[(variant[1], variant[2])] += int(freq * 0.4)
+                    elif len(variant) == 4 and all(is_valid_token(t, allowed) for t in variant):
+                        raw_trigrams[(variant[0], variant[1], variant[2])] += int(freq * 0.45)
+                        raw_trigrams[(variant[1], variant[2], variant[3])] += int(freq * 0.45)
 
     # 3. Blend in curated conversational phrases & contractions.
     for w1, w2, weight in CONVERSATIONAL_BIGRAMS:

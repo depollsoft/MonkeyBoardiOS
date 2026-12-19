@@ -4022,6 +4022,12 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertTrue(rightOnlyNext.contains("too") || rightOnlyNext.contains("so") || rightOnlyNext.contains("how"),
                       "Expected right-context next-word predictions before 'much', got \(rightOnlyNext)")
         XCTAssertEqual((try suggest("Zorgblat w", after: " to go"))[1], "want")
+
+        // An unknown previous2 word does not fall back to <bos> sentence-start trigrams.
+        let afterUnknownPrev2 = try suggest("Zorgblat me ")
+        XCTAssertEqual(afterUnknownPrev2.first, "to", "Expected 'to' (not <bos> 'too') after 'Zorgblat me ', got \(afterUnknownPrev2)")
+        let afterUnknownPrev2Prefix = try suggest("Zorgblat me t")
+        XCTAssertEqual(afterUnknownPrev2Prefix[1], "to", "Expected 'to' after 'Zorgblat me t', got \(afterUnknownPrev2Prefix)")
     }
 
     @MainActor

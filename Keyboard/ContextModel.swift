@@ -610,7 +610,12 @@ struct ContextLanguageModel: Sendable {
             let clauseScale = context.afterClauseBreak ? 0.35 : 1.0
             addBigramSuccessors(of: p1ID, weight: clauseScale)
             if !context.afterClauseBreak {
-                let p2ID: UInt16? = context.previous2.flatMap { wordToID[$0] } ?? Self.bosID
+                let p2ID: UInt16?
+                if let p2 = context.previous2 {
+                    p2ID = wordToID[p2]
+                } else {
+                    p2ID = Self.bosID
+                }
                 if let p2ID {
                     addTrigramSuccessors(of: p2ID, p1ID, weight: 0.75)
                 }
@@ -698,7 +703,12 @@ struct ContextLanguageModel: Sendable {
         } else if let p1 = context.previous1, let p1ID = wordToID[p1] {
             collectBigrams(of: p1ID)
             if !context.afterClauseBreak {
-                let p2ID: UInt16? = context.previous2.flatMap { wordToID[$0] } ?? Self.bosID
+                let p2ID: UInt16?
+                if let p2 = context.previous2 {
+                    p2ID = wordToID[p2]
+                } else {
+                    p2ID = Self.bosID
+                }
                 if let p2ID { collectTrigrams(of: p2ID, p1ID) }
             }
         }
