@@ -10,9 +10,13 @@ final class KeyButton: UIControl {
     }
 
     var onStroke: ((Stroke) -> Void)?
+    var canBeginRescueStroke: ((CGPoint) -> Bool)?
+    var shouldStartRescueSwipe: (([CGPoint]) -> Bool)?
     var hitInsets = UIEdgeInsets.zero
     private var stroke = [CGPoint]()
     private var swiping = false
+    private var isRescueStroke = false
+    private var deferredBackspace = false
     var onSettings: (() -> Void)?
     var onFeedback: (() -> Void)?
     var holdMilliseconds = 300
@@ -416,18 +420,46 @@ final class KeyButton: UIControl {
         touchOrigin = locationInSuperview
         localTouchOrigin = localLocation
         pickerAnchorPoint = locationInSuperview
-        if onStroke != nil { stroke = [locationInSuperview] }
+        isRescueStroke = false
+        deferredBackspace = false
+        if onStroke != nil {
+            if let canBeginRescueStroke {
+                if canBeginRescueStroke(locationInSuperview) {
+                    stroke = [locationInSuperview]
+                    isRescueStroke = true
+                }
+            } else {
+                stroke = [locationInSuperview]
+            }
+        }
         cursorAnchor = localLocation.x
         isHighlighted = true
         showPressPopup()
         onFeedback?()
         if key == .backspace {
-            onPress?(key, nil)
-            pending = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(420))
-                while !Task.isCancelled {
-                    self?.onPress?(.backspace, nil)
-                    try? await Task.sleep(for: .milliseconds(80))
+            if isRescueStroke {
+                // Touch started in the gap outside Backspace's visual cap: defer deletion
+                // so dragging into letter keys can swipe without deleting text.
+                deferredBackspace = true
+                pending = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(420))
+                    guard !Task.isCancelled, let self, !self.swiping, !self.cancelled else { return }
+                    self.deferredBackspace = false
+                    self.onPress?(.backspace, nil)
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(80))
+                        guard !Task.isCancelled, !self.cancelled else { return }
+                        self.onPress?(.backspace, nil)
+                    }
+                }
+            } else {
+                onPress?(key, nil)
+                pending = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(420))
+                    while !Task.isCancelled {
+                        self?.onPress?(.backspace, nil)
+                        try? await Task.sleep(for: .milliseconds(80))
+                    }
                 }
             }
         } else if key == .symbols {
@@ -473,7 +505,7 @@ final class KeyButton: UIControl {
             return true
         }
         // Cancel timed hold popups/settings on small finger travel even when swipe typing is disabled.
-        if key != .backspace, preview == nil, let origin = touchOrigin, let container = superview {
+        if (key != .backspace || deferredBackspace), preview == nil, let origin = touchOrigin, let container = superview {
             let location = touch.location(in: container)
             if hypot(location.x - origin.x, location.y - origin.y) > 9 {
                 pending?.cancel()
@@ -482,16 +514,30 @@ final class KeyButton: UIControl {
         // The initial key keeps the touch even over the gap between thumb groups.
         // Once the hold preview opens, moving away only cancels the alternate.
         if !stroke.isEmpty, preview == nil {
-            trace(touch, event: event)
-            return true
+            if !isRescueStroke || swiping {
+                trace(touch, event: event)
+                return true
+            }
+            if !dragging {
+                trace(touch, event: event)
+                if swiping { return true }
+            }
         }
         if key == .space {
-            let delta = point.x - cursorAnchor
-            if abs(delta) >= (dragging ? 10 : 28) {
-                dragging = true
-                let steps = Int(delta / 10)
-                cursorAnchor += CGFloat(steps) * 10
-                onMoveCursor?(steps)
+            // Avoid starting cursor drag while a touch that began above Space's visual cap
+            // is still above the cap (e.g. starting a swipe between bottom letters and Space).
+            let aboveSpaceCap = touchOrigin.map { $0.y < capFrameInSuperview.minY } == true
+                && touch.location(in: superview).y < capFrameInSuperview.minY
+            if !aboveSpaceCap {
+                let delta = point.x - cursorAnchor
+                if abs(delta) >= (dragging ? 10 : 28) {
+                    dragging = true
+                    stroke.removeAll()
+                    isRescueStroke = false
+                    let steps = Int(delta / 10)
+                    cursorAnchor += CGFloat(steps) * 10
+                    onMoveCursor?(steps)
+                }
             }
         } else {
             // Keep alternate-preview slide-away snappy while tolerating small thumb roll on normal taps
@@ -524,8 +570,9 @@ final class KeyButton: UIControl {
             if travel > 9 {
                 pending?.cancel()
             }
-            if !swiping, travel > swipeThreshold {
+            if !swiping, travel > swipeThreshold, !isRescueStroke || (shouldStartRescueSwipe?(stroke) ?? true) {
                 swiping = true
+                deferredBackspace = false
                 pending?.cancel()
                 isHighlighted = false
                 dismissPressPopup(immediate: true)
@@ -548,7 +595,7 @@ final class KeyButton: UIControl {
         if swiping {
             let points = stroke
             let originFrame = frame
-            let fallbackKey = key
+            let fallbackKey: Key? = isRescueStroke ? nil : key
             swiping = false
             resetTracking()
             onStroke?(.ended(points, fallback: fallbackKey, originFrame: originFrame))
@@ -557,7 +604,7 @@ final class KeyButton: UIControl {
         let usedAlternate = preview != nil
         let output = preview?.text.map(Key.text) ?? key
         let tapPoint = usedAlternate ? nil : touchOrigin
-        let shouldInsert = !cancelled && !dragging && key != .globe && key != .backspace
+        let shouldInsert = !cancelled && !dragging && key != .globe && (key != .backspace || deferredBackspace)
         let lingerPopup = shouldInsert && preview == nil && pressPopup != nil
         resetTracking(keepPressPopup: lingerPopup)
         if lingerPopup { dismissPressPopup(immediate: false) }
@@ -586,6 +633,8 @@ final class KeyButton: UIControl {
     private func resetTracking(keepPressPopup: Bool = false) {
         if swiping { onStroke?(.cancelled) }
         swiping = false
+        isRescueStroke = false
+        deferredBackspace = false
         stroke.removeAll()
         pending?.cancel()
         pending = nil

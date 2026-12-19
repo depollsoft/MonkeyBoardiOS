@@ -1365,6 +1365,112 @@ final class SwipeTests: XCTestCase {
         for digit in symbolButtons where digit.key.isNumber {
             XCTAssertNil(digit.onStroke, "Symbols-layer digit \(digit.key) should not track swipes")
         }
+        for button in symbolButtons {
+            XCTAssertNil(button.canBeginRescueStroke, "Symbols-layer key \(button.key) should not rescue swipes")
+        }
+    }
+
+    @MainActor
+    func testRescueSwipeEligibilityAndBetweenKeySwipes() throws {
+        _ = SwipeLexicon.shared
+        for width in [390.0, 801.0] {
+            let host = MockKeyboardHost()
+            host.capitalization = .none
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.host = host
+            keyboard.showsGlobe = true
+            keyboard.layoutIfNeeded()
+            let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+            func button(_ key: Key, right: Bool = false) throws -> KeyButton {
+                let matches = buttons.filter { $0.key == key }.sorted { $0.frame.minX < $1.frame.minX }
+                return try XCTUnwrap(right ? matches.last : matches.first)
+            }
+
+            let shift = try button(.shift)
+            let backspace = try button(.backspace)
+            let space = try button(.space)
+            let period = try button(.text("."))
+            let comma = try button(.text(","))
+            let keyB = try button(.text("b"))
+            let keyM = try button(.text("m"))
+            let keyY = try button(.text("y"))
+            let keyO = try button(.text("o"))
+            let keyT = try button(.text("t"))
+            let keyH = try button(.text("h"))
+            let keyE = try button(.text("e"))
+
+            // Gap touches outside Shift/Backspace/Space/Period/Comma caps are eligible for rescue swipes.
+            let shiftGap = CGPoint(x: shift.capFrameInSuperview.maxX + 4, y: shift.frame.midY)
+            XCTAssertTrue(keyboard.canBeginRescueStroke(on: shift, at: shiftGap), "width=\(width)")
+            XCTAssertFalse(keyboard.canBeginRescueStroke(on: shift, at: CGPoint(x: shift.capFrameInSuperview.midX, y: shift.capFrameInSuperview.midY)), "width=\(width)")
+
+            let backspaceGap = CGPoint(x: backspace.capFrameInSuperview.minX - 4, y: backspace.frame.midY)
+            XCTAssertTrue(keyboard.canBeginRescueStroke(on: backspace, at: backspaceGap), "width=\(width)")
+            XCTAssertFalse(keyboard.canBeginRescueStroke(on: backspace, at: CGPoint(x: backspace.capFrameInSuperview.midX, y: backspace.capFrameInSuperview.midY)), "width=\(width)")
+
+            let aboveSpace = CGPoint(x: space.frame.midX, y: space.frame.minY + 1)
+            XCTAssertTrue(keyboard.canBeginRescueStroke(on: space, at: aboveSpace), "width=\(width)")
+            let bottomOfSpace = CGPoint(x: space.frame.midX, y: space.capFrameInSuperview.maxY - 2)
+            XCTAssertFalse(keyboard.canBeginRescueStroke(on: space, at: bottomOfSpace), "width=\(width)")
+
+            let topOfPeriod = CGPoint(x: period.frame.midX, y: period.frame.minY + 1)
+            XCTAssertTrue(keyboard.canBeginRescueStroke(on: period, at: topOfPeriod), "width=\(width)")
+            let centerOfPeriod = CGPoint(x: period.capFrameInSuperview.midX, y: period.capFrameInSuperview.midY)
+            XCTAssertFalse(keyboard.canBeginRescueStroke(on: period, at: centerOfPeriod), "width=\(width)")
+
+            let topOfComma = CGPoint(x: comma.frame.midX, y: comma.frame.minY + 1)
+            XCTAssertTrue(keyboard.canBeginRescueStroke(on: comma, at: topOfComma), "width=\(width)")
+
+            // Stroke promotion requires entering the letter rows, not just dragging along Space.
+            XCTAssertTrue(keyboard.strokeEnteredLetters([aboveSpace, CGPoint(x: keyB.frame.midX, y: keyB.frame.midY)]))
+            XCTAssertFalse(keyboard.strokeEnteredLetters([aboveSpace, CGPoint(x: space.frame.midX + 35, y: space.frame.midY)]))
+
+            // Swipes starting in gaps decode cleanly.
+            host.beforeCursor = ""
+            XCTAssertTrue(keyboard.commitSwipe([
+                CGPoint(x: keyB.frame.midX, y: keyB.frame.maxY + 2),
+                CGPoint(x: keyY.frame.midX, y: keyY.frame.midY)
+            ]))
+            XCTAssertEqual(host.beforeCursor, "by", "B/Space gap on \(width)")
+
+            host.beforeCursor = ""
+            XCTAssertTrue(keyboard.commitSwipe([
+                CGPoint(x: keyM.frame.midX, y: keyM.frame.maxY + 2),
+                CGPoint(x: keyY.frame.midX, y: keyY.frame.midY)
+            ]))
+            XCTAssertEqual(host.beforeCursor, "my", "M/Period gap on \(width)")
+
+            host.beforeCursor = ""
+            XCTAssertTrue(keyboard.commitSwipe([
+                backspaceGap,
+                CGPoint(x: keyM.frame.midX, y: keyM.frame.midY),
+                CGPoint(x: keyY.frame.midX, y: keyY.frame.midY)
+            ]))
+            XCTAssertEqual(host.beforeCursor, "my", "M/Backspace gap on \(width)")
+
+            // On Duo split layout, a swipe starting inside the split gap decodes once it enters letters.
+            if width >= 640 {
+                let splitGapStart = CGPoint(x: keyT.frame.maxX + 32, y: keyT.frame.midY)
+                XCTAssertTrue(keyboard.hitTest(splitGapStart, with: nil) === keyboard)
+                XCTAssertTrue(keyboard.strokeEnteredLetters([splitGapStart, CGPoint(x: keyT.frame.midX, y: keyT.frame.midY)]))
+                host.beforeCursor = ""
+                XCTAssertTrue(keyboard.commitSwipe([
+                    splitGapStart,
+                    CGPoint(x: keyT.frame.midX, y: keyT.frame.midY),
+                    CGPoint(x: keyH.frame.midX, y: keyH.frame.midY),
+                    CGPoint(x: keyE.frame.midX, y: keyE.frame.midY)
+                ]))
+                XCTAssertEqual(host.beforeCursor, "the", "Duo split gap start")
+
+                host.beforeCursor = ""
+                XCTAssertTrue(keyboard.commitSwipe([
+                    splitGapStart,
+                    CGPoint(x: keyT.frame.midX, y: keyT.frame.midY),
+                    CGPoint(x: keyO.frame.midX, y: keyO.frame.midY)
+                ]))
+                XCTAssertEqual(host.beforeCursor, "to", "Duo split gap to")
+            }
+        }
     }
 }
 

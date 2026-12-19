@@ -167,6 +167,66 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Too!")
     }
 
+    func testSwipeStartingBetweenKeys() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        func key(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any)["key." + name].firstMatch
+        }
+        let center = CGVector(dx: 0.5, dy: 0.5)
+
+        // 1. Gap between two adjacent letter keys (right edge of R -> O = "To").
+        key("r").coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).press(
+            forDuration: 0.05, thenDragTo: key("o").coordinate(withNormalizedOffset: center),
+            withVelocity: .default, thenHoldForDuration: 0
+        )
+        XCTAssertEqual(editor.value as? String, "To")
+
+        // 2. Gap between B and Space right after a word (bottom edge of B -> Y = "by").
+        key("b").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.96)).press(
+            forDuration: 0.05, thenDragTo: key("y").coordinate(withNormalizedOffset: center),
+            withVelocity: .default, thenHoldForDuration: 0
+        )
+        XCTAssertEqual(editor.value as? String, "To by")
+
+        // 3. Top edge of Space directly under B -> Y = "by".
+        app.buttons["Clear"].tap()
+        key("b").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.05)).press(
+            forDuration: 0.05, thenDragTo: key("y").coordinate(withNormalizedOffset: center),
+            withVelocity: .default, thenHoldForDuration: 0
+        )
+        XCTAssertEqual(editor.value as? String, "By")
+
+        // 4. Breathing gap between Shift and Z -> O = "So" / "Zoo" (must decode a word without toggling Shift).
+        app.buttons["Clear"].tap()
+        key("shift").coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(
+            forDuration: 0.05, thenDragTo: key("o").coordinate(withNormalizedOffset: center),
+            withVelocity: .default, thenHoldForDuration: 0
+        )
+        XCTAssertFalse(((editor.value as? String) ?? "").isEmpty, "Swipe from Shift/Z gap should insert a word")
+
+        // 5. Gap below M (top edge of period) -> Y = "My".
+        app.buttons["Clear"].tap()
+        key("m").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.05)).press(
+            forDuration: 0.05, thenDragTo: key("y").coordinate(withNormalizedOffset: center),
+            withVelocity: .default, thenHoldForDuration: 0
+        )
+        XCTAssertEqual(editor.value as? String, "My")
+
+        // 6. Breathing gap between M and Delete -> Y = "my" without deleting existing text.
+        key("delete").coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).press(
+            forDuration: 0.05, thenDragTo: key("y").coordinate(withNormalizedOffset: center),
+            withVelocity: .default, thenHoldForDuration: 0
+        )
+        XCTAssertEqual(editor.value as? String, "My my")
+
+        // 7. Tapping the Delete breathing gap still deletes (deferred backspace preserves tap forgiveness).
+        key("delete").coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
+        XCTAssertEqual(editor.value as? String, "My")
+    }
+
     func testKeyboardSettings() {
         let app = XCUIApplication()
         app.launch()
