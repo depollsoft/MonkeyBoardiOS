@@ -2356,8 +2356,9 @@ final class TouchDisambiguationTests: XCTestCase {
         keyboard.startEditing()
         let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
 
-        func pressKey(_ key: Key) {
-            button(key, in: keyboard).onPress?(key, nil)
+        func pressKey(_ key: Key, at point: CGPoint? = nil) {
+            let btn = button(key, in: keyboard)
+            btn.onPress?(key, point ?? CGPoint(x: btn.frame.midX, y: btn.frame.midY))
         }
 
         // 1. Suggestion tapped during the 55ms debounce after typing another matching letter still completes on one tap.
@@ -2376,19 +2377,28 @@ final class TouchDisambiguationTests: XCTestCase {
         helloButton.touchesEnded([touch], with: nil)
         XCTAssertEqual(host.beforeCursor, "Hello ")
 
-        // 2. Async host selectionDidChange (sync(cursorMoved: true)) does not disable or drop the visible suggestions.
+        // 2. Async host selectionDidChange (sync(cursorMoved: true)) preserves tap-informed suggestions
+        //    instead of re-debouncing or degrading them when tapTrace is cleared.
         host.beforeCursor = ""
         keyboard.startEditing()
-        for ch in "hel" { pressKey(.text(String(ch))) }
+        let keyG = button(.text("g"), in: keyboard)
+        let keyT = button(.text("t"), in: keyboard)
+        let nearT = CGPoint(x: (keyG.frame.midX + keyT.frame.midX) / 2, y: (keyG.frame.midY + keyT.frame.midY) / 2)
+        pressKey(.text("g"), at: nearT)
+        for ch in "ime" { pressKey(.text(String(ch))) }
         await bar.pendingUpdate()
-        let beforeSyncButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Hello" })
+        let beforeSyncTitles = bar.visibleButtons.compactMap { $0.title(for: .normal) }
+        XCTAssertTrue(beforeSyncTitles.contains("Time"), "Expected tap-informed 'Time' suggestion, got \(beforeSyncTitles)")
         keyboard.sync(cursorMoved: true)
-        XCTAssertFalse(bar.visibleButtons.isEmpty)
-        let syncFrame = keyboard.convert(beforeSyncButton.bounds, from: beforeSyncButton)
+        await bar.pendingUpdate()
+        XCTAssertEqual(bar.visibleButtons.compactMap { $0.title(for: .normal) }, beforeSyncTitles,
+                       "sync(cursorMoved: true) must preserve existing tap-informed suggestions")
+        let timeButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Time" })
+        let syncFrame = keyboard.convert(timeButton.bounds, from: timeButton)
         let syncTouch = StubTouch(view: keyboard, point: CGPoint(x: syncFrame.midX, y: syncFrame.midY))
-        beforeSyncButton.touchesBegan([syncTouch], with: nil)
-        beforeSyncButton.touchesEnded([syncTouch], with: nil)
-        XCTAssertEqual(host.beforeCursor, "Hello ")
+        timeButton.touchesBegan([syncTouch], with: nil)
+        timeButton.touchesEnded([syncTouch], with: nil)
+        XCTAssertEqual(host.beforeCursor, "Time ")
 
         // 3. In-flight touch on a suggestion button is not disrupted when a debounced update finishes mid-tap.
         host.beforeCursor = ""

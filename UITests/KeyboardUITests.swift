@@ -582,13 +582,29 @@ final class KeyboardUITests: XCTestCase {
         complete.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
         XCTAssertEqual(editor.value as? String, "Hello ")
 
-        // 4. Paste responds to an edge tap without falling through to Paste help.
+        // 4. Paste responds to an edge tap and rescued outer-margin / top-seam taps without falling through to Paste help.
         app.buttons["Copy"].tap()
         app.buttons["Clear"].tap()
         let paste = controls["pasteText"].firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 4))
         paste.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "Hello ")
+
+        // Rescued outer left margin (left of Paste's frame) and top 2pt strip above Paste.
+        app.buttons["Clear"].tap()
+        paste.coordinate(withNormalizedOffset: CGVector(dx: -0.08, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4), "Outer left margin tap beside Paste should paste")
+        XCTAssertEqual(editor.value as? String, "Hello ")
+
+        app.buttons["Clear"].tap()
+        paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.03)).tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4), "Top-seam tap above Paste should paste")
+        XCTAssertEqual(editor.value as? String, "Hello ")
+
+        app.buttons["Clear"].tap()
+        paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.015)).tap()
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4), "Bottom-seam tap below Paste should paste")
         XCTAssertEqual(editor.value as? String, "Hello ")
     }
 }
