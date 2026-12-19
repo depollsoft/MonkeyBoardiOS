@@ -781,6 +781,129 @@ final class KeyboardTests: XCTestCase {
         let label = try XCTUnwrap(findLabel(in: settings, id: "settings.version"))
         XCTAssertEqual(label.text, "Version 2.3 (88)")
     }
+
+    @MainActor
+    func testKeyboardSettingsThemeSwitcherVisibleOnWideStandardLayout() throws {
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews {
+                matches.append(contentsOf: findViews(of: type, in: subview))
+            }
+            return matches
+        }
+
+        for width in [CGFloat(801), CGFloat(951)] {
+            for preview in [false, true] {
+                let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
+                let settings = KeyboardSettings(
+                    preferences: KeyboardPreferences(),
+                    preview: preview,
+                    fullAccess: true
+                )
+                settings.frame = CGRect(x: 0, y: 0, width: width, height: height)
+                settings.setNeedsLayout()
+                settings.layoutIfNeeded()
+
+                let scroll = try XCTUnwrap(findViews(of: UIScrollView.self, in: settings).first)
+                let visibleRect = CGRect(origin: scroll.contentOffset, size: scroll.bounds.size)
+                let segmentedControls = findViews(of: UISegmentedControl.self, in: scroll)
+                let themeControl = try XCTUnwrap(segmentedControls.first { $0.accessibilityLabel == "Theme" })
+                let themeFrame = themeControl.convert(themeControl.bounds, to: scroll)
+
+                XCTAssertGreaterThan(themeFrame.width, 0)
+                XCTAssertGreaterThan(themeFrame.height, 0)
+                XCTAssertTrue(
+                    visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(themeFrame),
+                    "Theme switcher \(themeFrame) must fit inside scroll viewport \(visibleRect) at \(width)x\(height) (preview=\(preview))"
+                )
+
+                // Verify every control on the Layout tab fits inside the scroll viewport.
+                let switches = findViews(of: UISwitch.self, in: scroll)
+                XCTAssertEqual(switches.count, 3)
+                for control in (segmentedControls as [UIControl]) + (switches as [UIControl]) {
+                    let frame = control.convert(control.bounds, to: scroll)
+                    XCTAssertTrue(
+                        visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                        "Control \(control.accessibilityLabel ?? "") \(frame) clipped outside \(visibleRect)"
+                    )
+                }
+
+                var changedTheme: KeyboardPreferences.Theme?
+                settings.onChange = { changedTheme = $0.theme }
+                themeControl.selectedSegmentIndex = 1
+                themeControl.sendActions(for: .valueChanged)
+                XCTAssertEqual(changedTheme, .classic)
+
+                // Verify Typing and Feedback tabs also fit inside the scroll viewport at wide Standard size.
+                let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first { $0 !== themeControl && $0.numberOfSegments == 3 && $0.titleForSegment(at: 0) == "Layout" })
+                for tabIndex in [1, 2] {
+                    tabBar.selectedSegmentIndex = tabIndex
+                    tabBar.sendActions(for: .valueChanged)
+                    settings.setNeedsLayout()
+                    settings.layoutIfNeeded()
+                    let tabVisibleRect = CGRect(origin: scroll.contentOffset, size: scroll.bounds.size)
+                    let tabControls: [UIControl] = findViews(of: UISegmentedControl.self, in: scroll)
+                        + findViews(of: UISwitch.self, in: scroll)
+                    XCTAssertFalse(tabControls.isEmpty)
+                    for control in tabControls {
+                        let frame = control.convert(control.bounds, to: scroll)
+                        XCTAssertTrue(
+                            tabVisibleRect.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                            "Tab \(tabIndex) control \(control.accessibilityLabel ?? "") \(frame) clipped outside \(tabVisibleRect)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSettingsPanelMatchesBetweenPreviewAndExtension() throws {
+        final class HostStub: KeyboardHost {
+            let isPreview: Bool
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            var returnType: UIReturnKeyType = .default
+            let hasFullAccess = true
+            init(isPreview: Bool) { self.isPreview = isPreview }
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let width: CGFloat = 801
+        let preferredHeight = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
+
+        let previewKeyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: preferredHeight + 16))
+        let previewHost = HostStub(isPreview: true)
+        previewKeyboard.host = previewHost
+        previewKeyboard.showSettings()
+        previewKeyboard.layoutIfNeeded()
+
+        let extensionKeyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: preferredHeight))
+        let extensionHost = HostStub(isPreview: false)
+        extensionKeyboard.host = extensionHost
+        extensionKeyboard.showSettings()
+        extensionKeyboard.layoutIfNeeded()
+
+        let previewSettings = try XCTUnwrap(previewKeyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+        let extensionSettings = try XCTUnwrap(extensionKeyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+
+        XCTAssertEqual(previewSettings.frame.height, preferredHeight, accuracy: 0.5)
+        XCTAssertEqual(extensionSettings.frame.height, preferredHeight, accuracy: 0.5)
+        XCTAssertEqual(previewSettings.frame.size, extensionSettings.frame.size)
+        XCTAssertEqual(previewSettings.tintColor, .monkeyTeal)
+        XCTAssertEqual(extensionSettings.tintColor, .monkeyTeal)
+        XCTAssertEqual(previewKeyboard.tintColor, .monkeyTeal)
+        XCTAssertEqual(extensionKeyboard.tintColor, .monkeyTeal)
+    }
 }
 
 final class CompletionTests: XCTestCase {

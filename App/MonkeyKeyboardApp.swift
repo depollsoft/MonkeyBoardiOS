@@ -36,11 +36,7 @@ private struct PlaygroundScene: View {
 }
 
 private extension Color {
-    static let tealInk = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.27, green: 0.85, blue: 0.76, alpha: 1)
-            : UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
-    })
+    static let tealInk = Color(uiColor: .monkeyTeal)
 }
 
 private struct Playground: View {

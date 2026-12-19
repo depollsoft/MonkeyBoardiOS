@@ -7,11 +7,7 @@ final class DictationPanel: UIView {
     var onToggleSmartCleanup: ((Bool) -> Void)?
     var onErrorAction: ((DictationController.ErrorAction) -> Void)?
 
-    private static let tealAccent = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.27, green: 0.85, blue: 0.76, alpha: 1)
-            : UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
-    }
+    private static let tealAccent = UIColor.monkeyTeal
 
     private static let cardBackground = UIColor { traits in
         traits.userInterfaceStyle == .dark
