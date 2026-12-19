@@ -290,6 +290,9 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
   out, status = Open3.capture2e('python3', stamp_tool, archive, 'not-a-number')
   assert(!status.success? && out.include?('Invalid build number'), 'Invalid build number should fail')
 
+  out, status = Open3.capture2e('python3', stamp_tool, archive, "179765999\n")
+  assert(!status.success? && out.include?('Invalid build number'), 'Trailing newline in build number should fail')
+
   FileUtils.mkdir_p(File.join(app, '_CodeSignature'))
   out, status = Open3.capture2e('python3', stamp_tool, archive, '179766000')
   assert(!status.success? && out.include?('signed bundle'), 'Signed archive mutation should fail')

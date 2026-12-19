@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-BUILD_NUMBER_PATTERN = re.compile(r"^[1-9][0-9]{0,9}$")
+BUILD_NUMBER_PATTERN = re.compile(r"\A[1-9][0-9]{0,9}\Z")
 
 
 def load_plist(path: Path):
@@ -19,7 +19,7 @@ def save_plist(path: Path, data, fmt) -> None:
 
 
 def stamp_archive(archive: Path, build_number: str) -> None:
-    if not BUILD_NUMBER_PATTERN.match(build_number):
+    if not BUILD_NUMBER_PATTERN.fullmatch(build_number):
         sys.exit(f"Invalid build number: {build_number}")
     if not archive.is_dir():
         sys.exit(f"Archive not found at {archive}")
