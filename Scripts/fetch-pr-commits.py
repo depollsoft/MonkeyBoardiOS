@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a PR's commit subjects as MK_PR_COMMITS for release notes.
+"""Export a PR's commit subjects as MB_PR_COMMITS for release notes.
 
 Best effort: on any failure it warns and leaves the variable unset, and the
 release notes fall back to the source commit subject.
@@ -34,13 +34,13 @@ def fetch_commits(repo, pr, token, urlopen=urllib.request.urlopen):
 
 def env_block(commits, delimiter=None):
     """Newest-first `<sha7> <subject>` lines as a GITHUB_ENV heredoc."""
-    delimiter = delimiter or f"MK_EOF_{uuid.uuid4().hex}"
+    delimiter = delimiter or f"MB_EOF_{uuid.uuid4().hex}"
     subjects = [
         (c["sha"][:7], c["commit"]["message"].split("\n")[0])
         for c in reversed(commits)
     ]
     lines = [f"{sha} {subject}" for sha, subject in subjects]
-    return f"MK_PR_COMMITS<<{delimiter}\n" + "\n".join(lines) + f"\n{delimiter}\n"
+    return f"MB_PR_COMMITS<<{delimiter}\n" + "\n".join(lines) + f"\n{delimiter}\n"
 
 
 def main():

@@ -1,6 +1,6 @@
-# Monkey Keyboard
+# MonkeyBoard
 
-<img src="Screenshots/Icon-Default.png" alt="Monkey Keyboard" width="96">
+<img src="Screenshots/Icon-Default.png" alt="MonkeyBoard" width="96">
 
 A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English words or type one letter at a time. Completions appear above the number row. Comma and period have dedicated keys, and every letter carries its long-press symbol. Unfold the phone for split keys with G and V under either thumb. Fold it for a single QWERTY layout.
 
@@ -10,14 +10,14 @@ A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English 
 
 ## Try it
 
-1. Open `MonkeyKeyboard.xcodeproj` in Xcode. Select the **MonkeyKeyboard** scheme and an iOS 18 or later destination. Use an iOS 27.1 or newer Duo simulator to see both displays.
-2. For a physical phone, select your signing team for both **MonkeyKeyboard** and **KeyboardExtension**. If you change the bundle IDs, keep the extension ID prefixed by the app ID. Build and run.
+1. Open `MonkeyBoard.xcodeproj` in Xcode. Select the **MonkeyBoard** scheme and an iOS 18 or later destination. Use an iOS 27.1 or newer Duo simulator to see both displays.
+2. For a physical phone, select your signing team for both **MonkeyBoard** and **KeyboardExtension**. If you change the bundle IDs, keep the extension ID prefixed by the app ID. Build and run.
 3. Try typing in the app. It uses the same keys and gestures as the extension.
-4. For other apps, go to **Settings → General → Keyboard → Keyboards → Add New Keyboard**. Choose **Monkey Keyboard**. In a text field, hold the globe and select it.
+4. For other apps, go to **Settings → General → Keyboard → Keyboards → Add New Keyboard**. Choose **MonkeyBoard**. In a text field, hold the globe and select it.
 
 ## Keyboard settings
 
-In any app where Monkey Keyboard is active, tap the gear or hold **?123**, then tap **Done** to return to typing. These choices persist across apps. The companion app has separate preview settings for trying changes.
+In any app where MonkeyBoard is active, tap the gear or hold **?123**, then tap **Done** to return to typing. These choices persist across apps. The companion app has separate preview settings for trying changes.
 
 - **Layout** controls keyboard height (Short, Standard or Tall), tool placement, the number row, corner hints, split typing and theme (Adaptive or Classic). Adaptive uses Liquid Glass on iOS 26 and newer (translucent material on iOS 18) so keycaps pick up colors from content behind the keyboard, falling back to solid keys when Reduce Transparency is on. Classic keeps solid opaque keycaps. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
 - **Typing** controls automatic correction, capitalization, smart dictation cleanup, swipe typing and the double-space period shortcut.
@@ -50,21 +50,21 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
 - Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
 - Tap **Paste** to insert plain text. The app also lets you copy your practice text. The keyboard has no clipboard history.
-- Tap the microphone for on-device dictation. Speak naturally, pause or self-correct, then tap **Insert**. Smart cleanup (on by default) removes verbal fillers, resolves self-corrections and adds punctuation using Apple’s on-device Foundation Models on iOS 26+ with a local rule-based fallback on all supported devices. Switch between **Clean** and **Raw** inside the dictation panel, or tap **Use raw** / **Undo** right after insertion. In third-party apps, turn on **Allow Full Access** so Monkey Keyboard can run its private background voice relay through the companion app.
+- Tap the microphone for on-device dictation. Speak naturally, pause or self-correct, then tap **Insert**. Smart cleanup (on by default) removes verbal fillers, resolves self-corrections and adds punctuation using Apple’s on-device Foundation Models on iOS 26+ with a local rule-based fallback on all supported devices. Switch between **Clean** and **Raw** inside the dictation panel, or tap **Use raw** / **Undo** right after insertion. In third-party apps, turn on **Allow Full Access** so MonkeyBoard can run its private background voice relay through the companion app.
 
 ## Privacy and iOS constraints
 
 Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and on-device dictation via the companion app’s private voice relay. Leave it off if you prefer to paste from the text field’s edit menu. The keyboard uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). It stores keyboard preferences locally, processes dictation on device and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
 
-iOS restricts custom keyboard extensions from opening the microphone directly, so tapping the microphone in another app starts Monkey Keyboard’s private on-device voice relay in the companion app, streams live transcription back into the keyboard while recording, and stops the microphone cleanly once you insert or cancel. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
+iOS restricts custom keyboard extensions from opening the microphone directly, so tapping the microphone in another app starts MonkeyBoard’s private on-device voice relay in the companion app, streams live transcription back into the keyboard while recording, and stops the microphone cleanly once you insert or cancel. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 
-iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to Monkey Keyboard afterward. On standalone email fields and one-time code fields where Monkey Keyboard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. Monkey Keyboard turns off auto-correction, double-space period and word suggestions on those literal fields.
+iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to MonkeyBoard afterward. On standalone email fields and one-time code fields where MonkeyBoard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. MonkeyBoard turns off auto-correction, double-space period and word suggestions on those literal fields.
 
 This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, a short list of common words and phrases, and any words you explicitly save to your local dictionary in the app. They are independent of Apple QuickType and do not record general typing history.
 
 ## CI, TestFlight, and Firebase App Distribution
 
-[CI](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/ci.yml) runs the tests and verifies an unsigned iOS archive. [Deploy TestFlight](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/deploy-testflight.yml) runs those same checks on main before signing one shared archive for both internal TestFlight and Firebase App Distribution. Adding the `ready-for-ci` label to a pull request runs [PR Preview iOS](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/preview-ios.yml) and distributes the immutable archive through [Firebase Distribution](https://github.com/depollsoft/MonkeyKeyboardiOS/actions/workflows/firebase-distribution.yml). See the [signing and delivery guide](fastlane/Delivery.md) for setup details. Run `Scripts/ci.sh` locally on a Mac with Xcode and an iPhone simulator.
+[CI](https://github.com/depollsoft/MonkeyBoardiOS/actions/workflows/ci.yml) runs the tests and verifies an unsigned iOS archive. [Deploy TestFlight](https://github.com/depollsoft/MonkeyBoardiOS/actions/workflows/deploy-testflight.yml) runs those same checks on main before signing one shared archive for both internal TestFlight and Firebase App Distribution. Adding the `ready-for-ci` label to a pull request runs [PR Preview iOS](https://github.com/depollsoft/MonkeyBoardiOS/actions/workflows/preview-ios.yml) and distributes the immutable archive through [Firebase Distribution](https://github.com/depollsoft/MonkeyBoardiOS/actions/workflows/firebase-distribution.yml). See the [signing and delivery guide](fastlane/Delivery.md) for setup details. Run `Scripts/ci.sh` locally on a Mac with Xcode and an iPhone simulator.
 
 ## Development
 

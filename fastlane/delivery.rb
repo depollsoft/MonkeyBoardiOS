@@ -9,7 +9,7 @@ module Delivery
   TEAM_ID = '43AWMS3YJX'
   APP = 'xyz.depollsoft.monkeykeyboard'
   KEYBOARD = "#{APP}.keyboard"
-  IDENTIFIERS = { APP => 'Monkey Keyboard', KEYBOARD => 'Monkey Keyboard Extension' }.freeze
+  IDENTIFIERS = { APP => 'MonkeyBoard', KEYBOARD => 'MonkeyBoard Extension' }.freeze
   API_KEYS = %w[APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID APP_STORE_CONNECT_API_KEY_CONTENT].freeze
   MATCH_TYPES = %w[appstore adhoc].freeze
   EXPORT_METHODS = { 'appstore' => 'app-store', 'adhoc' => 'ad-hoc' }.freeze
@@ -174,8 +174,8 @@ module Delivery
       "DEVELOPMENT_TEAM=#{TEAM_ID}",
       'CODE_SIGN_STYLE=Manual',
       'CODE_SIGN_IDENTITY=Apple Distribution',
-      "MK_APP_PROFILE=#{profiles.fetch(APP)}",
-      "MK_KEYBOARD_PROFILE=#{profiles.fetch(KEYBOARD)}",
+      "MB_APP_PROFILE=#{profiles.fetch(APP)}",
+      "MB_KEYBOARD_PROFILE=#{profiles.fetch(KEYBOARD)}",
       "CURRENT_PROJECT_VERSION=#{build_number}"
     ])
   end

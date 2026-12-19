@@ -12,9 +12,9 @@ enum SpeechCaptureError: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         switch self {
         case .microphonePermissionDenied:
-            "Microphone access is turned off. Allow Microphone for Monkey Keyboard in Settings."
+            "Microphone access is turned off. Allow Microphone for MonkeyBoard in Settings."
         case .speechPermissionDenied:
-            "Speech recognition is turned off. Allow Speech Recognition for Monkey Keyboard in Settings."
+            "Speech recognition is turned off. Allow Speech Recognition for MonkeyBoard in Settings."
         case .recognizerUnavailable:
             "On-device speech recognition isn't ready yet for this language."
         case .audioCaptureRestricted:

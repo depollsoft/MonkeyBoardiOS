@@ -276,7 +276,7 @@ final class DictationPanel: UIView {
             statusDot.isHidden = false
             startPulse()
             transcriptView.attributedText = nil
-            placeholderLabel.text = "Monkey Keyboard is starting the private on-device microphone. Switch back here to dictate inline."
+            placeholderLabel.text = "MonkeyBoard is starting the private on-device microphone. Switch back here to dictate inline."
             placeholderLabel.isHidden = false
             waveform.isHidden = true
             spinner.startAnimating()

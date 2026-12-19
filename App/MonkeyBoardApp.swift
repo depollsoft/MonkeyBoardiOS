@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct MonkeyKeyboardApp: App {
+struct MonkeyBoardApp: App {
     var body: some Scene {
         WindowGroup {
             PlaygroundScene()
@@ -60,7 +60,7 @@ private struct Playground: View {
                             .frame(width: 42, height: 42)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .accessibilityHidden(true)
-                        Text("Monkey Keyboard")
+                        Text("MonkeyBoard")
                             .font(wide ? .title.bold() : .title3.bold())
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -341,7 +341,7 @@ private struct VoiceRelaySheet: View {
                         .symbolEffect(.variableColor.iterative, isActive: relay.status == .listening)
                     Text(statusTitle)
                         .font(.headline)
-                    Text("Switch back to your previous app from the top-left corner to dictate directly inside Monkey Keyboard, or finish speaking here.")
+                    Text("Switch back to your previous app from the top-left corner to dictate directly inside MonkeyBoard, or finish speaking here.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -455,15 +455,15 @@ private struct SetupGuide: View {
             List {
                 Section {
                     step(1, "Open Settings → General → Keyboard → Keyboards.")
-                    step(2, "Tap Add New Keyboard and choose Monkey Keyboard.")
-                    step(3, "In a text field, hold the globe and choose Monkey Keyboard.")
+                    step(2, "Tap Add New Keyboard and choose MonkeyBoard.")
+                    step(3, "In a text field, hold the globe and choose MonkeyBoard.")
                     Button("Open Settings", systemImage: "gear") {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             openURL(url)
                         }
                     }
                 } header: {
-                    Text("Use Monkey Keyboard in other apps")
+                    Text("Use MonkeyBoard in other apps")
                 } footer: {
                     Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Everything stays on your device.")
                 }
@@ -539,7 +539,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     override init() {
         super.init()
         editor.accessibilityIdentifier = "sample"
-        editor.accessibilityLabel = "Try Monkey Keyboard"
+        editor.accessibilityLabel = "Try MonkeyBoard"
         editor.font = .preferredFont(forTextStyle: .title2)
         editor.adjustsFontForContentSizeCategory = true
         editor.textContainer.lineFragmentPadding = 0
