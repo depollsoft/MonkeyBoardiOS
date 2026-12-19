@@ -1098,6 +1098,25 @@ final class DictationController {
     }
 
     private func failDisconnectedRelay() {
+        let abandonedSession = activeSessionID
+        if !abandonedSession.isEmpty {
+            // Cancel any pending or late-starting session so a delayed companion cannot activate the mic after timeout.
+            if let pending = DictationSharedStore.readCommand(),
+               pending.sessionID == abandonedSession {
+                DictationSharedStore.clearCommand(matchingID: pending.id)
+            }
+            let cancelCommand = DictationRelayCommand(
+                id: UUID().uuidString,
+                sessionID: abandonedSession,
+                kind: .cancel,
+                mode: smartCleanup ? .smart : .verbatim,
+                beforeCursor: nil,
+                afterCursor: nil,
+                capitalizeSentence: true,
+                timestamp: Date().timeIntervalSince1970
+            )
+            DictationSharedStore.writeCommand(cancelCommand)
+        }
         stopRelayObservation()
         usingRelay = false
         activeSessionID = ""

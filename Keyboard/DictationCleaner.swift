@@ -223,7 +223,11 @@ enum RuleBasedDictationCleaner {
 
     private static let imperativeNonQuestions: [String] = [
         "have a ", "have an ", "have fun", "have some ", "have good ",
-        "don't ", "do not ", "do your ", "do the ", "do it", "do this", "do that", "do me a "
+        "do it", "do this", "do that", "do me a "
+    ]
+
+    private static let questionPronounSubjects: Set<String> = [
+        "i", "you", "we", "they", "he", "she", "it", "there"
     ]
     private static let nonQuestionExclamatives: [String] = [
         "what a ", "what an ", "how nice", "how great", "how cool", "how awesome",
@@ -688,8 +692,16 @@ enum RuleBasedDictationCleaner {
             || imperativeNonQuestions.contains(where: { lower.hasPrefix($0) }) {
             return false
         }
-        if let first = words.first?.lowercased().trimmingCharacters(in: .punctuationCharacters),
-           questionStarters.contains(first), words.count >= 2 {
+        let first = words.first?.lowercased().trimmingCharacters(in: .punctuationCharacters) ?? ""
+        let second = words.dropFirst().first?.lowercased().trimmingCharacters(in: .punctuationCharacters) ?? ""
+        // Distinguish negative imperatives ("Don't forget") from negative questions ("Don't you want to come?").
+        if (first == "don't" || first == "dont") && !questionPronounSubjects.contains(second) {
+            return false
+        }
+        if first == "do" && second == "not" {
+            return false
+        }
+        if questionStarters.contains(first), words.count >= 2 {
             return true
         }
         let tagSuffixes = [", right", ", isn't it", ", aren't they", ", aren't we", ", don't you", ", doesn't it", ", didn't you", ", won't you", ", can't we"]

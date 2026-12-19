@@ -2392,6 +2392,14 @@ final class DictationTests: XCTestCase {
             RuleBasedDictationCleaner.cleanSmart("Don't forget the meeting"),
             "Don't forget the meeting."
         )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Don't you want to come"),
+            "Don't you want to come?"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Do the tests pass"),
+            "Do the tests pass?"
+        )
     }
 
     func testSmartPunctuationQuestionsAndVerbatim() {

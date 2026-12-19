@@ -86,7 +86,9 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     func start(keepAudioSessionWarm: Bool = false) async throws {
+        let expectedCancelGen = captureGeneration &+ 1
         await cancelInternal(deactivateSession: false)
+        guard captureGeneration == expectedCancelGen else { return }
         captureGeneration &+= 1
         let generation = captureGeneration
         self.keepSessionWarm = keepAudioSessionWarm
@@ -176,17 +178,20 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         let previousFinishing = finishingGeneration
         finishingGeneration = nil
         captureGeneration &+= 1
+        let cancelGeneration = captureGeneration
         isListening = false
         stopAudioTap()
-        if #available(iOS 26.0, *), let modern = modernSession as? ModernSpeechSession {
-            modernSession = nil
-            await modern.cancel()
-        }
+        let activeModern = modernSession
+        modernSession = nil
         cleanupLegacyRecognizer()
         resolveFinishContinuation(for: previousFinishing)
         committedText = ""
         currentSegmentText = ""
         latestLevel = 0
+        if #available(iOS 26.0, *), let modern = activeModern as? ModernSpeechSession {
+            await modern.cancel()
+        }
+        guard captureGeneration == cancelGeneration else { return }
         if deactivateSession {
             deactivateAudioSessionIfNeeded()
         }
@@ -196,7 +201,9 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         guard captureGeneration == generation else { return }
         Task { @MainActor [weak self] in
             guard let self, self.captureGeneration == generation else { return }
+            let expectedCancelGeneration = generation &+ 1
             await self.cancelInternal(deactivateSession: !self.keepSessionWarm)
+            guard self.captureGeneration == expectedCancelGeneration else { return }
             self.onError?(error)
         }
     }
