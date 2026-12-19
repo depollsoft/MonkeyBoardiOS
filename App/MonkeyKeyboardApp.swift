@@ -450,6 +450,7 @@ private struct VoiceRelaySheet: View {
 }
 
 private struct SetupGuide: View {
+    private let appVersion = AppVersion.current
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -485,6 +486,26 @@ private struct SetupGuide: View {
                         .font(.footnote)
                     Link("FrequencyWords", destination: URL(string: "https://github.com/hermitdave/FrequencyWords")!)
                     Link("Vocabulary license (CC BY-SA 4.0)", destination: URL(string: "https://creativecommons.org/licenses/by-sa/4.0/")!)
+                }
+                Section("About") {
+                    LabeledContent("Version") {
+                        Text(appVersion.version)
+                            .monospacedDigit()
+                            .textSelection(.enabled)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Version")
+                    .accessibilityValue(appVersion.version)
+                    .accessibilityIdentifier("about.version")
+                    LabeledContent("Build") {
+                        Text(appVersion.build)
+                            .monospacedDigit()
+                            .textSelection(.enabled)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Build")
+                    .accessibilityValue(appVersion.build)
+                    .accessibilityIdentifier("about.build")
                 }
             }
             .navigationTitle("Set Up")
