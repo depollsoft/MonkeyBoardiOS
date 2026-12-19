@@ -3,7 +3,7 @@
   "groups": [
     {
       "layers": [
-        { "image-name": "monkey.svg", "name": "Monkey and keyboard" }
+        { "image-name": "monkey.svg", "name": "Monkey and keycaps" }
       ],
       "shadow": { "kind": "neutral", "opacity": 0.4 }
     }
