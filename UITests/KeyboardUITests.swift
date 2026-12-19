@@ -264,6 +264,36 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "My")
     }
 
+    func testConsecutiveBackToBackSwipes() {
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["sample"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        func key(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any)["key." + name].firstMatch
+        }
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        func quickSwipe(_ from: String, offset: CGVector = CGVector(dx: 0.5, dy: 0.5), to: String) {
+            key(from).coordinate(withNormalizedOffset: offset).press(
+                forDuration: 0.02, thenDragTo: key(to).coordinate(withNormalizedOffset: center),
+                withVelocity: .fast, thenHoldForDuration: 0
+            )
+        }
+
+        // Rapid back-to-back swipes mixing standard words, bottom-row starts right after a swipe,
+        // and short adjacent-key words.
+        quickSwipe("t", to: "o")
+        XCTAssertEqual(editor.value as? String, "To")
+        quickSwipe("b", offset: CGVector(dx: 0.5, dy: 0.85), to: "y")
+        XCTAssertEqual(editor.value as? String, "To by")
+        quickSwipe("w", offset: CGVector(dx: 0.72, dy: 0.5), to: "e")
+        XCTAssertEqual(editor.value as? String, "To by we")
+        quickSwipe("m", offset: CGVector(dx: 0.5, dy: 0.85), to: "y")
+        XCTAssertEqual(editor.value as? String, "To by we my")
+        quickSwipe("h", to: "i")
+        XCTAssertEqual(editor.value as? String, "To by we my hi")
+    }
+
     func testKeyboardSettings() {
         let app = XCUIApplication()
         app.launch()

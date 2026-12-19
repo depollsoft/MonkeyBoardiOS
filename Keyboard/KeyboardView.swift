@@ -63,6 +63,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
     private var pinchStartDistance: CGFloat = 0
     private var pinchHandled = false
+    private var pinchBlockedByActiveSwipe = false
     private var autoSpaceContext: String?
     private var panel: UIView?
     private var state = TypingState()
@@ -73,14 +74,35 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var toolbarBottom: CGFloat = 0
     private var keyPitch: CGFloat = 44
     private var keyRowHeight: CGFloat = 44
-    private var gapTouch: UITouch?
-    private var gapStroke = [CGPoint]()
-    private var gapSwiping = false
+    private var lastSwipeCommittedAt: TimeInterval = -.infinity
+    private var tapsSinceLastSwipe = 0
+    private var nextStrokeSequence = 0
+    private var strokeStartSequences = [ObjectIdentifier: Int]()
+    private struct ActiveSwipeStroke {
+        var points: [CGPoint]
+        weak var touch: UITouch?
+        let startSequence: Int
+    }
+    private struct PendingSwipeEnding {
+        let startSequence: Int
+        let points: [CGPoint]
+        let fallbackKey: Key?
+        let originFrame: CGRect?
+    }
+    private var activeSwipeStrokes = [ObjectIdentifier: ActiveSwipeStroke]()
+    private var pendingSwipeEndings = [PendingSwipeEnding]()
+    private struct GapStroke {
+        var points: [CGPoint]
+        var swiping: Bool
+        let sequence: Int
+    }
+    private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
     init(frame: CGRect, userDictionary: UserDictionary) {
         self.userDictionary = userDictionary
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
+        isMultipleTouchEnabled = true
         Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
         settingsButton.onFeedback = { [weak self] in self?.keyFeedback() }
         settingsButton.onTap = { [weak self] in
@@ -214,6 +236,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         keyPitch = standardRowTextPlacements.first?.frame.width ?? max(32, bounds.width / 10)
         keyRowHeight = standardRowTextPlacements.map(\.frame.height).max() ?? 44
         cancelGapSwipe()
+        strokeStartSequences.removeAll()
+        activeSwipeStrokes.removeAll()
+        pendingSwipeEndings.removeAll()
         trail.clear(animated: false)
         clearTapTrace()
         if layout.layer == .letters {
@@ -242,9 +267,22 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 let button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
                 if layout.layer == .letters && preferences.swipe {
                     if placement.key.isLetter || placement.key.isNumber {
-                        button.onStroke = { [weak self] event in self?.trackSwipe(event) }
+                        let sourceID = ObjectIdentifier(button)
+                        button.onTouchStarted = { [weak self] id in self?.recordStrokeStart(for: id) }
+                        button.onStroke = { [weak self] event in self?.trackSwipe(event, source: sourceID) }
+                        button.onSecondaryStroke = { [weak self] id, event in self?.trackSwipe(event, source: id) }
+                        button.prefersFastSwipeStart = { [weak self] in self?.isRecentSwipe ?? false }
+                        if placement.key.isLetter {
+                            button.shouldPromoteCancelledPreviewSwipe = { [weak self] points in
+                                self?.shouldPromoteCancelledPreviewSwipe(points) ?? false
+                            }
+                        }
                     } else if Self.supportsRescueSwipe(placement.key) {
-                        button.onStroke = { [weak self] event in self?.trackSwipe(event) }
+                        let sourceID = ObjectIdentifier(button)
+                        button.onTouchStarted = { [weak self] id in self?.recordStrokeStart(for: id) }
+                        button.onStroke = { [weak self] event in self?.trackSwipe(event, source: sourceID) }
+                        button.onSecondaryStroke = { [weak self] id, event in self?.trackSwipe(event, source: id) }
+                        button.prefersFastSwipeStart = { [weak self] in self?.isRecentSwipe ?? false }
                         button.canBeginRescueStroke = { [weak self, weak button] origin in
                             guard let self, let button else { return false }
                             return self.canBeginRescueStroke(on: button, at: origin)
@@ -434,7 +472,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
         // 6. Central core of any directly hit key stays locked to that key so deliberate taps always register.
         let context = wordContext
-        let prefix = context?.prefix.lowercased() ?? ""
+        let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
         let isMidWordLetters = state.layer == .letters && !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
         if let button = direct as? KeyButton {
             let cap = button.capFrameInSuperview
@@ -519,7 +557,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             && preferences.autoCorrect
             && host?.allowsCorrection != false
             && (host == nil || context != nil)
-        let prefix = context?.prefix.lowercased() ?? ""
+        let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
         let prediction = allowLanguageBias ? SwipeLexicon.shared.nextKeyPrediction(for: prefix) : nil
         let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
         let isNumberSequence = prefix.last?.isNumber == true
@@ -632,21 +670,37 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     @objc private func pinchRecognized(_ recognizer: UIPinchGestureRecognizer) {
-        guard bounds.width >= 640, panel == nil else { return }
-        switch recognizer.state {
+        handlePinch(
+            state: recognizer.state,
+            scale: recognizer.scale,
+            span: Self.touchSpan(recognizer, in: self),
+            touchCount: recognizer.numberOfTouches
+        )
+    }
+
+    @discardableResult
+    func handlePinch(state: UIGestureRecognizer.State, scale: CGFloat, span: CGFloat, touchCount: Int) -> Bool {
+        guard bounds.width >= 640, panel == nil else { return false }
+        switch state {
         case .began:
             pinchHandled = false
-            pinchStartDistance = Self.touchSpan(recognizer, in: self)
+            pinchBlockedByActiveSwipe = !activeSwipeStrokes.isEmpty
+            pinchStartDistance = span
+            return false
         case .changed:
-            guard !pinchHandled, recognizer.numberOfTouches >= 2 else { return }
-            let delta = Self.touchSpan(recognizer, in: self) - pinchStartDistance
-            if applyPinch(scale: recognizer.scale, distanceDelta: delta) {
+            guard !pinchHandled, !pinchBlockedByActiveSwipe, touchCount >= 2 else { return false }
+            let delta = span - pinchStartDistance
+            if applyPinch(scale: scale, distanceDelta: delta) {
                 pinchHandled = true
                 cancelGapSwipe()
-                buttons.forEach { $0.cancelTracking(with: nil) }
+                buttons.forEach { $0.cancelAllTracking() }
+                return true
             }
+            return false
         default:
             pinchHandled = false
+            pinchBlockedByActiveSwipe = false
+            return false
         }
     }
 
@@ -711,6 +765,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         reloadPreferences()
         prepareHaptics()
         cancelGapSwipe()
+        strokeStartSequences.removeAll()
+        activeSwipeStrokes.removeAll()
+        pendingSwipeEndings.removeAll()
+        lastSwipeCommittedAt = -.infinity
+        tapsSinceLastSwipe = 0
         lastLayout = nil
         autoSpaceContext = nil
         swipeInsertion = nil
@@ -798,6 +857,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
+    private var isRecentSwipe: Bool {
+        isFastSwipeFlowActive()
+    }
+
+    func isFastSwipeFlowActive(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        time - lastSwipeCommittedAt < 2.5
+    }
+
     func canBeginRescueStroke(on button: KeyButton, at origin: CGPoint) -> Bool {
         guard state.layer == .letters, preferences.swipe, panel == nil else { return false }
         let cap = button.capFrameInSuperview
@@ -805,9 +872,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         case .backspace:
             return !cap.contains(origin) && isNearLetterKeys(origin)
         case .space:
-            return origin.y <= cap.minY + 8
+            return origin.y <= cap.minY + max(8, cap.height * 0.50)
         case .shift, .symbols, .enter, .text:
-            let innerCap = cap.insetBy(dx: min(8, cap.width * 0.25), dy: min(8, cap.height * 0.25))
+            let innerCap = cap.insetBy(dx: min(14, cap.width * 0.35), dy: min(14, cap.height * 0.35))
             return !innerCap.contains(origin) && isNearLetterKeys(origin)
         default:
             return false
@@ -815,7 +882,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func isNearLetterKeys(_ point: CGPoint) -> Bool {
-        let reach = max(24, keyPitch * 0.45)
+        let reach = max(28, keyPitch * 0.55)
         return buttons.contains { button in
             guard !button.isHidden, button.key.isLetter else { return false }
             return Self.horizontalDistance(from: point.x, to: button.frame) <= reach
@@ -823,107 +890,280 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    func strokeEnteredLetters(_ points: [CGPoint]) -> Bool {
-        points.dropFirst().contains { point in
-            buttons.contains { !$0.isHidden && $0.key.isLetter && $0.frame.contains(point) }
+    private func letterKey(containing point: CGPoint) -> String? {
+        for button in buttons where !button.isHidden && button.key.isLetter {
+            if button.frame.contains(point), case .text(let label) = button.key {
+                return label
+            }
         }
+        return nil
+    }
+
+    func strokeEnteredLetters(_ points: [CGPoint]) -> Bool {
+        guard points.count >= 2 else { return false }
+        for index in 1..<points.count {
+            let current = points[index]
+            if letterKey(containing: current) != nil { return true }
+            let previous = points[index - 1]
+            let mid = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
+            if letterKey(containing: mid) != nil { return true }
+        }
+        return false
+    }
+
+    func shouldPromoteCancelledPreviewSwipe(_ points: [CGPoint]) -> Bool {
+        guard let first = points.first, points.count >= 2 else { return false }
+        var maxTravel: CGFloat = 0
+        var visitedLetters = Set<String>()
+        if let startLetter = letterKey(containing: first) {
+            visitedLetters.insert(startLetter)
+        }
+        for index in 1..<points.count {
+            let current = points[index]
+            maxTravel = max(maxTravel, hypot(current.x - first.x, current.y - first.y))
+            if let letter = letterKey(containing: current) {
+                visitedLetters.insert(letter)
+            }
+            let previous = points[index - 1]
+            let mid = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
+            if let letter = letterKey(containing: mid) {
+                visitedLetters.insert(letter)
+            }
+        }
+        let pitch = keyMap?.pitch ?? keyPitch
+        if visitedLetters.count >= 3 && maxTravel > max(48, pitch * 1.15) {
+            return true
+        }
+        if visitedLetters.count >= 2 && maxTravel > max(90, pitch * 2.0),
+           let last = points.last, isNearLetterKeys(last) {
+            return true
+        }
+        return false
+    }
+
+    private func recordStrokeStart(for id: ObjectIdentifier) {
+        strokeStartSequences[id] = nextStrokeSequence
+        nextStrokeSequence += 1
+    }
+
+    private func consumeStrokeSequence(for id: ObjectIdentifier) -> Int {
+        if let seq = strokeStartSequences.removeValue(forKey: id) { return seq }
+        let seq = nextStrokeSequence
+        nextStrokeSequence += 1
+        return seq
     }
 
     private func cancelGapSwipe() {
-        if gapSwiping { trail.clear(animated: false) }
-        gapTouch = nil
-        gapStroke.removeAll()
-        gapSwiping = false
+        let active = activeGapStrokes
+        activeGapStrokes.removeAll()
+        var clearedAny = false
+        for (id, stroke) in active where stroke.swiping {
+            activeSwipeStrokes.removeValue(forKey: id)
+            strokeStartSequences.removeValue(forKey: id)
+            clearedAny = true
+        }
+        if clearedAny {
+            refreshTrail(animated: false)
+            flushPendingSwipeEndingsIfReady()
+        }
     }
 
-    private func traceGapSwipe(_ touch: UITouch, event: UIEvent?) {
-        guard let start = gapStroke.first else { return }
-        let swipeThreshold = max(16, min(19, min(keyPitch, keyRowHeight) * 0.45))
+    private func traceGapSwipe(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) {
+        guard var gap = activeGapStrokes[id], let start = gap.points.first else { return }
+        let minSide = min(keyPitch, keyRowHeight)
+        let swipeThreshold: CGFloat = isRecentSwipe
+            ? max(10, min(13, minSide * 0.30))
+            : max(14, min(17, minSide * 0.40))
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
             let point = sample.location(in: self)
-            if let last = gapStroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
-            if gapStroke.count >= 512 { gapStroke = stride(from: 0, to: gapStroke.count, by: 2).map { gapStroke[$0] } }
-            gapStroke.append(point)
+            if let last = gap.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
+            if gap.points.count >= 512 {
+                gap.points = stride(from: 0, to: gap.points.count, by: 2).map { gap.points[$0] }
+            }
+            gap.points.append(point)
             let travel = hypot(start.x - point.x, start.y - point.y)
-            if !gapSwiping, travel > swipeThreshold, strokeEnteredLetters(gapStroke) {
-                gapSwiping = true
+            if !gap.swiping, travel > swipeThreshold, strokeEnteredLetters(gap.points) {
+                gap.swiping = true
             }
         }
-        if gapSwiping { trail.draw(gapStroke, over: self) }
+        if !gap.swiping {
+            let maxTravel = gap.points.dropFirst().reduce(CGFloat(0)) {
+                max($0, hypot($1.x - start.x, $1.y - start.y))
+            }
+            if maxTravel > swipeThreshold, strokeEnteredLetters(gap.points) {
+                gap.swiping = true
+            }
+        }
+        activeGapStrokes[id] = gap
+        if gap.swiping {
+            activeSwipeStrokes[id] = ActiveSwipeStroke(points: gap.points, touch: touch, startSequence: gap.sequence)
+            trail.draw(gap.points, over: self)
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        guard gapTouch == nil, state.layer == .letters, preferences.swipe, panel == nil,
-              let touch = touches.first, touch.view === self else { return }
-        let origin = touch.location(in: self)
+        guard state.layer == .letters, preferences.swipe, panel == nil else { return }
         let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
         guard let minY = gridButtons.map(\.frame.minY).min(),
-              let maxY = gridButtons.map(\.frame.maxY).max(),
-              origin.y >= minY - 6 && origin.y <= maxY else { return }
-        gapTouch = touch
-        gapStroke = [origin]
-        gapSwiping = false
+              let maxY = gridButtons.map(\.frame.maxY).max() else { return }
+        for touch in touches where touch.view === self {
+            let origin = touch.location(in: self)
+            guard origin.y >= minY - 6 && origin.y <= maxY else { continue }
+            let id = ObjectIdentifier(touch)
+            let sequence = nextStrokeSequence
+            nextStrokeSequence += 1
+            strokeStartSequences[id] = sequence
+            activeGapStrokes[id] = GapStroke(points: [origin], swiping: false, sequence: sequence)
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        guard let gapTouch, touches.contains(gapTouch) else { return }
-        traceGapSwipe(gapTouch, event: event)
+        for touch in touches {
+            let id = ObjectIdentifier(touch)
+            if activeGapStrokes[id] != nil {
+                traceGapSwipe(touch, id: id, event: event)
+            }
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        guard let gapTouch, touches.contains(gapTouch) else { return }
-        traceGapSwipe(gapTouch, event: event)
-        let points = gapStroke
-        let shouldCommit = gapSwiping
-        self.gapTouch = nil
-        gapStroke.removeAll()
-        gapSwiping = false
-        if shouldCommit {
-            trail.clear(animated: true)
-            _ = commitSwipe(points)
+        var endings = [(sequence: Int, touch: UITouch, id: ObjectIdentifier)]()
+        for touch in touches {
+            let id = ObjectIdentifier(touch)
+            if let gap = activeGapStrokes[id] {
+                endings.append((gap.sequence, touch, id))
+            }
+        }
+        endings.sort { $0.sequence < $1.sequence }
+        for item in endings {
+            traceGapSwipe(item.touch, id: item.id, event: event)
+            guard let gap = activeGapStrokes.removeValue(forKey: item.id) else { continue }
+            if gap.swiping {
+                finishSwipe(source: item.id, points: gap.points, fallbackKey: nil, originFrame: nil)
+            } else {
+                strokeStartSequences.removeValue(forKey: item.id)
+            }
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        guard let gapTouch, touches.contains(gapTouch) else { return }
-        cancelGapSwipe()
+        for touch in touches {
+            let id = ObjectIdentifier(touch)
+            strokeStartSequences.removeValue(forKey: id)
+            if let gap = activeGapStrokes.removeValue(forKey: id), gap.swiping {
+                activeSwipeStrokes.removeValue(forKey: id)
+                refreshTrail(animated: false)
+                flushPendingSwipeEndingsIfReady()
+            }
+        }
+    }
+
+    private func refreshTrail(animated: Bool) {
+        if let remaining = activeSwipeStrokes.values.max(by: { $0.startSequence < $1.startSequence }) {
+            trail.draw(remaining.points, over: self)
+        } else {
+            trail.clear(animated: animated)
+        }
     }
 
     private func isSwipeEligible(_ points: [CGPoint]) -> Bool {
         guard let first = points.first else { return false }
         if first.y < letterTop {
             // Require meaningful entry into the letter rows so horizontal number-row drags never swipe.
-            return points.contains { $0.y >= letterTop + 6 }
+            return points.contains { $0.y >= letterTop + 4 }
         }
         return true
     }
 
-    private func trackSwipe(_ event: KeyButton.Stroke) {
-        switch event {
-        case .drawing(let points):
-            if isSwipeEligible(points) { trail.draw(points, over: self) }
-        case .cancelled:
-            trail.clear(animated: false)
-        case .ended(let points, let fallbackKey, let originFrame):
-            trail.clear(animated: true)
-            if commitSwipe(points) { return }
-            // Fall back to a tap on the starting key when a short near-key drift fails to decode,
-            // unless the gesture ended in a cancel zone (toolbar/off-keyboard) or outside letters.
-            guard state.layer == .letters, panel == nil,
-                  let fallbackKey, let first = points.first, let last = points.last,
-                  bounds.insetBy(dx: -28, dy: -16).contains(last),
-                  last.y >= toolbarBottom - 12 else { return }
-            let pitch = keyMap?.pitch ?? keyPitch
-            let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
-            let originBounds = originFrame.map { $0.union(CGRect(origin: first, size: .zero)) }
-            let withinOrigin = originBounds?.insetBy(dx: -14, dy: -20).contains(last) ?? true
-            if (maxDisplacement <= max(pitch * 0.65, 22) && withinOrigin) || Self.isShortRolledTap(points, pitch: pitch) {
-                press(fallbackKey, at: first)
+    private func trimmedLeadingOffLetterPrefix(_ points: [CGPoint]) -> [CGPoint] {
+        guard points.count >= 3, let first = points.first else { return points }
+        let pitch = keyMap?.pitch ?? keyPitch
+        let closeMargin = pitch * 0.55
+        func isNearAnyLetter(_ point: CGPoint) -> Bool {
+            buttons.contains { button in
+                guard !button.isHidden, button.key.isLetter else { return false }
+                return Self.horizontalDistance(from: point.x, to: button.frame) <= closeMargin
+                    && Self.verticalDistance(from: point.y, to: button.frame) <= closeMargin
             }
+        }
+        // Keep strokes that already started on or right beside a letter key untouched.
+        if isNearAnyLetter(first) { return points }
+        if let entryIndex = points.firstIndex(where: { letterKey(containing: $0) != nil }),
+           entryIndex > 0, points.count - entryIndex >= 2 {
+            return Array(points[entryIndex...])
+        }
+        return points
+    }
+
+    private func trackSwipe(_ event: KeyButton.Stroke, source: ObjectIdentifier) {
+        switch event {
+        case .drawing(let points, let touch):
+            if isSwipeEligible(points) {
+                let sequence = strokeStartSequences[source] ?? {
+                    let s = nextStrokeSequence
+                    nextStrokeSequence += 1
+                    strokeStartSequences[source] = s
+                    return s
+                }()
+                activeSwipeStrokes[source] = ActiveSwipeStroke(points: points, touch: touch, startSequence: sequence)
+                trail.draw(points, over: self)
+            }
+        case .cancelled:
+            activeSwipeStrokes.removeValue(forKey: source)
+            strokeStartSequences.removeValue(forKey: source)
+            refreshTrail(animated: false)
+            flushPendingSwipeEndingsIfReady()
+        case .ended(let points, let fallbackKey, let originFrame, _):
+            finishSwipe(source: source, points: points, fallbackKey: fallbackKey, originFrame: originFrame)
+        }
+    }
+
+    private func finishSwipe(source: ObjectIdentifier, points: [CGPoint], fallbackKey: Key?, originFrame: CGRect?) {
+        let active = activeSwipeStrokes.removeValue(forKey: source)
+        let sequence = active?.startSequence ?? consumeStrokeSequence(for: source)
+        strokeStartSequences.removeValue(forKey: source)
+        refreshTrail(animated: true)
+        pendingSwipeEndings.append(PendingSwipeEnding(
+            startSequence: sequence,
+            points: points,
+            fallbackKey: fallbackKey,
+            originFrame: originFrame
+        ))
+        flushPendingSwipeEndingsIfReady()
+    }
+
+    private func flushPendingSwipeEndingsIfReady() {
+        guard !pendingSwipeEndings.isEmpty else { return }
+        // Wait synchronously if another active swipe lifted in the same UIEvent and its
+        // callback has not yet fired, so simultaneous lift-offs across keys commit in start order.
+        if activeSwipeStrokes.values.contains(where: { $0.touch?.phase == .ended }) {
+            return
+        }
+        let endings = pendingSwipeEndings.sorted { $0.startSequence < $1.startSequence }
+        pendingSwipeEndings.removeAll()
+        for ending in endings {
+            commitSwipeOrFallback(ending.points, fallbackKey: ending.fallbackKey, originFrame: ending.originFrame)
+        }
+    }
+
+    private func commitSwipeOrFallback(_ points: [CGPoint], fallbackKey: Key?, originFrame: CGRect?) {
+        if commitSwipe(points) { return }
+        // Fall back to a tap on the starting key when a short near-key drift fails to decode,
+        // unless the gesture ended in a cancel zone (toolbar/off-keyboard) or outside letters.
+        guard state.layer == .letters, panel == nil,
+              let fallbackKey, let first = points.first, let last = points.last,
+              bounds.insetBy(dx: -36, dy: -24).contains(last),
+              last.y >= toolbarBottom - 12 else { return }
+        let pitch = keyMap?.pitch ?? keyPitch
+        let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
+        let originBounds = originFrame.map { $0.union(CGRect(origin: first, size: .zero)) }
+        let withinOrigin = originBounds?.insetBy(dx: -14, dy: -20).contains(last) ?? true
+        if (maxDisplacement <= max(pitch * 0.65, 22) && withinOrigin) || Self.isShortRolledTap(points, pitch: pitch) {
+            press(fallbackKey, at: first)
         }
     }
 
@@ -931,10 +1171,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     func commitSwipe(_ points: [CGPoint]) -> Bool {
         guard let host, let decoder, state.layer == .letters, panel == nil else { return false }
         guard let last = points.last,
-              bounds.insetBy(dx: -28, dy: -16).contains(last),
-              last.y >= toolbarBottom - 4,
+              bounds.insetBy(dx: -36, dy: -24).contains(last),
+              last.y >= toolbarBottom - 12,
               isSwipeEligible(points) else { return false }
-        let words = decoder.candidates(for: points, extraBuckets: userDictionary.swipeBuckets).map { word in
+        let decodePoints = trimmedLeadingOffLetterPrefix(points)
+        let words = decoder.candidates(for: decodePoints, extraBuckets: userDictionary.swipeBuckets).map { word in
             if let saved = userDictionary.canonicalWord(for: word) {
                 return saved
             }
@@ -950,6 +1191,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         guard let result = SwipeInsertion(words: words, before: before, after: host.afterCursor,
                                           shift: effective.shift, selected: host.hasSelection) else { return false }
+        lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
+        tapsSinceLastSwipe = 0
         swipeInsertion = nil
         correction = nil
         keepSpellingContext = nil
@@ -1048,6 +1291,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             return
         }
         let isLayerSwitch = key == .symbols || key == .letters || key == .more
+        if isLayerSwitch {
+            lastSwipeCommittedAt = -.infinity
+            tapsSinceLastSwipe = 0
+        } else if key != .globe && key != .shift {
+            tapsSinceLastSwipe += 1
+            if tapsSinceLastSwipe >= 2 {
+                lastSwipeCommittedAt = -.infinity
+            }
+        }
         let undoDictation = dictationInsertion
         if !isLayerSwitch { dictationInsertion = nil }
         if key == .backspace, let undoDictation, !host.hasSelection,
@@ -1210,7 +1462,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         dismissPanel()
         cancelGapSwipe()
         buttons.forEach {
-            $0.cancelTracking(with: nil)
+            $0.cancelAllTracking()
             $0.isHidden = true
         }
         suggestions.isHidden = true
@@ -1315,7 +1567,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         cancelGapSwipe()
         buttons.forEach {
-            $0.cancelTracking(with: nil)
+            $0.cancelAllTracking()
             $0.isHidden = true
         }
         suggestions.isHidden = true
@@ -1384,8 +1636,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 self.startDictation()
             }
         }
+        cancelGapSwipe()
         buttons.forEach {
-            $0.cancelTracking(with: nil)
+            $0.cancelAllTracking()
             $0.isHidden = true
         }
         suggestions.isHidden = true
