@@ -2416,6 +2416,32 @@ final class TouchDisambiguationTests: XCTestCase {
         heldButton.touchesEnded([heldTouch], with: nil)
         XCTAssertEqual(host.beforeCursor, "Hello ")
 
+        // 3b. Fast drag-away release without an intervening touchesMoved does not fire the suggestion.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        for ch in "hel" { pressKey(.text(String(ch))) }
+        await bar.pendingUpdate()
+        let dragAwayButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Hello" })
+        let dragAwayFrame = keyboard.convert(dragAwayButton.bounds, from: dragAwayButton)
+        let dragAwayTouch = StubTouch(view: keyboard, point: CGPoint(x: dragAwayFrame.midX, y: dragAwayFrame.midY))
+        dragAwayButton.touchesBegan([dragAwayTouch], with: nil)
+        dragAwayTouch.pointInReference = CGPoint(x: dragAwayFrame.midX, y: dragAwayFrame.maxY + 60)
+        dragAwayButton.touchesEnded([dragAwayTouch], with: nil)
+        XCTAssertEqual(host.beforeCursor, "Hel", "Release far outside bounds without touchesMoved must not fire")
+
+        // 3c. Replacing swipe alternatives cancels any active hold on the previous swipe's button.
+        let firstSwipe = try XCTUnwrap(SwipeInsertion(words: ["the", "they", "there"], before: "", after: nil, shift: .off, selected: false))
+        let secondSwipe = try XCTUnwrap(SwipeInsertion(words: ["hi"], before: "", after: nil, shift: .off, selected: false))
+        var swipeCallbackCount = 0
+        bar.showSwipe(firstSwipe) { _ in swipeCallbackCount += 1 }
+        let oldSwipeButton = try XCTUnwrap(bar.visibleButtons.last)
+        let oldSwipeFrame = keyboard.convert(oldSwipeButton.bounds, from: oldSwipeButton)
+        let oldSwipeTouch = StubTouch(view: keyboard, point: CGPoint(x: oldSwipeFrame.midX, y: oldSwipeFrame.midY))
+        oldSwipeButton.touchesBegan([oldSwipeTouch], with: nil)
+        bar.showSwipe(secondSwipe) { _ in swipeCallbackCount += 1 }
+        oldSwipeButton.touchesEnded([oldSwipeTouch], with: nil)
+        XCTAssertEqual(swipeCallbackCount, 0, "Stale swipe alternative touch must be cancelled when a new swipe replaces it")
+
         // 4. ToolbarActionButton (Settings/Dismiss) tolerates a 30pt thumb roll and cancels on a 55pt drag-away.
         let settingsControl = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityLabel == "Keyboard settings" } as? UIControl)
         let rollTouch = StubTouch(view: keyboard, point: CGPoint(x: settingsControl.frame.midX, y: settingsControl.frame.midY))

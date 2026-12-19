@@ -940,7 +940,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             return
         }
         suggestions.showSwipe(result) { [weak self] index in
-            guard let self, let host = self.host, var active = self.currentSwipe, active.index != index else { return }
+            guard let self, let host = self.host, var active = self.currentSwipe,
+                  active.choices.indices.contains(index), active.index != index else { return }
             self.keyFeedback()
             self.swipeInsertion = nil
             for _ in active.choices[active.index] { host.apply(.delete) }
@@ -1567,7 +1568,12 @@ private final class ToolbarActionButton: UIControl {
     }
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        let shouldFire = !cancelled
+        let withinBounds = touch.map {
+            KeyButton.isWithinTrackingBounds(
+                point: $0.location(in: self), bounds: bounds, origin: localOrigin, dx: -36, dy: -44
+            )
+        } ?? true
+        let shouldFire = !cancelled && withinBounds
         cancelled = false
         localOrigin = nil
         isHighlighted = false

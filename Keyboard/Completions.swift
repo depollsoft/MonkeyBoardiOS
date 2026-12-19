@@ -883,6 +883,7 @@ final class SuggestionBar: UIView {
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
         updateTask?.cancel()
         pendingDisplay = nil
+        cancelActiveTracking()
         showingSwipe = true
         display(insertion.choices, selected: insertion.index, choose: choose)
     }
@@ -894,6 +895,7 @@ final class SuggestionBar: UIView {
     ) {
         updateTask?.cancel()
         pendingDisplay = nil
+        cancelActiveTracking()
         showingSwipe = true
         display(items.map(\.title), selected: selected, accessibilityLabels: items.map(\.accessibilityLabel), choose: choose)
     }
@@ -920,6 +922,7 @@ final class SuggestionBar: UIView {
         updateTask?.cancel()
         pendingDisplay = nil
         guard let newContext else {
+            cancelActiveTracking()
             stack.isHidden = true
             return
         }
@@ -939,6 +942,12 @@ final class SuggestionBar: UIView {
 
     private var isTrackingSuggestion: Bool {
         stack.arrangedSubviews.contains { ($0 as? SuggestionButton)?.isTrackingTouch == true }
+    }
+
+    private func cancelActiveTracking() {
+        for case let button as SuggestionButton in stack.arrangedSubviews {
+            button.cancelActiveTouch()
+        }
     }
 
     private func flushPendingDisplayIfIdle() {
@@ -1094,9 +1103,21 @@ private final class SuggestionButton: UIButton {
         }
     }
 
+    func cancelActiveTouch() {
+        guard activeTouch != nil else { return }
+        activeTouch = nil
+        localOrigin = nil
+        cancelled = true
+        isHighlighted = false
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
-        let shouldFire = !cancelled
+        let releasePoint = activeTouch.location(in: self)
+        let withinBounds = KeyButton.isWithinTrackingBounds(
+            point: releasePoint, bounds: bounds, origin: localOrigin, dx: -36, dy: -44
+        )
+        let shouldFire = !cancelled && withinBounds
         self.activeTouch = nil
         localOrigin = nil
         cancelled = false
