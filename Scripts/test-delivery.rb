@@ -23,8 +23,8 @@ profiles = {
   Delivery::KEYBOARD => 'match AppStore xyz.depollsoft.monkeykeyboard.keyboard'
 }
 args = Shellwords.split(Delivery.signing_arguments(profiles, '12345'))
-assert(args.include?("MK_APP_PROFILE=#{profiles[Delivery::APP]}"), 'App profile did not survive quoting')
-assert(args.include?("MK_KEYBOARD_PROFILE=#{profiles[Delivery::KEYBOARD]}"), 'Keyboard profile did not survive quoting')
+assert(args.include?("MB_APP_PROFILE=#{profiles[Delivery::APP]}"), 'App profile did not survive quoting')
+assert(args.include?("MB_KEYBOARD_PROFILE=#{profiles[Delivery::KEYBOARD]}"), 'Keyboard profile did not survive quoting')
 assert(args.include?('CURRENT_PROJECT_VERSION=12345'), 'Build number was not applied')
 expect_error('Invalid build number') { Delivery.signing_arguments(profiles, 'bad value') }
 expect_error(Delivery::KEYBOARD) { Delivery.signing_arguments({ Delivery::APP => 'App' }, '123') }
@@ -143,26 +143,26 @@ expect_error('Firebase credentials file not found') { Delivery.check_firebase_cr
 puts 'Verified Firebase configuration and credential cleanup.'
 
 pr_env = {
-  'MK_PR_NUMBER' => '42',
-  'MK_PR_TITLE' => 'Add Firebase App Distribution',
-  'MK_BRANCH_NAME' => 'feat/firebase-app-distribution',
-  'MK_BUILD_NAME' => '1.0',
-  'MK_BUILD_NUMBER' => '176600000',
-  'MK_SOURCE_SHA' => 'abcdef1234567890',
-  'GITHUB_REPOSITORY' => 'depollsoft/MonkeyKeyboardiOS',
-  'MK_PR_COMMITS' => "abcdef1 Add Firebase workflows\n1234567 Add fastlane lane"
+  'MB_PR_NUMBER' => '42',
+  'MB_PR_TITLE' => 'Add Firebase App Distribution',
+  'MB_BRANCH_NAME' => 'feat/firebase-app-distribution',
+  'MB_BUILD_NAME' => '1.0',
+  'MB_BUILD_NUMBER' => '176600000',
+  'MB_SOURCE_SHA' => 'abcdef1234567890',
+  'GITHUB_REPOSITORY' => 'depollsoft/MonkeyBoardiOS',
+  'MB_PR_COMMITS' => "abcdef1 Add Firebase workflows\n1234567 Add fastlane lane"
 }
 pr_notes = ReleaseNotes.firebase(pr_env)
 assert(pr_notes.include?('PR #42: Add Firebase App Distribution'), 'PR headline missing')
 assert(pr_notes.include?('Last commit: abcdef1 Add Firebase workflows'), 'Last commit missing')
 assert(pr_notes.include?('Version: 1.0 (176600000)'), 'Version line missing')
-assert(pr_notes.include?('https://github.com/depollsoft/MonkeyKeyboardiOS/pull/42'), 'PR URL missing')
+assert(pr_notes.include?('https://github.com/depollsoft/MonkeyBoardiOS/pull/42'), 'PR URL missing')
 assert(pr_notes.include?('- 1234567 Add fastlane lane'), 'Commit list missing')
 
-main_notes = ReleaseNotes.firebase(pr_env.merge('MK_BRANCH_NAME' => 'main'))
+main_notes = ReleaseNotes.firebase(pr_env.merge('MB_BRANCH_NAME' => 'main'))
 assert(main_notes.start_with?('Main build: PR #42: Add Firebase App Distribution'), 'Main build prefix missing')
 
-direct_notes = ReleaseNotes.firebase('MK_BRANCH_NAME' => 'main', 'MK_LAST_COMMIT' => 'abcdef1 Direct commit')
+direct_notes = ReleaseNotes.firebase('MB_BRANCH_NAME' => 'main', 'MB_LAST_COMMIT' => 'abcdef1 Direct commit')
 assert(direct_notes.start_with?("Branch: main\nLast commit: abcdef1 Direct commit"), 'Direct push format unexpected')
 
 assert(ReleaseNotes.testflight({}) == ReleaseNotes::DEFAULT_TESTFLIGHT, 'TestFlight default fallback missing')
@@ -176,7 +176,7 @@ assert(!deploy_workflow.key?('concurrency'), 'Deploy workflow must not hold a wo
 readiness_job = deploy_jobs.fetch('readiness')
 assert(Array(readiness_job['needs']).empty?, 'readiness must not wait on CI before building and delivering to Firebase')
 assert(
-  readiness_job.dig('concurrency', 'group') == 'deploy-monkey-keyboard-build-number' &&
+  readiness_job.dig('concurrency', 'group') == 'deploy-monkeyboard-build-number' &&
   readiness_job.dig('concurrency', 'cancel-in-progress') == false,
   'readiness must serialize build-number allocation with cancel-in-progress: false'
 )
@@ -191,9 +191,9 @@ beta_job = deploy_jobs.fetch('beta')
 beta_needs = Array(beta_job['needs'])
 assert(beta_needs.sort == %w[build-archive ci readiness], 'TestFlight delivery must wait for CI and reuse the shared archive')
 assert(
-  beta_job.dig('concurrency', 'group') == 'testflight-monkey-keyboard' &&
+  beta_job.dig('concurrency', 'group') == 'testflight-monkeyboard' &&
   beta_job.dig('concurrency', 'cancel-in-progress') == false,
-  'TestFlight delivery must serialize uploads on testflight-monkey-keyboard'
+  'TestFlight delivery must serialize uploads on testflight-monkeyboard'
 )
 beta_steps = beta_job.fetch('steps')
 stamp_step = beta_steps.find { |step| step['id'] == 'build-number' }
@@ -203,7 +203,7 @@ assert(
 )
 upload_step = beta_steps.find { |step| step['name'] == 'Sign and upload internal beta' }
 assert(
-  upload_step && upload_step.dig('env', 'MK_BUILD_NUMBER') == '${{ steps.build-number.outputs.build-number }}',
+  upload_step && upload_step.dig('env', 'MB_BUILD_NUMBER') == '${{ steps.build-number.outputs.build-number }}',
   'TestFlight upload step must use the beta-allocated build number'
 )
 assert(
@@ -220,81 +220,87 @@ assert(
 puts 'Verified delivery workflow concurrency and job dependencies.'
 
 Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
-  archive = File.join(dir, 'MonkeyKeyboard.xcarchive')
-  app = File.join(archive, 'Products/Applications/MonkeyKeyboard.app')
-  ext = File.join(app, 'PlugIns/KeyboardExtension.appex')
-  dsym = File.join(archive, 'dSYMs/MonkeyKeyboard.app.dSYM/Contents')
-  FileUtils.mkdir_p([app, ext, dsym])
+  %w[MonkeyBoard MonkeyKeyboard].each do |app_name|
+    archive = File.join(dir, "#{app_name}.xcarchive")
+    app = File.join(archive, "Products/Applications/#{app_name}.app")
+    ext = File.join(app, 'PlugIns/KeyboardExtension.appex')
+    dsym = File.join(archive, "dSYMs/#{app_name}.app.dSYM/Contents")
+    FileUtils.mkdir_p([app, ext, dsym])
 
-  File.write(File.join(app, 'MonkeyKeyboard'), 'bin')
-  File.write(File.join(ext, 'KeyboardExtension'), 'bin')
-  File.write(File.join(app, 'Assets.car'), 'assets')
-  words = File.read(File.join(Delivery::ROOT, 'Keyboard/English.txt'))
-  File.write(File.join(app, 'English.txt'), words)
-  File.write(File.join(ext, 'English.txt'), words)
-  privacy = File.read(File.join(Delivery::ROOT, 'Keyboard/PrivacyInfo.xcprivacy'))
-  File.write(File.join(app, 'PrivacyInfo.xcprivacy'), privacy)
-  File.write(File.join(ext, 'PrivacyInfo.xcprivacy'), privacy)
+    File.write(File.join(app, app_name), 'bin')
+    File.write(File.join(ext, 'KeyboardExtension'), 'bin')
+    File.write(File.join(app, 'Assets.car'), 'assets')
+    words = File.read(File.join(Delivery::ROOT, 'Keyboard/English.txt'))
+    File.write(File.join(app, 'English.txt'), words)
+    File.write(File.join(ext, 'English.txt'), words)
+    privacy = File.read(File.join(Delivery::ROOT, 'Keyboard/PrivacyInfo.xcprivacy'))
+    File.write(File.join(app, 'PrivacyInfo.xcprivacy'), privacy)
+    File.write(File.join(ext, 'PrivacyInfo.xcprivacy'), privacy)
 
-  setup_script = <<~PY
-    import plistlib, sys
-    from pathlib import Path
-    archive = Path(sys.argv[1])
-    app = archive / "Products/Applications/MonkeyKeyboard.app"
-    ext = app / "PlugIns/KeyboardExtension.appex"
-    dsym = archive / "dSYMs/MonkeyKeyboard.app.dSYM/Contents"
-    (archive / "Info.plist").write_bytes(plistlib.dumps({
-        "ApplicationProperties": {"CFBundleShortVersionString": "1.0", "CFBundleVersion": "100"}
-    }, fmt=plistlib.FMT_XML))
-    (app / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard",
-        "CFBundleExecutable": "MonkeyKeyboard",
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "100",
-        "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}},
-    }, fmt=plistlib.FMT_BINARY))
-    (ext / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard.keyboard",
-        "CFBundleExecutable": "KeyboardExtension",
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "100",
-        "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
-    }, fmt=plistlib.FMT_BINARY))
-    (dsym / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": "com.apple.xcode.dsym.xyz.depollsoft.monkeykeyboard",
-        "CFBundleVersion": "100",
-    }, fmt=plistlib.FMT_XML))
-  PY
-  out, status = Open3.capture2e('python3', '-c', setup_script, archive)
-  assert(status.success?, "Failed to create synthetic archive: #{out}")
+    setup_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      archive = Path(sys.argv[1])
+      app_name = sys.argv[2]
+      app = archive / f"Products/Applications/{app_name}.app"
+      ext = app / "PlugIns/KeyboardExtension.appex"
+      dsym = archive / f"dSYMs/{app_name}.app.dSYM/Contents"
+      (archive / "Info.plist").write_bytes(plistlib.dumps({
+          "ApplicationProperties": {"CFBundleShortVersionString": "1.0", "CFBundleVersion": "100"}
+      }, fmt=plistlib.FMT_XML))
+      (app / "Info.plist").write_bytes(plistlib.dumps({
+          "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard",
+          "CFBundleExecutable": app_name,
+          "CFBundleShortVersionString": "1.0",
+          "CFBundleVersion": "100",
+          "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}},
+      }, fmt=plistlib.FMT_BINARY))
+      (ext / "Info.plist").write_bytes(plistlib.dumps({
+          "CFBundleIdentifier": "xyz.depollsoft.monkeykeyboard.keyboard",
+          "CFBundleExecutable": "KeyboardExtension",
+          "CFBundleShortVersionString": "1.0",
+          "CFBundleVersion": "100",
+          "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
+      }, fmt=plistlib.FMT_BINARY))
+      (dsym / "Info.plist").write_bytes(plistlib.dumps({
+          "CFBundleIdentifier": "com.apple.xcode.dsym.xyz.depollsoft.monkeykeyboard",
+          "CFBundleVersion": "100",
+      }, fmt=plistlib.FMT_XML))
+    PY
+    out, status = Open3.capture2e('python3', '-c', setup_script, archive, app_name)
+    assert(status.success?, "Failed to create synthetic archive for #{app_name}: #{out}")
 
-  stamp_tool = File.join(Delivery::ROOT, 'Scripts/set-archive-build-number.py')
-  out, status = Open3.capture2e('python3', stamp_tool, archive, '179765999')
-  assert(status.success?, "set-archive-build-number.py failed: #{out}")
+    stamp_tool = File.join(Delivery::ROOT, 'Scripts/set-archive-build-number.py')
+    out, status = Open3.capture2e('python3', stamp_tool, archive, '179765999')
+    assert(status.success?, "set-archive-build-number.py failed for #{app_name}: #{out}")
 
-  verify_out, verify_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
-  assert(verify_status.success?, "verify-archive.py failed after stamping: #{verify_out}")
-  assert(verify_out.include?('(179765999)'), "verify-archive.py did not see stamped build number: #{verify_out}")
+    verify_out, verify_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    assert(verify_status.success?, "verify-archive.py failed after stamping #{app_name}: #{verify_out}")
+    assert(verify_out.include?('(179765999)'), "verify-archive.py did not see stamped build number: #{verify_out}")
 
-  check_script = <<~PY
-    import plistlib, sys
-    from pathlib import Path
-    archive = Path(sys.argv[1])
-    assert plistlib.loads((archive / "Info.plist").read_bytes())["ApplicationProperties"]["CFBundleVersion"] == "179765999"
-    assert (archive / "Products/Applications/MonkeyKeyboard.app/Info.plist").read_bytes().startswith(b"bplist")
-    assert plistlib.loads((archive / "dSYMs/MonkeyKeyboard.app.dSYM/Contents/Info.plist").read_bytes())["CFBundleVersion"] == "179765999"
-  PY
-  out, status = Open3.capture2e('python3', '-c', check_script, archive)
-  assert(status.success?, "Stamped plist verification failed: #{out}")
+    check_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      archive = Path(sys.argv[1])
+      app_name = sys.argv[2]
+      assert plistlib.loads((archive / "Info.plist").read_bytes())["ApplicationProperties"]["CFBundleVersion"] == "179765999"
+      assert (archive / f"Products/Applications/{app_name}.app/Info.plist").read_bytes().startswith(b"bplist")
+      assert plistlib.loads((archive / f"dSYMs/{app_name}.app.dSYM/Contents/Info.plist").read_bytes())["CFBundleVersion"] == "179765999"
+    PY
+    out, status = Open3.capture2e('python3', '-c', check_script, archive, app_name)
+    assert(status.success?, "Stamped plist verification failed for #{app_name}: #{out}")
 
-  out, status = Open3.capture2e('python3', stamp_tool, archive, 'not-a-number')
-  assert(!status.success? && out.include?('Invalid build number'), 'Invalid build number should fail')
+    next unless app_name == 'MonkeyBoard'
 
-  out, status = Open3.capture2e('python3', stamp_tool, archive, "179765999\n")
-  assert(!status.success? && out.include?('Invalid build number'), 'Trailing newline in build number should fail')
+    out, status = Open3.capture2e('python3', stamp_tool, archive, 'not-a-number')
+    assert(!status.success? && out.include?('Invalid build number'), 'Invalid build number should fail')
 
-  FileUtils.mkdir_p(File.join(app, '_CodeSignature'))
-  out, status = Open3.capture2e('python3', stamp_tool, archive, '179766000')
-  assert(!status.success? && out.include?('signed bundle'), 'Signed archive mutation should fail')
+    out, status = Open3.capture2e('python3', stamp_tool, archive, "179765999\n")
+    assert(!status.success? && out.include?('Invalid build number'), 'Trailing newline in build number should fail')
+
+    FileUtils.mkdir_p(File.join(app, '_CodeSignature'))
+    out, status = Open3.capture2e('python3', stamp_tool, archive, '179766000')
+    assert(!status.success? && out.include?('signed bundle'), 'Signed archive mutation should fail')
+  end
 end
 puts 'Verified archive build-number stamping.'

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 args = sys.argv[1:]
-words_path = os.environ.get("MK_EXPECTED_WORDS_PATH")
+words_path = os.environ.get("MB_EXPECTED_WORDS_PATH")
 if len(args) == 3 and args[1] == "--words":
     archive = Path(args[0])
     words_path = args[2]
@@ -14,7 +14,14 @@ elif len(args) == 1:
 else:
     sys.exit("Usage: verify-archive.py <archive-path> [--words <expected-words-path>]")
 
-app = archive / "Products/Applications/MonkeyKeyboard.app"
+app_candidates = [
+    candidate
+    for name in ("MonkeyBoard.app", "MonkeyKeyboard.app")
+    if (candidate := archive / "Products/Applications" / name).is_dir()
+]
+if len(app_candidates) != 1:
+    sys.exit(f"Expected exactly one app bundle (MonkeyBoard.app or MonkeyKeyboard.app) in {archive}")
+app = app_candidates[0]
 extension = app / "PlugIns/KeyboardExtension.appex"
 app_id = "xyz.depollsoft.monkeykeyboard"
 expected_words = Path(words_path) if words_path else Path(__file__).resolve().parents[1] / "Keyboard/English.txt"

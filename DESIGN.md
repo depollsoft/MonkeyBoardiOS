@@ -1,4 +1,4 @@
-# Monkey Keyboard for iOS
+# MonkeyBoard for iOS
 
 The reference for the keyboard is the system split layout on the wide Duo. The model for alternate characters is the user’s Pixel keyboard. Keep the same landmarks in both appearances. Someone typing outdoors in sunlight or at night in a terminal should be able to find punctuation without interrupting a sentence.
 

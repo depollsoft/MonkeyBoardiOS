@@ -563,12 +563,12 @@ struct SwipeDecoder: Sendable {
             let dispSq = origin.squaredDistance(point)
             if dispSq > maxDisplacementSq { maxDisplacementSq = dispSq }
         }
-        guard trace.count > 1, length > 0.36 else { return [] }
+        guard trace.count > 1, length > 0.30 else { return [] }
         // Reject same-key back-and-forth jitter regardless of cumulative length;
-        // real start==end words (e.g. "pop", "dad", "did") travel at least ~0.85 keys away.
+        // real start==end words (e.g. "pop", "dad", "did") travel away to a neighbor key.
         let sameKey = closestKey(origin) == closestKey(end)
-        if sameKey && maxDisplacementSq < 0.72 { return [] }
-        if !sameKey && maxDisplacementSq < 0.18 { return [] }
+        if sameKey && maxDisplacementSq < 0.52 { return [] }
+        if !sameKey && maxDisplacementSq < 0.11 { return [] }
 
         let starts = nearby(origin)
         var ends = nearby(end)
@@ -633,7 +633,7 @@ struct SwipeDecoder: Sendable {
                     // the search even for unusual words with many repetitions.
                     var variants = 1
                     var variant = 0
-                    var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 2.65
+                    var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 3.05
                     var matches = false
                     repeat {
                         ideal.removeAll(keepingCapacity: true)

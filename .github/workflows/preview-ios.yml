@@ -111,10 +111,10 @@ jobs:
           ts = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
           print(int(ts) // 10)
           ')"
-          ARCHIVE_PATH="$RUNNER_TEMP/MonkeyKeyboard.xcarchive"
+          ARCHIVE_PATH="$RUNNER_TEMP/MonkeyBoard.xcarchive"
           xcodebuild \
-            -project MonkeyKeyboard.xcodeproj \
-            -scheme MonkeyKeyboard \
+            -project MonkeyBoard.xcodeproj \
+            -scheme MonkeyBoard \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
@@ -126,7 +126,7 @@ jobs:
           python3 Scripts/verify-archive.py "$ARCHIVE_PATH"
           BUILD_NAME="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE_PATH/Info.plist")"
           ARTIFACT_NAME="ios-unsigned-pr-${BUILD_NAME}-${BUILD_NUMBER}-${SOURCE_SHA}.tar.gz"
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$ARTIFACT_NAME" MonkeyKeyboard.xcarchive
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$ARTIFACT_NAME" MonkeyBoard.xcarchive
           echo "build-name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
           echo "build-number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           echo "artifact-name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"

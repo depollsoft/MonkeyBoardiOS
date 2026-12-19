@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "1D298F994AB4EE30E88715ED"
-               BuildableName = "MonkeyKeyboard.app"
-               BlueprintName = "MonkeyKeyboard"
-               ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+               BuildableName = "MonkeyBoard.app"
+               BlueprintName = "MonkeyBoard"
+               ReferencedContainer = "container:MonkeyBoard.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -31,7 +31,7 @@
                BlueprintIdentifier = "A4520C7AA6CBBEBEF326026D"
                BuildableName = "KeyboardTests.xctest"
                BlueprintName = "KeyboardTests"
-               ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+               ReferencedContainer = "container:MonkeyBoard.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -45,7 +45,7 @@
                BlueprintIdentifier = "B9C9A6F076DA8CAB6F049926"
                BuildableName = "KeyboardUITests.xctest"
                BlueprintName = "KeyboardUITests"
-               ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+               ReferencedContainer = "container:MonkeyBoard.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -59,9 +59,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "1D298F994AB4EE30E88715ED"
-            BuildableName = "MonkeyKeyboard.app"
-            BlueprintName = "MonkeyKeyboard"
-            ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+            BuildableName = "MonkeyBoard.app"
+            BlueprintName = "MonkeyBoard"
+            ReferencedContainer = "container:MonkeyBoard.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -72,7 +72,7 @@
                BlueprintIdentifier = "A4520C7AA6CBBEBEF326026D"
                BuildableName = "KeyboardTests.xctest"
                BlueprintName = "KeyboardTests"
-               ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+               ReferencedContainer = "container:MonkeyBoard.xcodeproj">
             </BuildableReference>
          </TestableReference>
          <TestableReference
@@ -82,7 +82,7 @@
                BlueprintIdentifier = "B9C9A6F076DA8CAB6F049926"
                BuildableName = "KeyboardUITests.xctest"
                BlueprintName = "KeyboardUITests"
-               ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+               ReferencedContainer = "container:MonkeyBoard.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -102,9 +102,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "1D298F994AB4EE30E88715ED"
-            BuildableName = "MonkeyKeyboard.app"
-            BlueprintName = "MonkeyKeyboard"
-            ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+            BuildableName = "MonkeyBoard.app"
+            BlueprintName = "MonkeyBoard"
+            ReferencedContainer = "container:MonkeyBoard.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -119,9 +119,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "1D298F994AB4EE30E88715ED"
-            BuildableName = "MonkeyKeyboard.app"
-            BlueprintName = "MonkeyKeyboard"
-            ReferencedContainer = "container:MonkeyKeyboard.xcodeproj">
+            BuildableName = "MonkeyBoard.app"
+            BlueprintName = "MonkeyBoard"
+            ReferencedContainer = "container:MonkeyBoard.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

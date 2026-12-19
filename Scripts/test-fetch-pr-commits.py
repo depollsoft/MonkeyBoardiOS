@@ -26,7 +26,7 @@ class FetchPrCommitsTests(unittest.TestCase):
             page = int(request.full_url.split("page=")[-1])
             return io.BytesIO(json.dumps(pages[page]).encode("utf-8"))
 
-        commits = MODULE.fetch_commits("depollsoft/MonkeyKeyboardiOS", "7", "tok", urlopen=fake_urlopen)
+        commits = MODULE.fetch_commits("depollsoft/MonkeyBoardiOS", "7", "tok", urlopen=fake_urlopen)
         self.assertEqual(len(seen_urls), 2)
         self.assertEqual(len(commits), 100)
         self.assertEqual(commits[0]["commit"]["message"], "Commit 5\n\nBody")
@@ -43,7 +43,7 @@ class FetchPrCommitsTests(unittest.TestCase):
         block = MODULE.env_block(commits, delimiter="DELIM")
         self.assertEqual(
             block,
-            "MK_PR_COMMITS<<DELIM\n2222222 Second\n1111111 First\nDELIM\n",
+            "MB_PR_COMMITS<<DELIM\n2222222 Second\n1111111 First\nDELIM\n",
         )
 
 

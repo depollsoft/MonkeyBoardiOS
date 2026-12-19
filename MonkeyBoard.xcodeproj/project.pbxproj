@@ -48,7 +48,7 @@
 		D12C2ABA512E114A712DD6E3 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D377B68DC24BB871CFADFC07 /* Foundation.framework */; };
 		D3735F460C3755BD78C42E2E /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */; };
 		D75A8447775B503F96A7E535 /* Completions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FE26E85B690EAF83E0F0281 /* Completions.swift */; };
-		D7FC3F38B85BE042D36C5E88 /* MonkeyKeyboardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90D5BA610510ADA399E49F5A /* MonkeyKeyboardApp.swift */; };
+		D7FC3F38B85BE042D36C5E88 /* MonkeyBoardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90D5BA610510ADA399E49F5A /* MonkeyBoardApp.swift */; };
 		D89365D29D6D4CDD3E199CB9 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64024907F49BBE2F24331868 /* KeyboardViewController.swift */; };
 		DA2E93840869165780153A02 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D377B68DC24BB871CFADFC07 /* Foundation.framework */; };
 		E84430D297CA43365D64C657 /* TypingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31206BC8659F1581951EF1E /* TypingState.swift */; };
@@ -76,7 +76,7 @@
 			containerPortal = 3C9AD2918C12496EC8755607 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = 1D298F994AB4EE30E88715ED;
-			remoteInfo = MonkeyKeyboard;
+			remoteInfo = MonkeyBoard;
 		};
 		5A3A4030C5B583D5F4BD2DA1 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -111,14 +111,14 @@
 		88EC9F769AD17D65B714BD98 /* KeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		8AE7AE19145CB30FB4E7F552 /* SwipeInput.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SwipeInput.swift; sourceTree = "<group>"; };
 		8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = "document.icon-composer"; path = AppIcon.icon; sourceTree = "<group>"; };
-		A1B2C3D4E5F60718293A4B5C /* MonkeyKeyboard.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = MonkeyKeyboard.entitlements; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5C /* MonkeyBoard.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = MonkeyBoard.entitlements; sourceTree = "<group>"; };
 		B2C3D4E5F60718293A4B5C6D /* KeyboardExtension.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = KeyboardExtension.entitlements; sourceTree = "<group>"; };
 		9097C823ED72147E384D0FEE /* SwipeDecoder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SwipeDecoder.swift; sourceTree = "<group>"; };
-		90D5BA610510ADA399E49F5A /* MonkeyKeyboardApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MonkeyKeyboardApp.swift; sourceTree = "<group>"; };
+		90D5BA610510ADA399E49F5A /* MonkeyBoardApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MonkeyBoardApp.swift; sourceTree = "<group>"; };
 		92863047F040D5CF0A8090AB /* KeyboardView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardView.swift; sourceTree = "<group>"; };
 		9E60C584746191DB059DC540 /* KeyboardUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KeyboardUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A0BBA8E7B35D544FADF7521F /* KeyboardUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardUITests.swift; sourceTree = "<group>"; };
-		B831D30B779A9105E97B106B /* MonkeyKeyboard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MonkeyKeyboard.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B831D30B779A9105E97B106B /* MonkeyBoard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MonkeyBoard.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B9942B123D5BCEB8C396785D /* English.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = English.txt; sourceTree = "<group>"; };
 		C07EF0010000000000000001 /* ContextModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContextModel.swift; sourceTree = "<group>"; };
 		C07EF0020000000000000001 /* ContextModel.bin */ = {isa = PBXFileReference; includeInIndex = 1; path = ContextModel.bin; sourceTree = "<group>"; };
@@ -216,10 +216,10 @@
 			isa = PBXGroup;
 			children = (
 				39B154558F403E2E4BF49261 /* Assets.xcassets */,
-				90D5BA610510ADA399E49F5A /* MonkeyKeyboardApp.swift */,
+				90D5BA610510ADA399E49F5A /* MonkeyBoardApp.swift */,
 				8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */,
 				D1C7F0050000000000000001 /* Info.plist */,
-				A1B2C3D4E5F60718293A4B5C /* MonkeyKeyboard.entitlements */,
+				A1B2C3D4E5F60718293A4B5C /* MonkeyBoard.entitlements */,
 			);
 			name = App;
 			path = App;
@@ -264,7 +264,7 @@
 		C7FDE0850AB888A43E68EADF /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				B831D30B779A9105E97B106B /* MonkeyKeyboard.app */,
+				B831D30B779A9105E97B106B /* MonkeyBoard.app */,
 				88EC9F769AD17D65B714BD98 /* KeyboardExtension.appex */,
 				BB9C49C9B567E8ED0F787E5D /* KeyboardTests.xctest */,
 				9E60C584746191DB059DC540 /* KeyboardUITests.xctest */,
@@ -284,9 +284,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		1D298F994AB4EE30E88715ED /* MonkeyKeyboard */ = {
+		1D298F994AB4EE30E88715ED /* MonkeyBoard */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 81B7AA2AA44B151958EAA614 /* Build configuration list for PBXNativeTarget "MonkeyKeyboard" */;
+			buildConfigurationList = 81B7AA2AA44B151958EAA614 /* Build configuration list for PBXNativeTarget "MonkeyBoard" */;
 			buildPhases = (
 				24905F9E5BF985D160B185B5 /* Sources */,
 				CA9C98646CBFD8C182505C74 /* Frameworks */,
@@ -298,9 +298,9 @@
 			dependencies = (
 				6ABBB40E49817530F0EFD43F /* PBXTargetDependency */,
 			);
-			name = MonkeyKeyboard;
-			productName = MonkeyKeyboard;
-			productReference = B831D30B779A9105E97B106B /* MonkeyKeyboard.app */;
+			name = MonkeyBoard;
+			productName = MonkeyBoard;
+			productReference = B831D30B779A9105E97B106B /* MonkeyBoard.app */;
 			productType = "com.apple.product-type.application";
 		};
 		4BBE70C18988371CF19FF8D8 /* KeyboardExtension */ = {
@@ -364,7 +364,7 @@
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 2730;
 			};
-			buildConfigurationList = 75709515F93A78F95B50554F /* Build configuration list for PBXProject "MonkeyKeyboard" */;
+			buildConfigurationList = 75709515F93A78F95B50554F /* Build configuration list for PBXProject "MonkeyBoard" */;
 			compatibilityVersion = "Xcode 3.2";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -379,7 +379,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				1D298F994AB4EE30E88715ED /* MonkeyKeyboard */,
+				1D298F994AB4EE30E88715ED /* MonkeyBoard */,
 				4BBE70C18988371CF19FF8D8 /* KeyboardExtension */,
 				A4520C7AA6CBBEBEF326026D /* KeyboardTests */,
 				B9C9A6F076DA8CAB6F049926 /* KeyboardUITests */,
@@ -433,7 +433,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D7FC3F38B85BE042D36C5E88 /* MonkeyKeyboardApp.swift in Sources */,
+				D7FC3F38B85BE042D36C5E88 /* MonkeyBoardApp.swift in Sources */,
 				375773DFD483DFEB63C1EF36 /* KeyButton.swift in Sources */,
 				810010D3E539D5FD25B804FB /* KeyboardLayout.swift in Sources */,
 				F870B9029264CCAA0B49AC5C /* KeyboardView.swift in Sources */,
@@ -508,8 +508,8 @@
 /* Begin PBXTargetDependency section */
 		05E80C5757B5D3D8F107D78E /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			name = MonkeyKeyboard;
-			target = 1D298F994AB4EE30E88715ED /* MonkeyKeyboard */;
+			name = MonkeyBoard;
+			target = 1D298F994AB4EE30E88715ED /* MonkeyBoard */;
 			targetProxy = 3ABB4305C0EF7EDFF474BE8F /* PBXContainerItemProxy */;
 		};
 		6ABBB40E49817530F0EFD43F /* PBXTargetDependency */ = {
@@ -619,7 +619,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = xyz.depollsoft.monkeykeyboard.keyboard;
-				PROVISIONING_PROFILE_SPECIFIER = "$(MK_KEYBOARD_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(MB_KEYBOARD_PROFILE)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				SUPPORTS_MACCATALYST = NO;
@@ -638,7 +638,7 @@
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = MonkeyKeyboard;
+				TEST_TARGET_NAME = MonkeyBoard;
 			};
 			name = Debug;
 		};
@@ -647,10 +647,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CODE_SIGN_ENTITLEMENTS = App/MonkeyKeyboard.entitlements;
+				CODE_SIGN_ENTITLEMENTS = App/MonkeyBoard.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Monkey Keyboard";
+				INFOPLIST_KEY_CFBundleDisplayName = MonkeyBoard;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -676,7 +676,7 @@
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_TARGET_NAME = MonkeyKeyboard;
+				TEST_TARGET_NAME = MonkeyBoard;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -771,10 +771,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CODE_SIGN_ENTITLEMENTS = App/MonkeyKeyboard.entitlements;
+				CODE_SIGN_ENTITLEMENTS = App/MonkeyBoard.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Monkey Keyboard";
+				INFOPLIST_KEY_CFBundleDisplayName = MonkeyBoard;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -784,7 +784,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = xyz.depollsoft.monkeykeyboard;
-				PROVISIONING_PROFILE_SPECIFIER = "$(MK_APP_PROFILE)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(MB_APP_PROFILE)";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -804,7 +804,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		75709515F93A78F95B50554F /* Build configuration list for PBXProject "MonkeyKeyboard" */ = {
+		75709515F93A78F95B50554F /* Build configuration list for PBXProject "MonkeyBoard" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D18A8BBDFF2E43FAF973909D /* Debug */,
@@ -813,7 +813,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		81B7AA2AA44B151958EAA614 /* Build configuration list for PBXNativeTarget "MonkeyKeyboard" */ = {
+		81B7AA2AA44B151958EAA614 /* Build configuration list for PBXNativeTarget "MonkeyBoard" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				E525C8BCC5BBFC4DBCBF5340 /* Release */,

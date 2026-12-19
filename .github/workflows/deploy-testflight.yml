@@ -31,7 +31,7 @@ jobs:
     # collide on the 10-second timestamp bucket without holding a lock across
     # CI or TestFlight processing.
     concurrency:
-      group: deploy-monkey-keyboard-build-number
+      group: deploy-monkeyboard-build-number
       cancel-in-progress: false
     permissions:
       contents: read
@@ -170,10 +170,10 @@ jobs:
           BUILD_NUMBER: ${{ needs.readiness.outputs.build-number }}
         run: |
           set -euo pipefail
-          ARCHIVE_PATH="$RUNNER_TEMP/MonkeyKeyboard.xcarchive"
+          ARCHIVE_PATH="$RUNNER_TEMP/MonkeyBoard.xcarchive"
           xcodebuild \
-            -project MonkeyKeyboard.xcodeproj \
-            -scheme MonkeyKeyboard \
+            -project MonkeyBoard.xcodeproj \
+            -scheme MonkeyBoard \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
@@ -185,7 +185,7 @@ jobs:
           python3 Scripts/verify-archive.py "$ARCHIVE_PATH"
           BUILD_NAME="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE_PATH/Info.plist")"
           ARTIFACT_NAME="ios-unsigned-main-${BUILD_NAME}-${BUILD_NUMBER}-${GITHUB_SHA}.tar.gz"
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$ARTIFACT_NAME" MonkeyKeyboard.xcarchive
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$ARTIFACT_NAME" MonkeyBoard.xcarchive
           echo "build-name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
           echo "artifact-name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
           echo "artifact-path=$RUNNER_TEMP/$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
@@ -206,7 +206,7 @@ jobs:
     timeout-minutes: 60
     environment: iOS / TestFlight
     concurrency:
-      group: testflight-monkey-keyboard
+      group: testflight-monkeyboard
       cancel-in-progress: false
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -237,7 +237,7 @@ jobs:
         id: build-number
         run: |
           set -euo pipefail
-          # Allocate inside the serialized testflight-monkey-keyboard job so
+          # Allocate inside the serialized testflight-monkeyboard job so
           # TestFlight always receives strictly increasing build numbers in
           # upload order, even if earlier readiness and CI jobs overlap.
           now="$(date +%s)"
@@ -247,7 +247,7 @@ jobs:
           done
           BUILD_NUMBER="$(( $(date +%s) / 10 ))"
           python3 Scripts/set-archive-build-number.py \
-            "$RUNNER_TEMP/main-unpacked/MonkeyKeyboard.xcarchive" \
+            "$RUNNER_TEMP/main-unpacked/MonkeyBoard.xcarchive" \
             "$BUILD_NUMBER"
           echo "build-number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
       - name: Fetch PR commits
@@ -266,22 +266,22 @@ jobs:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
-          MK_PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
-          MK_PR_TITLE: ${{ needs.readiness.outputs.pr-title }}
-          MK_BRANCH_NAME: main
-          MK_BUILD_NAME: ${{ needs.build-archive.outputs.build-name }}
-          MK_BUILD_NUMBER: ${{ steps.build-number.outputs.build-number }}
-          MK_SOURCE_SHA: ${{ github.sha }}
+          MB_PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
+          MB_PR_TITLE: ${{ needs.readiness.outputs.pr-title }}
+          MB_BRANCH_NAME: main
+          MB_BUILD_NAME: ${{ needs.build-archive.outputs.build-name }}
+          MB_BUILD_NUMBER: ${{ steps.build-number.outputs.build-number }}
+          MB_SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ -z "${MK_PR_COMMITS:-}" ]; then
+          if [ -z "${MB_PR_COMMITS:-}" ]; then
             COMMIT_SUBJECT="$(git log -1 --format=%s 2>/dev/null || true)"
-            MK_LAST_COMMIT="$(printf '%.7s %s' "$MK_SOURCE_SHA" "$COMMIT_SUBJECT")"
-            export MK_LAST_COMMIT
+            MB_LAST_COMMIT="$(printf '%.7s %s' "$MB_SOURCE_SHA" "$COMMIT_SUBJECT")"
+            export MB_LAST_COMMIT
           fi
           bundle exec fastlane ios beta \
-            archive_path:"$RUNNER_TEMP/main-unpacked/MonkeyKeyboard.xcarchive"
-          echo "Uploaded build $MK_BUILD_NUMBER from $GITHUB_SHA to TestFlight." >> "$GITHUB_STEP_SUMMARY"
+            archive_path:"$RUNNER_TEMP/main-unpacked/MonkeyBoard.xcarchive"
+          echo "Uploaded build $MB_BUILD_NUMBER from $GITHUB_SHA to TestFlight." >> "$GITHUB_STEP_SUMMARY"
 
   firebase:
     name: Sign and deliver to Firebase App Distribution
@@ -340,26 +340,26 @@ jobs:
           FIREBASE_IOS_APP_ID: ${{ vars.FIREBASE_IOS_APP_ID }}
           FIREBASE_TESTER_GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS || 'testers' }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-          MK_PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
-          MK_PR_TITLE: ${{ needs.readiness.outputs.pr-title }}
-          MK_BRANCH_NAME: main
-          MK_BUILD_NAME: ${{ needs.build-archive.outputs.build-name }}
-          MK_BUILD_NUMBER: ${{ needs.readiness.outputs.build-number }}
-          MK_SOURCE_SHA: ${{ github.sha }}
+          MB_PR_NUMBER: ${{ needs.readiness.outputs.pr-number }}
+          MB_PR_TITLE: ${{ needs.readiness.outputs.pr-title }}
+          MB_BRANCH_NAME: main
+          MB_BUILD_NAME: ${{ needs.build-archive.outputs.build-name }}
+          MB_BUILD_NUMBER: ${{ needs.readiness.outputs.build-number }}
+          MB_SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           umask 077
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
-          if [ -z "${MK_PR_COMMITS:-}" ]; then
+          if [ -z "${MB_PR_COMMITS:-}" ]; then
             COMMIT_SUBJECT="$(git log -1 --format=%s 2>/dev/null || true)"
-            MK_LAST_COMMIT="$(printf '%.7s %s' "$MK_SOURCE_SHA" "$COMMIT_SUBJECT")"
-            export MK_LAST_COMMIT
+            MB_LAST_COMMIT="$(printf '%.7s %s' "$MB_SOURCE_SHA" "$COMMIT_SUBJECT")"
+            export MB_LAST_COMMIT
           fi
           bundle exec fastlane ios firebase \
-            archive_path:"$RUNNER_TEMP/main-unpacked/MonkeyKeyboard.xcarchive" \
+            archive_path:"$RUNNER_TEMP/main-unpacked/MonkeyBoard.xcarchive" \
             match_readonly:false
-          echo "Distributed build $MK_BUILD_NUMBER from $GITHUB_SHA to Firebase App Distribution." >> "$GITHUB_STEP_SUMMARY"
+          echo "Distributed build $MB_BUILD_NUMBER from $GITHUB_SHA to Firebase App Distribution." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove Firebase distribution credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/firebase-service-account.json"

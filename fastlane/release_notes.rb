@@ -22,16 +22,16 @@ module ReleaseNotes
   end
 
   def current(env = ENV, max_length: nil)
-    pr_number = normalize(env['MK_PR_NUMBER'])
-    pr_title = normalize(env['MK_PR_TITLE'])
-    branch_name = normalize(env['MK_BRANCH_NAME'])
-    build_name = normalize(env['MK_BUILD_NAME'])
-    build_number = normalize(env['MK_BUILD_NUMBER'] || env['BUILD_NUMBER'])
-    source_sha = normalize(env['MK_SOURCE_SHA'])
+    pr_number = normalize(env['MB_PR_NUMBER'])
+    pr_title = normalize(env['MB_PR_TITLE'])
+    branch_name = normalize(env['MB_BRANCH_NAME'])
+    build_name = normalize(env['MB_BUILD_NAME'])
+    build_number = normalize(env['MB_BUILD_NUMBER'] || env['BUILD_NUMBER'])
+    source_sha = normalize(env['MB_SOURCE_SHA'])
     repository = normalize(env['GITHUB_REPOSITORY'])
     server_url = normalize(env['GITHUB_SERVER_URL']) || 'https://github.com'
-    pr_commits = normalize(env['MK_PR_COMMITS'])
-    last_commit = normalize(env['MK_LAST_COMMIT']) ||
+    pr_commits = normalize(env['MB_PR_COMMITS'])
+    last_commit = normalize(env['MB_LAST_COMMIT']) ||
                   first_commit(pr_commits) ||
                   source_sha&.slice(0, 7)
 
