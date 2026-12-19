@@ -219,6 +219,36 @@ private enum SharedPreferencesStore {
     }
 }
 
+struct AppVersion: Equatable {
+    let version: String
+    let build: String
+
+    init(version: String?, build: String?) {
+        let trimmedVersion = version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedBuild = build?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.version = trimmedVersion.isEmpty ? "Unknown" : trimmedVersion
+        self.build = trimmedBuild.isEmpty ? "Unknown" : trimmedBuild
+    }
+
+    init(bundle: Bundle = .main) {
+        self.init(
+            version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        )
+    }
+
+    static var current: AppVersion { AppVersion() }
+
+    var displayString: String {
+        switch (version == "Unknown", build == "Unknown") {
+        case (false, false): "Version \(version) (\(build))"
+        case (false, true): "Version \(version)"
+        case (true, false): "Build \(build)"
+        case (true, true): "Version Unknown"
+        }
+    }
+}
+
 /// Lives in the keyboard itself so installed settings work without Full Access.
 final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
@@ -230,7 +260,12 @@ final class KeyboardSettings: UIView {
     private let first = UIStackView()
     private let second = UIStackView()
 
-    init(preferences: KeyboardPreferences, preview: Bool, fullAccess: Bool = true) {
+    init(
+        preferences: KeyboardPreferences,
+        preview: Bool,
+        fullAccess: Bool = true,
+        appVersion: AppVersion = .current
+    ) {
         self.preferences = preferences
         super.init(frame: .zero)
         accessibilityViewIsModal = true
@@ -268,8 +303,19 @@ final class KeyboardSettings: UIView {
             column.spacing = 2
             columns.addArrangedSubview(column)
         }
-        columns.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(columns)
+        let versionLabel = UILabel()
+        versionLabel.text = appVersion.displayString
+        versionLabel.font = .preferredFont(forTextStyle: .footnote)
+        versionLabel.adjustsFontForContentSizeCategory = true
+        versionLabel.textColor = .secondaryLabel
+        versionLabel.numberOfLines = 0
+        versionLabel.textAlignment = .center
+        versionLabel.accessibilityIdentifier = "settings.version"
+        let scrollContent = UIStackView(arrangedSubviews: [columns, versionLabel])
+        scrollContent.axis = .vertical
+        scrollContent.spacing = 12
+        scrollContent.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(scrollContent)
         let width = content.widthAnchor.constraint(equalToConstant: 704)
         width.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -281,11 +327,11 @@ final class KeyboardSettings: UIView {
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
             done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            columns.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            columns.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            columns.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            columns.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            columns.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+            scrollContent.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            scrollContent.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            scrollContent.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            scrollContent.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            scrollContent.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
         showPage()
     }

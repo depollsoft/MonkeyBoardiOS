@@ -733,6 +733,55 @@ final class KeyboardTests: XCTestCase {
         XCTAssertEqual(extensionKeyboard.backgroundColor, .clear)
         XCTAssertNil(extensionLetter.capEffectView)
     }
+
+    func testAppVersionFormattingAndFallbacks() {
+        let normal = AppVersion(version: "1.2.3", build: "45")
+        XCTAssertEqual(normal.version, "1.2.3")
+        XCTAssertEqual(normal.build, "45")
+        XCTAssertEqual(normal.displayString, "Version 1.2.3 (45)")
+
+        let trimmed = AppVersion(version: " 1.0 ", build: "\n7\t")
+        XCTAssertEqual(trimmed.version, "1.0")
+        XCTAssertEqual(trimmed.build, "7")
+        XCTAssertEqual(trimmed.displayString, "Version 1.0 (7)")
+
+        let versionOnly = AppVersion(version: "1.0", build: nil)
+        XCTAssertEqual(versionOnly.version, "1.0")
+        XCTAssertEqual(versionOnly.build, "Unknown")
+        XCTAssertEqual(versionOnly.displayString, "Version 1.0")
+
+        let buildOnly = AppVersion(version: "", build: "9")
+        XCTAssertEqual(buildOnly.version, "Unknown")
+        XCTAssertEqual(buildOnly.build, "9")
+        XCTAssertEqual(buildOnly.displayString, "Build 9")
+
+        let missingBoth = AppVersion(version: nil, build: "   ")
+        XCTAssertEqual(missingBoth.version, "Unknown")
+        XCTAssertEqual(missingBoth.build, "Unknown")
+        XCTAssertEqual(missingBoth.displayString, "Version Unknown")
+    }
+
+    @MainActor
+    func testKeyboardSettingsDisplaysVersionLabel() throws {
+        let settings = KeyboardSettings(
+            preferences: KeyboardPreferences(),
+            preview: true,
+            appVersion: AppVersion(version: "2.3", build: "88")
+        )
+        func findLabel(in view: UIView, id: String) -> UILabel? {
+            if let label = view as? UILabel, label.accessibilityIdentifier == id {
+                return label
+            }
+            for subview in view.subviews {
+                if let match = findLabel(in: subview, id: id) {
+                    return match
+                }
+            }
+            return nil
+        }
+        let label = try XCTUnwrap(findLabel(in: settings, id: "settings.version"))
+        XCTAssertEqual(label.text, "Version 2.3 (88)")
+    }
 }
 
 final class CompletionTests: XCTestCase {

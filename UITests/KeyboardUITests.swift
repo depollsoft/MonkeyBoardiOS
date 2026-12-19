@@ -479,4 +479,40 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No saved words"].waitForExistence(timeout: 4))
         app.buttons["dictionary.done"].tap()
     }
+
+    func testVersionAndBuildVisibleInSetupAndSettings() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let setupButton = app.buttons["Set Up"]
+        XCTAssertTrue(setupButton.waitForExistence(timeout: 8))
+        setupButton.tap()
+
+        let versionRow = app.descendants(matching: .any)["about.version"].firstMatch
+        let buildRow = app.descendants(matching: .any)["about.build"].firstMatch
+        for _ in 0..<5 where !buildRow.exists {
+            app.swipeUp()
+        }
+        XCTAssertTrue(versionRow.waitForExistence(timeout: 4))
+        XCTAssertTrue(buildRow.waitForExistence(timeout: 4))
+
+        let versionText = (versionRow.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let buildText = (buildRow.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        XCTAssertFalse(versionText.isEmpty, "Version row should display a version string")
+        XCTAssertNotEqual(versionText, "Unknown")
+        XCTAssertFalse(buildText.isEmpty, "Build row should display a build number")
+        XCTAssertNotEqual(buildText, "Unknown")
+
+        app.buttons["Done"].tap()
+
+        let settings = app.buttons["Keyboard settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        app.buttons["Typing"].tap()
+
+        let settingsVersion = app.staticTexts["settings.version"]
+        XCTAssertTrue(settingsVersion.waitForExistence(timeout: 4))
+        XCTAssertEqual(settingsVersion.label, "Version \(versionText) (\(buildText))")
+        app.buttons["Done"].tap()
+    }
 }
