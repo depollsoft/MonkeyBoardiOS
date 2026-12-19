@@ -1,4 +1,4 @@
-# Monkey Keyboard on iPhone Duo
+# MonkeyBoard on iPhone Duo
 
 These are simulator captures from the companion app, Settings and Apple’s keyboard. The app and extension use the same keyboard view. System keys such as the globe depend on the host and device. The Duo runs iOS 27.1 and the other models run iOS 27.0.
 
@@ -127,9 +127,9 @@ The app’s Set Up button opens the installation guide.
 
 ## Installed in iOS
 
-The simulator lists Monkey Keyboard as an English input method alongside English (US) and Emoji. This is the iOS Settings screen.
+The simulator lists MonkeyBoard as an English input method alongside English (US) and Emoji. This is the iOS Settings screen.
 
-![Monkey Keyboard enabled in Settings](12-installed.png)
+![MonkeyBoard enabled in Settings](12-installed.png)
 
 ## Dictation handoff in the companion app
 

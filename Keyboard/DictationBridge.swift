@@ -4,7 +4,7 @@ import Security
 import UIKit
 
 enum DictationURL {
-    static let scheme = "monkeykeyboard"
+    static let scheme = "monkeyboard"
     static let dictateHost = "dictate"
 
     static func startDictation(sessionID: String? = nil) -> URL {
@@ -98,7 +98,7 @@ struct DictationRelaySnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// Cross-process Keychain + Darwin notification bridge between MonkeyKeyboard.app and KeyboardExtension.appex.
+/// Cross-process Keychain + Darwin notification bridge between MonkeyBoard.app and KeyboardExtension.appex.
 /// Uses separate Keychain accounts for command, snapshot, heartbeat, and consumption ack so concurrent writes
 /// never clobber one another or restore scrubbed transcripts.
 enum DictationSharedStore {
@@ -763,7 +763,7 @@ final class DictationController {
         guard hasFullAccess else {
             state = .error(
                 title: "Turn on Full Access",
-                message: "On-device dictation uses Monkey Keyboard’s private voice relay. Enable Allow Full Access in iOS Settings → Keyboards → Monkey Keyboard.",
+                message: "On-device dictation uses MonkeyBoard’s private voice relay. Enable Allow Full Access in iOS Settings → Keyboards → MonkeyBoard.",
                 action: .openSettings
             )
             return
@@ -780,7 +780,7 @@ final class DictationController {
             return
         }
 
-        // Otherwise, write an authenticated start command in the shared Keychain and launch Monkey Keyboard.
+        // Otherwise, write an authenticated start command in the shared Keychain and launch MonkeyBoard.
         usingRelay = true
         let sessionID = UUID().uuidString
         activeSessionID = sessionID
@@ -807,7 +807,7 @@ final class DictationController {
             activeSessionID = ""
             state = .error(
                 title: "Start Voice Relay",
-                message: "Open Monkey Keyboard once to activate on-device dictation, then return here to speak directly in any app.",
+                message: "Open MonkeyBoard once to activate on-device dictation, then return here to speak directly in any app.",
                 action: .launchCompanionApp
             )
         }
@@ -1122,7 +1122,7 @@ final class DictationController {
         activeSessionID = ""
         state = .error(
             title: "Voice relay disconnected",
-            message: "Monkey Keyboard’s voice relay stopped in the background. Tap Open App to start speaking again.",
+            message: "MonkeyBoard’s voice relay stopped in the background. Tap Open App to start speaking again.",
             action: .launchCompanionApp
         )
     }
@@ -1155,8 +1155,8 @@ final class DictationController {
             )
         case .audioCaptureRestricted:
             state = .error(
-                title: "Open Monkey Keyboard",
-                message: "Open Monkey Keyboard to start the private on-device voice relay.",
+                title: "Open MonkeyBoard",
+                message: "Open MonkeyBoard to start the private on-device voice relay.",
                 action: .launchCompanionApp
             )
         case .failed(let message):

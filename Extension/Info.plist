@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Monkey Keyboard</string>
+    <string>MonkeyBoard</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Monkey Keyboard uses the microphone for on-device voice dictation. Audio never leaves your device.</string>
+    <string>MonkeyBoard uses the microphone for on-device voice dictation. Audio never leaves your device.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Monkey Keyboard uses on-device speech recognition to turn your voice into punctuated text.</string>
+    <string>MonkeyBoard uses on-device speech recognition to turn your voice into punctuated text.</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionAttributes</key>

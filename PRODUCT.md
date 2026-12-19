@@ -1,4 +1,4 @@
-# Monkey Keyboard
+# MonkeyBoard
 
 <!-- impeccable:product-schema 1 -->
 

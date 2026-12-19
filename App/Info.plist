@@ -11,14 +11,14 @@
 			<string>xyz.depollsoft.monkeykeyboard</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>monkeykeyboard</string>
+				<string>monkeyboard</string>
 			</array>
 		</dict>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Monkey Keyboard uses the microphone for on-device voice dictation. Audio never leaves your device.</string>
+	<string>MonkeyBoard uses the microphone for on-device voice dictation. Audio never leaves your device.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Monkey Keyboard uses on-device speech recognition to turn your voice into punctuated text.</string>
+	<string>MonkeyBoard uses on-device speech recognition to turn your voice into punctuated text.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
