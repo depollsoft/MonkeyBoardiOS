@@ -115,22 +115,11 @@ final class UserDictionary {
                     mergedEntries[key] = winner
                 }
             }
-            var result = StoredState(
+            return StoredState(
                 entries: mergedEntries,
                 clearedAt: clearedAt,
                 updatedAt: max(lhs.updatedAt, rhs.updatedAt, clearedAt)
             )
-            result.pruneOldTombstones()
-            return result
-        }
-
-        mutating func pruneOldTombstones(maxTombstones: Int = 200) {
-            let tombstones = entries.filter { $0.value.word == nil }
-            guard tombstones.count > maxTombstones else { return }
-            let sortedOldest = tombstones.sorted { $0.value.updatedAt < $1.value.updatedAt }
-            for (key, _) in sortedOldest.prefix(tombstones.count - maxTombstones) {
-                entries.removeValue(forKey: key)
-            }
         }
     }
 
@@ -300,7 +289,6 @@ final class UserDictionary {
         let mutated = transform(&merged, now)
         if mutated {
             merged.updatedAt = now
-            merged.pruneOldTombstones()
             persist(merged)
             apply(merged)
             return true

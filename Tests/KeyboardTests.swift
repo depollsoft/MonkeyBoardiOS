@@ -1905,6 +1905,14 @@ final class UserDictionaryTests: XCTestCase {
         extDict.reload()
         XCTAssertEqual(extDict.words, ["beta"])
 
+        // Deleting more than 200 words individually never resurrects stale entries on reload.
+        let bulkWords = (0..<205).map { "bulkword\($0)" }
+        for word in bulkWords { XCTAssertTrue(extDict.add(word)) }
+        appDict.reload()
+        XCTAssertTrue(appDict.remove(bulkWords))
+        extDict.reload()
+        XCTAssertEqual(extDict.words, ["beta"])
+
         // Clear propagates, and words added afterward survive the clear timestamp.
         appDict.removeAll()
         extDict.reload()
