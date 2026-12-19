@@ -2227,16 +2227,68 @@ final class SwipeTests: XCTestCase {
             keyT.endTracking(singleDismissTouch, with: nil)
             XCTAssertEqual(host.beforeCursor, "to", "Single preview-dismissal move to O should decode 'to' on \(width)")
 
-            // 11. Upward-diagonal drag staying inside Space applies deferred cursor move on lift instead of inserting a space.
+            // 11. Upward-diagonal drag staying inside Space applies deferred cursor move on lift instead of inserting a space;
+            //     returning near start or lifting outside Space cancels without inserting a space or moving the cursor.
+            let spaceStart = CGPoint(x: space.capFrameInSuperview.minX + 10,
+                                     y: space.capFrameInSuperview.minY + space.capFrameInSuperview.height * 0.45)
             host.beforeCursor = "hello"
             host.cursorMoves.removeAll()
-            let deferredCursorTouch = StubTouch(view: keyboard, point: upperHalfSpace)
+            let deferredCursorTouch = StubTouch(view: keyboard, point: spaceStart)
             XCTAssertTrue(space.beginTracking(deferredCursorTouch, with: nil))
-            deferredCursorTouch.pointInReference = CGPoint(x: upperHalfSpace.x + 30, y: upperHalfSpace.y - 10)
+            deferredCursorTouch.pointInReference = CGPoint(x: spaceStart.x + 30, y: spaceStart.y - 12)
             XCTAssertTrue(space.continueTracking(deferredCursorTouch, with: nil))
+            XCTAssertTrue(host.cursorMoves.isEmpty, "Upward-diagonal Space drag should defer cursor movement until lift (\(width))")
             space.endTracking(deferredCursorTouch, with: nil)
             XCTAssertFalse(host.cursorMoves.isEmpty, "Upward-diagonal drag inside Space should move cursor on lift (\(width))")
             XCTAssertEqual(host.beforeCursor, "hello", "Deferred Space cursor drag must not insert space (\(width))")
+
+            // Deferred drag that crosses 28pt then returns near start cancels cleanly (no space, no cursor move).
+            host.beforeCursor = "hello"
+            host.cursorMoves.removeAll()
+            let returnedSpaceTouch = StubTouch(view: keyboard, point: spaceStart)
+            XCTAssertTrue(space.beginTracking(returnedSpaceTouch, with: nil))
+            returnedSpaceTouch.pointInReference = CGPoint(x: spaceStart.x + 30, y: spaceStart.y - 12)
+            XCTAssertTrue(space.continueTracking(returnedSpaceTouch, with: nil))
+            returnedSpaceTouch.pointInReference = spaceStart
+            XCTAssertTrue(space.continueTracking(returnedSpaceTouch, with: nil))
+            space.endTracking(returnedSpaceTouch, with: nil)
+            XCTAssertTrue(host.cursorMoves.isEmpty, "Deferred Space drag returned to start must not move cursor (\(width))")
+            XCTAssertEqual(host.beforeCursor, "hello", "Deferred Space drag returned to start must not insert space (\(width))")
+
+            // Deferred drag that lifts outside Space (e.g. split gap above Space) cancels cleanly (no space, no cursor move).
+            if width >= 640 {
+                host.beforeCursor = "hello"
+                host.cursorMoves.removeAll()
+                let gapLiftTouch = StubTouch(view: keyboard, point: spaceStart)
+                XCTAssertTrue(space.beginTracking(gapLiftTouch, with: nil))
+                gapLiftTouch.pointInReference = CGPoint(x: keyboard.bounds.midX, y: space.frame.minY - 12)
+                XCTAssertTrue(space.continueTracking(gapLiftTouch, with: nil))
+                space.endTracking(gapLiftTouch, with: nil)
+                XCTAssertTrue(host.cursorMoves.isEmpty, "Deferred Space drag lifted in split gap must not move cursor")
+                XCTAssertEqual(host.beforeCursor, "hello", "Deferred Space drag lifted in split gap must not insert space")
+            }
+
+            // 11b. Simultaneous cross-key lift-off delivered with the second key's callback FIRST
+            //      still commits words in touch-start order ("hello world").
+            host.beforeCursor = ""
+            let crossFirst = StubTouch(view: keyboard, point: try center("h"))
+            let crossSecond = StubTouch(view: keyboard, point: try center("w"))
+            XCTAssertTrue(keyH.beginTracking(crossFirst, with: nil))
+            for ch in ["e", "l", "o"] {
+                crossFirst.pointInReference = try center(ch)
+                XCTAssertTrue(keyH.continueTracking(crossFirst, with: nil))
+            }
+            XCTAssertTrue(keyW.beginTracking(crossSecond, with: nil))
+            for ch in ["o", "r", "l", "d"] {
+                crossSecond.pointInReference = try center(ch)
+                XCTAssertTrue(keyW.continueTracking(crossSecond, with: nil))
+            }
+            // Mark both touches as ended in the same event and deliver keyW BEFORE keyH.
+            crossFirst.stubPhase = .ended
+            crossSecond.stubPhase = .ended
+            keyW.endTracking(crossSecond, with: nil)
+            keyH.endTracking(crossFirst, with: nil)
+            XCTAssertEqual(host.beforeCursor, "hello world", "Simultaneous cross-key lift-off must commit in touch-start order on \(width)")
 
             // 12. Short second swipe reaching its endpoint before word 1 commits still activates when lifting in place
             //     after word 1 lowers the activation threshold.
@@ -2341,6 +2393,7 @@ final class SwipeTests: XCTestCase {
 private final class StubTouch: UITouch {
     private let targetView: UIView
     var pointInReference: CGPoint
+    var stubPhase: UITouch.Phase = .moved
 
     init(view: UIView, point: CGPoint) {
         self.targetView = view
@@ -2349,6 +2402,7 @@ private final class StubTouch: UITouch {
     }
 
     override var view: UIView? { targetView }
+    override var phase: UITouch.Phase { stubPhase }
 
     override func location(in view: UIView?) -> CGPoint {
         guard let view else { return pointInReference }

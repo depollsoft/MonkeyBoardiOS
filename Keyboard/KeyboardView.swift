@@ -76,8 +76,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var keyRowHeight: CGFloat = 44
     private var lastSwipeCommittedAt: TimeInterval = -.infinity
     private var tapsSinceLastSwipe = 0
-    private var activeSwipeStrokes = [ObjectIdentifier: [CGPoint]]()
-    private var nextGapSequence = 0
+    private var nextStrokeSequence = 0
+    private var strokeStartSequences = [ObjectIdentifier: Int]()
+    private struct ActiveSwipeStroke {
+        var points: [CGPoint]
+        weak var touch: UITouch?
+        let startSequence: Int
+    }
+    private struct PendingSwipeEnding {
+        let startSequence: Int
+        let points: [CGPoint]
+        let fallbackKey: Key?
+        let originFrame: CGRect?
+    }
+    private var activeSwipeStrokes = [ObjectIdentifier: ActiveSwipeStroke]()
+    private var pendingSwipeEndings = [PendingSwipeEnding]()
     private struct GapStroke {
         var points: [CGPoint]
         var swiping: Bool
@@ -223,7 +236,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         keyPitch = standardRowTextPlacements.first?.frame.width ?? max(32, bounds.width / 10)
         keyRowHeight = standardRowTextPlacements.map(\.frame.height).max() ?? 44
         cancelGapSwipe()
+        strokeStartSequences.removeAll()
         activeSwipeStrokes.removeAll()
+        pendingSwipeEndings.removeAll()
         trail.clear(animated: false)
         clearTapTrace()
         if layout.layer == .letters {
@@ -253,6 +268,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 if layout.layer == .letters && preferences.swipe {
                     if placement.key.isLetter || placement.key.isNumber {
                         let sourceID = ObjectIdentifier(button)
+                        button.onTouchStarted = { [weak self] id in self?.recordStrokeStart(for: id) }
                         button.onStroke = { [weak self] event in self?.trackSwipe(event, source: sourceID) }
                         button.onSecondaryStroke = { [weak self] id, event in self?.trackSwipe(event, source: id) }
                         button.prefersFastSwipeStart = { [weak self] in self?.isRecentSwipe ?? false }
@@ -263,6 +279,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                         }
                     } else if Self.supportsRescueSwipe(placement.key) {
                         let sourceID = ObjectIdentifier(button)
+                        button.onTouchStarted = { [weak self] id in self?.recordStrokeStart(for: id) }
                         button.onStroke = { [weak self] event in self?.trackSwipe(event, source: sourceID) }
                         button.onSecondaryStroke = { [weak self] id, event in self?.trackSwipe(event, source: id) }
                         button.prefersFastSwipeStart = { [weak self] in self?.isRecentSwipe ?? false }
@@ -748,7 +765,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         reloadPreferences()
         prepareHaptics()
         cancelGapSwipe()
+        strokeStartSequences.removeAll()
         activeSwipeStrokes.removeAll()
+        pendingSwipeEndings.removeAll()
         lastSwipeCommittedAt = -.infinity
         tapsSinceLastSwipe = 0
         lastLayout = nil
@@ -922,16 +941,30 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         return false
     }
 
+    private func recordStrokeStart(for id: ObjectIdentifier) {
+        strokeStartSequences[id] = nextStrokeSequence
+        nextStrokeSequence += 1
+    }
+
+    private func consumeStrokeSequence(for id: ObjectIdentifier) -> Int {
+        if let seq = strokeStartSequences.removeValue(forKey: id) { return seq }
+        let seq = nextStrokeSequence
+        nextStrokeSequence += 1
+        return seq
+    }
+
     private func cancelGapSwipe() {
         let active = activeGapStrokes
         activeGapStrokes.removeAll()
         var clearedAny = false
         for (id, stroke) in active where stroke.swiping {
             activeSwipeStrokes.removeValue(forKey: id)
+            strokeStartSequences.removeValue(forKey: id)
             clearedAny = true
         }
         if clearedAny {
             refreshTrail(animated: false)
+            flushPendingSwipeEndingsIfReady()
         }
     }
 
@@ -963,7 +996,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         activeGapStrokes[id] = gap
         if gap.swiping {
-            activeSwipeStrokes[id] = gap.points
+            activeSwipeStrokes[id] = ActiveSwipeStroke(points: gap.points, touch: touch, startSequence: gap.sequence)
             trail.draw(gap.points, over: self)
         }
     }
@@ -977,9 +1010,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         for touch in touches where touch.view === self {
             let origin = touch.location(in: self)
             guard origin.y >= minY - 6 && origin.y <= maxY else { continue }
-            let sequence = nextGapSequence
-            nextGapSequence += 1
-            activeGapStrokes[ObjectIdentifier(touch)] = GapStroke(points: [origin], swiping: false, sequence: sequence)
+            let id = ObjectIdentifier(touch)
+            let sequence = nextStrokeSequence
+            nextStrokeSequence += 1
+            strokeStartSequences[id] = sequence
+            activeGapStrokes[id] = GapStroke(points: [origin], swiping: false, sequence: sequence)
         }
     }
 
@@ -1007,9 +1042,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             traceGapSwipe(item.touch, id: item.id, event: event)
             guard let gap = activeGapStrokes.removeValue(forKey: item.id) else { continue }
             if gap.swiping {
-                activeSwipeStrokes.removeValue(forKey: item.id)
-                refreshTrail(animated: true)
-                _ = commitSwipe(gap.points)
+                finishSwipe(source: item.id, points: gap.points, fallbackKey: nil, originFrame: nil)
+            } else {
+                strokeStartSequences.removeValue(forKey: item.id)
             }
         }
     }
@@ -1018,16 +1053,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         super.touchesCancelled(touches, with: event)
         for touch in touches {
             let id = ObjectIdentifier(touch)
+            strokeStartSequences.removeValue(forKey: id)
             if let gap = activeGapStrokes.removeValue(forKey: id), gap.swiping {
                 activeSwipeStrokes.removeValue(forKey: id)
                 refreshTrail(animated: false)
+                flushPendingSwipeEndingsIfReady()
             }
         }
     }
 
     private func refreshTrail(animated: Bool) {
-        if let remaining = activeSwipeStrokes.values.first {
-            trail.draw(remaining, over: self)
+        if let remaining = activeSwipeStrokes.values.max(by: { $0.startSequence < $1.startSequence }) {
+            trail.draw(remaining.points, over: self)
         } else {
             trail.clear(animated: animated)
         }
@@ -1064,31 +1101,69 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func trackSwipe(_ event: KeyButton.Stroke, source: ObjectIdentifier) {
         switch event {
-        case .drawing(let points):
+        case .drawing(let points, let touch):
             if isSwipeEligible(points) {
-                activeSwipeStrokes[source] = points
+                let sequence = strokeStartSequences[source] ?? {
+                    let s = nextStrokeSequence
+                    nextStrokeSequence += 1
+                    strokeStartSequences[source] = s
+                    return s
+                }()
+                activeSwipeStrokes[source] = ActiveSwipeStroke(points: points, touch: touch, startSequence: sequence)
                 trail.draw(points, over: self)
             }
         case .cancelled:
             activeSwipeStrokes.removeValue(forKey: source)
+            strokeStartSequences.removeValue(forKey: source)
             refreshTrail(animated: false)
-        case .ended(let points, let fallbackKey, let originFrame):
-            activeSwipeStrokes.removeValue(forKey: source)
-            refreshTrail(animated: true)
-            if commitSwipe(points) { return }
-            // Fall back to a tap on the starting key when a short near-key drift fails to decode,
-            // unless the gesture ended in a cancel zone (toolbar/off-keyboard) or outside letters.
-            guard state.layer == .letters, panel == nil,
-                  let fallbackKey, let first = points.first, let last = points.last,
-                  bounds.insetBy(dx: -36, dy: -24).contains(last),
-                  last.y >= toolbarBottom - 12 else { return }
-            let pitch = keyMap?.pitch ?? keyPitch
-            let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
-            let originBounds = originFrame.map { $0.union(CGRect(origin: first, size: .zero)) }
-            let withinOrigin = originBounds?.insetBy(dx: -14, dy: -20).contains(last) ?? true
-            if (maxDisplacement <= max(pitch * 0.65, 22) && withinOrigin) || Self.isShortRolledTap(points, pitch: pitch) {
-                press(fallbackKey, at: first)
-            }
+            flushPendingSwipeEndingsIfReady()
+        case .ended(let points, let fallbackKey, let originFrame, _):
+            finishSwipe(source: source, points: points, fallbackKey: fallbackKey, originFrame: originFrame)
+        }
+    }
+
+    private func finishSwipe(source: ObjectIdentifier, points: [CGPoint], fallbackKey: Key?, originFrame: CGRect?) {
+        let active = activeSwipeStrokes.removeValue(forKey: source)
+        let sequence = active?.startSequence ?? consumeStrokeSequence(for: source)
+        strokeStartSequences.removeValue(forKey: source)
+        refreshTrail(animated: true)
+        pendingSwipeEndings.append(PendingSwipeEnding(
+            startSequence: sequence,
+            points: points,
+            fallbackKey: fallbackKey,
+            originFrame: originFrame
+        ))
+        flushPendingSwipeEndingsIfReady()
+    }
+
+    private func flushPendingSwipeEndingsIfReady() {
+        guard !pendingSwipeEndings.isEmpty else { return }
+        // Wait synchronously if another active swipe lifted in the same UIEvent and its
+        // callback has not yet fired, so simultaneous lift-offs across keys commit in start order.
+        if activeSwipeStrokes.values.contains(where: { $0.touch?.phase == .ended }) {
+            return
+        }
+        let endings = pendingSwipeEndings.sorted { $0.startSequence < $1.startSequence }
+        pendingSwipeEndings.removeAll()
+        for ending in endings {
+            commitSwipeOrFallback(ending.points, fallbackKey: ending.fallbackKey, originFrame: ending.originFrame)
+        }
+    }
+
+    private func commitSwipeOrFallback(_ points: [CGPoint], fallbackKey: Key?, originFrame: CGRect?) {
+        if commitSwipe(points) { return }
+        // Fall back to a tap on the starting key when a short near-key drift fails to decode,
+        // unless the gesture ended in a cancel zone (toolbar/off-keyboard) or outside letters.
+        guard state.layer == .letters, panel == nil,
+              let fallbackKey, let first = points.first, let last = points.last,
+              bounds.insetBy(dx: -36, dy: -24).contains(last),
+              last.y >= toolbarBottom - 12 else { return }
+        let pitch = keyMap?.pitch ?? keyPitch
+        let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
+        let originBounds = originFrame.map { $0.union(CGRect(origin: first, size: .zero)) }
+        let withinOrigin = originBounds?.insetBy(dx: -14, dy: -20).contains(last) ?? true
+        if (maxDisplacement <= max(pitch * 0.65, 22) && withinOrigin) || Self.isShortRolledTap(points, pitch: pitch) {
+            press(fallbackKey, at: first)
         }
     }
 
