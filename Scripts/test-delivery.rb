@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'open3'
+require 'yaml'
 require_relative '../fastlane/delivery'
 require_relative '../fastlane/release_notes'
 
@@ -166,3 +167,41 @@ assert(direct_notes.start_with?("Branch: main\nLast commit: abcdef1 Direct commi
 assert(ReleaseNotes.testflight({}) == ReleaseNotes::DEFAULT_TESTFLIGHT, 'TestFlight default fallback missing')
 assert(ReleaseNotes.testflight('TESTFLIGHT_NOTES' => 'Custom note') == 'Custom note', 'Explicit TestFlight note ignored')
 puts 'Verified release notes formatting.'
+
+deploy_workflow = YAML.safe_load(File.read(File.join(Delivery::ROOT, '.github/workflows/deploy-testflight.yml')))
+deploy_jobs = deploy_workflow.fetch('jobs')
+assert(!deploy_workflow.key?('concurrency'), 'Deploy workflow must not hold a workflow-level concurrency lock across CI and TestFlight')
+
+readiness_job = deploy_jobs.fetch('readiness')
+assert(Array(readiness_job['needs']).empty?, 'readiness must not wait on CI before building and delivering to Firebase')
+assert(
+  readiness_job.dig('concurrency', 'group') == 'deploy-monkey-keyboard-build-number' &&
+  readiness_job.dig('concurrency', 'cancel-in-progress') == false,
+  'readiness must serialize build-number allocation with cancel-in-progress: false'
+)
+
+archive_needs = Array(deploy_jobs.dig('build-archive', 'needs'))
+assert(archive_needs == ['readiness'], 'build-archive must depend only on readiness')
+
+firebase_needs = Array(deploy_jobs.dig('firebase', 'needs'))
+assert(firebase_needs.sort == %w[build-archive readiness], 'Firebase delivery must not wait on CI or TestFlight')
+
+beta_needs = Array(deploy_jobs.dig('beta', 'needs'))
+assert(beta_needs.sort == %w[build-archive ci readiness], 'TestFlight delivery must wait for CI and reuse the shared archive')
+assert(
+  deploy_jobs.dig('beta', 'concurrency', 'group') == 'testflight-monkey-keyboard' &&
+  deploy_jobs.dig('beta', 'concurrency', 'cancel-in-progress') == false,
+  'TestFlight delivery must serialize uploads on testflight-monkey-keyboard'
+)
+assert(
+  deploy_jobs.dig('ci', 'if').to_s.include?("inputs.target != 'firebase'"),
+  'CI job should be skipped on manual firebase-only dispatches'
+)
+
+ci_workflow = YAML.safe_load(File.read(File.join(Delivery::ROOT, '.github/workflows/ci.yml')))
+assert(!ci_workflow.key?('concurrency'), 'CI concurrency must be job-scoped so workflow_call serializes main CI')
+assert(
+  ci_workflow.dig('jobs', 'check', 'concurrency', 'group') == 'keyboard-ci-${{ github.ref }}',
+  'CI check job must define the keyboard-ci concurrency group'
+)
+puts 'Verified delivery workflow concurrency and job dependencies.'

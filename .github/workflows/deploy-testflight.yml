@@ -16,23 +16,23 @@ on:
 permissions:
   contents: read
 
-# Serialize main delivery runs end-to-end so build numbers are allocated in
-# strict upload order and never collide or arrive out of order on TestFlight.
-concurrency:
-  group: deploy-monkey-keyboard-main
-  cancel-in-progress: false
-
 jobs:
   ci:
     name: CI
+    if: github.event_name != 'workflow_dispatch' || inputs.target != 'firebase'
     uses: ./.github/workflows/ci.yml
 
   readiness:
     name: Check delivery configuration
-    needs: ci
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Serialize only build-number allocation so concurrent main pushes never
+    # collide on the 10-second timestamp bucket without holding a lock across
+    # CI or TestFlight processing.
+    concurrency:
+      group: deploy-monkey-keyboard-build-number
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
@@ -98,7 +98,6 @@ jobs:
           if [[ "$FIREBASE_SERVICE_ACCOUNT_JSON" != true ]]; then firebase_missing+=("FIREBASE_SERVICE_ACCOUNT_JSON"); fi
 
           echo "mode=$SIGNING_MODE" >> "$GITHUB_OUTPUT"
-          echo "build-number=$(( $(date +%s) / 10 ))" >> "$GITHUB_OUTPUT"
 
           want_testflight=false
           want_firebase=false
@@ -129,6 +128,19 @@ jobs:
             else
               run_firebase=true
             fi
+          fi
+
+          if [[ "$run_testflight" == true || "$run_firebase" == true ]]; then
+            # Wait for the next 10-second tick under the readiness lock so
+            # consecutive main runs allocate strictly increasing build numbers.
+            now="$(date +%s)"
+            target=$(( (now / 10 + 1) * 10 ))
+            while (( $(date +%s) < target )); do
+              sleep 1
+            done
+            echo "build-number=$(( $(date +%s) / 10 ))" >> "$GITHUB_OUTPUT"
+          else
+            echo "build-number=" >> "$GITHUB_OUTPUT"
           fi
 
           echo "run-testflight=$run_testflight" >> "$GITHUB_OUTPUT"
@@ -188,7 +200,7 @@ jobs:
 
   beta:
     name: Sign and deliver to TestFlight
-    needs: [readiness, build-archive]
+    needs: [ci, readiness, build-archive]
     if: github.ref == 'refs/heads/main' && needs.readiness.outputs.run-testflight == 'true'
     runs-on: xcode-27
     timeout-minutes: 60
