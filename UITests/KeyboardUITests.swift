@@ -112,6 +112,10 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Teh don't ")
         tap("delete")
         XCTAssertEqual(editor.value as? String, "Teh d9nt")
+        for key in ["space", "i", "space"] { tap(key) }
+        XCTAssertEqual(editor.value as? String, "Teh d9nt I ")
+        tap("delete")
+        XCTAssertEqual(editor.value as? String, "Teh d9nt i")
         XCTAssertTrue(app.buttons["Hide keyboard"].exists)
     }
 

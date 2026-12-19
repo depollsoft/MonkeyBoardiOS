@@ -20,7 +20,7 @@ struct SwipeInsertion {
         choices = words.map { word in
             switch shift {
             case .locked: word.uppercased()
-            case .once: word.prefix(1).uppercased() + word.dropFirst()
+            case .once: word.dropFirst().contains(where: \.isUppercase) ? word : word.prefix(1).uppercased() + word.dropFirst()
             case .off: word
             }
         }

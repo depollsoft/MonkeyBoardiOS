@@ -44,7 +44,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var tapTrace = [(character: Character, point: CGPoint)]()
     private var swipeInsertion: SwipeInsertion?
     private var correction: (original: String, replacement: String, context: String, following: String)?
-    private var keepSpelling = false
+    private var keepSpellingContext: (before: String, after: String)?
+    private var keepSpelling: Bool {
+        guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
+        return (host.beforeCursor ?? "").suffix(20) == kept.before
+            && (host.afterCursor ?? "").prefix(20) == kept.after
+    }
     private let suggestions: SuggestionBar
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
@@ -590,7 +595,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         tapTrace.removeAll()
         state = TypingState()
         correction = nil
-        keepSpelling = false
+        keepSpellingContext = nil
         setNeedsLayout()
         sync(cursorMoved: true)
         refreshKeys()
@@ -610,6 +615,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             (host.afterCursor ?? "").prefix(20) != correction.following {
             self.correction = nil
         }
+        if !keepSpelling { keepSpellingContext = nil }
         if currentSwipe == nil {
             swipeInsertion = nil
             let context = wordContext
@@ -674,8 +680,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
               bounds.insetBy(dx: -28, dy: -16).contains(last),
               last.y >= toolbarBottom - 4,
               isSwipeEligible(points) else { return false }
-        let words = decoder.candidates(for: points, extraBuckets: userDictionary.swipeBuckets)
-            .map { userDictionary.canonicalWord(for: $0) ?? $0 }
+        let words = decoder.candidates(for: points, extraBuckets: userDictionary.swipeBuckets).map { word in
+            if let saved = userDictionary.canonicalWord(for: word) {
+                return saved
+            }
+            if preferences.autoCorrect && host.allowsCorrection {
+                return suggestions.completions.capitalizedForm(for: word)
+            }
+            return word
+        }
         let before = host.beforeCursor
         var effective = state
         if let lastChar = before?.last, ".!?…".contains(lastChar) {
@@ -685,7 +698,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                                           shift: effective.shift, selected: host.hasSelection) else { return false }
         swipeInsertion = nil
         correction = nil
-        keepSpelling = false
+        keepSpellingContext = nil
         host.apply(.insert(result.text))
         sync(cursorMoved: true)
         showAlternatives(result)
@@ -766,22 +779,26 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             showPasteHelp()
             return
         }
+        let isLayerSwitch = key == .symbols || key == .letters || key == .more
         let undo = correction
-        correction = nil
+        if !isLayerSwitch { correction = nil }
         let skipCorrection = keepSpelling
-        keepSpelling = false
+        if !isLayerSwitch { keepSpellingContext = nil }
         if key == .backspace, let undo, !host.hasSelection,
            (host.afterCursor ?? "").prefix(20) == undo.following,
            host.beforeCursor?.hasSuffix(undo.context) == true {
             for _ in undo.replacement { host.apply(.delete) }
             host.apply(.insert(undo.original))
-            keepSpelling = true
+            keepSpellingContext = (
+                before: String((host.beforeCursor ?? "").suffix(20)),
+                after: String((host.afterCursor ?? "").prefix(20))
+            )
             sync(cursorMoved: true)
             return
         }
         if let delimiter = key.wordDelimiter, preferences.autoCorrect, !skipCorrection,
-           state.layer == .letters, currentSwipe == nil, host.allowsCorrection,
-           correctWord(before: delimiter, in: host) { return }
+           currentSwipe == nil, host.allowsCorrection,
+           correctWord(before: delimiter, key: key, in: host) { return }
         let swipe = currentSwipe
         swipeInsertion = nil
         if let swipe, key == .backspace {
@@ -841,7 +858,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    private func correctWord(before delimiter: String, in host: KeyboardHost) -> Bool {
+    private func correctWord(before delimiter: String, key: Key, in host: KeyboardHost) -> Bool {
         guard !host.hasSelection, let before = host.beforeCursor,
               let last = before.last, last.isLetter || last.isNumber else { return false }
         let after = host.afterCursor ?? ""
@@ -861,9 +878,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let leading = String(before.dropLast(original.count).suffix(20))
         let inserted = replacement + delimiter
         for _ in original { host.apply(.delete) }
-        host.apply(.insert(inserted))
+        if delimiter == "\n" {
+            host.apply(.insert(replacement))
+            host.apply(.insert(delimiter))
+        } else {
+            host.apply(.insert(inserted))
+        }
+        if state.layer != .letters && (key == .space || key == .enter) {
+            state.returnToLetters()
+            setNeedsLayout()
+        }
         sync(cursorMoved: true)
-        if delimiter == " " { autoSpaceContext = inserted }
+        if delimiter == " " {
+            autoSpaceContext = inserted
+            state.recordSpace(at: ProcessInfo.processInfo.systemUptime)
+        }
         correction = (original, inserted, leading + inserted, String(after.prefix(20)))
         return true
     }

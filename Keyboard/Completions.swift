@@ -64,7 +64,8 @@ struct WordContext: Equatable {
     init?(before: String?, after: String?, selected: Bool, shift: TypingState.Shift) {
         guard !selected, after?.first.map(Self.tokenCharacter) != true else { return nil }
         let text = (before ?? "").suffix(80)
-        let fragment = String(text.reversed().prefix(while: Self.tokenCharacter).reversed())
+        let rawFragment = String(text.reversed().prefix(while: Self.tokenCharacter).reversed())
+        let fragment = String(rawFragment.drop(while: { $0 == "'" || $0 == "’" }))
         guard fragment.count < 36 else { return nil }
         let digits = fragment.filter(\.isNumber).count
         if digits > 0 {
@@ -73,7 +74,8 @@ struct WordContext: Equatable {
         }
         let leading = text.dropLast(fragment.count)
         // Never change a URL, identifier, address or a suffix inside a word.
-        if let last = leading.last, !last.isWhitespace && !"([{\"“".contains(last) { return nil }
+        let boundary = leading.reversed().drop(while: { "([{\"“'‘’".contains($0) }).first
+        if let last = boundary, !last.isWhitespace { return nil }
         prefix = fragment
         previous = String(leading.reversed().drop(while: { $0 == " " })
             .prefix(while: Self.wordCharacter).reversed()).lowercased()
@@ -88,6 +90,9 @@ struct WordContext: Equatable {
     func styled(_ value: String) -> String {
         if shift == .locked || (prefix.count > 1 && prefix.uppercased() == prefix) {
             return value.uppercased()
+        }
+        if value.dropFirst().contains(where: \.isUppercase) {
+            return value
         }
         if prefix.first?.isUppercase == true || (prefix.isEmpty && shift == .once) {
             return value.prefix(1).uppercased() + value.dropFirst()
@@ -197,6 +202,12 @@ final class Completions {
         let word = context.prefix
         guard context.canCorrect else { return nil }
         if word == "i" { return "I" }
+        if word.contains("'") || word.contains("’") {
+            guard !userDictionary.contains(word),
+                  let capitalized = capitalizationFix(for: word) else { return nil }
+            let styled = context.styled(capitalized)
+            return styled == word ? nil : styled
+        }
         guard (2...24).contains(word.count),
               word.dropFirst().allSatisfy({ $0.isLowercase || ($0.isASCII && $0.isNumber) }) else { return nil }
         let lower = word.lowercased()
@@ -205,17 +216,85 @@ final class Completions {
         if word.contains(where: \.isNumber) {
             guard word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
             if let recovered = recoverAccidentalDigit(lower, tapPoints: activeTaps, keyMap: keyMap) {
-                return context.styled(recovered)
+                let styled = context.styled(recovered)
+                return styled == word ? nil : styled
             }
             return nil
         }
         guard word.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
-        if let replacement = substitutions[lower] { return context.styled(replacement) }
+        if let replacement = substitutions[lower] {
+            let styled = context.styled(replacement)
+            return styled == word ? nil : styled
+        }
+        if let capitalized = capitalizationFix(for: word) {
+            let styled = context.styled(capitalized)
+            return styled == word ? nil : styled
+        }
         guard lower.count > 2, !Self.protectedTerms.contains(lower) else { return nil }
         let ranks = SwipeLexicon.shared.commonWords
         guard ranks[lower] == nil else { return nil }
         guard let best = bestSpellingFix(for: lower, ranks: ranks, tapPoints: activeTaps, keyMap: keyMap) else { return nil }
-        return context.styled(best)
+        let styled = context.styled(best)
+        return styled == word ? nil : styled
+    }
+
+    /// Returns the canonical capitalized form of a word when it differs from the input
+    /// (e.g. "i" -> "I", "i'm" -> "I'm", "monday" -> "Monday", "iphone" -> "iPhone").
+    func capitalizationFix(for word: String) -> String? {
+        guard !word.isEmpty, word.count <= 24 else { return nil }
+        if word == "i" { return "I" }
+        if let splitIndex = word.firstIndex(where: { $0 == "'" || $0 == "’" }) {
+            let base = String(word[..<splitIndex])
+            let suffix = String(word[splitIndex...])
+            guard !suffix.dropFirst().contains(where: { $0 == "'" || $0 == "’" }) else { return nil }
+            if base == "i" {
+                let tail = String(suffix.dropFirst())
+                if ["m", "ll", "d", "ve"].contains(tail) {
+                    return "I" + suffix
+                }
+                return nil
+            }
+            if suffix == "'s" || suffix == "’s", let fixedBase = capitalizationFix(for: base) {
+                return fixedBase + suffix
+            }
+            return nil
+        }
+        guard word.count >= 2,
+              word.allSatisfy({ $0.isASCII && $0.isLetter }),
+              word.dropFirst().allSatisfy(\.isLowercase) else { return nil }
+        let lower = word.lowercased()
+        if let canonical = SwipeLexicon.canonicalCompletions[lower] {
+            return canonical == word ? nil : canonical
+        }
+        guard word == lower else { return nil }
+        return dictionaryCapitalization(for: lower)
+    }
+
+    /// Returns the canonical capitalized form for an already-lowercase word (used for swipe and spelling output).
+    func capitalizedForm(for word: String) -> String {
+        guard !word.isEmpty else { return word }
+        if let fixed = capitalizationFix(for: word) { return fixed }
+        return word
+    }
+
+    private func dictionaryCapitalization(for lower: String) -> String? {
+        if let canonical = SwipeLexicon.canonicalCompletions[lower] {
+            return canonical
+        }
+        guard lower.count >= 3, !Self.protectedTerms.contains(lower),
+              lower.allSatisfy({ $0.isASCII && $0.isLowercase }) else { return nil }
+        let range = NSRange(location: 0, length: lower.utf16.count)
+        guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
+                                            wrap: false, language: "en_US").location != NSNotFound else {
+            return nil
+        }
+        let guesses = checker.guesses(forWordRange: range, in: lower, language: "en_US") ?? []
+        let candidateWindow = lower.count >= 4 ? guesses.prefix(4) : guesses.prefix(1)
+        return candidateWindow.first { guess in
+            guess != lower && guess.lowercased() == lower
+                && guess.allSatisfy({ $0.isASCII && $0.isLetter })
+                && guess.uppercased() != guess
+        }
     }
 
     /// Returns true when the keyboard considers the literal typed token misspelled
@@ -276,15 +355,22 @@ final class Completions {
             }
         }
         guard let top = ranked.first else { return nil }
+        func resolvedCasing(_ candidate: String) -> String {
+            if let canonical = SwipeLexicon.canonicalCompletions[candidate] { return canonical }
+            if let matched = likely.first(where: { $0.lowercased() == candidate && $0 != candidate && $0.uppercased() != $0 }) {
+                return matched
+            }
+            return dictionaryCapitalization(for: candidate) ?? candidate
+        }
         if lower.count == 3 {
             guard let rank = ranks[top.word], rank < 1_500, top.score < 2.35 else { return nil }
             // Require separation from runner-up on 3-letter typos even when tap points are present,
             // so ambiguous transpositions like "hwo" (how/who) are not silently forced unless taps disambiguate.
             if ranked.count > 1, ranked[1].score - top.score < 0.34 { return nil }
-            return top.word
+            return resolvedCasing(top.word)
         }
         guard top.score < 3.25 else { return nil }
-        return top.word
+        return resolvedCasing(top.word)
     }
 
     /// Recovers a word when a finger hits a number-row key instead of the top-row letter below it (e.g. "d9nt" -> "don't").
@@ -322,7 +408,7 @@ final class Completions {
                 }
             }
         }
-        if let direct = best?.word { return direct }
+        if let direct = best?.word { return dictionaryCapitalization(for: direct) ?? direct }
         // For longer words with an interior accidental digit plus one missed/swapped letter
         // (e.g. "frg8ving" -> "forgiving"), recover the spelling after mapping the digit.
         if isInterior, chars.count >= 5 {
@@ -331,7 +417,7 @@ final class Completions {
                 candidate[index] = replacement
                 let text = String(candidate)
                 if let recovered = Self.recoverSpelling(text, ranks: ranks, tapPoints: tapPoints, keyMap: keyMap) {
-                    return recovered
+                    return dictionaryCapitalization(for: recovered) ?? recovered
                 }
                 let range = NSRange(location: 0, length: text.utf16.count)
                 if let guesses = checker.guesses(forWordRange: range, in: text, language: "en_US") {
@@ -613,16 +699,12 @@ final class Completions {
         let activeTaps = tapPoints?.count == prefix.count ? tapPoints : nil
         let pending = autoCorrect ? correction(for: context, tapPoints: activeTaps, keyMap: keyMap) : nil
         var words = [raw]
-        func append(_ value: String, allowExcluded: Bool = false, allowCaseMatch: Bool = false) {
+        func append(_ value: String, allowExcluded: Bool = false) {
             let word = context.styled(value)
             guard words.count < 3, !word.isEmpty else { return }
             if !allowExcluded && SwipeLexicon.isExcludedCompletion(word) { return }
-            if allowCaseMatch {
-                guard word != raw,
-                      !words.dropFirst().contains(where: { $0.lowercased() == word.lowercased() }) else { return }
-            } else {
-                guard !words.contains(where: { $0.lowercased() == word.lowercased() }) else { return }
-            }
+            guard word != raw,
+                  !words.dropFirst().contains(where: { $0.lowercased() == word.lowercased() }) else { return }
             words.append(word)
         }
         if raw.contains(where: \.isNumber) {
@@ -631,25 +713,26 @@ final class Completions {
                 append(recovered)
             }
             if let canonical = userDictionary.canonicalWord(for: raw) {
-                append(canonical, allowExcluded: true, allowCaseMatch: true)
+                append(canonical, allowExcluded: true)
             }
             for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
                 append(match, allowExcluded: true)
             }
             let autoCorrectIndex = pending.flatMap { word in
-                words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
+                words.dropFirst().firstIndex(of: word)
+                    ?? words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
             }
             return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
         }
         if let canonical = userDictionary.canonicalWord(for: raw) {
-            append(canonical, allowExcluded: true, allowCaseMatch: true)
+            append(canonical, allowExcluded: true)
         }
         for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
             append(match, allowExcluded: true)
         }
         if !userDictionary.contains(prefix),
            let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
-        for word in following[context.previous] ?? [] where word.hasPrefix(prefix) { append(word) }
+        for word in following[context.previous] ?? [] where word.lowercased().hasPrefix(prefix) { append(word) }
         if prefix == "hel" { append("hello") }
 
         let lexicon = SwipeLexicon.shared
@@ -663,9 +746,13 @@ final class Completions {
                     words[2] = pending
                 }
             }
-        } else if !autoCorrect, prefix.count >= 3, lexicon.commonWords[prefix] == nil,
-                  let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords, tapPoints: activeTaps, keyMap: keyMap) {
-            append(fix, allowExcluded: userDictionary.contains(fix))
+        } else if !autoCorrect || !context.canCorrect {
+            if !userDictionary.contains(prefix), let capitalized = capitalizationFix(for: raw) {
+                append(capitalized)
+            } else if prefix.count >= 3, lexicon.commonWords[prefix] == nil,
+                      let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords, tapPoints: activeTaps, keyMap: keyMap) {
+                append(fix, allowExcluded: userDictionary.contains(fix))
+            }
         }
 
         let lexiconMatches = lexicon.completions(forPrefix: prefix, limit: 6)
@@ -698,7 +785,8 @@ final class Completions {
             }
         }
         let autoCorrectIndex = pending.flatMap { word in
-            words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
+            words.dropFirst().firstIndex(of: word)
+                ?? words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
         }
         return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
     }

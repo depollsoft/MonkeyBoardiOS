@@ -1009,6 +1009,7 @@ final class CompletionTests: XCTestCase {
 
         func press(_ key: Key) {
             let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
+                ?? keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("c") }
             button?.onPress?(key, nil)
         }
         func suggestion(_ index: Int) -> UIButton? {
@@ -1046,6 +1047,225 @@ final class CompletionTests: XCTestCase {
         await suggestionBar.pendingUpdate()
         let stack = try XCTUnwrap(suggestionBar.subviews.first)
         XCTAssertTrue(stack.isHidden)
+    }
+
+    @MainActor
+    func testCapitalizationAutoCorrectionAndSuggestions() throws {
+        let engine = Completions()
+        func fix(_ text: String, after: String = "", shift: TypingState.Shift = .off) -> String? {
+            WordContext(before: text, after: after, selected: false, shift: shift).flatMap(engine.correction)
+        }
+
+        // Pronoun "i" and contractions (straight and curly apostrophes, and after opening quotes/parens).
+        XCTAssertEqual(fix("i"), "I")
+        XCTAssertEqual(fix("hello i"), "I")
+        XCTAssertEqual(fix("hello \"i"), "I")
+        XCTAssertEqual(fix("hello (i"), "I")
+        XCTAssertEqual(fix("hello 'i"), "I")
+        XCTAssertEqual(fix("hello ‘i"), "I")
+        XCTAssertEqual(fix("hello i'm"), "I'm")
+        XCTAssertEqual(fix("hello i'll"), "I'll")
+        XCTAssertEqual(fix("hello i'd"), "I'd")
+        XCTAssertEqual(fix("hello i've"), "I've")
+        XCTAssertEqual(fix("hello i’m"), "I’m")
+        XCTAssertEqual(fix("hello i’ll"), "I’ll")
+        XCTAssertEqual(fix("hello i’d"), "I’d")
+        XCTAssertEqual(fix("hello i’ve"), "I’ve")
+
+        // Proper nouns, days, months, places, holidays, brands, possessives, and canonical camelCase.
+        XCTAssertEqual(fix("monday"), "Monday")
+        XCTAssertEqual(fix("friday"), "Friday")
+        XCTAssertEqual(fix("january"), "January")
+        XCTAssertEqual(fix("november"), "November")
+        XCTAssertEqual(fix("california"), "California")
+        XCTAssertEqual(fix("seattle"), "Seattle")
+        XCTAssertEqual(fix("london"), "London")
+        XCTAssertEqual(fix("america"), "America")
+        XCTAssertEqual(fix("christmas"), "Christmas")
+        XCTAssertEqual(fix("david"), "David")
+        XCTAssertEqual(fix("microsoft"), "Microsoft")
+        XCTAssertEqual(fix("monday's"), "Monday's")
+        XCTAssertEqual(fix("america’s"), "America’s")
+        XCTAssertEqual(fix("iphone"), "iPhone")
+        XCTAssertEqual(fix("Iphone"), "iPhone")
+        XCTAssertEqual(fix("iphone's"), "iPhone's")
+        XCTAssertEqual(fix("Iphone's"), "iPhone's")
+        XCTAssertEqual(fix("ipad"), "iPad")
+        XCTAssertEqual(fix("Ipad"), "iPad")
+        XCTAssertEqual(fix("ios"), "iOS")
+        XCTAssertEqual(fix("Ios"), "iOS")
+        XCTAssertEqual(fix("macos"), "macOS")
+        XCTAssertEqual(fix("github"), "GitHub")
+        XCTAssertEqual(fix("Github"), "GitHub")
+        XCTAssertEqual(fix("wifi"), "Wi-Fi")
+
+        // Misspelled proper nouns and accidental digits retain capitalization.
+        XCTAssertEqual(fix("mondya"), "Monday")
+        XCTAssertEqual(fix("californai"), "California")
+        XCTAssertEqual(fix("m9nday"), "Monday")
+
+        // Already-capitalized, all-caps, ambiguous lowercase words, URLs/identifiers with quotes, and developer terms stay untouched.
+        for untouched in ["I", "I'm", "I'll", "Monday", "Monday's", "MONDAY", "iPhone", "IPHONE",
+                          "iOS", "I'M", "march", "may", "august", "apple", "git", "vim", "ssh", "api", "url",
+                          "https://example.com/'i", "https://example.com/‘i", "https://example.com/\"i", "foo_'i", "person@'i"] {
+            XCTAssertNil(fix(untouched), "Expected no correction for \(untouched)")
+        }
+
+        // Suggestions surface capitalization fixes both with auto-correct on (bolded) and off (unbolded).
+        for (input, expected) in [("hello i", "I"), ("can i", "I"), ("hello i'm", "I'm"),
+                                  ("hello monday", "Monday"), ("hello iphone", "iPhone"), ("Iphone", "iPhone")] {
+            let ctx = try XCTUnwrap(WordContext(before: input, after: "", selected: false, shift: .off))
+            let auto = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(auto.words.dropFirst().first, expected, "auto suggestions for \(input): \(auto.words)")
+            XCTAssertEqual(auto.autoCorrectIndex, 1, "autoCorrectIndex for \(input)")
+            let manual = engine.suggestions(for: ctx, autoCorrect: false)
+            XCTAssertTrue(manual.words.dropFirst().contains(expected), "manual suggestions for \(input): \(manual.words)")
+            XCTAssertNil(manual.autoCorrectIndex, "manual autoCorrectIndex for \(input)")
+        }
+
+        // Before punctuation (canCorrect == false), capitalization is still offered without auto-applying.
+        let beforeDot = try XCTUnwrap(WordContext(before: "hello i", after: ".", selected: false, shift: .off))
+        let beforeDotSuggestions = engine.suggestions(for: beforeDot, autoCorrect: true)
+        XCTAssertTrue(beforeDotSuggestions.words.dropFirst().contains("I"))
+        XCTAssertNil(beforeDotSuggestions.autoCorrectIndex)
+
+        // WordContext.styled preserves internal camelCase under title-case/single shift, and uppercases on Caps Lock.
+        let sentenceStart = try XCTUnwrap(WordContext(before: "", after: "", selected: false, shift: .once))
+        XCTAssertEqual(sentenceStart.styled("iPhone"), "iPhone")
+        let capsLock = try XCTUnwrap(WordContext(before: "", after: "", selected: false, shift: .locked))
+        XCTAssertEqual(capsLock.styled("iPhone"), "IPHONE")
+    }
+
+    @MainActor
+    func testKeyboardViewCapitalizationAutoCorrectionFlows() async throws {
+        final class MockHost: KeyboardHost {
+            var text = ""
+            var afterCursor: String? = ""
+            var beforeCursor: String? { text }
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            var returnType: UIReturnKeyType = .default
+            var isPreview = true
+            var hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func startDictation() {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {
+                switch edit {
+                case .insert(let value): text.append(value)
+                case .delete: if !text.isEmpty { text.removeLast() }
+                case .replaceSpaceWithPeriod:
+                    if text.last == " " { text.removeLast() }
+                    text.append(". ")
+                }
+            }
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        _ = SwipeLexicon.shared
+        let host = MockHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        func press(_ key: Key) {
+            let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
+                ?? keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("c") }
+            button?.onPress?(key, nil)
+        }
+        func suggestion(_ index: Int) -> UIButton? {
+            let bar = keyboard.subviews.first { $0 is SuggestionBar }
+            return bar?.subviews.first?.subviews
+                .compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "completion.\(index)" }
+        }
+        func isBold(_ button: UIButton?) -> Bool {
+            button?.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true
+        }
+        let suggestionBar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+
+        // Mid-sentence "i" shows bolded "I", corrects on Space, undoes on Backspace, and keeps "I" unbolded.
+        for ch in "hi " { press(ch == " " ? .space : .text(String(ch))) }
+        press(.text("i"))
+        XCTAssertEqual(host.text, "Hi i")
+        await suggestionBar.pendingUpdate()
+        XCTAssertEqual(suggestion(1)?.title(for: .normal), "I")
+        XCTAssertTrue(isBold(suggestion(1)))
+        press(.space)
+        XCTAssertEqual(host.text, "Hi I ")
+        press(.backspace)
+        XCTAssertEqual(host.text, "Hi i")
+        await suggestionBar.pendingUpdate()
+        XCTAssertEqual(suggestion(1)?.title(for: .normal), "I")
+        XCTAssertFalse(isBold(suggestion(1)))
+        press(.space)
+        XCTAssertEqual(host.text, "Hi i ")
+
+        // Return key commits capitalization autocorrection and Backspace undoes it.
+        press(.text("i"))
+        press(.enter)
+        XCTAssertEqual(host.text, "Hi i I\n")
+        press(.backspace)
+        XCTAssertEqual(host.text, "Hi i i")
+
+        // Switching to the symbols layer and tapping punctuation still autocorrects the preceding word.
+        host.text = "Hi i"
+        keyboard.sync(cursorMoved: true)
+        press(.symbols)
+        keyboard.layoutIfNeeded()
+        press(.text("?"))
+        XCTAssertEqual(host.text, "Hi I?")
+        press(.letters)
+        keyboard.layoutIfNeeded()
+
+        // Undoing a correction and switching to symbols keeps the undo suppression for the next punctuation.
+        host.text = "Hi "
+        keyboard.sync(cursorMoved: true)
+        press(.text("i"))
+        press(.space)
+        XCTAssertEqual(host.text, "Hi I ")
+        press(.backspace)
+        XCTAssertEqual(host.text, "Hi i")
+        press(.symbols)
+        keyboard.layoutIfNeeded()
+        press(.text("?"))
+        XCTAssertEqual(host.text, "Hi i?")
+        press(.letters)
+        keyboard.layoutIfNeeded()
+
+        // Contractions and proper nouns autocorrect on Space, double-space period works after correction,
+        // and sentence-start "Iphone" becomes "iPhone".
+        host.text = ""
+        keyboard.startEditing()
+        for ch in "iphone " { press(ch == " " ? .space : .text(String(ch))) }
+        XCTAssertEqual(host.text, "iPhone ")
+        for ch in "i'm " {
+            if ch == " " { press(.space) }
+            else { press(.text(String(ch))) }
+        }
+        XCTAssertEqual(host.text, "iPhone I'm ")
+        for ch in "monday" { press(.text(String(ch))) }
+        press(.space)
+        XCTAssertEqual(host.text, "iPhone I'm Monday ")
+        press(.space)
+        XCTAssertEqual(host.text, "iPhone I'm Monday. ")
+
+        // Swiping a proper noun or camelCase brand applies canonical capitalization.
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func center(_ letter: String) throws -> CGPoint {
+            let frame = try XCTUnwrap(buttons.first { $0.key == .text(letter) }?.frame)
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        host.text = ""
+        keyboard.startEditing()
+        XCTAssertTrue(keyboard.commitSwipe(try ["i", "p", "h", "o", "n", "e"].map(center)))
+        XCTAssertEqual(host.text, "iPhone")
+        XCTAssertTrue(keyboard.commitSwipe(try ["m", "o", "n", "d", "a", "y"].map(center)))
+        XCTAssertEqual(host.text, "iPhone Monday")
     }
 }
 
@@ -1144,6 +1364,8 @@ final class SwipeTests: XCTestCase {
         XCTAssertEqual(result.text, " too")
         XCTAssertEqual(SwipeInsertion(words: ["hello"], before: "", after: nil, shift: .once, selected: false)?.text, "Hello")
         XCTAssertEqual(SwipeInsertion(words: ["hi"], before: "I ", after: nil, shift: .locked, selected: false)?.text, "HI")
+        XCTAssertEqual(SwipeInsertion(words: ["iPhone"], before: "", after: nil, shift: .once, selected: false)?.text, "iPhone")
+        XCTAssertEqual(SwipeInsertion(words: ["iPhone"], before: "", after: nil, shift: .locked, selected: false)?.text, "IPHONE")
     }
 
     func testSwipeTuningPrefersCommonWordsAndForgivesImprecisePaths() {

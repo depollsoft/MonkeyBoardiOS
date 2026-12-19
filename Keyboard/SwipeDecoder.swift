@@ -54,9 +54,30 @@ struct SwipeLexicon: Sendable {
         "whore", "whores", "slut", "sluts", "slutty"
     ]
 
-    private static let canonicalCompletions: [String: String] = [
-        "iphone": "iPhone", "ipad": "iPad", "ios": "iOS",
-        "github": "GitHub", "wifi": "Wi-Fi"
+    static let canonicalCompletions: [String: String] = [
+        "iphone": "iPhone", "iphones": "iPhones",
+        "ipad": "iPad", "ipads": "iPads",
+        "ios": "iOS", "ipados": "iPadOS", "macos": "macOS",
+        "watchos": "watchOS", "tvos": "tvOS", "visionos": "visionOS",
+        "github": "GitHub", "wifi": "Wi-Fi",
+        "airpods": "AirPods", "macbook": "MacBook",
+        "facetime": "FaceTime", "imessage": "iMessage", "icloud": "iCloud",
+        "youtube": "YouTube", "linkedin": "LinkedIn",
+        "monday": "Monday", "mondays": "Mondays",
+        "tuesday": "Tuesday", "tuesdays": "Tuesdays",
+        "wednesday": "Wednesday", "wednesdays": "Wednesdays",
+        "thursday": "Thursday", "thursdays": "Thursdays",
+        "friday": "Friday", "fridays": "Fridays",
+        "saturday": "Saturday", "saturdays": "Saturdays",
+        "sunday": "Sunday", "sundays": "Sundays",
+        "january": "January", "february": "February",
+        "april": "April", "june": "June", "july": "July",
+        "september": "September", "october": "October",
+        "november": "November", "december": "December",
+        "christmas": "Christmas", "thanksgiving": "Thanksgiving",
+        "halloween": "Halloween", "easter": "Easter",
+        "english": "English", "america": "America",
+        "american": "American", "americans": "Americans"
     ]
 
     private(set) var buckets = Array(repeating: [Entry](), count: 26 * 26)
