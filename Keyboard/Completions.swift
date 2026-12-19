@@ -1,13 +1,14 @@
 import UIKit
 
 /// Maps lowercase ASCII letters and digits to their visual key centers on the active layout,
-/// plus a layout-independent QWERTY fallback for spatial typo scoring.
+/// optional Space bar frames, plus a layout-independent QWERTY fallback for spatial typo scoring.
 struct KeyboardKeyMap: Equatable, Sendable {
     let pitch: CGFloat
     let rowHeight: CGFloat
     let centers: [Character: [CGPoint]]
+    let spaceFrames: [CGRect]
 
-    init(pitch: CGFloat, rowHeight: CGFloat, keys: [(Character, CGPoint)]) {
+    init(pitch: CGFloat, rowHeight: CGFloat, keys: [(Character, CGPoint)], spaceFrames: [CGRect] = []) {
         self.pitch = max(1, pitch)
         self.rowHeight = max(1, rowHeight)
         var map = [Character: [CGPoint]]()
@@ -15,6 +16,7 @@ struct KeyboardKeyMap: Equatable, Sendable {
             map[char, default: []].append(center)
         }
         self.centers = map
+        self.spaceFrames = spaceFrames
     }
 
     func normalizedDistanceSquared(from point: CGPoint, to character: Character) -> Double? {
@@ -23,6 +25,18 @@ struct KeyboardKeyMap: Equatable, Sendable {
         for center in locations {
             let dx = Double(point.x - center.x) / Double(pitch)
             let dy = Double(point.y - center.y) / Double(rowHeight)
+            best = min(best, dx * dx + dy * dy)
+        }
+        return best
+    }
+
+    func normalizedDistanceSquaredToSpace(from point: CGPoint) -> Double? {
+        guard !spaceFrames.isEmpty else { return nil }
+        var best = Double.infinity
+        for rect in spaceFrames {
+            let clampedX = min(max(point.x, rect.minX), rect.maxX)
+            let dx = Double(point.x - clampedX) / Double(pitch)
+            let dy = Double(point.y - rect.midY) / Double(rowHeight)
             best = min(best, dx * dx + dy * dy)
         }
         return best
@@ -95,6 +109,14 @@ struct WordContext: Equatable {
         if shift == .locked || (prefix.count > 1 && prefix.uppercased() == prefix) {
             return value.uppercased()
         }
+        if let space = value.firstIndex(of: " ") {
+            let first = String(value[..<space])
+            return styledSingleWord(first) + value[space...]
+        }
+        return styledSingleWord(value)
+    }
+
+    private func styledSingleWord(_ value: String) -> String {
         if value.dropFirst().contains(where: \.isUppercase) {
             return value
         }
@@ -210,18 +232,32 @@ final class Completions {
         guard context.canCorrect else { return nil }
         if word == "i" { return "I" }
         if word.contains("'") || word.contains("’") {
-            guard !userDictionary.contains(word),
-                  let capitalized = capitalizationFix(for: word) else { return nil }
-            let styled = context.styled(capitalized)
-            return styled == word ? nil : styled
+            guard !userDictionary.contains(word) else { return nil }
+            if let capitalized = capitalizationFix(for: word) {
+                let styled = context.styled(capitalized)
+                return styled == word ? nil : styled
+            }
+            guard (5...28).contains(word.count),
+                  word.dropFirst().allSatisfy({ $0.isLowercase || $0 == "'" || $0 == "’" }) else { return nil }
+            let normalized = word.replacingOccurrences(of: "’", with: "'").lowercased()
+            let ranks = SwipeLexicon.shared.commonWords
+            guard ranks[normalized] == nil else { return nil }
+            let activeTaps = tapPoints?.count == word.count ? tapPoints : nil
+            if let split = bestBigramSplit(for: normalized, ranks: ranks,
+                                           tapPoints: activeTaps, keyMap: keyMap,
+                                           surrounding: context.surrounding) {
+                let styled = context.styled(split)
+                return styled == word ? nil : styled
+            }
+            return nil
         }
-        guard (2...24).contains(word.count),
+        guard (2...28).contains(word.count),
               word.dropFirst().allSatisfy({ $0.isLowercase || ($0.isASCII && $0.isNumber) }) else { return nil }
         let lower = word.lowercased()
         if userDictionary.contains(lower) { return nil }
         let activeTaps = tapPoints?.count == lower.count ? tapPoints : nil
         if word.contains(where: \.isNumber) {
-            guard word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+            guard word.count <= 24, word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
             if let recovered = recoverAccidentalDigit(lower, tapPoints: activeTaps, keyMap: keyMap,
                                                       surrounding: context.surrounding) {
                 let styled = context.styled(recovered)
@@ -423,8 +459,8 @@ final class Completions {
         return false
     }
 
-    /// Scores single-typo candidates from both UITextChecker and the local frequency lexicon
-    /// using actual touch-point distances (or QWERTY key proximity), word frequency, and surrounding context.
+    /// Scores single-typo candidates and joined/space-miskeyed bigrams from UITextChecker,
+    /// the local frequency lexicon, and the on-device context model using touch distances and word frequency.
     private func bestSpellingFix(for lower: String, ranks: [String: Int],
                                  tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
                                  surrounding: SurroundingContext = .empty) -> String? {
@@ -434,18 +470,31 @@ final class Completions {
         let language = "en_US"
         guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
                                              wrap: false, language: language).location != NSNotFound else { return nil }
-        let guesses = checker.guesses(forWordRange: range, in: lower, language: language) ?? []
+        let guesses = lower.count <= 24 ? (checker.guesses(forWordRange: range, in: lower, language: language) ?? []) : []
         let likely = guesses.prefix(8).filter {
             $0.allSatisfy({ $0.isASCII && $0.isLetter }) && Self.isSingleTypo(lower, $0.lowercased())
         }
-        var ranked = Self.scoredCandidates(for: lower, ranks: ranks, checkerGuesses: likely,
-                                           tapPoints: tapPoints, keyMap: keyMap,
-                                           surrounding: surrounding, contextModel: contextModel)
+        var ranked = lower.count <= 24
+            ? Self.scoredCandidates(for: lower, ranks: ranks, checkerGuesses: likely,
+                                    tapPoints: tapPoints, keyMap: keyMap,
+                                    surrounding: surrounding, contextModel: contextModel)
+            : []
         if lower.count >= 4 {
-            let userMatches = Self.scoredUserCandidates(for: lower, userWords: userDictionary.words,
-                                                        tapPoints: tapPoints, keyMap: keyMap)
+            let userMatches = lower.count <= 24
+                ? Self.scoredUserCandidates(for: lower, userWords: userDictionary.words,
+                                            tapPoints: tapPoints, keyMap: keyMap)
+                : []
+            let bigramMatches = scoredBigramSplits(for: lower, ranks: ranks,
+                                                   tapPoints: tapPoints, keyMap: keyMap,
+                                                   surrounding: surrounding)
+                .filter { $0.score < Self.bigramAutoCorrectThreshold }
             if !userMatches.isEmpty {
                 ranked.append(contentsOf: userMatches)
+            }
+            if !bigramMatches.isEmpty {
+                ranked.append(contentsOf: bigramMatches)
+            }
+            if !userMatches.isEmpty || !bigramMatches.isEmpty {
                 ranked.sort { lhs, rhs in
                     if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score < rhs.score }
                     return (ranks[lhs.word.lowercased()] ?? 250) < (ranks[rhs.word.lowercased()] ?? 250)
@@ -453,13 +502,23 @@ final class Completions {
             }
         }
         guard let top = ranked.first else { return nil }
-        func resolvedCasing(_ candidate: String) -> String {
+        func resolvedWordCasing(_ candidate: String) -> String {
             if let saved = userDictionary.canonicalWord(for: candidate) { return saved }
+            if candidate == "i" { return "I" }
+            if candidate.hasPrefix("i'") { return "I" + candidate.dropFirst() }
             if let canonical = SwipeLexicon.canonicalCompletions[candidate] { return canonical }
             if let matched = likely.first(where: { $0.lowercased() == candidate && $0 != candidate && $0.uppercased() != $0 }) {
                 return matched
             }
             return dictionaryCapitalization(for: candidate) ?? candidate
+        }
+        func resolvedCasing(_ candidate: String) -> String {
+            if let space = candidate.firstIndex(of: " ") {
+                let first = String(candidate[..<space])
+                let second = String(candidate[candidate.index(after: space)...])
+                return "\(resolvedWordCasing(first)) \(resolvedWordCasing(second))"
+            }
+            return resolvedWordCasing(candidate)
         }
         if lower.count == 3 {
             guard let rank = ranks[top.word], rank < 1_500, top.score < 2.35 else { return nil }
@@ -470,6 +529,303 @@ final class Completions {
         }
         guard top.score < 3.25 else { return nil }
         return resolvedCasing(top.word)
+    }
+
+    private static let bigramAutoCorrectThreshold = 2.85
+
+    private static let spaceAdjacentBaseCosts: [Character: Double] = [
+        "b": 0.62, "v": 0.62, "n": 0.62, "c": 0.78, "m": 1.05
+    ]
+
+    private func bestBigramSplit(for lower: String, ranks: [String: Int],
+                                 tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?,
+                                 surrounding: SurroundingContext) -> String? {
+        let range = NSRange(location: 0, length: lower.utf16.count)
+        guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
+                                            wrap: false, language: "en_US").location != NSNotFound else {
+            return nil
+        }
+        guard let top = scoredBigramSplits(for: lower, ranks: ranks, tapPoints: tapPoints,
+                                           keyMap: keyMap, surrounding: surrounding).first,
+              top.score < Self.bigramAutoCorrectThreshold else { return nil }
+        return resolveBigramDisplayCasing(top.word)
+    }
+
+    private func resolveBigramDisplayCasing(_ phrase: String) -> String {
+        guard let space = phrase.firstIndex(of: " ") else { return phrase }
+        let first = String(phrase[..<space])
+        let second = String(phrase[phrase.index(after: space)...])
+        func resolvePart(_ part: String) -> String {
+            if let saved = userDictionary.canonicalWord(for: part) { return saved }
+            if part == "i" { return "I" }
+            if part.hasPrefix("i'") { return "I" + part.dropFirst() }
+            if let canonical = SwipeLexicon.canonicalCompletions[part] { return canonical }
+            return dictionaryCapitalization(for: part) ?? part
+        }
+        return "\(resolvePart(first)) \(resolvePart(second))"
+    }
+
+    private func resolveSplitPart(_ raw: String, ranks: [String: Int]) -> [(display: String, key: String, rank: Int)] {
+        guard !raw.isEmpty else { return [] }
+        if raw == "i" { return [("I", "i", 3)] }
+        if raw == "a" { return [("a", "a", 5)] }
+        var results = [(display: String, key: String, rank: Int)]()
+        if let sub = substitutions[raw], !sub.contains(" ") {
+            let key = sub.lowercased()
+            results.append((sub, key, ranks[key] ?? 250))
+            return results
+        }
+        if let rank = ranks[raw] {
+            let display = raw.hasPrefix("i'")
+                ? "I" + raw.dropFirst()
+                : (SwipeLexicon.canonicalCompletions[raw] ?? raw)
+            results.append((display, raw, rank))
+        }
+        if let contraction = suggestedContractions[raw] {
+            let key = contraction.lowercased()
+            results.append((contraction, key, ranks[key] ?? 250))
+        }
+        return results
+    }
+
+    private func spaceSeparatorCost(for separator: Character, at index: Int,
+                                    tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> (cost: Double, confirmedNearSpace: Bool)? {
+        if let tapPoints, let keyMap, index < tapPoints.count,
+           let spaceD2 = keyMap.normalizedDistanceSquaredToSpace(from: tapPoints[index]) {
+            guard spaceD2 <= 1.75 else { return nil }
+            let typedD2 = keyMap.normalizedDistanceSquared(from: tapPoints[index], to: separator) ?? 0
+            var cost = max(0.32, 0.56 + 0.35 * (spaceD2 - typedD2 - 0.80))
+            if separator == "m" && spaceD2 > 1.15 {
+                cost += 0.20
+            }
+            return (cost, spaceD2 < 0.75)
+        }
+        guard let base = Self.spaceAdjacentBaseCosts[separator] else { return nil }
+        return (base, false)
+    }
+
+    /// Scores two-word splits of a misspelled token caused by hitting a space-adjacent letter
+    /// (e.g. "sobmuch" -> "so much") or omitting Space (e.g. "somuch" -> "so much").
+    private func scoredBigramSplits(for lower: String, ranks: [String: Int],
+                                    tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?,
+                                    surrounding: SurroundingContext) -> [(word: String, score: Double)] {
+        let chars = Array(lower)
+        let n = chars.count
+        guard (4...28).contains(n),
+              chars.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) else { return [] }
+        let activeTaps = tapPoints?.count == n ? tapPoints : nil
+        let useContext = contextModel.isLoaded
+        var bestByPhrase = [String: Double]()
+
+        func record(display1: String, key1: String, rank1: Int,
+                    display2: String, key2: String, rank2: Int,
+                    sepCost: Double, bigramGain: Double) {
+            let freq1 = 0.16 * log(Double(rank1 + 10))
+            let freq2 = 0.16 * log(Double(rank2 + 10))
+            let bigramBonus = bigramGain > 0 ? 0.95 * tanh(bigramGain / 11.0) : 0
+            let bridgeBonus: Double
+            if useContext && (surrounding.hasNeighborWords || surrounding.atSentenceStart) {
+                let bridge = contextModel.bigramBridgeFit(first: key1, second: key2, in: surrounding)
+                bridgeBonus = bridge >= 0 ? 0.65 * tanh(bridge / 14.0) : max(-0.15, 0.08 * bridge)
+            } else {
+                bridgeBonus = 0
+            }
+            let total = sepCost + freq1 + freq2 - bigramBonus - bridgeBonus
+            let phrase = "\(display1) \(display2)"
+            if let existing = bestByPhrase[phrase], existing <= total { return }
+            bestByPhrase[phrase] = total
+        }
+
+        // Mode 1: Space-adjacent letter hit instead of Space (e.g. "sobmuch" -> "so much").
+        for sepIdx in 1..<(n - 1) {
+            let sep = chars[sepIdx]
+            guard sep.isLetter,
+                  let sepInfo = spaceSeparatorCost(for: sep, at: sepIdx, tapPoints: activeTaps, keyMap: keyMap) else {
+                continue
+            }
+            let left = String(chars[..<sepIdx])
+            let right = String(chars[(sepIdx + 1)...])
+            let leftParts = resolveSplitPart(left, ranks: ranks)
+            guard !leftParts.isEmpty else { continue }
+            let rightParts = resolveSplitPart(right, ranks: ranks)
+            guard !rightParts.isEmpty else { continue }
+
+            for p1 in leftParts {
+                for p2 in rightParts {
+                    let gain = useContext ? contextModel.bigramGain(p1.key, p2.key) : 0
+                    let hasOneLetter = left.count == 1 || right.count == 1
+                    if hasOneLetter {
+                        guard gain >= 5.5 else { continue }
+                        if n == 4 {
+                            let safeSep = sep == "b" || sep == "v" || sepInfo.confirmedNearSpace
+                            guard safeSep && gain >= 7.5 else { continue }
+                        }
+                    } else if gain == 0 {
+                        let canonicalPair = (SwipeLexicon.canonicalCompletions[right] != nil && p1.rank < 1_000)
+                            || (SwipeLexicon.canonicalCompletions[left] != nil && p2.rank < 1_000)
+                        guard (p1.rank < 2_500 && p2.rank < 2_500) || canonicalPair else { continue }
+                        if sep == "m" && !sepInfo.confirmedNearSpace {
+                            guard p1.rank < 500 && p2.rank < 500 else { continue }
+                        }
+                    } else {
+                        guard p1.rank < 8_000 && p2.rank < 8_000 else { continue }
+                    }
+                    record(display1: p1.display, key1: p1.key, rank1: p1.rank,
+                           display2: p2.display, key2: p2.key, rank2: p2.rank,
+                           sepCost: sepInfo.cost, bigramGain: gain)
+                }
+            }
+        }
+
+        // Mode 2: Omitted Space between two words (e.g. "somuch" -> "so much", "inthe" -> "in the").
+        for splitIdx in 1..<n {
+            let left = String(chars[..<splitIdx])
+            let right = String(chars[splitIdx...])
+            let hasOneLetter = left.count == 1 || right.count == 1
+            if hasOneLetter && n == 4 { continue }
+            let leftParts = resolveSplitPart(left, ranks: ranks)
+            guard !leftParts.isEmpty else { continue }
+            let rightParts = resolveSplitPart(right, ranks: ranks)
+            guard !rightParts.isEmpty else { continue }
+
+            for p1 in leftParts {
+                for p2 in rightParts {
+                    let gain = useContext ? contextModel.bigramGain(p1.key, p2.key) : 0
+                    if hasOneLetter {
+                        guard gain >= 7.5 else { continue }
+                    } else if useContext {
+                        guard gain >= 4.0, p1.rank < 6_000, p2.rank < 6_000 else { continue }
+                    } else {
+                        guard min(p1.rank, p2.rank) < 120 && max(p1.rank, p2.rank) < 400 else { continue }
+                    }
+                    record(display1: p1.display, key1: p1.key, rank1: p1.rank,
+                           display2: p2.display, key2: p2.key, rank2: p2.rank,
+                           sepCost: 0.74, bigramGain: gain)
+                }
+            }
+        }
+
+        return bestByPhrase
+            .sorted { lhs, rhs in
+                if abs(lhs.value - rhs.value) > 0.0001 { return lhs.value < rhs.value }
+                return lhs.key < rhs.key
+            }
+            .map { ($0.key, $0.value) }
+    }
+
+    /// Completes partial joined or space-miskeyed bigrams (e.g. "sobmuc" -> "so much",
+    /// "goodbmor" -> "good morning", "somuc" -> "so much", "lunchbtod" -> "lunch today").
+    private func bigramCompletionSuggestions(for lower: String, ranks: [String: Int],
+                                             tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?,
+                                             surrounding: SurroundingContext, limit: Int = 2) -> [String] {
+        let normalized = lower.replacingOccurrences(of: "’", with: "'")
+        let chars = Array(normalized)
+        let n = chars.count
+        guard limit > 0, (3...26).contains(n),
+              chars.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) else { return [] }
+        let activeTaps = tapPoints?.count == n ? tapPoints : nil
+        let lexicon = SwipeLexicon.shared
+        let useContext = contextModel.isLoaded
+        var scored = [String: Double]()
+
+        func recordCompletion(display1: String, key1: String, rank1: Int,
+                              display2: String, key2: String, rank2: Int,
+                              sepCost: Double, gain: Double) {
+            let freq1 = 0.16 * log(Double(rank1 + 10))
+            let freq2 = 0.16 * log(Double(rank2 + 10))
+            let bigramBonus = gain > 0 ? 0.95 * tanh(gain / 11.0) : 0
+            let bridgeBonus: Double
+            if useContext && (surrounding.hasNeighborWords || surrounding.atSentenceStart) {
+                let bridge = contextModel.bigramBridgeFit(first: key1, second: key2, in: surrounding)
+                bridgeBonus = bridge >= 0 ? 0.55 * tanh(bridge / 14.0) : 0
+            } else {
+                bridgeBonus = 0
+            }
+            let total = sepCost + freq1 + freq2 - bigramBonus - bridgeBonus
+            let phrase = "\(display1) \(display2)"
+            if let existing = scored[phrase], existing <= total { return }
+            scored[phrase] = total
+        }
+
+        // Mode 1: Space-adjacent separator followed by a partial second word (e.g. "sobmuc", "goodbm").
+        for sepIdx in 1..<(n - 1) {
+            let sep = chars[sepIdx]
+            guard sep.isLetter,
+                  let sepInfo = spaceSeparatorCost(for: sep, at: sepIdx, tapPoints: activeTaps, keyMap: keyMap) else {
+                continue
+            }
+            if sep == "m" && !sepInfo.confirmedNearSpace { continue }
+            let left = String(chars[..<sepIdx])
+            let rightPrefix = String(chars[(sepIdx + 1)...])
+            guard !rightPrefix.isEmpty, rightPrefix.allSatisfy({ $0.isASCII && $0.isLetter }) else { continue }
+            if left.count == 1 && rightPrefix.count < 2 { continue }
+            let leftParts = resolveSplitPart(left, ranks: ranks)
+            guard !leftParts.isEmpty else { continue }
+
+            for p1 in leftParts {
+                guard p1.rank < 2_500 else { continue }
+                var foundInModel = false
+                if useContext {
+                    let minGain = rightPrefix.count == 1 ? 6.0 : 4.0
+                    for match in contextModel.bigramCompletions(after: p1.key, prefix: rightPrefix,
+                                                                in: surrounding, limit: 3) {
+                        guard match.gain >= minGain else { continue }
+                        let key2 = match.word.lowercased()
+                        let rank2 = ranks[key2] ?? 4_000
+                        guard rank2 < 6_000 else { continue }
+                        foundInModel = true
+                        recordCompletion(display1: p1.display, key1: p1.key, rank1: p1.rank,
+                                         display2: match.word, key2: key2, rank2: rank2,
+                                         sepCost: sepInfo.cost, gain: match.gain)
+                    }
+                }
+                if !foundInModel && left.count >= 2 && rightPrefix.count >= 2 {
+                    for match in lexicon.completions(forPrefix: rightPrefix, limit: 2) where match.rank < 2_500 {
+                        let key2 = match.word.lowercased()
+                        let gain = useContext ? contextModel.bigramGain(p1.key, key2) : 0
+                        recordCompletion(display1: p1.display, key1: p1.key, rank1: p1.rank,
+                                         display2: match.word, key2: key2, rank2: match.rank,
+                                         sepCost: sepInfo.cost, gain: gain)
+                    }
+                }
+            }
+        }
+
+        // Mode 2: Omitted Space followed by a second-word prefix (e.g. "somuc", "goodmor", "thanky").
+        if n >= 4 && useContext {
+            for splitIdx in 2..<(n) {
+                let left = String(chars[..<splitIdx])
+                let rightPrefix = String(chars[splitIdx...])
+                guard !rightPrefix.isEmpty, rightPrefix.allSatisfy({ $0.isASCII && $0.isLetter }) else { continue }
+                if rightPrefix.count == 1 && left.count < 4 { continue }
+                let leftParts = resolveSplitPart(left, ranks: ranks)
+                guard !leftParts.isEmpty else { continue }
+
+                let minGain = rightPrefix.count == 1 ? 8.0 : 5.5
+                for p1 in leftParts {
+                    guard p1.rank < 1_500 else { continue }
+                    for match in contextModel.bigramCompletions(after: p1.key, prefix: rightPrefix,
+                                                                in: surrounding, limit: 3) {
+                        guard match.gain >= minGain else { continue }
+                        let key2 = match.word.lowercased()
+                        let rank2 = ranks[key2] ?? 4_000
+                        guard rank2 < 5_000 else { continue }
+                        recordCompletion(display1: p1.display, key1: p1.key, rank1: p1.rank,
+                                         display2: match.word, key2: key2, rank2: rank2,
+                                         sepCost: 0.74, gain: match.gain)
+                    }
+                }
+            }
+        }
+
+        return scored
+            .filter { $0.value < 2.85 }
+            .sorted { lhs, rhs in
+                if abs(lhs.value - rhs.value) > 0.0001 { return lhs.value < rhs.value }
+                return lhs.key < rhs.key
+            }
+            .prefix(limit)
+            .map { resolveBigramDisplayCasing($0.key) }
     }
 
     /// Recovers a word when a finger hits a number-row key instead of the top-row letter below it (e.g. "d9nt" -> "don't").
@@ -895,6 +1251,12 @@ final class Completions {
         } else if !autoCorrect || !context.canCorrect {
             if !userDictionary.contains(prefix), let capitalized = capitalizationFix(for: raw) {
                 append(capitalized)
+            } else if (raw.contains("'") || raw.contains("’")),
+                      !userDictionary.contains(raw),
+                      let split = bestBigramSplit(for: prefix.replacingOccurrences(of: "’", with: "'"),
+                                                  ranks: lexicon.commonWords, tapPoints: activeTaps,
+                                                  keyMap: keyMap, surrounding: context.surrounding) {
+                append(split)
             } else if prefix.count >= 3, lexicon.commonWords[prefix] == nil,
                       let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords, tapPoints: activeTaps,
                                                 keyMap: keyMap, surrounding: context.surrounding) {
@@ -935,6 +1297,17 @@ final class Completions {
         } else {
             for word in following[context.previous] ?? [] where word.lowercased().hasPrefix(prefix) { append(word) }
             for match in lexiconMatches { append(match.word) }
+        }
+
+        if words.count < 3 && lexiconMatches.count < 2 && !userDictionary.contains(prefix) {
+            let bigramCompletions = bigramCompletionSuggestions(
+                for: prefix, ranks: lexicon.commonWords,
+                tapPoints: activeTaps, keyMap: keyMap,
+                surrounding: context.surrounding, limit: 2
+            )
+            for phrase in bigramCompletions {
+                append(phrase)
+            }
         }
 
         if words.count < 3 {

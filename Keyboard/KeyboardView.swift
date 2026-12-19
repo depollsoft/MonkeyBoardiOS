@@ -256,7 +256,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                       let ch = label.lowercased().first else { return nil }
                 return (ch, CGPoint(x: placement.frame.midX, y: placement.frame.midY))
             }
-            keyMap = KeyboardKeyMap(pitch: pitch, rowHeight: rowHeight, keys: mapKeys)
+            let spaceFrames = placements.filter { $0.key == .space }.map(\.frame)
+            keyMap = KeyboardKeyMap(pitch: pitch, rowHeight: rowHeight, keys: mapKeys, spaceFrames: spaceFrames)
         } else {
             decoder = nil
             keyMap = nil
@@ -1252,7 +1253,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
-                  word.lowercased().hasPrefix(liveContext.prefix.lowercased()) {
+                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix) {
             effectiveContext = liveContext
         } else {
             return
@@ -1266,6 +1267,27 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if !edit.text.isEmpty { host.apply(.insert(edit.text)) }
         sync(cursorMoved: true)
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
+    }
+
+    static func completionMatchesTypedPrefix(_ completion: String, typed: String) -> Bool {
+        let lowerCompletion = completion.replacingOccurrences(of: "’", with: "'").lowercased()
+        let lowerTyped = typed.replacingOccurrences(of: "’", with: "'").lowercased()
+        if lowerCompletion.hasPrefix(lowerTyped) { return true }
+        guard let spaceIndex = lowerCompletion.firstIndex(of: " ") else { return false }
+        let first = String(lowerCompletion[..<spaceIndex])
+        let second = String(lowerCompletion[lowerCompletion.index(after: spaceIndex)...])
+        let firstVariants = first.contains("'") ? [first, first.replacingOccurrences(of: "'", with: "")] : [first]
+        for variant in firstVariants {
+            if (variant + second).hasPrefix(lowerTyped) { return true }
+            if lowerTyped.hasPrefix(variant), lowerTyped.count > variant.count {
+                let afterFirst = lowerTyped.dropFirst(variant.count)
+                if let sep = afterFirst.first, "bvncmx".contains(sep),
+                   second.hasPrefix(String(afterFirst.dropFirst())) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {

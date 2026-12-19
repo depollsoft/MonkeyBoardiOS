@@ -471,6 +471,136 @@ struct ContextLanguageModel: Sendable {
         return q > 0 ? dequantize(q) : nil
     }
 
+    /// Returns the non-negative log-probability gain above the model floor for `(first, second)`,
+    /// or `0` when the pair is not in the bigram table.
+    func bigramGain(_ first: String, _ second: String) -> Double {
+        guard isLoaded else { return 0 }
+        let a = first.replacingOccurrences(of: "’", with: "'").lowercased()
+        let b = second.replacingOccurrences(of: "’", with: "'").lowercased()
+        guard let id1 = wordToID[a], let id2 = wordToID[b] else { return 0 }
+        let q = bigramScore(w1: id1, w2: id2)
+        return q > 0 ? max(0, dequantize(q) - logMin) : 0
+    }
+
+    /// Scores how well a two-word sequence `(first, second)` connects to the surrounding words
+    /// before `first` and after `second` (excluding the internal `(first, second)` bigram itself).
+    func bigramBridgeFit(first: String, second: String, in context: SurroundingContext) -> Double {
+        guard isLoaded else { return 0 }
+        let a = first.replacingOccurrences(of: "’", with: "'").lowercased()
+        let b = second.replacingOccurrences(of: "’", with: "'").lowercased()
+        let id1 = wordToID[a]
+        let id2 = wordToID[b]
+        var total = 0.0
+
+        if let id1 {
+            if context.atSentenceStart {
+                let q = bigramScore(w1: Self.bosID, w2: id1)
+                if q > 0 { total += 0.42 * max(0, dequantize(q) - logMin) }
+                if let id2 {
+                    let triQ = trigramScore(w1: Self.bosID, w2: id1, w3: id2)
+                    if triQ > 0 { total += 0.55 * max(0, dequantize(triQ) - logMin) }
+                }
+            } else if let p1 = context.previous1, let p1ID = wordToID[p1] {
+                let clauseScale = context.afterClauseBreak ? 0.25 : 1.0
+                let biQ = bigramScore(w1: p1ID, w2: id1)
+                var leftLexical = biQ > 0 ? max(0, dequantize(biQ) - logMin) : 0
+                if !context.afterClauseBreak {
+                    let p2ID = context.previous2.flatMap { wordToID[$0] } ?? Self.bosID
+                    let tri1Q = trigramScore(w1: p2ID, w2: p1ID, w3: id1)
+                    if tri1Q > 0 { leftLexical += 0.45 * max(0, dequantize(tri1Q) - logMin) }
+                    if let id2 {
+                        let tri2Q = trigramScore(w1: p1ID, w2: id1, w3: id2)
+                        if tri2Q > 0 { leftLexical += 0.60 * max(0, dequantize(tri2Q) - logMin) }
+                    }
+                }
+                if leftLexical > 0 {
+                    total += clauseScale * leftLexical
+                } else {
+                    total += clauseScale * posTransitionBonus(from: p1ID, to: id1)
+                }
+            }
+        }
+
+        if let id2 {
+            if !context.beforeClauseBreak, let n1 = context.next1, let n1ID = wordToID[n1] {
+                let rightBiQ = bigramScore(w1: id2, w2: n1ID)
+                var rightLexical = rightBiQ > 0 ? max(0, dequantize(rightBiQ) - logMin) : 0
+                if let id1 {
+                    let triQ = trigramScore(w1: id1, w2: id2, w3: n1ID)
+                    if triQ > 0 { rightLexical += 0.60 * max(0, dequantize(triQ) - logMin) }
+                }
+                if let n2 = context.next2, let n2ID = wordToID[n2] {
+                    let tri2Q = trigramScore(w1: id2, w2: n1ID, w3: n2ID)
+                    if tri2Q > 0 { rightLexical += 0.35 * max(0, dequantize(tri2Q) - logMin) }
+                }
+                if rightLexical > 0 {
+                    total += rightLexical
+                } else {
+                    total += posTransitionBonus(from: id2, to: n1ID)
+                }
+            } else if context.beforeClauseBreak {
+                let eosQ = bigramScore(w1: id2, w2: Self.eosID)
+                if eosQ > 0 { total += 0.35 * max(0, dequantize(eosQ) - logMin) }
+                if let id1 {
+                    let endTriQ = trigramScore(w1: id1, w2: id2, w3: Self.eosID)
+                    if endTriQ > 0 { total += 0.45 * max(0, dequantize(endTriQ) - logMin) }
+                }
+            }
+        }
+
+        return total
+    }
+
+    /// Returns completions for `secondPrefix` that commonly follow `first`, ranked by bigram gain
+    /// and any surrounding trigram/right-context fit.
+    func bigramCompletions(after first: String, prefix secondPrefix: String,
+                           in context: SurroundingContext = .empty,
+                           limit: Int = 4) -> [(word: String, gain: Double)] {
+        guard isLoaded, limit > 0, !secondPrefix.isEmpty else { return [] }
+        let a = first.replacingOccurrences(of: "’", with: "'").lowercased()
+        let lowerPrefix = secondPrefix.replacingOccurrences(of: "’", with: "'").lowercased()
+        guard let id1 = wordToID[a] else { return [] }
+
+        let prevID: UInt16?
+        if context.atSentenceStart {
+            prevID = Self.bosID
+        } else if !context.afterClauseBreak, let p1 = context.previous1 {
+            prevID = wordToID[p1]
+        } else {
+            prevID = nil
+        }
+        let nextID: UInt16? = !context.beforeClauseBreak ? context.next1.flatMap { wordToID[$0] } : nil
+
+        var scored = [(word: String, gain: Double)]()
+        for idx in bigramRange(forFirst: id1) {
+            let w2ID = UInt16(bigramKeys[idx] & 0xFFFF)
+            guard w2ID >= 2 else { continue }
+            let word = vocab[Int(w2ID)]
+            guard word.hasPrefix(lowerPrefix), word != lowerPrefix,
+                  !SwipeLexicon.isExcludedCompletion(word) else { continue }
+            var score = max(0, dequantize(bigramScores[idx]) - logMin)
+            if let prevID {
+                let triQ = trigramScore(w1: prevID, w2: id1, w3: w2ID)
+                if triQ > 0 { score += 0.45 * max(0, dequantize(triQ) - logMin) }
+            }
+            if let nextID {
+                let rightBiQ = bigramScore(w1: w2ID, w2: nextID)
+                if rightBiQ > 0 { score += 0.35 * max(0, dequantize(rightBiQ) - logMin) }
+                let rightTriQ = trigramScore(w1: id1, w2: w2ID, w3: nextID)
+                if rightTriQ > 0 { score += 0.45 * max(0, dequantize(rightTriQ) - logMin) }
+            }
+            scored.append((displayWord(word), score))
+        }
+        scored.sort { lhs, rhs in
+            if abs(lhs.gain - rhs.gain) > 0.0001 { return lhs.gain > rhs.gain }
+            return lhs.word < rhs.word
+        }
+        if scored.count > limit {
+            return Array(scored.prefix(limit))
+        }
+        return scored
+    }
+
     /// Returns a contextual fit score in nats (higher = better match to surrounding words).
     /// Zero means neutral/no contextual evidence; negative values indicate mild grammatical clash.
     func contextualFit(for candidate: String, in context: SurroundingContext) -> Double {
