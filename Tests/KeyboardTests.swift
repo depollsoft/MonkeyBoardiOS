@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import XCTest
 import UIKit
 
@@ -641,7 +642,6 @@ final class KeyboardTests: XCTestCase {
             let hasFullAccess = true
             init(isPreview: Bool) { self.isPreview = isPreview }
             func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
-            func startDictation() {}
             func dismissKeyboard() {}
             func apply(_ edit: TypingState.Edit) {}
             func moveCursor(by offset: Int) {}
@@ -2479,5 +2479,23 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(controller.state, .waitingForCompanionApp)
         controller.cancel()
         XCTAssertEqual(controller.state, .idle)
+    }
+
+    func testNonIsolatedAudioTapHelperDoesNotAssertMainThread() throws {
+        // Regression test: in Swift 6, creating an AVAudioNode tap closure inside a @MainActor
+        // method emits a runtime main-thread executor check that crashes on CoreAudio's IO thread.
+        let exp = expectation(description: "off-main buffer callback")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128))
+        buffer.frameLength = 128
+        let handler = OnDeviceSpeechEngine.makeNonIsolatedBufferHandler { received in
+            XCTAssertFalse(Thread.isMainThread)
+            XCTAssertEqual(received.frameLength, 128)
+            exp.fulfill()
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            handler(buffer)
+        }
+        wait(for: [exp], timeout: 3)
     }
 }

@@ -326,7 +326,9 @@ final class DictationPanel: UIView {
         var config = prominent ? UIButton.Configuration.filled() : UIButton.Configuration.tinted()
         config.cornerStyle = .capsule
         config.baseBackgroundColor = Self.tealAccent
-        config.baseForegroundColor = .white
+        config.baseForegroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor(white: 0.08, alpha: 1) : .white
+        }
         config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
         config.imagePadding = 6
         config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)

@@ -70,12 +70,15 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     func prewarm() {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-            guard model.isAvailable else { return }
-            let session = LanguageModelSession(model: model, instructions: Self.llmInstructions)
-            session.prewarm()
-            lock.withLock {
-                prewarmedSession = session
+            Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+                guard model.isAvailable else { return }
+                let session = LanguageModelSession(model: model, instructions: Self.llmInstructions)
+                session.prewarm()
+                self.lock.withLock {
+                    self.prewarmedSession = session
+                }
             }
         }
         #endif

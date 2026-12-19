@@ -261,7 +261,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 button.hitInsets = .zero
             }
         }
-        if host != nil, currentSwipe == nil {
+        if host != nil, currentSwipe == nil, dictationInsertion == nil {
             suggestions.update(wordContext, autoCorrect: canAutoCorrect, tapPoints: nil, keyMap: keyMap)
         }
     }
@@ -615,7 +615,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             host?.applyKeyboardSize(preferences)
             refreshKeys()
         }
-        if currentSwipe == nil {
+        if currentSwipe == nil, dictationInsertion == nil {
             let context = wordContext
             suggestions.update(context, autoCorrect: canAutoCorrect,
                                tapPoints: activeTapPoints(for: context), keyMap: keyMap)
@@ -624,7 +624,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     func reloadUserDictionary() {
         userDictionary.reload()
-        if currentSwipe == nil {
+        if currentSwipe == nil, dictationInsertion == nil {
             let context = wordContext
             suggestions.update(context, autoCorrect: canAutoCorrect,
                                tapPoints: activeTapPoints(for: context), keyMap: keyMap)

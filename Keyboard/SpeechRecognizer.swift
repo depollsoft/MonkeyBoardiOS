@@ -66,10 +66,11 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     private var isListening = false
     private var keepSessionWarm = false
     private var audioSessionActive = false
+    private var captureGeneration: UInt64 = 0
 
     // SFSpeechRecognizer state
     private var sfRecognizer: SFSpeechRecognizer?
-    private var sfRequest: SFSpeechAudioBufferRecognitionRequest?
+    private let sfRequestBox = LegacyRequestBox()
     private var sfTask: SFSpeechRecognitionTask?
     private var committedText = ""
     private var currentSegmentText = ""
@@ -85,27 +86,49 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
 
     func start(keepAudioSessionWarm: Bool = false) async throws {
         await cancelInternal(deactivateSession: false)
+        captureGeneration &+= 1
+        let generation = captureGeneration
         self.keepSessionWarm = keepAudioSessionWarm
         committedText = ""
         currentSegmentText = ""
         latestLevel = 0
 
         try await requestPermissions()
+        guard captureGeneration == generation else { return }
+
         try configureAudioSession()
+        guard captureGeneration == generation else {
+            deactivateAudioSessionIfNeeded()
+            return
+        }
 
         if #available(iOS 26.0, *) {
-            if await startModernTranscriberIfInstalled() {
+            if await startModernTranscriberIfInstalled(generation: generation) {
+                guard captureGeneration == generation else {
+                    await cancelInternal(deactivateSession: !keepSessionWarm)
+                    return
+                }
                 isListening = true
+                return
+            }
+            guard captureGeneration == generation else {
+                deactivateAudioSessionIfNeeded()
                 return
             }
         }
 
-        try startLegacySFSpeechRecognizer()
+        try startLegacySFSpeechRecognizer(generation: generation)
+        guard captureGeneration == generation else {
+            await cancelInternal(deactivateSession: !keepSessionWarm)
+            return
+        }
         isListening = true
     }
 
     func finish() async -> String {
+        captureGeneration &+= 1
         guard isListening else {
+            deactivateAudioSessionIfNeeded()
             return combinedTranscript()
         }
         isListening = false
@@ -123,7 +146,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             return combinedTranscript()
         }
 
-        sfRequest?.endAudio()
+        sfRequestBox.endAudio()
         let result: String = await withCheckedContinuation { continuation in
             finishContinuation = continuation
             // Bound wait so a quiet/stalled recognizer never hangs the UI.
@@ -149,6 +172,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     private func cancelInternal(deactivateSession: Bool) async {
+        captureGeneration &+= 1
         isListening = false
         stopAudioTap()
         if #available(iOS 26.0, *), let modern = modernSession as? ModernSpeechSession {
@@ -162,6 +186,15 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         latestLevel = 0
         if deactivateSession {
             deactivateAudioSessionIfNeeded()
+        }
+    }
+
+    private func handleCaptureFailure(_ error: SpeechCaptureError, generation: UInt64) {
+        guard captureGeneration == generation else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.captureGeneration == generation else { return }
+            await self.cancelInternal(deactivateSession: !self.keepSessionWarm)
+            self.onError?(error)
         }
     }
 
@@ -179,18 +212,60 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         }
         guard micGranted else { throw SpeechCaptureError.microphonePermissionDenied }
 
-        let speechStatus: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { continuation in
-            let current = SFSpeechRecognizer.authorizationStatus()
-            if current != .notDetermined {
-                continuation.resume(returning: current)
-                return
-            }
+        let speechStatus = await Self.requestSpeechAuthorization()
+        guard speechStatus == .authorized else {
+            throw SpeechCaptureError.speechPermissionDenied
+        }
+    }
+
+    /// Runs outside `@MainActor` so Swift 6 does not assert main-queue execution
+    /// when TCC delivers the Objective-C completion block on a background queue.
+    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        let current = SFSpeechRecognizer.authorizationStatus()
+        if current != .notDetermined {
+            return current
+        }
+        return await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
                 continuation.resume(returning: status)
             }
         }
-        guard speechStatus == .authorized else {
-            throw SpeechCaptureError.speechPermissionDenied
+    }
+
+    /// Wraps a buffer callback outside `@MainActor` so Swift 6 never emits a main-actor
+    /// executor check when invoked from CoreAudio's realtime IO thread.
+    nonisolated static func makeNonIsolatedBufferHandler(
+        _ onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void
+    ) -> @Sendable (AVAudioPCMBuffer) -> Void {
+        { buffer in
+            onBuffer(buffer)
+        }
+    }
+
+    /// Installs an audio tap outside `@MainActor` using `format: nil` so Swift 6 never emits
+    /// a main-actor executor assertion on CoreAudio's realtime IO thread, and AVAudioEngine
+    /// always uses the live hardware format even across Bluetooth/speaker route changes.
+    nonisolated private static func installAudioTap(
+        on inputNode: AVAudioInputNode,
+        bufferSize: AVAudioFrameCount,
+        onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void
+    ) {
+        let handler = makeNonIsolatedBufferHandler(onBuffer)
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: bufferSize, format: nil) { buffer, _ in
+            handler(buffer)
+        }
+    }
+
+    /// Starts an SFSpeechRecognitionTask outside `@MainActor` so Speech's background
+    /// callback queue never trips Swift 6 main-actor isolation assertions.
+    nonisolated private static func startRecognitionTask(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onResult: @escaping @Sendable (String?, Bool, Error?) -> Void
+    ) -> SFSpeechRecognitionTask {
+        recognizer.recognitionTask(with: request) { result, error in
+            onResult(result?.bestTranscription.formattedString, result?.isFinal ?? false, error)
         }
     }
 
@@ -233,9 +308,11 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     // MARK: - iOS 26+ SpeechAnalyzer + DictationTranscriber
 
     @available(iOS 26.0, *)
-    private func startModernTranscriberIfInstalled() async -> Bool {
+    private func startModernTranscriberIfInstalled(generation: UInt64) async -> Bool {
         let targetLocale = await DictationTranscriber.supportedLocale(equivalentTo: locale)
             ?? Locale(identifier: "en_US")
+        guard captureGeneration == generation else { return false }
+
         let transcriber = DictationTranscriber(
             locale: targetLocale,
             contentHints: [],
@@ -244,6 +321,8 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             attributeOptions: []
         )
         let status = await AssetInventory.status(forModules: [transcriber])
+        guard captureGeneration == generation else { return false }
+
         if status == .supported {
             // Start installing the on-device speech asset in the background for next time,
             // while using SFSpeechRecognizer immediately so this dictation has zero wait.
@@ -258,21 +337,21 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else { return false }
+        let naturalFormat = inputNode.outputFormat(forBus: 0)
+        guard naturalFormat.sampleRate > 0, naturalFormat.channelCount > 0 else { return false }
 
         guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(
             compatibleWith: [transcriber],
-            considering: inputFormat
+            considering: naturalFormat
         ) else { return false }
+        guard captureGeneration == generation else { return false }
 
         let session = ModernSpeechSession(
             transcriber: transcriber,
-            inputFormat: inputFormat,
             analyzerFormat: analyzerFormat,
             onTranscript: { [weak self] finalized, volatile in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.captureGeneration == generation else { return }
                     self.committedText = finalized
                     self.currentSegmentText = volatile
                     self.onUpdate?(SpeechTranscriptUpdate(
@@ -284,20 +363,22 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             },
             onFailure: { [weak self] message in
                 Task { @MainActor in
-                    guard let self, self.isListening else { return }
-                    self.onError?(.failed(message))
+                    self?.handleCaptureFailure(.failed(message), generation: generation)
                 }
             }
         )
 
         do {
             try await session.start()
-            inputNode.removeTap(onBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self, weak session] buffer, _ in
+            guard captureGeneration == generation else {
+                await session.cancel()
+                return false
+            }
+            Self.installAudioTap(on: inputNode, bufferSize: 2048) { [weak self, weak session] buffer in
                 let level = Self.computeAudioLevel(from: buffer)
                 session?.append(buffer)
                 Task { @MainActor [weak self] in
-                    guard let self, self.isListening else { return }
+                    guard let self, self.isListening, self.captureGeneration == generation else { return }
                     self.latestLevel = self.latestLevel * 0.45 + level * 0.55
                     self.onUpdate?(SpeechTranscriptUpdate(
                         finalizedText: self.committedText,
@@ -321,21 +402,13 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
 
     // MARK: - SFSpeechRecognizer Fallback (iOS 18+ and before DictationTranscriber asset install)
 
-    private func startLegacySFSpeechRecognizer() throws {
+    private func startLegacySFSpeechRecognizer(generation: UInt64) throws {
         guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(),
-              recognizer.isAvailable else {
+              recognizer.isAvailable,
+              recognizer.supportsOnDeviceRecognition else {
             throw SpeechCaptureError.recognizerUnavailable
         }
         sfRecognizer = recognizer
-
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.addsPunctuation = true
-        request.taskHint = .dictation
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
-        sfRequest = request
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
@@ -343,12 +416,15 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw SpeechCaptureError.audioCaptureRestricted
         }
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self, weak request] buffer, _ in
-            request?.append(buffer)
+
+        beginLegacyRecognitionSegment(recognizer: recognizer, generation: generation)
+
+        let requestBox = sfRequestBox
+        Self.installAudioTap(on: inputNode, bufferSize: 1024) { [weak self] buffer in
+            requestBox.append(buffer)
             let level = Self.computeAudioLevel(from: buffer)
             Task { @MainActor [weak self] in
-                guard let self, self.isListening else { return }
+                guard let self, self.isListening, self.captureGeneration == generation else { return }
                 self.latestLevel = self.latestLevel * 0.45 + level * 0.55
                 self.onUpdate?(SpeechTranscriptUpdate(
                     finalizedText: self.committedText,
@@ -363,19 +439,33 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             try engine.start()
         } catch let error as NSError {
             inputNode.removeTap(onBus: 0)
+            cleanupLegacyRecognizer()
             if error.code == 561017449 || error.code == 561145187 {
                 throw SpeechCaptureError.audioCaptureRestricted
             }
             throw SpeechCaptureError.failed(error.localizedDescription)
         }
         audioEngine = engine
+    }
 
-        sfTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+    private func beginLegacyRecognitionSegment(recognizer: SFSpeechRecognizer, generation: UInt64) {
+        sfTask?.cancel()
+        sfTask = nil
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        request.taskHint = .dictation
+        request.requiresOnDeviceRecognition = true
+        sfRequestBox.set(request)
+
+        sfTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] transcript, isFinal, error in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let result {
-                    let transcript = result.bestTranscription.formattedString
-                    if result.isFinal {
+                // Ignore callbacks from superseded sessions unless finishing this segment.
+                guard self.captureGeneration == generation || self.finishContinuation != nil else { return }
+                if let transcript {
+                    if isFinal {
                         self.committedText = Self.joinSegments(self.committedText, transcript)
                         self.currentSegmentText = ""
                         self.onUpdate?(SpeechTranscriptUpdate(
@@ -383,7 +473,12 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
                             volatileText: "",
                             audioLevel: self.latestLevel
                         ))
-                        self.resolveFinishContinuation()
+                        if self.isListening && self.captureGeneration == generation {
+                            // Restart recognition seamlessly after an automatic finalization pause/limit.
+                            self.beginLegacyRecognitionSegment(recognizer: recognizer, generation: generation)
+                        } else {
+                            self.resolveFinishContinuation()
+                        }
                     } else {
                         self.currentSegmentText = transcript
                         self.onUpdate?(SpeechTranscriptUpdate(
@@ -394,13 +489,12 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
                     }
                 }
                 if let error {
-                    // Ignore benign cancellation errors triggered by stop/finish.
                     let nsError = error as NSError
                     let isCancellation = nsError.domain == "kAFAssistantErrorDomain" && [216, 209, 1110].contains(nsError.code)
                     if !self.isListening {
                         self.resolveFinishContinuation()
                     } else if !isCancellation {
-                        self.onError?(.failed(error.localizedDescription))
+                        self.handleCaptureFailure(.failed(error.localizedDescription), generation: generation)
                     }
                 }
             }
@@ -410,7 +504,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     private func cleanupLegacyRecognizer() {
         sfTask?.cancel()
         sfTask = nil
-        sfRequest = nil
+        sfRequestBox.set(nil)
         sfRecognizer = nil
     }
 
@@ -455,12 +549,36 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 }
 
+/// Thread-safe holder so CoreAudio's tap thread always appends into the active SFSpeech request,
+/// even across seamless segment restarts.
+private final class LegacyRequestBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+
+    func set(_ newRequest: SFSpeechAudioBufferRecognitionRequest?) {
+        lock.withLock {
+            request = newRequest
+        }
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        let active = lock.withLock { request }
+        active?.append(buffer)
+    }
+
+    func endAudio() {
+        let active = lock.withLock { request }
+        active?.endAudio()
+    }
+}
+
 @available(iOS 26.0, *)
 private final class ModernSpeechSession: @unchecked Sendable {
     private let transcriber: DictationTranscriber
     private let analyzer: SpeechAnalyzer
-    private let converter: AVAudioConverter?
     private let analyzerFormat: AVAudioFormat
+    private let converterLock = NSLock()
+    private var converter: AVAudioConverter?
     private let inputContinuation: AsyncStream<AnalyzerInput>.Continuation
     private let inputStream: AsyncStream<AnalyzerInput>
     private let onTranscript: @Sendable (String, String) -> Void
@@ -473,7 +591,6 @@ private final class ModernSpeechSession: @unchecked Sendable {
 
     init(
         transcriber: DictationTranscriber,
-        inputFormat: AVAudioFormat,
         analyzerFormat: AVAudioFormat,
         onTranscript: @escaping @Sendable (String, String) -> Void,
         onFailure: @escaping @Sendable (String) -> Void
@@ -481,7 +598,6 @@ private final class ModernSpeechSession: @unchecked Sendable {
         self.transcriber = transcriber
         self.analyzer = SpeechAnalyzer(modules: [transcriber])
         self.analyzerFormat = analyzerFormat
-        self.converter = (inputFormat == analyzerFormat) ? nil : AVAudioConverter(from: inputFormat, to: analyzerFormat)
         var captured: AsyncStream<AnalyzerInput>.Continuation!
         self.inputStream = AsyncStream<AnalyzerInput>(bufferingPolicy: .bufferingNewest(64)) { continuation in
             captured = continuation
@@ -520,10 +636,12 @@ private final class ModernSpeechSession: @unchecked Sendable {
         inputContinuation.finish()
         try? await analyzer.finalizeAndFinishThroughEndOfInput()
         if let task = resultsTask {
-            // Give the finalization loop a short window to drain final results.
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { await task.value }
-                group.addTask { try? await Task.sleep(for: .milliseconds(700)) }
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(700))
+                    task.cancel()
+                }
                 await group.next()
                 group.cancelAll()
             }
@@ -541,34 +659,45 @@ private final class ModernSpeechSession: @unchecked Sendable {
     }
 
     private func record(piece: String, isFinal: Bool) -> (String, String) {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        if isFinal {
-            if !piece.isEmpty { finalizedSegments.append(piece) }
-            latestVolatile = ""
-        } else {
-            latestVolatile = piece
+        stateLock.withLock {
+            if isFinal {
+                if !piece.isEmpty { finalizedSegments.append(piece) }
+                latestVolatile = ""
+            } else {
+                latestVolatile = piece
+            }
+            return (finalizedSegments.joined(separator: " "), latestVolatile)
         }
-        return (finalizedSegments.joined(separator: " "), latestVolatile)
     }
 
     private func fullText() -> String {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        let finalized = finalizedSegments.joined(separator: " ")
-        if finalized.isEmpty { return latestVolatile }
-        if latestVolatile.isEmpty { return finalized }
-        return "\(finalized) \(latestVolatile)"
+        stateLock.withLock {
+            let finalized = finalizedSegments.joined(separator: " ")
+            if finalized.isEmpty { return latestVolatile }
+            if latestVolatile.isEmpty { return finalized }
+            return "\(finalized) \(latestVolatile)"
+        }
     }
 
     private func convertIfNeeded(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let converter else { return copyBuffer(buffer) }
+        if buffer.format == analyzerFormat {
+            return copyBuffer(buffer)
+        }
+        let activeConverter: AVAudioConverter? = converterLock.withLock {
+            if let existing = converter, existing.inputFormat == buffer.format {
+                return existing
+            }
+            let created = AVAudioConverter(from: buffer.format, to: analyzerFormat)
+            converter = created
+            return created
+        }
+        guard let activeConverter else { return nil }
         let ratio = analyzerFormat.sampleRate / max(1, buffer.format.sampleRate)
         let capacity = AVAudioFrameCount(max(1, ceil(Double(buffer.frameLength) * ratio) + 16))
         guard let output = AVAudioPCMBuffer(pcmFormat: analyzerFormat, frameCapacity: capacity) else { return nil }
         var provided = false
         var error: NSError?
-        let status = converter.convert(to: output, error: &error) { _, outStatus in
+        let status = activeConverter.convert(to: output, error: &error) { _, outStatus in
             if provided {
                 outStatus.pointee = .noDataNow
                 return nil

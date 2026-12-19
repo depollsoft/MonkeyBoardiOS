@@ -96,20 +96,13 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     func openURL(_ url: URL) -> Bool {
         guard hasFullAccess else { return false }
-        let selector = sel_registerName("openURL:options:completionHandler:")
+        let selector = #selector(URLOpeningResponder.openURL(_:options:completionHandler:))
         var responder: UIResponder? = self
         while let current = responder {
             if current.responds(to: selector) {
-                typealias OpenURLIMP = @convention(c) (
-                    AnyObject,
-                    Selector,
-                    NSURL,
-                    NSDictionary,
-                    (@convention(block) (Bool) -> Void)?
-                ) -> Void
-                let imp = current.method(for: selector)
-                let open = unsafeBitCast(imp, to: OpenURLIMP.self)
-                open(current, selector, url as NSURL, NSDictionary(), nil)
+                // Dispatch through objc_msgSend via an @objc protocol instead of casting an IMP,
+                // which would fail pointer authentication (PAC) on arm64e devices.
+                (current as AnyObject).openURL?(url, options: [:], completionHandler: nil)
                 return true
             }
             responder = current.next
@@ -122,4 +115,13 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     func configureGlobe(_ button: UIControl) {
         button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
     }
+}
+
+@objc private protocol URLOpeningResponder {
+    @objc(openURL:options:completionHandler:)
+    optional func openURL(
+        _ url: URL,
+        options: [UIApplication.OpenExternalURLOptionsKey: Any],
+        completionHandler: ((Bool) -> Void)?
+    )
 }

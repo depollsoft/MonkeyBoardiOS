@@ -88,6 +88,18 @@ enum DictationSharedStore {
         postDarwinNotification(commandNotification)
     }
 
+    static func clearCommand(matchingID id: String? = nil) {
+        if let id, let existing = readCommand(), existing.id != id {
+            return
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: commandAccount
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
     static func readSnapshot() -> DictationRelaySnapshot? {
         read(account: stateAccount)
     }
@@ -214,6 +226,7 @@ final class CompanionDictationRelay {
     private var commandObserver: DarwinNotificationObserver?
     private var heartbeatTask: Task<Void, Never>?
     private var idleShutdownTask: Task<Void, Never>?
+    private var activeWorkTask: Task<Void, Never>?
     private var currentSessionID = ""
     private var currentContext = DictationCleanupContext()
     private var lastHandledCommandID = ""
@@ -250,6 +263,7 @@ final class CompanionDictationRelay {
 
     func startRecording(sessionID: String, mode: DictationCleanupMode, context: DictationCleanupContext) {
         idleShutdownTask?.cancel()
+        activeWorkTask?.cancel()
         currentSessionID = sessionID
         currentContext = context
         smartCleanup = (mode == .smart)
@@ -265,13 +279,17 @@ final class CompanionDictationRelay {
         startHeartbeat()
         publishSnapshot(phase: .listening, notify: true)
 
-        Task { @MainActor [weak self] in
+        activeWorkTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await self.engine.start(keepAudioSessionWarm: true)
+            } catch is CancellationError {
+                return
             } catch let error as SpeechCaptureError {
+                guard self.currentSessionID == sessionID else { return }
                 self.handleEngineError(error)
             } catch {
+                guard self.currentSessionID == sessionID else { return }
                 self.handleEngineError(.failed(error.localizedDescription))
             }
         }
@@ -283,13 +301,14 @@ final class CompanionDictationRelay {
         let context = contextOverride ?? currentContext
         let sessionID = currentSessionID
 
+        activeWorkTask?.cancel()
         status = .cleaning
         publishSnapshot(phase: .cleaning, notify: true)
 
-        Task { @MainActor [weak self] in
+        activeWorkTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let raw = await self.engine.finish()
-            guard self.currentSessionID == sessionID else { return }
+            guard !Task.isCancelled, self.currentSessionID == sessionID else { return }
             let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmedRaw.isEmpty {
                 self.status = .armedWarm
@@ -298,7 +317,7 @@ final class CompanionDictationRelay {
                 return
             }
             let result = await self.cleaner.clean(trimmedRaw, mode: mode, context: context)
-            guard self.currentSessionID == sessionID else { return }
+            guard !Task.isCancelled, self.currentSessionID == sessionID else { return }
             self.finalizedText = result.text
             self.volatileText = ""
             self.audioLevel = 0
@@ -315,56 +334,62 @@ final class CompanionDictationRelay {
     }
 
     func cancelRecording() {
-        let sessionID = currentSessionID
+        activeWorkTask?.cancel()
+        activeWorkTask = nil
+        let cancelledID = currentSessionID
+        currentSessionID = ""
+        finalizedText = ""
+        volatileText = ""
+        audioLevel = 0
+        status = .armedWarm
+        publishSnapshot(sessionIDOverride: cancelledID, phase: .idle, notify: true)
+        scheduleIdleShutdown()
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.engine.cancel()
-            guard self.currentSessionID == sessionID else { return }
-            self.finalizedText = ""
-            self.volatileText = ""
-            self.audioLevel = 0
-            self.status = .armedWarm
-            self.publishSnapshot(phase: .idle, notify: true)
-            self.scheduleIdleShutdown()
+            await self?.engine.cancel()
         }
     }
 
     func shutdownRelay() {
         idleShutdownTask?.cancel()
+        activeWorkTask?.cancel()
+        activeWorkTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
         showOverlay = false
+        let closedID = currentSessionID
+        currentSessionID = ""
+        status = .inactive
+        finalizedText = ""
+        volatileText = ""
+        audioLevel = 0
+        DictationSharedStore.clearCommand()
+        let closed = DictationRelaySnapshot(
+            sessionID: closedID,
+            relayHeartbeat: 0,
+            phase: .idle,
+            finalizedText: "",
+            volatileText: "",
+            audioLevel: 0,
+            cleanedText: nil,
+            rawText: nil,
+            usedLocalLLM: false,
+            errorMessage: nil,
+            updatedAt: Date().timeIntervalSince1970,
+            consumed: true
+        )
+        DictationSharedStore.writeSnapshot(closed, notify: true)
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.engine.cancel()
             self.engine.releaseWarmAudioSession()
-            self.status = .inactive
-            self.finalizedText = ""
-            self.volatileText = ""
-            self.audioLevel = 0
-            let now = Date().timeIntervalSince1970
-            let closed = DictationRelaySnapshot(
-                sessionID: self.currentSessionID,
-                relayHeartbeat: 0,
-                phase: .idle,
-                finalizedText: "",
-                volatileText: "",
-                audioLevel: 0,
-                cleanedText: nil,
-                rawText: nil,
-                usedLocalLLM: false,
-                errorMessage: nil,
-                updatedAt: now,
-                consumed: true
-            )
-            DictationSharedStore.writeSnapshot(closed, notify: true)
         }
     }
 
     private func handleIncomingCommand() {
         guard let command = DictationSharedStore.readCommand(),
-              command.id != lastHandledCommandID,
-              Date().timeIntervalSince1970 - command.timestamp < 10 else { return }
+              command.id != lastHandledCommandID else { return }
+        defer { DictationSharedStore.clearCommand(matchingID: command.id) }
+        guard Date().timeIntervalSince1970 - command.timestamp < 10 else { return }
         lastHandledCommandID = command.id
         let context = DictationCleanupContext(
             beforeCursor: command.beforeCursor,
@@ -401,11 +426,16 @@ final class CompanionDictationRelay {
     }
 
     private func handleEngineError(_ error: SpeechCaptureError) {
+        let failedSession = currentSessionID
         audioLevel = 0
         let message = error.localizedDescription
         status = .error(message)
-        publishSnapshot(phase: .failed, errorMessage: message, notify: true)
+        publishSnapshot(sessionIDOverride: failedSession, phase: .failed, errorMessage: message, notify: true)
         scheduleIdleShutdown()
+        Task { @MainActor [weak self] in
+            guard let self, self.currentSessionID == failedSession else { return }
+            await self.engine.cancel()
+        }
     }
 
     private func startHeartbeat() {
@@ -442,6 +472,7 @@ final class CompanionDictationRelay {
     }
 
     private func publishSnapshot(
+        sessionIDOverride: String? = nil,
         phase: DictationRelaySnapshot.Phase,
         cleaned: String? = nil,
         raw: String? = nil,
@@ -451,7 +482,7 @@ final class CompanionDictationRelay {
     ) {
         let now = Date().timeIntervalSince1970
         let snapshot = DictationRelaySnapshot(
-            sessionID: currentSessionID,
+            sessionID: sessionIDOverride ?? currentSessionID,
             relayHeartbeat: now,
             phase: phase,
             finalizedText: finalizedText,
@@ -873,15 +904,24 @@ final class DictationController {
                 action: .retry
             )
         case .idle:
-            if case .cleaning = state {
-                stopRelayObservation()
-                usingRelay = false
-                state = .idle
+            switch state {
+            case .cleaning, .listening, .waitingForCompanionApp:
+                if snapshot.relayHeartbeat == 0 || snapshot.sessionID == activeSessionID {
+                    stopRelayObservation()
+                    usingRelay = false
+                    activeSessionID = ""
+                    state = .idle
+                }
+            default:
+                break
             }
         }
     }
 
     private func handleLocalError(_ error: SpeechCaptureError) {
+        Task { @MainActor [weak self] in
+            await self?.engine.cancel()
+        }
         switch error {
         case .microphonePermissionDenied:
             state = .error(
