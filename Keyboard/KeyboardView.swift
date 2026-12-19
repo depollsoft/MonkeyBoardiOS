@@ -46,6 +46,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var decoder: SwipeDecoder?
     private var keyMap: KeyboardKeyMap?
     private var tapTrace = [(character: Character, point: CGPoint)]()
+    private var tapTraceContext: (before: String, after: String)?
     private var swipeInsertion: SwipeInsertion?
     private var dictationInsertion: (inserted: String, alternate: String?, showingCleaned: Bool, context: String, following: String)?
     private var correction: (original: String, replacement: String, context: String, following: String)?
@@ -204,7 +205,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         keyRowHeight = standardRowTextPlacements.map(\.frame.height).max() ?? 44
         cancelGapSwipe()
         trail.clear(animated: false)
-        tapTrace.removeAll()
+        clearTapTrace()
         if layout.layer == .letters {
             let letterPlacements: [(String, CGRect)] = placements.compactMap { placement in
                 guard case .text(let label) = placement.key, placement.key.isLetter else { return nil }
@@ -254,6 +255,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
                 button.onMoveCursor = { [weak self] offset in
+                    self?.clearTapTrace()
                     self?.host?.moveCursor(by: offset)
                     self?.sync(cursorMoved: true)
                 }
@@ -701,7 +703,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         autoSpaceContext = nil
         swipeInsertion = nil
         dictationInsertion = nil
-        tapTrace.removeAll()
+        clearTapTrace()
         state = TypingState()
         correction = nil
         keepSpellingContext = nil
@@ -724,7 +726,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if cursorMoved {
             state.movedCursor()
             autoSpaceContext = nil
-            tapTrace.removeAll()
+            let sameEditLocation = !host.hasSelection
+                && tapTraceContext.map {
+                    String((host.beforeCursor ?? "").suffix(40)) == $0.before
+                        && String((host.afterCursor ?? "").prefix(20)) == $0.after
+                } == true
+            if !sameEditLocation {
+                clearTapTrace()
+            }
         }
         state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
         if previous != state.shift || host.returnType != lastReturnType { refreshKeys() }
@@ -745,6 +754,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         } else if !host.allowsCorrection && dictationInsertion == nil {
             suggestions.update(nil)
         }
+    }
+
+    private func clearTapTrace() {
+        tapTrace.removeAll()
+        tapTraceContext = nil
     }
 
     private func activeTapPoints(for context: WordContext?) -> [CGPoint]? {
@@ -1060,7 +1074,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         if swipe != nil && key.isLetter {
             host.apply(.insert(" "))
-            tapTrace.removeAll()
+            clearTapTrace()
         }
         let previous = state
         let edit = state.press(key, before: host.beforeCursor, smartPeriod: preferences.doubleSpace && host.smartPeriod,
@@ -1080,7 +1094,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         suggestions.update(context, autoCorrect: canAutoCorrect,
                            tapPoints: activeTapPoints(for: context), keyMap: keyMap)
         if state.layer != previous.layer {
-            tapTrace.removeAll()
+            clearTapTrace()
             setNeedsLayout()
         } else if state.shift != previous.shift {
             refreshKeys()
@@ -1092,20 +1106,30 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         case .delete:
             if !tapTrace.isEmpty { tapTrace.removeLast() }
         case .replaceSpaceWithPeriod:
-            tapTrace.removeAll()
+            clearTapTrace()
+            return
         case .insert(let value):
             guard state.layer == .letters, value.count == 1,
                   let ch = value.lowercased().first,
                   ch.isASCII && (ch.isLetter || ch.isNumber),
                   let point else {
-                tapTrace.removeAll()
+                clearTapTrace()
                 return
             }
             if tapTrace.count >= 36 {
-                tapTrace.removeAll()
+                clearTapTrace()
+                return
             } else {
                 tapTrace.append((ch, point))
             }
+        }
+        if tapTrace.isEmpty {
+            tapTraceContext = nil
+        } else {
+            tapTraceContext = (
+                before: String((host?.beforeCursor ?? "").suffix(40)),
+                after: String((host?.afterCursor ?? "").prefix(20))
+            )
         }
     }
 

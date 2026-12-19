@@ -577,7 +577,7 @@ final class KeyboardUITests: XCTestCase {
         for key in ["h", "e", "l"] {
             controls["key." + key].firstMatch.tap()
         }
-        let complete = app.buttons["completion.1"]
+        let complete = app.buttons["Insert Hello"]
         XCTAssertTrue(complete.waitForExistence(timeout: 4))
         complete.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
         XCTAssertEqual(editor.value as? String, "Hello ")
@@ -603,7 +603,7 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Hello ")
 
         app.buttons["Clear"].tap()
-        paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.015)).tap()
+        paste.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.008)).tap()
         XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 4), "Bottom-seam tap below Paste should paste")
         XCTAssertEqual(editor.value as? String, "Hello ")
     }

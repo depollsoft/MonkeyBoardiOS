@@ -2377,28 +2377,54 @@ final class TouchDisambiguationTests: XCTestCase {
         helloButton.touchesEnded([touch], with: nil)
         XCTAssertEqual(host.beforeCursor, "Hello ")
 
-        // 2. Async host selectionDidChange (sync(cursorMoved: true)) preserves tap-informed suggestions
-        //    instead of re-debouncing or degrading them when tapTrace is cleared.
-        host.beforeCursor = ""
-        keyboard.startEditing()
-        let keyG = button(.text("g"), in: keyboard)
-        let keyT = button(.text("t"), in: keyboard)
-        let nearT = CGPoint(x: (keyG.frame.midX + keyT.frame.midX) / 2, y: (keyG.frame.midY + keyT.frame.midY) / 2)
-        pressKey(.text("g"), at: nearT)
-        for ch in "ime" { pressKey(.text(String(ch))) }
+        // 2. Async host selectionDidChange (sync(cursorMoved: true)) at the same edit location preserves
+        //    tap-informed evidence for both SuggestionBar and Space autocorrection, while genuine cursor moves clear it.
+        //    Without tap points "gime" defaults to "Time"; biasing the "m" tap toward "v" shifts it to "Give".
+        let keyM = button(.text("m"), in: keyboard)
+        let keyV = button(.text("v"), in: keyboard)
+        let nearV = CGPoint(x: keyV.frame.midX + 6, y: keyV.frame.midY)
+        func typeGimeBiasedTowardGive() {
+            host.beforeCursor = ""
+            keyboard.startEditing()
+            pressKey(.text("g"))
+            pressKey(.text("i"))
+            pressKey(.text("m"), at: nearV)
+            pressKey(.text("e"))
+        }
+
+        typeGimeBiasedTowardGive()
         await bar.pendingUpdate()
         let beforeSyncTitles = bar.visibleButtons.compactMap { $0.title(for: .normal) }
-        XCTAssertTrue(beforeSyncTitles.contains("Time"), "Expected tap-informed 'Time' suggestion, got \(beforeSyncTitles)")
+        XCTAssertTrue(beforeSyncTitles.contains("Give"), "Expected tap-informed 'Give' suggestion, got \(beforeSyncTitles) (m=\(keyM.frame), v=\(keyV.frame))")
         keyboard.sync(cursorMoved: true)
         await bar.pendingUpdate()
         XCTAssertEqual(bar.visibleButtons.compactMap { $0.title(for: .normal) }, beforeSyncTitles,
-                       "sync(cursorMoved: true) must preserve existing tap-informed suggestions")
-        let timeButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Time" })
-        let syncFrame = keyboard.convert(timeButton.bounds, from: timeButton)
+                       "sync(cursorMoved: true) at same edit location must preserve tap-informed suggestions")
+        // Pressing Space applies the same tap-informed correction advertised in the suggestion bar.
+        pressKey(.space)
+        XCTAssertEqual(host.beforeCursor, "Give ")
+
+        // Repeat and verify tapping the preserved suggestion directly also completes cleanly.
+        typeGimeBiasedTowardGive()
+        await bar.pendingUpdate()
+        keyboard.sync(cursorMoved: true)
+        let giveButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Give" })
+        let syncFrame = keyboard.convert(giveButton.bounds, from: giveButton)
         let syncTouch = StubTouch(view: keyboard, point: CGPoint(x: syncFrame.midX, y: syncFrame.midY))
-        timeButton.touchesBegan([syncTouch], with: nil)
-        timeButton.touchesEnded([syncTouch], with: nil)
-        XCTAssertEqual(host.beforeCursor, "Time ")
+        giveButton.touchesBegan([syncTouch], with: nil)
+        giveButton.touchesEnded([syncTouch], with: nil)
+        XCTAssertEqual(host.beforeCursor, "Give ")
+
+        // Genuine cursor/selection change invalidates stale tapTrace so Space falls back to default "Time".
+        typeGimeBiasedTowardGive()
+        await bar.pendingUpdate()
+        host.hasSelection = true
+        keyboard.sync(cursorMoved: true)
+        host.hasSelection = false
+        keyboard.sync(cursorMoved: true)
+        await bar.pendingUpdate()
+        pressKey(.space)
+        XCTAssertEqual(host.beforeCursor, "Time ", "Genuine cursor/selection change must clear stale tap evidence")
 
         // 3. In-flight touch on a suggestion button is not disrupted when a debounced update finishes mid-tap.
         host.beforeCursor = ""

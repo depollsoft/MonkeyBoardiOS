@@ -906,13 +906,6 @@ final class SuggestionBar: UIView {
         guard showingSwipe || newContext != context || autoCorrect != self.autoCorrect
                 || tapPoints != lastTapPoints || keyMap != lastKeyMap
                 || dictVersion != lastDictionaryVersion else { return }
-        // Host selectionDidChange callbacks clear tapTrace after our own keystrokes; keep the
-        // already-computed tap-informed suggestions for the same word instead of re-debouncing.
-        if !showingSwipe && newContext == context && autoCorrect == self.autoCorrect
-            && keyMap == lastKeyMap && dictVersion == lastDictionaryVersion
-            && tapPoints == nil && lastTapPoints != nil {
-            return
-        }
         showingSwipe = false
         context = newContext
         self.autoCorrect = autoCorrect
