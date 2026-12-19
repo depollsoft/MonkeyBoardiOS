@@ -7,12 +7,27 @@ enum DictationURL {
     static let scheme = "monkeykeyboard"
     static let dictateHost = "dictate"
 
-    static var startDictation: URL {
-        URL(string: "\(scheme)://\(dictateHost)?source=keyboard")!
+    static func startDictation(sessionID: String? = nil) -> URL {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = dictateHost
+        var items = [URLQueryItem(name: "source", value: "keyboard")]
+        if let sessionID, !sessionID.isEmpty {
+            items.append(URLQueryItem(name: "session", value: sessionID))
+        }
+        components.queryItems = items
+        return components.url!
     }
 
     static func isDictationLaunch(_ url: URL) -> Bool {
         url.scheme?.lowercased() == scheme && url.host?.lowercased() == dictateHost
+    }
+
+    static func sessionID(from url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let value = components.queryItems?.first(where: { $0.name == "session" })?.value,
+              !value.isEmpty else { return nil }
+        return value
     }
 }
 
@@ -32,6 +47,20 @@ struct DictationRelayCommand: Codable, Equatable, Sendable {
     let afterCursor: String?
     let capitalizeSentence: Bool
     let timestamp: TimeInterval
+}
+
+struct DictationRelayHeartbeat: Codable, Equatable, Sendable {
+    let timestamp: TimeInterval
+    let activeSessionID: String
+
+    var isFresh: Bool {
+        Date().timeIntervalSince1970 - timestamp < 3.5
+    }
+}
+
+struct DictationRelayAck: Codable, Equatable, Sendable {
+    let sessionID: String
+    let consumedAt: TimeInterval
 }
 
 struct DictationRelaySnapshot: Codable, Equatable, Sendable {
@@ -70,7 +99,8 @@ struct DictationRelaySnapshot: Codable, Equatable, Sendable {
 }
 
 /// Cross-process Keychain + Darwin notification bridge between MonkeyKeyboard.app and KeyboardExtension.appex.
-/// Reuses the existing shared keychain-access-group entitlement so no extra provisioning capabilities are needed.
+/// Uses separate Keychain accounts for command, snapshot, heartbeat, and consumption ack so concurrent writes
+/// never clobber one another or restore scrubbed transcripts.
 enum DictationSharedStore {
     static let commandNotification = "xyz.depollsoft.monkeykeyboard.dictation.command"
     static let stateNotification = "xyz.depollsoft.monkeykeyboard.dictation.state"
@@ -78,6 +108,8 @@ enum DictationSharedStore {
     private static let service = "xyz.depollsoft.monkeykeyboard.dictation"
     private static let commandAccount = "command"
     private static let stateAccount = "state"
+    private static let heartbeatAccount = "heartbeat"
+    private static let ackAccount = "ack"
 
     static func readCommand() -> DictationRelayCommand? {
         read(account: commandAccount)
@@ -92,12 +124,32 @@ enum DictationSharedStore {
         if let id, let existing = readCommand(), existing.id != id {
             return
         }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: commandAccount
-        ]
-        SecItemDelete(query as CFDictionary)
+        delete(account: commandAccount)
+    }
+
+    static func readHeartbeat() -> DictationRelayHeartbeat? {
+        read(account: heartbeatAccount)
+    }
+
+    static func writeHeartbeat(activeSessionID: String, timestamp: TimeInterval = Date().timeIntervalSince1970) {
+        write(DictationRelayHeartbeat(timestamp: timestamp, activeSessionID: activeSessionID), account: heartbeatAccount)
+    }
+
+    static func clearHeartbeat() {
+        delete(account: heartbeatAccount)
+    }
+
+    static var isRelayAlive: Bool {
+        readHeartbeat()?.isFresh == true
+    }
+
+    static func readAck() -> DictationRelayAck? {
+        read(account: ackAccount)
+    }
+
+    static func isSessionConsumed(_ sessionID: String) -> Bool {
+        guard !sessionID.isEmpty else { return false }
+        return readAck()?.sessionID == sessionID
     }
 
     static func readSnapshot() -> DictationRelaySnapshot? {
@@ -111,11 +163,20 @@ enum DictationSharedStore {
         }
     }
 
+    /// Records a separate consumption acknowledgement and immediately scrubs transcript text from Keychain.
     static func markSnapshotConsumed(sessionID: String) {
-        guard var snapshot = readSnapshot(), snapshot.sessionID == sessionID, !snapshot.consumed else { return }
-        snapshot.consumed = true
-        snapshot.updatedAt = Date().timeIntervalSince1970
-        write(snapshot, account: stateAccount)
+        guard !sessionID.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        write(DictationRelayAck(sessionID: sessionID, consumedAt: now), account: ackAccount)
+        if var snapshot = readSnapshot(), snapshot.sessionID == sessionID {
+            snapshot.consumed = true
+            snapshot.cleanedText = nil
+            snapshot.rawText = nil
+            snapshot.finalizedText = ""
+            snapshot.volatileText = ""
+            snapshot.updatedAt = now
+            write(snapshot, account: stateAccount)
+        }
     }
 
     private static func read<T: Decodable>(account: String) -> T? {
@@ -149,6 +210,15 @@ enum DictationSharedStore {
             addQuery.merge(attributes) { _, new in new }
             SecItemAdd(addQuery as CFDictionary, nil)
         }
+    }
+
+    private static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 
     static func postDarwinNotification(_ name: String) {
@@ -199,7 +269,7 @@ final class DarwinNotificationObserver: @unchecked Sendable {
 }
 
 /// Runs inside the companion app to capture audio and perform on-device speech recognition + LLM cleanup
-/// for the keyboard extension, keeping the audio session warm briefly so follow-up dictations run inline.
+/// for the keyboard extension while actively recording.
 @MainActor
 @Observable
 final class CompanionDictationRelay {
@@ -210,7 +280,6 @@ final class CompanionDictationRelay {
         case listening
         case cleaning
         case ready(cleaned: String, raw: String, usedLocalLLM: Bool)
-        case armedWarm
         case error(String)
     }
 
@@ -225,16 +294,11 @@ final class CompanionDictationRelay {
     private let cleaner: DictationTextRefining
     private var commandObserver: DarwinNotificationObserver?
     private var heartbeatTask: Task<Void, Never>?
-    private var idleShutdownTask: Task<Void, Never>?
     private var activeWorkTask: Task<Void, Never>?
     private var currentSessionID = ""
     private var currentContext = DictationCleanupContext()
     private var lastHandledCommandID = ""
     private var lastSnapshotPush: TimeInterval = 0
-
-    /// Keep the audio relay armed for 2 minutes of idle time so back-to-back dictations in other apps
-    /// require zero app switches, then release the mic automatically.
-    private let warmIdleTimeout: Duration = .seconds(120)
 
     init(
         engine: SpeechCaptureEngine = OnDeviceSpeechEngine(),
@@ -253,16 +317,15 @@ final class CompanionDictationRelay {
         }
     }
 
-    func launchFromKeyboardURL() {
+    func launchFromKeyboardURL(_ url: URL? = nil) {
         let prefs = KeyboardPreferences.load()
         smartCleanup = prefs.smartDictation
         showOverlay = true
-        let sessionID = UUID().uuidString
+        let sessionID = url.flatMap(DictationURL.sessionID(from:)) ?? UUID().uuidString
         startRecording(sessionID: sessionID, mode: smartCleanup ? .smart : .verbatim, context: DictationCleanupContext())
     }
 
     func startRecording(sessionID: String, mode: DictationCleanupMode, context: DictationCleanupContext) {
-        idleShutdownTask?.cancel()
         activeWorkTask?.cancel()
         currentSessionID = sessionID
         currentContext = context
@@ -282,7 +345,7 @@ final class CompanionDictationRelay {
         activeWorkTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await self.engine.start(keepAudioSessionWarm: true)
+                try await self.engine.start(keepAudioSessionWarm: false)
             } catch is CancellationError {
                 return
             } catch let error as SpeechCaptureError {
@@ -311,9 +374,9 @@ final class CompanionDictationRelay {
             guard !Task.isCancelled, self.currentSessionID == sessionID else { return }
             let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmedRaw.isEmpty {
-                self.status = .armedWarm
-                self.publishSnapshot(phase: .idle, notify: true)
-                self.scheduleIdleShutdown()
+                self.stopHeartbeat()
+                self.status = .inactive
+                self.publishSnapshot(sessionIDOverride: sessionID, phase: .idle, heartbeat: 0, notify: true)
                 return
             }
             let result = await self.cleaner.clean(trimmedRaw, mode: mode, context: context)
@@ -322,39 +385,39 @@ final class CompanionDictationRelay {
             self.volatileText = ""
             self.audioLevel = 0
             self.status = .ready(cleaned: result.text, raw: result.raw, usedLocalLLM: result.usedLocalLLM)
+            self.stopHeartbeat()
             self.publishSnapshot(
+                sessionIDOverride: sessionID,
                 phase: .completed,
+                heartbeat: 0,
                 cleaned: result.text,
                 raw: result.raw,
                 usedLocalLLM: result.usedLocalLLM,
                 notify: true
             )
-            self.scheduleIdleShutdown()
         }
     }
 
     func cancelRecording() {
         activeWorkTask?.cancel()
         activeWorkTask = nil
+        stopHeartbeat()
         let cancelledID = currentSessionID
         currentSessionID = ""
         finalizedText = ""
         volatileText = ""
         audioLevel = 0
-        status = .armedWarm
-        publishSnapshot(sessionIDOverride: cancelledID, phase: .idle, notify: true)
-        scheduleIdleShutdown()
+        status = .inactive
+        publishSnapshot(sessionIDOverride: cancelledID, phase: .idle, heartbeat: 0, notify: true)
         Task { @MainActor [weak self] in
             await self?.engine.cancel()
         }
     }
 
     func shutdownRelay() {
-        idleShutdownTask?.cancel()
         activeWorkTask?.cancel()
         activeWorkTask = nil
-        heartbeatTask?.cancel()
-        heartbeatTask = nil
+        stopHeartbeat()
         showOverlay = false
         let closedID = currentSessionID
         currentSessionID = ""
@@ -427,11 +490,11 @@ final class CompanionDictationRelay {
 
     private func handleEngineError(_ error: SpeechCaptureError) {
         let failedSession = currentSessionID
+        stopHeartbeat()
         audioLevel = 0
         let message = error.localizedDescription
         status = .error(message)
-        publishSnapshot(sessionIDOverride: failedSession, phase: .failed, errorMessage: message, notify: true)
-        scheduleIdleShutdown()
+        publishSnapshot(sessionIDOverride: failedSession, phase: .failed, heartbeat: 0, errorMessage: message, notify: true)
         Task { @MainActor [weak self] in
             guard let self, self.currentSessionID == failedSession else { return }
             await self.engine.cancel()
@@ -440,40 +503,28 @@ final class CompanionDictationRelay {
 
     private func startHeartbeat() {
         heartbeatTask?.cancel()
+        DictationSharedStore.writeHeartbeat(activeSessionID: currentSessionID)
         heartbeatTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.2))
+                try? await Task.sleep(for: .seconds(1.0))
                 guard !Task.isCancelled, let self else { break }
-                if self.status == .inactive { break }
-                self.refreshHeartbeat()
+                guard self.status == .listening || self.status == .cleaning else { break }
+                // Writes only to the dedicated heartbeat key, never touching snapshot or ack state.
+                DictationSharedStore.writeHeartbeat(activeSessionID: self.currentSessionID)
             }
         }
     }
 
-    private func refreshHeartbeat() {
-        let now = Date().timeIntervalSince1970
-        if var existing = DictationSharedStore.readSnapshot(), existing.sessionID == currentSessionID {
-            existing.relayHeartbeat = now
-            DictationSharedStore.writeSnapshot(existing, notify: false)
-        } else {
-            publishSnapshot(phase: status == .listening ? .listening : .idle, notify: false)
-        }
-    }
-
-    private func scheduleIdleShutdown() {
-        idleShutdownTask?.cancel()
-        idleShutdownTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: self?.warmIdleTimeout ?? .seconds(120))
-            guard !Task.isCancelled, let self else { return }
-            if self.status != .listening && self.status != .cleaning {
-                self.shutdownRelay()
-            }
-        }
+    private func stopHeartbeat() {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        DictationSharedStore.clearHeartbeat()
     }
 
     private func publishSnapshot(
         sessionIDOverride: String? = nil,
         phase: DictationRelaySnapshot.Phase,
+        heartbeat: TimeInterval? = nil,
         cleaned: String? = nil,
         raw: String? = nil,
         usedLocalLLM: Bool = false,
@@ -483,7 +534,7 @@ final class CompanionDictationRelay {
         let now = Date().timeIntervalSince1970
         let snapshot = DictationRelaySnapshot(
             sessionID: sessionIDOverride ?? currentSessionID,
-            relayHeartbeat: now,
+            relayHeartbeat: heartbeat ?? now,
             phase: phase,
             finalizedText: finalizedText,
             volatileText: volatileText,
@@ -501,8 +552,7 @@ final class CompanionDictationRelay {
 
 /// Drives dictation inside KeyboardView, automatically choosing between:
 /// 1) Direct on-device capture (companion app playground & test mode)
-/// 2) Warm background relay from the companion app (zero-switch inline extension dictation)
-/// 3) One-tap cold launch of the companion app voice relay when iOS blocks extension mic access
+/// 2) Active companion-app voice relay (inline streaming & cleanup for keyboard extensions)
 @MainActor
 final class DictationController {
     enum ErrorAction: Equatable {
@@ -538,11 +588,24 @@ final class DictationController {
         }
     }
 
+    var hasActiveRelaySession: Bool {
+        guard usingRelay else { return false }
+        switch state {
+        case .starting, .listening, .waitingForCompanionApp, .cleaning:
+            return true
+        case .idle, .error:
+            return false
+        }
+    }
+
     private let engine: SpeechCaptureEngine
     private let cleaner: DictationTextRefining
     private var stateObserver: DarwinNotificationObserver?
     private var pollTask: Task<Void, Never>?
+    private var localWorkTask: Task<Void, Never>?
+    private var localGeneration: UInt64 = 0
     private var activeSessionID = ""
+    private var relayStartedAt: TimeInterval = 0
     private var usingRelay = false
     private var smartCleanup = true
     private var activeContext = DictationCleanupContext()
@@ -584,41 +647,51 @@ final class DictationController {
         smartCleanup = enabled
     }
 
-    /// Checks whether the companion app has a freshly finished transcript or an active live session
-    /// waiting for the keyboard extension when the user returns to their host app.
-    func syncWithRelay(context: DictationCleanupContext, smartCleanup: Bool) -> Bool {
+    /// Synchronizes with an active or freshly completed relay session belonging to this keyboard instance.
+    /// Pass `allowUnattachedCompletion: true` only on an explicit microphone tap so unrelated text fields
+    /// never silently receive text dictated in the companion app.
+    func syncWithRelay(
+        context: DictationCleanupContext,
+        smartCleanup: Bool,
+        allowUnattachedCompletion: Bool = false
+    ) -> Bool {
         guard let snapshot = DictationSharedStore.readSnapshot() else { return false }
         let age = Date().timeIntervalSince1970 - snapshot.updatedAt
         guard age < 90 else { return false }
 
-        if snapshot.phase == .completed, !snapshot.consumed,
+        let isAlreadyConsumed = snapshot.consumed || DictationSharedStore.isSessionConsumed(snapshot.sessionID)
+        let matchesOurSession = !activeSessionID.isEmpty && snapshot.sessionID == activeSessionID
+
+        if snapshot.phase == .completed, !isAlreadyConsumed,
+           matchesOurSession || allowUnattachedCompletion,
            let cleaned = snapshot.cleanedText, !cleaned.isEmpty {
             DictationSharedStore.markSnapshotConsumed(sessionID: snapshot.sessionID)
-            let formattedCleaned = DictationInsertionFormatter.format(cleaned, context: context)
-            let formattedRaw = DictationInsertionFormatter.format(snapshot.rawText ?? cleaned, context: context)
-            state = .idle
             stopRelayObservation()
-            onDeliver?(Delivery(
-                insertedText: formattedCleaned,
-                rawInsertion: formattedRaw,
-                usedSmartCleanup: smartCleanup && formattedCleaned != formattedRaw,
-                usedLocalLLM: snapshot.usedLocalLLM
-            ))
+            usingRelay = false
+            activeSessionID = ""
+            state = .idle
+            deliverTranscript(cleaned: cleaned, raw: snapshot.rawText ?? cleaned, usedLocalLLM: snapshot.usedLocalLLM, context: context, smartCleanup: smartCleanup)
             return true
         }
 
-        if snapshot.phase == .listening, snapshot.isRelayWarm {
+        let relayAlive = DictationSharedStore.isRelayAlive || snapshot.isRelayWarm
+        if relayAlive, snapshot.phase == .listening || snapshot.phase == .cleaning {
             self.usingRelay = true
             self.activeSessionID = snapshot.sessionID
             self.activeContext = context
             self.smartCleanup = smartCleanup
+            self.relayStartedAt = Date().timeIntervalSince1970
             beginRelayObservation()
-            state = .listening(
-                finalized: snapshot.finalizedText,
-                volatile: snapshot.volatileText,
-                level: snapshot.audioLevel,
-                viaRelay: true
-            )
+            if snapshot.phase == .listening {
+                state = .listening(
+                    finalized: snapshot.finalizedText,
+                    volatile: snapshot.volatileText,
+                    level: snapshot.audioLevel,
+                    viaRelay: true
+                )
+            } else {
+                state = .cleaning(raw: snapshot.fullLiveText)
+            }
             return true
         }
 
@@ -630,8 +703,11 @@ final class DictationController {
         hasFullAccess: Bool,
         smartCleanup: Bool,
         context: DictationCleanupContext,
-        openCompanionApp: () -> Bool
+        openCompanionApp: (URL) -> Bool
     ) {
+        localGeneration &+= 1
+        localWorkTask?.cancel()
+        localWorkTask = nil
         self.smartCleanup = smartCleanup
         self.activeContext = context
         stopRelayObservation()
@@ -659,24 +735,30 @@ final class DictationController {
             return
         }
 
-        // If the companion app already finished a transcript, insert it immediately.
-        if syncWithRelay(context: context, smartCleanup: smartCleanup) {
+        // On an explicit mic tap, deliver any unconsumed transcript or attach to an active relay session.
+        if syncWithRelay(context: context, smartCleanup: smartCleanup, allowUnattachedCompletion: true) {
             return
         }
 
-        // If the companion app audio relay is already warm in the background, start inline with zero switch!
-        if let snapshot = DictationSharedStore.readSnapshot(), snapshot.isRelayWarm {
+        // If the companion app relay is actively heartbeating, start inline without switching apps.
+        if DictationSharedStore.isRelayAlive {
             startViaWarmRelay(context: context)
             return
         }
 
-        // Otherwise, open Monkey Keyboard to arm the background voice relay.
+        // Otherwise, launch Monkey Keyboard with a correlated session ID to start recording on device.
         usingRelay = true
-        activeSessionID = UUID().uuidString
+        let sessionID = UUID().uuidString
+        activeSessionID = sessionID
+        relayStartedAt = Date().timeIntervalSince1970
         beginRelayObservation()
-        if openCompanionApp() {
+        let launchURL = DictationURL.startDictation(sessionID: sessionID)
+        if openCompanionApp(launchURL) {
             state = .waitingForCompanionApp
         } else {
+            stopRelayObservation()
+            usingRelay = false
+            activeSessionID = ""
             state = .error(
                 title: "Start Voice Relay",
                 message: "Open Monkey Keyboard once to activate on-device dictation, then return here to speak directly in any app.",
@@ -688,13 +770,12 @@ final class DictationController {
     func finish() {
         if let simulated = testTranscript {
             testTranscript = nil
-            finalizeLocalTranscript(simulated)
+            finalizeLocalTranscript(simulated, generation: localGeneration)
             return
         }
 
         if usingRelay {
-            guard !activeSessionID.isEmpty else {
-                state = .idle
+            guard !activeSessionID.isEmpty, case .listening = state else {
                 return
             }
             let rawPreview: String
@@ -718,6 +799,7 @@ final class DictationController {
             return
         }
 
+        let generation = localGeneration
         let currentText: String
         if case let .listening(finalized, volatile, _, _) = state {
             currentText = SpeechTranscriptUpdate(finalizedText: finalized, volatileText: volatile, audioLevel: 0).fullText
@@ -726,14 +808,19 @@ final class DictationController {
         }
         state = .cleaning(raw: currentText)
 
-        Task { @MainActor [weak self] in
+        localWorkTask?.cancel()
+        localWorkTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let raw = await self.engine.finish()
-            self.finalizeLocalTranscript(raw)
+            guard !Task.isCancelled, self.localGeneration == generation else { return }
+            self.finalizeLocalTranscript(raw, generation: generation)
         }
     }
 
     func cancel() {
+        localGeneration &+= 1
+        localWorkTask?.cancel()
+        localWorkTask = nil
         testTranscript = nil
         if usingRelay {
             if !activeSessionID.isEmpty {
@@ -763,59 +850,90 @@ final class DictationController {
 
     private func startDirectCapture() {
         usingRelay = false
+        let generation = localGeneration
         state = .starting
         if smartCleanup {
             cleaner.prewarm()
         }
-        Task { @MainActor [weak self] in
+        localWorkTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await self.engine.start(keepAudioSessionWarm: false)
+                guard !Task.isCancelled, self.localGeneration == generation else {
+                    await self.engine.cancel()
+                    return
+                }
                 if case .starting = self.state {
                     self.state = .listening(finalized: "", volatile: "", level: 0, viaRelay: false)
                 }
+            } catch is CancellationError {
+                return
             } catch let error as SpeechCaptureError {
+                guard self.localGeneration == generation else { return }
                 self.handleLocalError(error)
             } catch {
+                guard self.localGeneration == generation else { return }
                 self.handleLocalError(.failed(error.localizedDescription))
             }
         }
     }
 
-    private func finalizeLocalTranscript(_ raw: String) {
+    private func finalizeLocalTranscript(_ raw: String, generation: UInt64) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            state = .idle
+            if localGeneration == generation {
+                state = .idle
+            }
             return
         }
         let mode: DictationCleanupMode = smartCleanup ? .smart : .verbatim
         let context = activeContext
         state = .cleaning(raw: trimmed)
 
-        Task { @MainActor [weak self] in
+        localWorkTask?.cancel()
+        localWorkTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let result = await self.cleaner.clean(trimmed, mode: mode, context: context)
-            let formattedText = DictationInsertionFormatter.format(result.text, context: context)
-            let formattedRaw = DictationInsertionFormatter.format(
-                RuleBasedDictationCleaner.cleanVerbatim(result.raw, sentenceStart: context.isSentenceStart),
-                context: context
-            )
+            guard !Task.isCancelled, self.localGeneration == generation else { return }
             self.state = .idle
-            guard !formattedText.isEmpty else { return }
-            self.onDeliver?(Delivery(
-                insertedText: formattedText,
-                rawInsertion: formattedRaw,
-                usedSmartCleanup: mode == .smart && formattedText != formattedRaw,
-                usedLocalLLM: result.usedLocalLLM
-            ))
+            self.deliverTranscript(
+                cleaned: result.text,
+                raw: result.raw,
+                usedLocalLLM: result.usedLocalLLM,
+                context: context,
+                smartCleanup: mode == .smart
+            )
         }
+    }
+
+    private func deliverTranscript(
+        cleaned: String,
+        raw: String,
+        usedLocalLLM: Bool,
+        context: DictationCleanupContext,
+        smartCleanup: Bool
+    ) {
+        let formattedText = DictationInsertionFormatter.format(cleaned, context: context)
+        let formattedRaw = DictationInsertionFormatter.format(
+            RuleBasedDictationCleaner.cleanVerbatim(raw, sentenceStart: context.isSentenceStart),
+            context: context
+        )
+        guard !formattedText.isEmpty else { return }
+        onDeliver?(Delivery(
+            insertedText: formattedText,
+            rawInsertion: formattedRaw,
+            usedSmartCleanup: smartCleanup && formattedText != formattedRaw,
+            usedLocalLLM: usedLocalLLM
+        ))
     }
 
     private func startViaWarmRelay(context: DictationCleanupContext) {
         usingRelay = true
         let sessionID = UUID().uuidString
         activeSessionID = sessionID
-        state = .listening(finalized: "", volatile: "", level: 0, viaRelay: true)
+        relayStartedAt = Date().timeIntervalSince1970
+        // Stay in `.starting` until the companion acknowledges with a matching `.listening` snapshot.
+        state = .starting
         beginRelayObservation()
 
         let command = DictationRelayCommand(
@@ -836,7 +954,6 @@ final class DictationController {
         stateObserver = DarwinNotificationObserver(name: DictationSharedStore.stateNotification) { [weak self] in
             self?.applyLatestRelaySnapshot()
         }
-        // Lightweight fallback poll while actively dictating over relay in case a Darwin wakeup coalesced.
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(160))
@@ -853,10 +970,29 @@ final class DictationController {
     }
 
     private func applyLatestRelaySnapshot() {
-        guard usingRelay, let snapshot = DictationSharedStore.readSnapshot() else { return }
-        if !activeSessionID.isEmpty && snapshot.sessionID != activeSessionID {
-            // If we cold-launched the companion app, adopt its newly created session ID automatically.
-            if case .waitingForCompanionApp = state, snapshot.phase == .listening || snapshot.phase == .completed {
+        guard usingRelay else { return }
+        let now = Date().timeIntervalSince1970
+        let snapshot = DictationSharedStore.readSnapshot()
+        let relayAlive = DictationSharedStore.isRelayAlive || (snapshot?.isRelayWarm == true)
+
+        // Detect stalled start or suspended companion app so the UI never hangs indefinitely.
+        if case .starting = state, now - relayStartedAt > 3.5 {
+            failDisconnectedRelay()
+            return
+        }
+        if case .listening = state, !relayAlive {
+            failDisconnectedRelay()
+            return
+        }
+
+        guard let snapshot else { return }
+
+        let matchesSession = !activeSessionID.isEmpty && snapshot.sessionID == activeSessionID
+        if !matchesSession {
+            // If a cold launch produced a fresh snapshot with a different session ID (e.g. manual open), adopt it.
+            let isFreshForColdLaunch = snapshot.updatedAt >= relayStartedAt - 1.0
+            if case .waitingForCompanionApp = state, isFreshForColdLaunch,
+               [.listening, .cleaning, .completed, .failed].contains(snapshot.phase) {
                 activeSessionID = snapshot.sessionID
             } else {
                 return
@@ -865,6 +1001,12 @@ final class DictationController {
 
         switch snapshot.phase {
         case .listening:
+            // Do not let an older listening snapshot overwrite a user-initiated `.cleaning` state.
+            if case .cleaning = state { return }
+            guard relayAlive else {
+                failDisconnectedRelay()
+                return
+            }
             state = .listening(
                 finalized: snapshot.finalizedText,
                 volatile: snapshot.volatileText,
@@ -874,39 +1016,34 @@ final class DictationController {
         case .cleaning:
             state = .cleaning(raw: snapshot.fullLiveText)
         case .completed:
-            guard !snapshot.consumed else { return }
+            let alreadyConsumed = snapshot.consumed || DictationSharedStore.isSessionConsumed(snapshot.sessionID)
+            guard !alreadyConsumed else { return }
             DictationSharedStore.markSnapshotConsumed(sessionID: snapshot.sessionID)
             stopRelayObservation()
             usingRelay = false
             activeSessionID = ""
             state = .idle
             guard let cleaned = snapshot.cleanedText, !cleaned.isEmpty else { return }
-            let formattedText = DictationInsertionFormatter.format(cleaned, context: activeContext)
-            let formattedRaw = DictationInsertionFormatter.format(
-                RuleBasedDictationCleaner.cleanVerbatim(
-                    snapshot.rawText ?? cleaned,
-                    sentenceStart: activeContext.isSentenceStart
-                ),
-                context: activeContext
+            deliverTranscript(
+                cleaned: cleaned,
+                raw: snapshot.rawText ?? cleaned,
+                usedLocalLLM: snapshot.usedLocalLLM,
+                context: activeContext,
+                smartCleanup: smartCleanup
             )
-            onDeliver?(Delivery(
-                insertedText: formattedText,
-                rawInsertion: formattedRaw,
-                usedSmartCleanup: smartCleanup && formattedText != formattedRaw,
-                usedLocalLLM: snapshot.usedLocalLLM
-            ))
         case .failed:
             stopRelayObservation()
             usingRelay = false
+            activeSessionID = ""
             state = .error(
                 title: "Dictation unavailable",
                 message: snapshot.errorMessage ?? "Could not start on-device dictation.",
-                action: .retry
+                action: .launchCompanionApp
             )
         case .idle:
             switch state {
-            case .cleaning, .listening, .waitingForCompanionApp:
-                if snapshot.relayHeartbeat == 0 || snapshot.sessionID == activeSessionID {
+            case .cleaning, .listening, .waitingForCompanionApp, .starting:
+                if snapshot.relayHeartbeat == 0 || matchesSession {
                     stopRelayObservation()
                     usingRelay = false
                     activeSessionID = ""
@@ -918,7 +1055,21 @@ final class DictationController {
         }
     }
 
+    private func failDisconnectedRelay() {
+        stopRelayObservation()
+        usingRelay = false
+        activeSessionID = ""
+        state = .error(
+            title: "Voice relay disconnected",
+            message: "Monkey Keyboard’s voice relay stopped in the background. Tap Open App to start speaking again.",
+            action: .launchCompanionApp
+        )
+    }
+
     private func handleLocalError(_ error: SpeechCaptureError) {
+        localGeneration &+= 1
+        localWorkTask?.cancel()
+        localWorkTask = nil
         Task { @MainActor [weak self] in
             await self?.engine.cancel()
         }
@@ -944,7 +1095,7 @@ final class DictationController {
         case .audioCaptureRestricted:
             state = .error(
                 title: "Open Monkey Keyboard",
-                message: "Open Monkey Keyboard once to activate the private background voice relay.",
+                message: "Open Monkey Keyboard to start the private on-device voice relay.",
                 action: .launchCompanionApp
             )
         case .failed(let message):

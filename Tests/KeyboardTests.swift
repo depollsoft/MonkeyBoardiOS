@@ -2282,12 +2282,36 @@ final class DictationTests: XCTestCase {
             RuleBasedDictationCleaner.cleanSmart("you know him from work"),
             "You know him from work."
         )
+        // Filler-only utterances return empty rather than stray punctuation.
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("um."), "")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("uh, um..."), "")
+        // Ordinary "make it" is preserved, and internal/identifier casing is untouched.
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("I hope you make it home safely"),
+            "I hope you make it home safely."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("iPhone is great"),
+            "iPhone is great."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("call foo.bar"),
+            "Call foo.bar."
+        )
     }
 
     func testRamblerSelfCorrectionsAndResets() {
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("let's meet at 3, actually no, 4"),
             "Let's meet at 4."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Let's meet at 3. Actually no, 4"),
+            "Let's meet at 4."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("meet at three, actually no, four tomorrow"),
+            "Meet at four tomorrow."
         )
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("send it to John wait no Sarah"),
@@ -2304,6 +2328,10 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("First sentence. buy apples scratch that buy oranges"),
             "First sentence. Buy oranges."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Buy apples. Scratch that buy oranges"),
+            "Buy oranges."
         )
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("grab coffee never mind let's get tea"),
@@ -2343,6 +2371,8 @@ final class DictationTests: XCTestCase {
             RuleBasedDictationCleaner.cleanSmart("first line new line second line new paragraph third"),
             "First line\nSecond line\n\nThird."
         )
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("new line"), "\n")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("hello there new paragraph"), "Hello there.\n\n")
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanVerbatim("um hello there"),
             "Um hello there"
@@ -2360,12 +2390,21 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(DictationInsertionFormatter.format("Monday at noon.", context: midProper), " Monday at noon.")
         XCTAssertEqual(DictationInsertionFormatter.format("I'm ready.", context: midProper), " I'm ready.")
         XCTAssertEqual(DictationInsertionFormatter.format("iPhone is great.", context: midProper), " iPhone is great.")
+        XCTAssertEqual(DictationInsertionFormatter.format("Sarah.", context: DictationCleanupContext(beforeCursor: "Send it to ", afterCursor: "", capitalization: .sentences)), "Sarah.")
+        XCTAssertEqual(DictationInsertionFormatter.format("London.", context: DictationCleanupContext(beforeCursor: "Fly to ", afterCursor: "", capitalization: .sentences)), "London.")
 
         let beforeWord = DictationCleanupContext(beforeCursor: "Meet ", afterCursor: "tomorrow", capitalization: .sentences)
         XCTAssertEqual(DictationInsertionFormatter.format("At noon.", context: beforeWord), "at noon ")
 
+        let beforeSpacedWord = DictationCleanupContext(beforeCursor: "Meet ", afterCursor: " tomorrow", capitalization: .sentences)
+        XCTAssertEqual(DictationInsertionFormatter.format("At noon.", context: beforeSpacedWord), "at noon")
+
+        let beforePeriod = DictationCleanupContext(beforeCursor: "Meet ", afterCursor: ".", capitalization: .sentences)
+        XCTAssertEqual(DictationInsertionFormatter.format("At noon.", context: beforePeriod), "at noon")
+
         let afterSentence = DictationCleanupContext(beforeCursor: "Done.", afterCursor: "", capitalization: .sentences)
         XCTAssertEqual(DictationInsertionFormatter.format("Next step.", context: afterSentence), " Next step.")
+        XCTAssertEqual(DictationInsertionFormatter.format("\n", context: afterSentence), "\n")
     }
 
     func testLLMOutputValidationGuard() {
@@ -2429,7 +2468,7 @@ final class DictationTests: XCTestCase {
             hasFullAccess: true,
             smartCleanup: true,
             context: DictationCleanupContext(),
-            openCompanionApp: { false }
+            openCompanionApp: { _ in false }
         )
         await fulfillment(of: [listeningExp], timeout: 5)
         XCTAssertTrue(engine.started)
@@ -2454,7 +2493,7 @@ final class DictationTests: XCTestCase {
             hasFullAccess: false,
             smartCleanup: true,
             context: DictationCleanupContext(),
-            openCompanionApp: { false }
+            openCompanionApp: { _ in false }
         )
         if case let .error(title, _, action) = controller.state {
             XCTAssertEqual(title, "Turn on Full Access")
@@ -2463,21 +2502,63 @@ final class DictationTests: XCTestCase {
             XCTFail("Expected Full Access error, got \(controller.state)")
         }
 
-        // 3. Extension cold start opens companion app voice relay.
-        var openedApp = false
+        // 3. Extension cold start opens companion app voice relay with correlated session ID.
+        var openedURL: URL?
         controller.start(
             isPreview: false,
             hasFullAccess: true,
             smartCleanup: true,
             context: DictationCleanupContext(),
-            openCompanionApp: {
-                openedApp = true
+            openCompanionApp: { url in
+                openedURL = url
                 return true
             }
         )
-        XCTAssertTrue(openedApp)
+        let launched = try XCTUnwrap(openedURL)
+        XCTAssertTrue(DictationURL.isDictationLaunch(launched))
+        XCTAssertNotNil(DictationURL.sessionID(from: launched))
         XCTAssertEqual(controller.state, .waitingForCompanionApp)
         controller.cancel()
+        XCTAssertEqual(controller.state, .idle)
+    }
+
+    @MainActor
+    func testCancellingDuringAsyncCleanupDropsStaleDelivery() async throws {
+        final class SlowEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            func start(keepAudioSessionWarm: Bool) async throws {}
+            func finish() async -> String {
+                try? await Task.sleep(for: .milliseconds(60))
+                return "stale text"
+            }
+            func cancel() async {}
+            func releaseWarmAudioSession() {}
+        }
+
+        struct SlowCleaner: DictationTextRefining {
+            var supportsLocalLLM: Bool { false }
+            func prewarm() {}
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                try? await Task.sleep(for: .milliseconds(80))
+                return DictationCleanupResult(text: "Stale text.", raw: raw, usedLocalLLM: false)
+            }
+        }
+
+        let controller = DictationController(engine: SlowEngine(), cleaner: SlowCleaner())
+        var deliveredCount = 0
+        controller.onDeliver = { _ in deliveredCount += 1 }
+        controller.start(
+            isPreview: true,
+            hasFullAccess: true,
+            smartCleanup: true,
+            context: DictationCleanupContext(),
+            openCompanionApp: { _ in false }
+        )
+        controller.finish()
+        controller.cancel()
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(deliveredCount, 0)
         XCTAssertEqual(controller.state, .idle)
     }
 

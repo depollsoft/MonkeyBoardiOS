@@ -29,7 +29,7 @@ private struct PlaygroundScene: View {
         }
         .onOpenURL { url in
             if DictationURL.isDictationLaunch(url) {
-                relay.launchFromKeyboardURL()
+                relay.launchFromKeyboardURL(url)
             }
         }
     }
@@ -444,7 +444,6 @@ private struct VoiceRelaySheet: View {
         case .cleaning: "Cleaning up transcript…"
         case .ready(_, _, let usedLLM):
             usedLLM ? "Ready to insert (cleaned on device)" : "Ready to insert"
-        case .armedWarm: "Voice relay ready for your keyboard"
         case .error(let message): message
         }
     }

@@ -632,7 +632,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func startEditing() {
-        dismissPanel()
+        let keepRelayPanel = host?.isPreview == false && dictation.hasActiveRelaySession
+        dismissPanel(cancelActiveDictation: !keepRelayPanel)
         reloadPreferences()
         prepareHaptics()
         lastLayout = nil
@@ -649,6 +650,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if let host, !host.isPreview, host.hasFullAccess {
             let context = dictationContext(for: host)
             _ = dictation.syncWithRelay(context: context, smartCleanup: preferences.smartDictation)
+            if dictation.hasActiveRelaySession && dictationPanel == nil {
+                presentDictationPanel(cancelExisting: false)
+                dictationPanel?.apply(state: dictation.state)
+            }
         }
     }
 
@@ -970,10 +975,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    private func dismissPanel() {
+    private func dismissPanel(cancelActiveDictation: Bool = true) {
         if dictationPanel != nil {
             dictationPanel = nil
-            if dictation.state != .idle {
+            if cancelActiveDictation && dictation.state != .idle {
                 dictation.cancel()
             }
         }
@@ -1114,8 +1119,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             hasFullAccess: host.hasFullAccess,
             smartCleanup: preferences.smartDictation,
             context: context,
-            openCompanionApp: { [weak host] in
-                host?.openURL(DictationURL.startDictation) ?? false
+            openCompanionApp: { [weak host] url in
+                host?.openURL(url) ?? false
             }
         )
     }
@@ -1128,8 +1133,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         )
     }
 
-    private func presentDictationPanel() {
-        dismissPanel()
+    private func presentDictationPanel(cancelExisting: Bool = true) {
+        dismissPanel(cancelActiveDictation: cancelExisting)
         let view = DictationPanel(smartCleanup: preferences.smartDictation)
         view.frame = bounds
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1160,7 +1165,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                     _ = host.openURL(url)
                 }
             case .launchCompanionApp:
-                _ = host.openURL(DictationURL.startDictation)
+                self.startDictation()
             }
         }
         buttons.forEach {
@@ -1189,7 +1194,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             }
         default:
             if dictationPanel == nil {
-                presentDictationPanel()
+                presentDictationPanel(cancelExisting: false)
             }
             dictationPanel?.apply(state: state)
         }

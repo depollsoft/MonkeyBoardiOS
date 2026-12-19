@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import UIKit
 #if canImport(FoundationModels)
 import FoundationModels
@@ -238,22 +239,21 @@ enum RuleBasedDictationCleaner {
     ]
 
     static func cleanVerbatim(_ input: String, sentenceStart: Bool = true) -> String {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "" }
-        text = applySpokenBreaks(text)
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var text = applySpokenBreaks(trimmed)
         text = normalizeSpacingAndPunctuation(text)
         text = fixPronounI(text)
-        if sentenceStart {
-            text = capitalizeSentenceStarts(text)
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = capitalizeSentenceStarts(text, capitalizeBeginning: sentenceStart)
+        return text.trimmingCharacters(in: .whitespaces)
     }
 
     static func cleanSmart(_ input: String, sentenceStart: Bool = true) -> String {
-        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "" }
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
 
-        text = applySpokenBreaks(text)
+        var text = applySpokenBreaks(trimmed)
+        let hadSpokenBreaks = text.contains("\n")
         text = resolveFullResets(text)
         text = removePureFillers(text)
         text = normalizeSpacingAndPunctuation(text)
@@ -266,8 +266,14 @@ enum RuleBasedDictationCleaner {
         text = normalizeSpacingAndPunctuation(text)
         text = fixPronounI(text)
         text = capitalizeSentenceStarts(text, capitalizeBeginning: sentenceStart)
+
+        let hasContent = text.contains { $0.isLetter || $0.isNumber }
+        if !hasContent {
+            return hadSpokenBreaks ? text.trimmingCharacters(in: .whitespaces) : ""
+        }
+
         text = addTerminalPunctuationIfNeeded(text)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.trimmingCharacters(in: .whitespaces)
     }
 
     static func normalizeWhitespaceAndQuotes(_ input: String) -> String {
@@ -282,9 +288,36 @@ enum RuleBasedDictationCleaner {
 
     private static func applySpokenBreaks(_ input: String) -> String {
         var text = input
-        text = replaceRegex(text, pattern: #"(?i)\s*\bnew paragraph\b\s*"#, with: "\n\n")
-        text = replaceRegex(text, pattern: #"(?i)\s*\bnew line\b\s*"#, with: "\n")
+        text = replaceRegex(text, pattern: #"(?i)[ \t]*\bnew paragraph\b[ \t]*"#, with: "\n\n")
+        text = replaceRegex(text, pattern: #"(?i)[ \t]*\bnew line\b[ \t]*"#, with: "\n")
         return text
+    }
+
+    /// Splits `before` into `(preservedEarlierSentences, targetClause)` so that if automatic
+    /// punctuation placed a `.`/`!`/`?` immediately before a repair/reset cue, we target that
+    /// immediately preceding sentence instead of leaving it intact.
+    private static func splitForRepair(_ before: String) -> (preserved: String, target: String) {
+        let stripped = before.trimmingCharacters(in: .whitespaces)
+        guard !stripped.isEmpty else { return ("", "") }
+
+        if let lastEnd = stripped.lastIndex(where: { ".!?\n".contains($0) }) {
+            let afterLastEnd = String(stripped[stripped.index(after: lastEnd)...])
+                .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",;:—–-")))
+            if afterLastEnd.isEmpty {
+                // Automatic punctuation ended the immediately preceding sentence right before the cue.
+                let withoutEnd = String(stripped[..<lastEnd]).trimmingCharacters(in: .whitespaces)
+                if let earlierEnd = withoutEnd.lastIndex(where: { ".!?\n".contains($0) }) {
+                    let preserved = String(withoutEnd[...earlierEnd]).trimmingCharacters(in: .whitespaces)
+                    let target = String(withoutEnd[withoutEnd.index(after: earlierEnd)...]).trimmingCharacters(in: .whitespaces)
+                    return (preserved, target)
+                }
+                return ("", withoutEnd)
+            }
+            let preserved = String(stripped[...lastEnd]).trimmingCharacters(in: .whitespaces)
+            let target = String(stripped[stripped.index(after: lastEnd)...]).trimmingCharacters(in: .whitespaces)
+            return (preserved, target)
+        }
+        return ("", stripped)
     }
 
     /// Handles "scratch that" / "never mind" / "forget that" / "start over":
@@ -301,18 +334,11 @@ enum RuleBasedDictationCleaner {
             }
             let before = ns.substring(to: match.range.location)
             let after = ns.substring(from: match.range.location + match.range.length)
-                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",.:;—–-")))
+                .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",.:;—–-")))
 
-            // Preserve any completed sentences before the aborted fragment.
-            let preservedPrefix: String
-            if let lastEnd = before.lastIndex(where: { ".!?\n".contains($0) }) {
-                preservedPrefix = String(before[...lastEnd]).trimmingCharacters(in: .whitespaces)
-            } else {
-                preservedPrefix = ""
-            }
+            let (preservedPrefix, _) = splitForRepair(before)
 
             if after.isEmpty {
-                // If user only said "... scratch that" at the end with nothing after, drop the aborted sentence.
                 text = preservedPrefix.isEmpty ? "" : preservedPrefix
             } else if preservedPrefix.isEmpty {
                 text = after
@@ -370,11 +396,12 @@ enum RuleBasedDictationCleaner {
 
     /// Resolves inline self-corrections like:
     /// - "meet at 3, actually no, 4" -> "meet at 4"
+    /// - "Let's meet at 3. Actually no, 4 tomorrow" -> "Let's meet at 4 tomorrow"
     /// - "send it to John, wait no, Sarah" -> "send it to Sarah"
     /// - "let's get pizza, sorry I mean sushi" -> "let's get sushi"
     /// - "let's go to the park, actually no, let's stay home" -> "let's stay home"
     private static func resolveInlineCorrections(_ input: String) -> String {
-        let cuePattern = #"(?i)[\s,;:—–\-]+\b(?:actually\s+no|no\s+wait|wait\s+no|actually\s+wait|sorry\s+no|sorry\s+i\s+meant|sorry\s+i\s+mean|i\s+meant|actually\s+make\s+(?:it|that)|make\s+(?:it|that)|or\s+rather)\b[\s,;:—–\-]+"#
+        let cuePattern = #"(?i)[\s.,;:!?—–\-]+\b(?:actually\s+no|no\s+wait|wait\s+no|actually\s+wait|sorry\s+no|sorry\s+i\s+meant|sorry\s+i\s+mean|i\s+meant|(?:actually|no|wait)\s+make\s+(?:it|that)|or\s+rather)\b[\s,;:—–\-]+"#
         guard let regex = try? NSRegularExpression(pattern: cuePattern) else { return input }
 
         var text = input
@@ -385,23 +412,13 @@ enum RuleBasedDictationCleaner {
             }
             let before = ns.substring(to: match.range.location)
             let after = ns.substring(from: match.range.location + match.range.length)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: .whitespaces)
             guard !after.isEmpty else {
                 text = before
                 continue
             }
 
-            // Split `before` into preserved completed sentences + current sentence fragment.
-            let preservedPrefix: String
-            let currentClause: String
-            if let lastEnd = before.lastIndex(where: { ".!?\n".contains($0) }) {
-                preservedPrefix = String(before[...lastEnd]).trimmingCharacters(in: .whitespaces)
-                currentClause = String(before[before.index(after: lastEnd)...]).trimmingCharacters(in: .whitespaces)
-            } else {
-                preservedPrefix = ""
-                currentClause = before.trimmingCharacters(in: .whitespaces)
-            }
-
+            let (preservedPrefix, currentClause) = splitForRepair(before)
             let afterTokens = after.split(whereSeparator: \.isWhitespace).map(String.init)
             let beforeTokens = currentClause.split(whereSeparator: \.isWhitespace).map(String.init)
             guard let firstAfter = afterTokens.first else { break }
@@ -413,23 +430,19 @@ enum RuleBasedDictationCleaner {
             } else if clauseRestartStarters.contains(firstAfterLower) && afterTokens.count >= 2 {
                 // Full clause restart (e.g. "let's go out, actually no, let's stay home").
                 rebuiltClause = after
+            } else if prepositionsAndArticles.contains(firstAfterLower),
+                      let matchIdx = beforeTokens.lastIndex(where: {
+                          $0.lowercased().trimmingCharacters(in: .punctuationCharacters) == firstAfterLower
+                      }),
+                      beforeTokens.count - matchIdx <= 4 {
+                // Replacement repeats a leading preposition/article ("go to the park" + "the beach" -> "go to the beach").
+                let kept = beforeTokens[..<matchIdx].joined(separator: " ")
+                rebuiltClause = kept.isEmpty ? after : "\(kept) \(after)"
             } else {
-                // Phrase or single-slot replacement.
-                // Check if the replacement repeats a leading preposition/article present near the end of `beforeTokens`
-                // (e.g. "meet at 3" + "at 4" -> "meet at 4", "go to the park" + "the beach" -> "go to the beach").
-                if prepositionsAndArticles.contains(firstAfterLower),
-                   let matchIdx = beforeTokens.lastIndex(where: {
-                       $0.lowercased().trimmingCharacters(in: .punctuationCharacters) == firstAfterLower
-                   }),
-                   beforeTokens.count - matchIdx <= 4 {
-                    let kept = beforeTokens[..<matchIdx].joined(separator: " ")
-                    rebuiltClause = kept.isEmpty ? after : "\(kept) \(after)"
-                } else {
-                    // Replace the trailing word(s) matching the replacement phrase length (up to 2 words).
-                    let replacementSpan = min(beforeTokens.count, replacementTokenCount(in: afterTokens))
-                    let kept = beforeTokens.dropLast(replacementSpan).joined(separator: " ")
-                    rebuiltClause = kept.isEmpty ? after : "\(kept) \(after)"
-                }
+                // Replace only the final slot token (preserving preceding prepositions/articles like "at" or "to").
+                let span = trailingReplacementSpan(beforeTokens: beforeTokens, afterTokens: afterTokens)
+                let kept = beforeTokens.dropLast(span).joined(separator: " ")
+                rebuiltClause = kept.isEmpty ? after : "\(kept) \(after)"
             }
 
             if preservedPrefix.isEmpty {
@@ -442,18 +455,21 @@ enum RuleBasedDictationCleaner {
         return text
     }
 
-    private static func replacementTokenCount(in afterTokens: [String]) -> Int {
-        // Count tokens up to the first punctuation/conjunction boundary, capped at 2 for safe slot replacement.
-        let boundaries: Set<String> = ["and", "or", "but", "because", "so", "then", "if", "when", "that", "which"]
-        var count = 0
-        for token in afterTokens {
-            let clean = token.lowercased().trimmingCharacters(in: .punctuationCharacters)
-            if count > 0 && boundaries.contains(clean) { break }
-            count += 1
-            if token.last.map({ ",.;:!?".contains($0) }) == true { break }
-            if count >= 2 { break }
+    private static func trailingReplacementSpan(beforeTokens: [String], afterTokens: [String]) -> Int {
+        guard beforeTokens.count >= 2 else { return min(1, beforeTokens.count) }
+        // Never eat a preposition or article right before the replaced value ("at 3" -> keep "at").
+        let penultimate = beforeTokens[beforeTokens.count - 2].lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if prepositionsAndArticles.contains(penultimate) {
+            return 1
         }
-        return max(1, count)
+        // Only drop 2 tokens when both before and after end/begin with a clear 2-word time/meridiem pair like "3 pm" -> "4 pm".
+        let lastBefore = beforeTokens[beforeTokens.count - 1].lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if afterTokens.count >= 2,
+           ["am", "pm", "o'clock"].contains(lastBefore),
+           ["am", "pm", "o'clock"].contains(afterTokens[1].lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+            return 2
+        }
+        return 1
     }
 
     /// Collapses immediate 1-word and 2-word stutters ("I I think" -> "I think", "we should we should" -> "we should").
@@ -472,7 +488,6 @@ enum RuleBasedDictationCleaner {
                     let prevEndsSentence = prev.last.map { ".!?".contains($0) } == true
                     if !prevEndsSentence, !currNorm.isEmpty, prevNorm == currNorm,
                        !intentionalDoubles.contains(currNorm) {
-                        // Keep the token that preserves trailing punctuation if present.
                         if token.last?.isPunctuation == true && prev.last?.isPunctuation != true {
                             singlePass[singlePass.count - 1] = token
                         }
@@ -535,42 +550,58 @@ enum RuleBasedDictationCleaner {
     private static func capitalizeSentenceStarts(_ input: String, capitalizeBeginning: Bool = true) -> String {
         var chars = Array(input)
         var shouldCap = capitalizeBeginning
-        for i in chars.indices {
+        var i = 0
+        while i < chars.count {
             let c = chars[i]
             if shouldCap && c.isLetter {
-                if let upper = String(c).uppercased().first {
+                // Preserve mixed-case technical/brand terms like "iPhone", "iOS", "macOS", "eBay".
+                var end = i + 1
+                while end < chars.count && (chars[end].isLetter || chars[end].isNumber) {
+                    end += 1
+                }
+                let hasInternalUpper = chars[(i + 1)..<end].contains(where: \.isUppercase)
+                if !hasInternalUpper, let upper = String(c).uppercased().first {
                     chars[i] = upper
                 }
                 shouldCap = false
-            } else if c == "\n" || ".!?".contains(c) {
+            } else if c == "\n" {
                 shouldCap = true
+            } else if ".!?".contains(c) {
+                // Only treat `.` as a sentence boundary when followed by whitespace or end-of-text,
+                // so embedded periods in identifiers/domains (`foo.bar`, `example.com`) stay intact.
+                let nextIndex = i + 1
+                if nextIndex >= chars.count || chars[nextIndex].isWhitespace || "\"'”’)]".contains(chars[nextIndex]) {
+                    shouldCap = true
+                }
             } else if !c.isWhitespace && !"\"'“‘([".contains(c) {
                 shouldCap = false
             }
+            i += 1
         }
         return String(chars)
     }
 
     private static func addTerminalPunctuationIfNeeded(_ input: String) -> String {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let last = trimmed.last else { return trimmed }
-        if ".!?…:;".contains(last) { return trimmed }
+        // Preserve trailing spoken line breaks while punctuating the last substantive line.
+        let trailingNewlines = String(input.reversed().prefix(while: { $0 == "\n" }))
+        let body = String(input.dropLast(trailingNewlines.count)).trimmingCharacters(in: .whitespaces)
+        guard !body.isEmpty, let last = body.last else { return input }
+        if ".!?…:;".contains(last) { return body + trailingNewlines }
 
-        // Extract the final sentence/line to determine whether it is a question.
-        let lastSegmentStart = trimmed.lastIndex(where: { ".!?\n".contains($0) })
-            .map { trimmed.index(after: $0) } ?? trimmed.startIndex
-        let lastSentence = String(trimmed[lastSegmentStart...]).trimmingCharacters(in: .whitespaces)
+        let lastSegmentStart = body.lastIndex(where: { ".!?\n".contains($0) })
+            .map { body.index(after: $0) } ?? body.startIndex
+        let lastSentence = String(body[lastSegmentStart...]).trimmingCharacters(in: .whitespaces)
         let words = lastSentence.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !words.isEmpty else { return trimmed }
+        guard !words.isEmpty else { return body + trailingNewlines }
 
         if isLikelyQuestion(lastSentence, words: words) {
-            return trimmed + "?"
+            return body + "?" + trailingNewlines
         }
-        let totalWords = trimmed.split(whereSeparator: \.isWhitespace)
+        let totalWords = body.split(whereSeparator: \.isWhitespace)
         if totalWords.count >= 2 {
-            return trimmed + "."
+            return body + "." + trailingNewlines
         }
-        return trimmed
+        return body + trailingNewlines
     }
 
     private static func isLikelyQuestion(_ sentence: String, words: [String]) -> Bool {
@@ -606,29 +637,39 @@ enum DictationInsertionFormatter {
     ]
 
     static func format(_ text: String, context: DictationCleanupContext) -> String {
-        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var value = text.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else { return "" }
 
         let before = context.beforeCursor ?? ""
         let after = context.afterCursor ?? ""
         let continuingSentence = !context.isSentenceStart && !before.isEmpty
+        let nextNonSpaceAfter = after.drop(while: { $0 == " " || $0 == "\t" }).first
 
-        if continuingSentence {
+        if continuingSentence && !value.hasPrefix("\n") {
             value = adjustLeadingCaseForMidSentence(value)
-            if after.first?.isLetter == true, value.hasSuffix("."), !value.hasSuffix("...") {
+        }
+
+        if value.hasSuffix("."), !value.hasSuffix("...") {
+            let nextIsSentencePunctuation = nextNonSpaceAfter.map { ".,!?;:".contains($0) } == true
+            let nextContinuesMidSentence = continuingSentence && nextNonSpaceAfter?.isLowercase == true
+            if nextIsSentencePunctuation || nextContinuesMidSentence {
                 value.removeLast()
             }
         }
 
         let needsLeadingSpace: Bool
-        if let lastBefore = before.last {
+        if value.hasPrefix("\n") {
+            needsLeadingSpace = false
+        } else if let lastBefore = before.last {
             needsLeadingSpace = !lastBefore.isWhitespace && !"([{\"'“‘/-—".contains(lastBefore)
         } else {
             needsLeadingSpace = false
         }
 
         let needsTrailingSpace: Bool
-        if let firstAfter = after.first {
+        if value.hasSuffix("\n") {
+            needsTrailingSpace = false
+        } else if let firstAfter = after.first {
             needsTrailingSpace = !firstAfter.isWhitespace && !".,!?;:)]}\"'”’".contains(firstAfter)
         } else {
             needsTrailingSpace = false
@@ -645,6 +686,24 @@ enum DictationInsertionFormatter {
         if firstWord.hasPrefix("I'") || firstWord.hasPrefix("I’") { return text }
         // Keep acronyms (API, NASA) and camelCase proper nouns (iPhone, GitHub) untouched.
         if firstWord.dropFirst().contains(where: \.isUppercase) { return text }
+        // Preserve proper names (people, places, organizations) recognized by on-device NLTagger.
+        if isProperName(firstWord, in: text) { return text }
         return firstChar.lowercased() + text.dropFirst()
+    }
+
+    private static func isProperName(_ firstWord: String, in text: String) -> Bool {
+        let tagger = NLTagger(tagSchemes: [.nameType])
+        // Probe inside a neutral English sentence so sentence-initial position doesn't bias NER.
+        for (prefix, subject) in [("I sent it to ", firstWord), ("In ", firstWord), ("Talk to ", text)] {
+            let probe = "\(prefix)\(subject) yesterday."
+            tagger.string = probe
+            tagger.setLanguage(.english, range: probe.startIndex..<probe.endIndex)
+            let wordStart = probe.index(probe.startIndex, offsetBy: prefix.count)
+            let (tag, _) = tagger.tag(at: wordStart, unit: .word, scheme: .nameType)
+            if tag == .personalName || tag == .placeName || tag == .organizationName {
+                return true
+            }
+        }
+        return false
     }
 }
