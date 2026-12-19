@@ -272,7 +272,7 @@ final class KeyboardSettings: UIView {
     private let columns = UIStackView()
     private let first = UIStackView()
     private let second = UIStackView()
-    private var inlineSelectRows = [UIStackView]()
+    private var inlineSelectRows = [(row: UIStackView, control: UISegmentedControl)]()
 
     init(
         preferences: KeyboardPreferences,
@@ -381,10 +381,14 @@ final class KeyboardSettings: UIView {
     private func updateInlineSelectLayout(columnWidth: CGFloat) {
         let stackVertically = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             || (columnWidth > 0 && columnWidth < 250)
-        for row in inlineSelectRows {
-            row.axis = stackVertically ? .vertical : .horizontal
-            row.alignment = stackVertically ? .fill : .center
-            row.spacing = stackVertically ? 4 : 8
+        for entry in inlineSelectRows {
+            entry.row.axis = stackVertically ? .vertical : .horizontal
+            entry.row.alignment = stackVertically ? .fill : .center
+            entry.row.spacing = stackVertically ? 4 : 8
+            entry.control.setContentHuggingPriority(
+                stackVertically ? .defaultLow : UILayoutPriority(749),
+                for: .horizontal
+            )
         }
     }
 
@@ -484,14 +488,14 @@ final class KeyboardSettings: UIView {
         let title = label(name)
         title.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let control = makeSegmentedControl(name, options, path)
-        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentHuggingPriority(UILayoutPriority(749), for: .horizontal)
         control.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = UIStackView(arrangedSubviews: [title, control])
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 8
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-        inlineSelectRows.append(row)
+        inlineSelectRows.append((row: row, control: control))
         column.addArrangedSubview(row)
     }
 }

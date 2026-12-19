@@ -903,6 +903,27 @@ final class KeyboardTests: XCTestCase {
         XCTAssertEqual(extensionSettings.tintColor, .monkeyTeal)
         XCTAssertEqual(previewKeyboard.tintColor, .monkeyTeal)
         XCTAssertEqual(extensionKeyboard.tintColor, .monkeyTeal)
+
+        // Accessibility Dynamic Type stacks Theme vertically without shrinking settings content width.
+        let accessibleSettings = KeyboardSettings(preferences: KeyboardPreferences(), preview: false, fullAccess: true)
+        accessibleSettings.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        accessibleSettings.updateTraitsIfNeeded()
+        accessibleSettings.frame = CGRect(x: 0, y: 0, width: width, height: preferredHeight)
+        accessibleSettings.setNeedsLayout()
+        accessibleSettings.layoutIfNeeded()
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews {
+                matches.append(contentsOf: findViews(of: type, in: subview))
+            }
+            return matches
+        }
+        let scroll = try XCTUnwrap(findViews(of: UIScrollView.self, in: accessibleSettings).first)
+        XCTAssertEqual(scroll.bounds.width, 704, accuracy: 1)
+        let themeControl = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: scroll).first { $0.accessibilityLabel == "Theme" })
+        let expectedColumnWidth = (704 - 4 - 52) / 2.0
+        XCTAssertEqual(themeControl.bounds.width, expectedColumnWidth, accuracy: 2)
     }
 }
 
