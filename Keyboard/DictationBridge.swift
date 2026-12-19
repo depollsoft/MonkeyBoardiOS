@@ -511,6 +511,8 @@ final class CompanionDictationRelay {
     private func handleEngineError(_ error: SpeechCaptureError) {
         let failedSession = currentSessionID
         stopHeartbeat()
+        finalizedText = ""
+        volatileText = ""
         audioLevel = 0
         let message = error.localizedDescription
         status = .error(message)
@@ -1085,8 +1087,10 @@ final class DictationController {
             }
         }
 
-        // Detect stalled start or suspended companion app when no terminal snapshot arrived.
+        // Detect stalled start, failed companion launch, or suspended relay when no terminal snapshot arrived.
         if case .starting = state, now - relayStartedAt > 3.5 {
+            failDisconnectedRelay()
+        } else if case .waitingForCompanionApp = state, now - relayStartedAt > 12.0 {
             failDisconnectedRelay()
         } else if case .listening = state, !relayAlive {
             failDisconnectedRelay()

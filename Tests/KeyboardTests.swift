@@ -2307,6 +2307,18 @@ final class DictationTests: XCTestCase {
             "Open https://example.com?name=alice"
         )
         XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanVerbatim("open https://example.com/i?user=i"),
+            "Open https://example.com/i?user=i"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("uh-huh, sounds good"),
+            "Uh-huh, sounds good."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Yesterday I meant to call you"),
+            "Yesterday I meant to call you."
+        )
+        XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("Don't start over"),
             "Don't start over."
         )
@@ -2367,6 +2379,18 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("that is really really good"),
             "That is really really good."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("I had had enough"),
+            "I had had enough."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Have a nice day"),
+            "Have a nice day."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Don't forget the meeting"),
+            "Don't forget the meeting."
         )
     }
 

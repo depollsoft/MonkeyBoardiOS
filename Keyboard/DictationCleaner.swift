@@ -205,7 +205,8 @@ private struct CleanedDictationOutput {
 /// self-corrections, collapses stutters, and restores punctuation and capitalization.
 enum RuleBasedDictationCleaner {
     private static let intentionalDoubles: Set<String> = [
-        "very", "really", "so", "too", "much", "more", "ha", "no", "yes", "bye", "far", "long", "many"
+        "very", "really", "so", "too", "much", "more", "ha", "no", "yes", "bye", "far", "long", "many",
+        "had", "is", "that"
     ]
 
     private static let questionStarters: Set<String> = [
@@ -220,6 +221,10 @@ enum RuleBasedDictationCleaner {
         "haven't", "hasn't", "hadn't"
     ]
 
+    private static let imperativeNonQuestions: [String] = [
+        "have a ", "have an ", "have fun", "have some ", "have good ",
+        "don't ", "do not ", "do your ", "do the ", "do it", "do this", "do that", "do me a "
+    ]
     private static let nonQuestionExclamatives: [String] = [
         "what a ", "what an ", "how nice", "how great", "how cool", "how awesome",
         "how funny", "how weird", "how strange", "how good", "how bad", "how sad",
@@ -396,10 +401,11 @@ enum RuleBasedDictationCleaner {
         return text
     }
 
-    /// Removes standalone vocal hesitations (um, uh, erm, hmm, etc.) without touching real words.
+    /// Removes standalone vocal hesitations (um, uh, erm, hmm, etc.) without touching real words
+    /// or hyphenated affirmatives like "uh-huh" / "mm-hmm".
     private static func removePureFillers(_ input: String) -> String {
         var text = input
-        let fillerPattern = #"(?i)(?:^|(?<=[\s,;:—–\-(]))(?:u+m+h*|u+h+m*|e+r+m*|h+m+m*|m+h+m+|uh-huh|mm-hmm)(?:(?=$|[\s,.;:!?—–\-)]))[,;]?"#
+        let fillerPattern = #"(?i)(?:^|(?<=[\s,;:—–(]))(?:u+m+h*|u+h+m*|e+r+m*|h+m+m*|m+h+m+)(?:(?=$|[\s,.;:!?—–)]))[,;]?"#
         text = replaceRegex(text, pattern: fillerPattern, with: "")
         return text
     }
@@ -447,7 +453,7 @@ enum RuleBasedDictationCleaner {
     /// - "let's get pizza, sorry I mean sushi" -> "let's get sushi"
     /// - "let's go to the park, actually no, let's stay home" -> "let's stay home"
     private static func resolveInlineCorrections(_ input: String) -> String {
-        let cuePattern = #"(?i)[\s.,;:!?—–\-]+\b(?:actually\s+no|no\s+wait|wait\s+no|actually\s+wait|sorry\s+no|sorry\s+i\s+meant|sorry\s+i\s+mean|i\s+meant|(?:actually|no|wait)\s+make\s+(?:it|that)|or\s+rather)\b[\s,;:—–\-]+"#
+        let cuePattern = #"(?i)[\s.,;:!?—–\-]+\b(?:actually\s+no|no\s+wait|wait\s+no|actually\s+wait|sorry\s+no|sorry\s+i\s+meant|sorry\s+i\s+mean|(?:no|actually|wait)\s+i\s+meant|(?:actually|no|wait)\s+make\s+(?:it|that)|or\s+rather)\b[\s,;:—–\-]+"#
         guard let regex = try? NSRegularExpression(pattern: cuePattern) else { return input }
 
         var text = input
@@ -606,12 +612,16 @@ enum RuleBasedDictationCleaner {
     }
 
     private static func fixPronounI(_ input: String) -> String {
-        var text = input
+        var protected = [String]()
+        var text = protectURLs(in: input, storage: &protected)
         text = replaceRegex(text, pattern: #"\bi\b"#, with: "I")
         text = replaceRegex(text, pattern: #"\bi'm\b"#, with: "I'm")
         text = replaceRegex(text, pattern: #"\bi've\b"#, with: "I've")
         text = replaceRegex(text, pattern: #"\bi'll\b"#, with: "I'll")
         text = replaceRegex(text, pattern: #"\bi'd\b"#, with: "I'd")
+        for (index, original) in protected.enumerated() {
+            text = text.replacingOccurrences(of: "\u{FFFC}URL\(index)\u{FFFC}", with: original)
+        }
         return text
     }
 
@@ -674,7 +684,8 @@ enum RuleBasedDictationCleaner {
 
     private static func isLikelyQuestion(_ sentence: String, words: [String]) -> Bool {
         let lower = sentence.lowercased()
-        if nonQuestionExclamatives.contains(where: { lower.hasPrefix($0) }) {
+        if nonQuestionExclamatives.contains(where: { lower.hasPrefix($0) })
+            || imperativeNonQuestions.contains(where: { lower.hasPrefix($0) }) {
             return false
         }
         if let first = words.first?.lowercased().trimmingCharacters(in: .punctuationCharacters),

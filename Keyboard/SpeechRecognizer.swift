@@ -67,6 +67,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     private var keepSessionWarm = false
     private var audioSessionActive = false
     private var captureGeneration: UInt64 = 0
+    private var finishingGeneration: UInt64?
 
     // SFSpeechRecognizer state
     private var sfRecognizer: SFSpeechRecognizer?
@@ -114,37 +115,49 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     func finish() async -> String {
-        captureGeneration &+= 1
+        let activeGeneration = captureGeneration
         guard isListening else {
+            captureGeneration &+= 1
             deactivateAudioSessionIfNeeded()
             return combinedTranscript()
         }
         isListening = false
+        finishingGeneration = activeGeneration
 
         stopAudioTap()
 
         if #available(iOS 26.0, *), let modern = modernSession as? ModernSpeechSession {
-            let finalText = await modern.finish()
             modernSession = nil
+            let finalText = await modern.finish()
+            guard captureGeneration == activeGeneration else {
+                return finalText
+            }
+            finishingGeneration = nil
+            captureGeneration &+= 1
             if !finalText.isEmpty {
                 committedText = finalText
                 currentSegmentText = ""
             }
+            let result = combinedTranscript()
             deactivateAudioSessionIfNeeded()
-            return combinedTranscript()
+            return result
         }
 
         sfRequestBox.endAudio()
         let result: String = await withCheckedContinuation { continuation in
             finishContinuation = continuation
-            // Bound wait so a quiet/stalled recognizer never hangs the UI.
+            // Bound wait so a quiet/stalled recognizer never hangs the UI, scoped to this generation.
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(900))
-                self?.resolveFinishContinuation()
+                self?.resolveFinishContinuation(for: activeGeneration)
             }
         }
-        cleanupLegacyRecognizer()
-        deactivateAudioSessionIfNeeded()
+        if captureGeneration == activeGeneration {
+            finishingGeneration = nil
+            captureGeneration &+= 1
+            cleanupLegacyRecognizer()
+            deactivateAudioSessionIfNeeded()
+        }
         return result
     }
 
@@ -160,15 +173,17 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     private func cancelInternal(deactivateSession: Bool) async {
+        let previousFinishing = finishingGeneration
+        finishingGeneration = nil
         captureGeneration &+= 1
         isListening = false
         stopAudioTap()
         if #available(iOS 26.0, *), let modern = modernSession as? ModernSpeechSession {
-            await modern.cancel()
             modernSession = nil
+            await modern.cancel()
         }
         cleanupLegacyRecognizer()
-        resolveFinishContinuation()
+        resolveFinishContinuation(for: previousFinishing)
         committedText = ""
         currentSegmentText = ""
         latestLevel = 0
@@ -450,8 +465,10 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         sfTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] transcript, isFinal, error in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // Ignore callbacks from superseded sessions unless finishing this segment.
-                guard self.captureGeneration == generation || self.finishContinuation != nil else { return }
+                // Only accept callbacks belonging to the active capture or the specific capture being finalized.
+                let isActive = self.isListening && self.captureGeneration == generation
+                let isFinishingThis = self.finishingGeneration == generation
+                guard isActive || isFinishingThis else { return }
                 if let transcript {
                     if isFinal {
                         self.committedText = Self.joinSegments(self.committedText, transcript)
@@ -461,11 +478,11 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
                             volatileText: "",
                             audioLevel: self.latestLevel
                         ))
-                        if self.isListening && self.captureGeneration == generation {
+                        if isActive {
                             // Restart recognition seamlessly after an automatic finalization pause/limit.
                             self.beginLegacyRecognitionSegment(recognizer: recognizer, generation: generation)
-                        } else {
-                            self.resolveFinishContinuation()
+                        } else if isFinishingThis {
+                            self.resolveFinishContinuation(for: generation)
                         }
                     } else {
                         self.currentSegmentText = transcript
@@ -479,9 +496,9 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
                 if let error {
                     let nsError = error as NSError
                     let isCancellation = nsError.domain == "kAFAssistantErrorDomain" && [216, 209, 1110].contains(nsError.code)
-                    if !self.isListening {
-                        self.resolveFinishContinuation()
-                    } else if !isCancellation {
+                    if isFinishingThis {
+                        self.resolveFinishContinuation(for: generation)
+                    } else if isActive && !isCancellation {
                         self.handleCaptureFailure(.failed(error.localizedDescription), generation: generation)
                     }
                 }
@@ -496,7 +513,10 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         sfRecognizer = nil
     }
 
-    private func resolveFinishContinuation() {
+    private func resolveFinishContinuation(for generation: UInt64? = nil) {
+        if let generation, let expected = finishingGeneration, expected != generation {
+            return
+        }
         guard let continuation = finishContinuation else { return }
         finishContinuation = nil
         continuation.resume(returning: combinedTranscript())

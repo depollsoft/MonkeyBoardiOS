@@ -681,7 +681,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             let context = wordContext
             suggestions.update(context, autoCorrect: canAutoCorrect,
                                tapPoints: activeTapPoints(for: context), keyMap: keyMap)
-        } else if !host.allowsCorrection {
+        } else if !host.allowsCorrection && dictationInsertion == nil {
             suggestions.update(nil)
         }
     }
@@ -1217,9 +1217,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         swipeInsertion = nil
         correction = nil
         keepSpellingContext = nil
+        let hadSelection = host.hasSelection
         let before = host.beforeCursor ?? ""
         let after = host.afterCursor ?? ""
         host.apply(.insert(formatted.inserted))
+        if hadSelection {
+            dictationInsertion = nil
+            sync(cursorMoved: true)
+            return
+        }
         let leading = String(before.suffix(20))
         let alternate = delivery.usedSmartCleanup && formatted.raw != formatted.inserted
             ? formatted.raw

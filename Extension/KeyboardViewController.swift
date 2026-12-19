@@ -95,7 +95,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     func openURL(_ url: URL) -> Bool {
-        guard hasFullAccess else { return false }
+        // Allow opening Settings even when Full Access is off so the Full Access prompt button can try it.
+        if !hasFullAccess && url.absoluteString != UIApplication.openSettingsURLString {
+            return false
+        }
         let selector = #selector(URLOpeningResponder.openURL(_:options:completionHandler:))
         var responder: UIResponder? = self
         while let current = responder {
