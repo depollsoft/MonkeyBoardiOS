@@ -61,8 +61,7 @@ final class KeyButton: UIControl {
     /// Visual keycap frame expressed in superview coordinates, used by forgiving hit-testing
     /// so asymmetric breathing gaps (Shift/Z and M/Delete) do not skew touch targets.
     var capFrameInSuperview: CGRect {
-        let localCap = cap.frame.isEmpty ? computedCapRect(for: bounds) : cap.frame
-        return localCap.offsetBy(dx: frame.minX, dy: frame.minY)
+        computedCapRect(for: bounds).offsetBy(dx: frame.minX, dy: frame.minY)
     }
 
     private func computedCapRect(for rect: CGRect) -> CGRect {
@@ -513,7 +512,7 @@ final class KeyButton: UIControl {
 
     private func trace(_ touch: UITouch, event: UIEvent?) {
         guard let start = stroke.first else { return }
-        let swipeThreshold = min(15, min(bounds.width, bounds.height) * 0.42)
+        let swipeThreshold = max(16, min(19, min(bounds.width, bounds.height) * 0.45))
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
             let point = sample.location(in: superview)
             if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
