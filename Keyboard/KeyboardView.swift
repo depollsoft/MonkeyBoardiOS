@@ -115,6 +115,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         dictation.onStateChange = { [weak self] state in self?.handleDictationState(state) }
         dictation.onDeliver = { [weak self] delivery in self?.insertDictation(delivery) }
+        tintColor = .monkeyTeal
         layer.cornerCurve = .continuous
         layer.cornerRadius = 30
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
@@ -172,14 +173,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         suggestions.applyTheme(preferences.theme)
     }
 
+    private var bottomPadding: CGFloat {
+        host?.isPreview == true ? 16 : safeAreaInsets.bottom
+    }
+
+    private var panelFrame: CGRect {
+        CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - bottomPadding))
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView?.frame = bounds
+        panel?.frame = panelFrame
         guard bounds.width > 0, bounds.height > 10 else { return }
         let layout = KeyboardLayout(size: bounds.size, layer: state.layer, showsGlobe: showsGlobe,
                                     tools: preferences.tools, safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
                                     splitEnabled: preferences.split, numberRow: preferences.numbers,
-                                    bottomPadding: host?.isPreview == true ? 16 : safeAreaInsets.bottom)
+                                    bottomPadding: bottomPadding)
         settingsButton.isHidden = panel != nil
         settingsButton.frame = layout.settingsFrame
         dismissButton.isHidden = panel != nil
@@ -1207,8 +1217,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         settingsButton.isHidden = true
         dismissButton.isHidden = true
         let container = UIView()
-        container.frame = bounds
-        container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.frame = panelFrame
         container.accessibilityViewIsModal = true
         addSubview(container)
         panel = container
@@ -1279,8 +1288,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         dismissPanel()
         let settings = KeyboardSettings(preferences: preferences, preview: host?.isPreview == true,
                                         fullAccess: host?.hasFullAccess ?? true)
-        settings.frame = bounds
-        settings.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        settings.frame = panelFrame
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences
@@ -1345,8 +1353,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func presentDictationPanel(cancelExisting: Bool = true) {
         dismissPanel(cancelActiveDictation: cancelExisting)
         let view = DictationPanel(smartCleanup: preferences.smartDictation)
-        view.frame = bounds
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.frame = panelFrame
         view.onCancel = { [weak self] in
             self?.keyFeedback()
             self?.dictation.cancel()

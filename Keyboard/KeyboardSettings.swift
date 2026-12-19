@@ -254,6 +254,14 @@ struct AppVersion: Equatable {
     }
 }
 
+extension UIColor {
+    static let monkeyTeal = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.27, green: 0.85, blue: 0.76, alpha: 1)
+            : UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
+    }
+}
+
 /// Lives in the keyboard itself so installed settings work without Full Access.
 final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
@@ -264,6 +272,7 @@ final class KeyboardSettings: UIView {
     private let columns = UIStackView()
     private let first = UIStackView()
     private let second = UIStackView()
+    private var inlineSelectRows = [(row: UIStackView, control: UISegmentedControl)]()
 
     init(
         preferences: KeyboardPreferences,
@@ -273,6 +282,7 @@ final class KeyboardSettings: UIView {
     ) {
         self.preferences = preferences
         super.init(frame: .zero)
+        tintColor = .monkeyTeal
         accessibilityViewIsModal = true
         let done = UIButton(type: .system)
         done.setTitle("Done", for: .normal)
@@ -300,7 +310,7 @@ final class KeyboardSettings: UIView {
         footnote.textAlignment = .center
         let content = UIStackView(arrangedSubviews: [header, scroll, footnote])
         content.axis = .vertical
-        content.spacing = 6
+        content.spacing = 4
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         for column in [first, second] {
@@ -318,17 +328,19 @@ final class KeyboardSettings: UIView {
         versionLabel.accessibilityIdentifier = "settings.version"
         let scrollContent = UIStackView(arrangedSubviews: [columns, versionLabel])
         scrollContent.axis = .vertical
-        scrollContent.spacing = 12
+        scrollContent.spacing = 8
+        scrollContent.isLayoutMarginsRelativeArrangement = true
+        scrollContent.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
         scrollContent.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(scrollContent)
         let width = content.widthAnchor.constraint(equalToConstant: 704)
         width.priority = .defaultHigh
         NSLayoutConstraint.activate([
             width,
-            content.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32),
-            content.centerXAnchor.constraint(equalTo: centerXAnchor),
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
+            content.widthAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.widthAnchor, constant: -32),
+            content.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
             done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
@@ -338,24 +350,63 @@ final class KeyboardSettings: UIView {
             scrollContent.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             scrollContent.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: KeyboardSettings, _: UITraitCollection) in
+            view.setNeedsLayout()
+        }
         showPage()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            flashScrollIndicatorsIfNeeded()
+        }
+    }
+
     override func layoutSubviews() {
-        let wide = bounds.width >= 640
+        let safeWidth = max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right)
+        let wide = safeWidth >= 640
         columns.axis = wide ? .horizontal : .vertical
         columns.distribution = wide ? .fillEqually : .fill
         columns.alignment = wide ? .top : .fill
         columns.spacing = wide ? 52 : 2
+        let contentWidth = min(704, max(0, safeWidth - 32))
+        let columnWidth = wide ? (contentWidth - 52) / 2 : contentWidth
+        updateInlineSelectLayout(columnWidth: columnWidth)
         super.layoutSubviews()
+    }
+
+    private func updateInlineSelectLayout(columnWidth: CGFloat) {
+        let stackVertically = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            || (columnWidth > 0 && columnWidth < 250)
+        for entry in inlineSelectRows {
+            entry.row.axis = stackVertically ? .vertical : .horizontal
+            entry.row.alignment = stackVertically ? .fill : .center
+            entry.row.spacing = stackVertically ? 4 : 8
+            entry.control.setContentHuggingPriority(
+                stackVertically ? .defaultLow : UILayoutPriority(749),
+                for: .horizontal
+            )
+        }
+    }
+
+    private func flashScrollIndicatorsIfNeeded() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.layoutIfNeeded()
+            if self.scroll.contentSize.height > self.scroll.bounds.height + 1 {
+                self.scroll.flashScrollIndicators()
+            }
+        }
     }
 
     private func showPage() {
         for column in [first, second] {
             column.arrangedSubviews.forEach { $0.removeFromSuperview() }
         }
+        inlineSelectRows.removeAll()
         scroll.setContentOffset(.zero, animated: false)
         switch tabs.selectedSegmentIndex {
         case 0:
@@ -364,7 +415,7 @@ final class KeyboardSettings: UIView {
             toggle(second, "Number row", \.numbers)
             toggle(second, "Symbol hints", \.hints)
             toggle(second, "Split on wide screens", \.split)
-            select(second, "Theme", KeyboardPreferences.Theme.allCases, \.theme)
+            inlineSelect(second, "Theme", KeyboardPreferences.Theme.allCases, \.theme)
         case 1:
             toggle(first, "Auto-Correction", \.autoCorrect)
             toggle(first, "Auto-Capitalization", \.autoCapitalize)
@@ -377,6 +428,8 @@ final class KeyboardSettings: UIView {
             select(second, "Hold for symbols", KeyboardPreferences.Hold.allCases, \.hold)
             toggle(second, "Key clicks", \.clicks)
         }
+        setNeedsLayout()
+        flashScrollIndicatorsIfNeeded()
     }
 
     private func label(_ text: String) -> UILabel {
@@ -399,13 +452,13 @@ final class KeyboardSettings: UIView {
         let row = UIStackView(arrangedSubviews: [label(name), control])
         row.alignment = .center
         row.spacing = 8
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         column.addArrangedSubview(row)
     }
 
-    private func select<Option: RawRepresentable & Equatable>(
-        _ column: UIStackView, _ name: String, _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
-    ) where Option.RawValue == String {
+    private func makeSegmentedControl<Option: RawRepresentable & Equatable>(
+        _ name: String, _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
+    ) -> UISegmentedControl where Option.RawValue == String {
         let control = UISegmentedControl(items: options.map(\.rawValue))
         control.accessibilityLabel = name
         control.selectedSegmentIndex = options.firstIndex(of: preferences[keyPath: path]) ?? 0
@@ -414,11 +467,35 @@ final class KeyboardSettings: UIView {
             self.preferences[keyPath: path] = options[control.selectedSegmentIndex]
             self.onChange?(self.preferences)
         }, for: .valueChanged)
+        return control
+    }
+
+    private func select<Option: RawRepresentable & Equatable>(
+        _ column: UIStackView, _ name: String, _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
+    ) where Option.RawValue == String {
+        let control = makeSegmentedControl(name, options, path)
         let group = UIStackView(arrangedSubviews: [label(name), control])
         group.axis = .vertical
-        group.spacing = 5
+        group.spacing = 4
         group.isLayoutMarginsRelativeArrangement = true
-        group.directionalLayoutMargins = .init(top: 4, leading: 0, bottom: 6, trailing: 0)
+        group.directionalLayoutMargins = .init(top: 2, leading: 0, bottom: 4, trailing: 0)
         column.addArrangedSubview(group)
+    }
+
+    private func inlineSelect<Option: RawRepresentable & Equatable>(
+        _ column: UIStackView, _ name: String, _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
+    ) where Option.RawValue == String {
+        let title = label(name)
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let control = makeSegmentedControl(name, options, path)
+        control.setContentHuggingPriority(UILayoutPriority(749), for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [title, control])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        inlineSelectRows.append((row: row, control: control))
+        column.addArrangedSubview(row)
     }
 }
