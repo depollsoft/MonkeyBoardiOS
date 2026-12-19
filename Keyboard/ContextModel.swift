@@ -13,6 +13,7 @@ struct SurroundingContext: Equatable, Sendable {
     let afterClauseBreak: Bool
     let beforeClauseBreak: Bool
     let nearbyWords: Set<String>
+    let recentWords: Set<String>
 
     static let empty = SurroundingContext(
         previous2: nil,
@@ -22,7 +23,8 @@ struct SurroundingContext: Equatable, Sendable {
         atSentenceStart: false,
         afterClauseBreak: false,
         beforeClauseBreak: false,
-        nearbyWords: []
+        nearbyWords: [],
+        recentWords: []
     )
 
     var hasNeighborWords: Bool {
@@ -37,8 +39,9 @@ struct SurroundingContext: Equatable, Sendable {
         let right = parseRight(afterWindow)
 
         var nearby = Set<String>()
-        collectNearbyWords(in: beforeWindow, into: &nearby)
-        collectNearbyWords(in: afterWindow, into: &nearby)
+        var recent = Set<String>()
+        collectContextWords(in: beforeWindow, nearby: &nearby, recent: &recent)
+        collectContextWords(in: afterWindow, nearby: &nearby, recent: &recent)
         if let p1 = left.previous1 { nearby.remove(p1) }
         if let n1 = right.next1 { nearby.remove(n1) }
 
@@ -50,7 +53,8 @@ struct SurroundingContext: Equatable, Sendable {
             atSentenceStart: left.atSentenceStart,
             afterClauseBreak: left.afterClauseBreak,
             beforeClauseBreak: right.beforeClauseBreak,
-            nearbyWords: nearby
+            nearbyWords: nearby,
+            recentWords: recent
         )
     }
 
@@ -94,7 +98,7 @@ struct SurroundingContext: Equatable, Sendable {
         var afterClauseBreak = false
 
         // Skip trailing horizontal whitespace and opening quotes/parens immediately before cursor.
-        while i >= 0 && (chars[i] == " " || chars[i] == "\t" || "([{\"“‘".contains(chars[i])) {
+        while i >= 0 && (chars[i] == " " || chars[i] == "\t" || "([{\"“‘'".contains(chars[i])) {
             i -= 1
         }
         if i < 0 {
@@ -129,7 +133,7 @@ struct SurroundingContext: Equatable, Sendable {
 
         // Read previous2 if within the same clause.
         var j = nextIndex
-        while j >= 0 && (chars[j] == " " || chars[j] == "\t" || "([{\"“‘".contains(chars[j])) {
+        while j >= 0 && (chars[j] == " " || chars[j] == "\t" || "([{\"“‘'".contains(chars[j])) {
             j -= 1
         }
         var w2: String? = nil
@@ -170,10 +174,21 @@ struct SurroundingContext: Equatable, Sendable {
         guard i < chars.count else {
             return RightParse(next1: nil, next2: nil, beforeClauseBreak: false)
         }
-        if isSentenceBoundary(chars[i]) || isClausePunctuation(chars[i]) || ")]}\"'”’".contains(chars[i]) {
+        if isSentenceBoundary(chars[i]) || isClausePunctuation(chars[i]) || ")]}”’".contains(chars[i]) {
             return RightParse(next1: nil, next2: nil, beforeClauseBreak: true)
         }
-        while i < chars.count && "([{\"“‘".contains(chars[i]) {
+        // Distinguish opening straight quotes followed by a word (e.g. ` "going now"`)
+        // from closing quotes that terminate the current phrase (e.g. `" and then`).
+        if chars[i] == "\"" || chars[i] == "'" {
+            var peek = i
+            while peek < chars.count && "([{\"“‘'".contains(chars[peek]) {
+                peek += 1
+            }
+            guard peek < chars.count && chars[peek].isLetter else {
+                return RightParse(next1: nil, next2: nil, beforeClauseBreak: true)
+            }
+        }
+        while i < chars.count && "([{\"“‘'".contains(chars[i]) {
             i += 1
         }
         guard let (w1, afterW1) = readWordForward(chars, from: i) else {
@@ -206,21 +221,24 @@ struct SurroundingContext: Equatable, Sendable {
         return (token, i)
     }
 
-    private static func collectNearbyWords(in text: String, into result: inout Set<String>) {
+    private static func collectContextWords(in text: String, nearby: inout Set<String>, recent: inout Set<String>) {
         var current = ""
+        func flush() {
+            guard current.count >= 2, let normalized = normalizeToken(current), normalized.count >= 2 else { return }
+            recent.insert(normalized)
+            if normalized.count >= 4 {
+                nearby.insert(normalized)
+            }
+        }
         for ch in text {
             if isWordChar(ch) {
                 current.append(ch)
             } else {
-                if current.count >= 4, let normalized = normalizeToken(current), normalized.count >= 4 {
-                    result.insert(normalized)
-                }
+                flush()
                 current.removeAll(keepingCapacity: true)
             }
         }
-        if current.count >= 4, let normalized = normalizeToken(current), normalized.count >= 4 {
-            result.insert(normalized)
-        }
+        flush()
     }
 }
 
@@ -600,11 +618,31 @@ struct ContextLanguageModel: Sendable {
         }
 
         // Boost candidates that also bridge cleanly into the following word when editing mid-sentence.
+        // If left context was unknown and produced no candidates, seed directly from bigram predecessors
+        // of the following word so right context works independently of left-word coverage.
         if !context.beforeClauseBreak, let n1 = context.next1, let n1ID = wordToID[n1] {
-            for (candID, current) in scores {
-                let rightQ = bigramScore(w1: candID, w2: n1ID)
-                if rightQ > 0 {
-                    scores[candID] = current + 0.85 * max(0, dequantize(rightQ) - logMin)
+            if scores.isEmpty {
+                let n2ID = context.next2.flatMap { wordToID[$0] }
+                for idx in 0..<bigramKeys.count {
+                    let key = bigramKeys[idx]
+                    guard UInt16(key & 0xFFFF) == n1ID else { continue }
+                    let w1 = UInt16(key >> 16)
+                    guard w1 >= 2 else { continue }
+                    var score = 0.85 * max(0, dequantize(bigramScores[idx]) - logMin)
+                    if let n2ID {
+                        let rightTriQ = trigramScore(w1: w1, w2: n1ID, w3: n2ID)
+                        if rightTriQ > 0 {
+                            score += 0.45 * max(0, dequantize(rightTriQ) - logMin)
+                        }
+                    }
+                    scores[w1, default: 0] += score
+                }
+            } else {
+                for (candID, current) in scores {
+                    let rightQ = bigramScore(w1: candID, w2: n1ID)
+                    if rightQ > 0 {
+                        scores[candID] = current + 0.85 * max(0, dequantize(rightQ) - logMin)
+                    }
                 }
             }
         }
@@ -662,6 +700,20 @@ struct ContextLanguageModel: Sendable {
             if !context.afterClauseBreak {
                 let p2ID: UInt16? = context.previous2.flatMap { wordToID[$0] } ?? Self.bosID
                 if let p2ID { collectTrigrams(of: p2ID, p1ID) }
+            }
+        }
+
+        // Seed from bigram predecessors of the following word when left context had no matches.
+        if candidateIDs.isEmpty, !context.beforeClauseBreak, let n1 = context.next1, let n1ID = wordToID[n1] {
+            for idx in 0..<bigramKeys.count {
+                let key = bigramKeys[idx]
+                guard UInt16(key & 0xFFFF) == n1ID else { continue }
+                let w1 = UInt16(key >> 16)
+                guard w1 >= 2 else { continue }
+                let w = vocab[Int(w1)]
+                if w.hasPrefix(lowerPrefix) && w != lowerPrefix {
+                    candidateIDs.insert(w1)
+                }
             }
         }
 

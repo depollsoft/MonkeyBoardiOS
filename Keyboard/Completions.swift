@@ -263,8 +263,9 @@ final class Completions {
         guard contextModel.isLoaded, surrounding.hasNeighborWords,
               !Self.protectedTerms.contains(lower), !userDictionary.contains(lower) else { return nil }
         let word = context.prefix
-        // Preserve mid-sentence capitalized proper nouns (e.g. "Lime", "Well").
+        // Preserve mid-sentence capitalized proper nouns (e.g. "Lime", "Well") and words already used nearby.
         if word != lower && !surrounding.atSentenceStart { return nil }
+        if surrounding.recentWords.contains(lower) { return nil }
 
         // 1. Ambiguous contractions (its/it's, well/we'll, were/we're, ill/I'll, id/I'd, lets/let's, wed/we'd).
         if let contraction = suggestedContractions[lower] {
@@ -279,7 +280,6 @@ final class Completions {
         // 2. Uncommon real word typed with a single adjacent-key slip into a super-common contextual fit.
         guard lower.count >= 3,
               let typedRank = ranks[lower], typedRank >= 1_500,
-              !surrounding.nearbyWords.contains(lower),
               (!surrounding.afterClauseBreak || surrounding.next1 != nil) else { return nil }
         let typedFit = contextModel.contextualFit(for: lower, in: surrounding)
         guard typedFit <= 0.6 else { return nil }
@@ -475,28 +475,41 @@ final class Completions {
         let isInterior = index > 0 && index < chars.count - 1
         let maxRank = isInterior ? 12_000 : 3000
         let ranks = SwipeLexicon.shared.commonWords
-        var best: (word: String, score: Double)?
+        let useContext = surrounding.hasNeighborWords && contextModel.isLoaded
+        var bestPlain: (word: String, priority: Int, rank: Int)?
+        var bestContextual: (word: String, score: Double)?
         for (priority, replacement) in letters.enumerated() {
             var candidate = chars
             candidate[index] = replacement
             let text = String(candidate)
             if let sub = substitutions[text] { return sub }
-            let contextAdj = surrounding.hasNeighborWords
-                ? contextModel.correctionCostAdjustment(for: text, in: surrounding)
-                : 0
+            let resolvedRank: Int?
             if let rank = ranks[text], rank < maxRank {
-                let score = Double(priority) * 0.45 + 0.24 * log(Double(rank + 10)) + contextAdj
-                if best == nil || score < best!.score { best = (text, score) }
+                resolvedRank = rank
             } else if isInterior, chars.count >= 4 {
                 let range = NSRange(location: 0, length: text.utf16.count)
-                if checker.rangeOfMisspelledWord(in: text, range: range, startingAt: 0,
-                                                 wrap: false, language: "en_US").location == NSNotFound {
-                    let score = Double(priority) * 0.45 + 0.24 * log(10_010.0) + contextAdj
-                    if best == nil || score < best!.score { best = (text, score) }
+                resolvedRank = checker.rangeOfMisspelledWord(in: text, range: range, startingAt: 0,
+                                                             wrap: false, language: "en_US").location == NSNotFound
+                    ? 10_000 : nil
+            } else {
+                resolvedRank = nil
+            }
+            guard let resolvedRank else { continue }
+            if useContext {
+                let contextAdj = contextModel.correctionCostAdjustment(for: text, in: surrounding)
+                let score = Double(priority) * 0.75 + 0.24 * log(Double(resolvedRank + 10)) + contextAdj
+                if bestContextual == nil || score < bestContextual!.score {
+                    bestContextual = (text, score)
+                }
+            } else {
+                if bestPlain == nil || (priority, resolvedRank) < (bestPlain!.priority, bestPlain!.rank) {
+                    bestPlain = (text, priority, resolvedRank)
                 }
             }
         }
-        if let direct = best?.word { return dictionaryCapitalization(for: direct) ?? direct }
+        if let direct = useContext ? bestContextual?.word : bestPlain?.word {
+            return dictionaryCapitalization(for: direct) ?? direct
+        }
         // For longer words with an interior accidental digit plus one missed/swapped letter
         // (e.g. "frg8ving" -> "forgiving"), recover the spelling after mapping the digit.
         if isInterior, chars.count >= 5 {

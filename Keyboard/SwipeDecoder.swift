@@ -239,17 +239,26 @@ struct SwipeLexicon: Sendable {
         let base = nextKeyPrediction(for: prefix)
         guard let context, contextModel.isLoaded, context.hasNeighborWords else { return base }
 
-        var cleanBytes = [UInt8]()
-        cleanBytes.reserveCapacity(prefix.utf8.count)
-        for byte in prefix.utf8 {
-            let lower = byte | 32
-            if (97...122).contains(lower) { cleanBytes.append(lower) }
+        let normalized = prefix.replacingOccurrences(of: "’", with: "'")
+        var lookupBytes = [UInt8]()
+        lookupBytes.reserveCapacity(normalized.utf8.count)
+        var letterCount = 0
+        for byte in normalized.utf8 {
+            if byte == 39 { // '\''
+                lookupBytes.append(byte)
+            } else {
+                let lower = byte | 32
+                if (97...122).contains(lower) {
+                    lookupBytes.append(lower)
+                    letterCount += 1
+                }
+            }
         }
 
         var contextCounts = Array(repeating: 0.0, count: 26)
         var contextTotal = 0.0
 
-        if cleanBytes.isEmpty {
+        if letterCount == 0 {
             let predictions = contextModel.nextWordPredictions(in: context, limit: 12)
             for (rank, word) in predictions.enumerated() {
                 let firstByte = word.utf8.first.map { $0 | 32 } ?? 0
@@ -265,23 +274,28 @@ struct SwipeLexicon: Sendable {
             return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: base.endOfWordProbability)
         }
 
-        let clean = String(decoding: cleanBytes, as: UTF8.self)
-        let prefixLength = cleanBytes.count
-        let matches = contextModel.prefixPredictions(for: clean, in: context, limit: 10)
+        let lookup = String(decoding: lookupBytes, as: UTF8.self)
+        let prefixLength = lookupBytes.count
+        let matches = contextModel.prefixPredictions(for: lookup, in: context, limit: 10)
         for item in matches {
             let lower = item.word.lowercased()
             let utf8 = lower.utf8
             guard utf8.count > prefixLength else { continue }
-            let nextByte = utf8[utf8.index(utf8.startIndex, offsetBy: prefixLength)]
+            var idx = utf8.index(utf8.startIndex, offsetBy: prefixLength)
+            while idx < utf8.endIndex && utf8[idx] == 39 {
+                idx = utf8.index(after: idx)
+            }
+            guard idx < utf8.endIndex else { continue }
+            let nextByte = utf8[idx]
             guard (97...122).contains(nextByte) else { continue }
             let weight = exp(min(item.fit, 10.0) * 0.45)
             contextCounts[Int(nextByte - 97)] += weight
             contextTotal += weight
         }
 
-        let exactFit = contextModel.contextualFit(for: clean, in: context)
+        let exactFit = contextModel.contextualFit(for: lookup, in: context)
         var endProb = base.endOfWordProbability
-        if exactFit > 2.5 && commonWords[clean] != nil {
+        if exactFit > 2.5 && commonWords[lookup] != nil {
             endProb = min(0.95, max(endProb, 0.25 + min(0.55, exactFit * 0.05)))
         }
 

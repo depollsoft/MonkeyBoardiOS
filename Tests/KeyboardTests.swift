@@ -3437,6 +3437,19 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertFalse(afterClause.atSentenceStart)
         XCTAssertTrue(afterClause.afterClauseBreak)
         XCTAssertEqual(afterClause.previous1, "actually")
+
+        // Opening straight single and double quotes preserve surrounding words on both sides,
+        // while closing straight quotes still mark a clause break.
+        let openSingleBefore = SurroundingContext.extract(before: "I said '", after: "")
+        XCTAssertEqual(openSingleBefore.previous2, "i")
+        XCTAssertEqual(openSingleBefore.previous1, "said")
+        let openDoubleAfter = SurroundingContext.extract(before: "We ", after: " \"going now\"")
+        XCTAssertFalse(openDoubleAfter.beforeClauseBreak)
+        XCTAssertEqual(openDoubleAfter.next1, "going")
+        XCTAssertEqual(openDoubleAfter.next2, "now")
+        let closeDoubleAfter = SurroundingContext.extract(before: "We ", after: "\" and then")
+        XCTAssertTrue(closeDoubleAfter.beforeClauseBreak)
+        XCTAssertNil(closeDoubleAfter.next1)
     }
 
     func testContextLanguageModelLoadsAndScoresSurroundings() {
@@ -3580,15 +3593,21 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(fix("I wsnt", after: " to go"), "want")
         XCTAssertEqual(fix("she wsnt", after: " home"), "went")
 
-        // Ambiguous contractions resolve when context is clear, and stay literal otherwise.
+        // Ambiguous contractions resolve when context is clear, and stay literal otherwise,
+        // including when the literal word (even short ones like "ill"/"lets") appeared earlier nearby.
         XCTAssertEqual(fix("its", after: " going to rain"), "it's")
         XCTAssertNil(fix("in its"))
         XCTAssertNil(fix("its"))
         XCTAssertEqual(fix("ill", after: " be there"), "I'll")
         XCTAssertNil(fix("I feel ill"))
+        XCTAssertNil(fix("I felt ill. ill", after: " be there"))
         XCTAssertEqual(fix("lets", after: " go home"), "let's")
         XCTAssertNil(fix("he lets"))
+        XCTAssertNil(fix("He lets us go. lets", after: " go home"))
         XCTAssertNil(fix("they were", after: " going"))
+
+        // Accidental digit recovery preserves nearest-letter priority when no surrounding context exists.
+        XCTAssertEqual(fix("b8t"), "bit")
 
         // Suggestion strip surfaces and bolds contextual real-word fix when autoCorrect is on.
         let limeCtx = try XCTUnwrap(WordContext(before: "it still feels lime", after: "", selected: false, shift: .off))
@@ -3617,6 +3636,12 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual((try suggest("I want t"))[1], "to")
         XCTAssertEqual((try suggest("I don't k"))[1], "know")
         XCTAssertEqual((try suggest("I w", after: " to go"))[1], "want")
+
+        // Right context still seeds predictions when the preceding word is outside the model.
+        let rightOnlyNext = try suggest("Zorgblat ", after: " much")
+        XCTAssertTrue(rightOnlyNext.contains("too") || rightOnlyNext.contains("so") || rightOnlyNext.contains("how"),
+                      "Expected right-context next-word predictions before 'much', got \(rightOnlyNext)")
+        XCTAssertEqual((try suggest("Zorgblat w", after: " to go"))[1], "want")
     }
 
     @MainActor
@@ -3624,5 +3649,14 @@ final class ContextualPredictionTests: XCTestCase {
         let feelsCtx = SurroundingContext.extract(before: "it feels ", after: "")
         let pred = SwipeLexicon.shared.nextKeyPrediction(for: "li", in: feelsCtx)
         XCTAssertGreaterThan(pred.probability(for: "k"), pred.probability(for: "m") * 10)
+
+        // Contraction prefixes with apostrophes still receive contextual next-letter bias.
+        let hopeYouCtx = SurroundingContext.extract(before: "I hope you ", after: "")
+        let dontPred = SwipeLexicon.shared.nextKeyPrediction(for: "don'", in: hopeYouCtx)
+        XCTAssertGreaterThan(dontPred.probability(for: "t"), 0.25)
+
+        let hopeCtx = SurroundingContext.extract(before: "I hope ", after: "")
+        let illPred = SwipeLexicon.shared.nextKeyPrediction(for: "i'l", in: hopeCtx)
+        XCTAssertGreaterThan(illPred.probability(for: "l"), 0.25)
     }
 }
