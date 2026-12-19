@@ -321,7 +321,27 @@ final class CompanionDictationRelay {
         let prefs = KeyboardPreferences.load()
         smartCleanup = prefs.smartDictation
         showOverlay = true
-        let sessionID = url.flatMap(DictationURL.sessionID(from:)) ?? UUID().uuidString
+        if let url {
+            // Only auto-start recording for URL launches authenticated by a fresh pending start
+            // command written by our keyboard extension in the shared Keychain.
+            guard let urlSession = DictationURL.sessionID(from: url),
+                  let pending = DictationSharedStore.readCommand(),
+                  pending.kind == .start,
+                  pending.sessionID == urlSession,
+                  Date().timeIntervalSince1970 - pending.timestamp < 15 else {
+                return
+            }
+            DictationSharedStore.clearCommand(matchingID: pending.id)
+            lastHandledCommandID = pending.id
+            let context = DictationCleanupContext(
+                beforeCursor: pending.beforeCursor,
+                afterCursor: pending.afterCursor,
+                capitalization: pending.capitalizeSentence ? .sentences : .none
+            )
+            startRecording(sessionID: urlSession, mode: pending.mode, context: context)
+            return
+        }
+        let sessionID = UUID().uuidString
         startRecording(sessionID: sessionID, mode: smartCleanup ? .smart : .verbatim, context: DictationCleanupContext())
     }
 
@@ -571,10 +591,21 @@ final class DictationController {
     }
 
     struct Delivery: Equatable {
-        let insertedText: String
-        let rawInsertion: String
+        let cleanedText: String
+        let rawText: String
         let usedSmartCleanup: Bool
         let usedLocalLLM: Bool
+
+        /// Formats cleaned and raw text against the live cursor context right at insertion time.
+        @MainActor
+        func formatted(for context: DictationCleanupContext) -> (inserted: String, raw: String) {
+            let formattedCleaned = DictationInsertionFormatter.format(cleanedText, context: context)
+            let formattedRaw = DictationInsertionFormatter.format(
+                RuleBasedDictationCleaner.cleanVerbatim(rawText, sentenceStart: context.isSentenceStart),
+                context: context
+            )
+            return (formattedCleaned, formattedRaw)
+        }
     }
 
     var onStateChange: ((State) -> Void)?
@@ -675,7 +706,8 @@ final class DictationController {
         }
 
         let relayAlive = DictationSharedStore.isRelayAlive || snapshot.isRelayWarm
-        if relayAlive, snapshot.phase == .listening || snapshot.phase == .cleaning {
+        if relayAlive, matchesOurSession || allowUnattachedCompletion,
+           snapshot.phase == .listening || snapshot.phase == .cleaning {
             self.usingRelay = true
             self.activeSessionID = snapshot.sessionID
             self.activeContext = context
@@ -746,16 +778,28 @@ final class DictationController {
             return
         }
 
-        // Otherwise, launch Monkey Keyboard with a correlated session ID to start recording on device.
+        // Otherwise, write an authenticated start command in the shared Keychain and launch Monkey Keyboard.
         usingRelay = true
         let sessionID = UUID().uuidString
         activeSessionID = sessionID
         relayStartedAt = Date().timeIntervalSince1970
+        let startCommand = DictationRelayCommand(
+            id: UUID().uuidString,
+            sessionID: sessionID,
+            kind: .start,
+            mode: smartCleanup ? .smart : .verbatim,
+            beforeCursor: context.beforeCursor,
+            afterCursor: context.afterCursor,
+            capitalizeSentence: context.capitalization != .none,
+            timestamp: relayStartedAt
+        )
+        DictationSharedStore.writeCommand(startCommand)
         beginRelayObservation()
         let launchURL = DictationURL.startDictation(sessionID: sessionID)
         if openCompanionApp(launchURL) {
             state = .waitingForCompanionApp
         } else {
+            DictationSharedStore.clearCommand(matchingID: startCommand.id)
             stopRelayObservation()
             usingRelay = false
             activeSessionID = ""
@@ -860,7 +904,6 @@ final class DictationController {
             do {
                 try await self.engine.start(keepAudioSessionWarm: false)
                 guard !Task.isCancelled, self.localGeneration == generation else {
-                    await self.engine.cancel()
                     return
                 }
                 if case .starting = self.state {
@@ -913,16 +956,12 @@ final class DictationController {
         context: DictationCleanupContext,
         smartCleanup: Bool
     ) {
-        let formattedText = DictationInsertionFormatter.format(cleaned, context: context)
-        let formattedRaw = DictationInsertionFormatter.format(
-            RuleBasedDictationCleaner.cleanVerbatim(raw, sentenceStart: context.isSentenceStart),
-            context: context
-        )
-        guard !formattedText.isEmpty else { return }
+        let trimmedCleaned = cleaned.trimmingCharacters(in: .whitespaces)
+        guard !trimmedCleaned.isEmpty else { return }
         onDeliver?(Delivery(
-            insertedText: formattedText,
-            rawInsertion: formattedRaw,
-            usedSmartCleanup: smartCleanup && formattedText != formattedRaw,
+            cleanedText: trimmedCleaned,
+            rawText: raw,
+            usedSmartCleanup: smartCleanup,
             usedLocalLLM: usedLocalLLM
         ))
     }
@@ -975,83 +1014,82 @@ final class DictationController {
         let snapshot = DictationSharedStore.readSnapshot()
         let relayAlive = DictationSharedStore.isRelayAlive || (snapshot?.isRelayWarm == true)
 
-        // Detect stalled start or suspended companion app so the UI never hangs indefinitely.
-        if case .starting = state, now - relayStartedAt > 3.5 {
-            failDisconnectedRelay()
-            return
-        }
-        if case .listening = state, !relayAlive {
-            failDisconnectedRelay()
-            return
-        }
-
-        guard let snapshot else { return }
-
-        let matchesSession = !activeSessionID.isEmpty && snapshot.sessionID == activeSessionID
-        if !matchesSession {
-            // If a cold launch produced a fresh snapshot with a different session ID (e.g. manual open), adopt it.
+        if let snapshot {
+            let matchesSession = !activeSessionID.isEmpty && snapshot.sessionID == activeSessionID
             let isFreshForColdLaunch = snapshot.updatedAt >= relayStartedAt - 1.0
-            if case .waitingForCompanionApp = state, isFreshForColdLaunch,
-               [.listening, .cleaning, .completed, .failed].contains(snapshot.phase) {
-                activeSessionID = snapshot.sessionID
-            } else {
-                return
-            }
-        }
+            let canAdoptColdLaunch = (state == .waitingForCompanionApp) && isFreshForColdLaunch
+                && [.listening, .cleaning, .completed, .failed].contains(snapshot.phase)
 
-        switch snapshot.phase {
-        case .listening:
-            // Do not let an older listening snapshot overwrite a user-initiated `.cleaning` state.
-            if case .cleaning = state { return }
-            guard relayAlive else {
-                failDisconnectedRelay()
-                return
-            }
-            state = .listening(
-                finalized: snapshot.finalizedText,
-                volatile: snapshot.volatileText,
-                level: snapshot.audioLevel,
-                viaRelay: true
-            )
-        case .cleaning:
-            state = .cleaning(raw: snapshot.fullLiveText)
-        case .completed:
-            let alreadyConsumed = snapshot.consumed || DictationSharedStore.isSessionConsumed(snapshot.sessionID)
-            guard !alreadyConsumed else { return }
-            DictationSharedStore.markSnapshotConsumed(sessionID: snapshot.sessionID)
-            stopRelayObservation()
-            usingRelay = false
-            activeSessionID = ""
-            state = .idle
-            guard let cleaned = snapshot.cleanedText, !cleaned.isEmpty else { return }
-            deliverTranscript(
-                cleaned: cleaned,
-                raw: snapshot.rawText ?? cleaned,
-                usedLocalLLM: snapshot.usedLocalLLM,
-                context: activeContext,
-                smartCleanup: smartCleanup
-            )
-        case .failed:
-            stopRelayObservation()
-            usingRelay = false
-            activeSessionID = ""
-            state = .error(
-                title: "Dictation unavailable",
-                message: snapshot.errorMessage ?? "Could not start on-device dictation.",
-                action: .launchCompanionApp
-            )
-        case .idle:
-            switch state {
-            case .cleaning, .listening, .waitingForCompanionApp, .starting:
-                if snapshot.relayHeartbeat == 0 || matchesSession {
+            if matchesSession || canAdoptColdLaunch {
+                if !matchesSession {
+                    activeSessionID = snapshot.sessionID
+                }
+                // Handle terminal snapshots FIRST so heartbeat clearing on finish/error never masks delivery.
+                switch snapshot.phase {
+                case .completed:
+                    let alreadyConsumed = snapshot.consumed || DictationSharedStore.isSessionConsumed(snapshot.sessionID)
+                    guard !alreadyConsumed else { return }
+                    DictationSharedStore.markSnapshotConsumed(sessionID: snapshot.sessionID)
                     stopRelayObservation()
                     usingRelay = false
                     activeSessionID = ""
                     state = .idle
+                    guard let cleaned = snapshot.cleanedText, !cleaned.isEmpty else { return }
+                    deliverTranscript(
+                        cleaned: cleaned,
+                        raw: snapshot.rawText ?? cleaned,
+                        usedLocalLLM: snapshot.usedLocalLLM,
+                        context: activeContext,
+                        smartCleanup: smartCleanup
+                    )
+                    return
+                case .failed:
+                    stopRelayObservation()
+                    usingRelay = false
+                    activeSessionID = ""
+                    state = .error(
+                        title: "Dictation unavailable",
+                        message: snapshot.errorMessage ?? "Could not start on-device dictation.",
+                        action: .launchCompanionApp
+                    )
+                    return
+                case .idle:
+                    switch state {
+                    case .cleaning, .listening, .waitingForCompanionApp, .starting:
+                        if snapshot.relayHeartbeat == 0 || matchesSession {
+                            stopRelayObservation()
+                            usingRelay = false
+                            activeSessionID = ""
+                            state = .idle
+                        }
+                    default:
+                        break
+                    }
+                    return
+                case .cleaning:
+                    state = .cleaning(raw: snapshot.fullLiveText)
+                    return
+                case .listening:
+                    // Do not let an older listening snapshot overwrite a user-initiated `.cleaning` state.
+                    if case .cleaning = state { return }
+                    if relayAlive {
+                        state = .listening(
+                            finalized: snapshot.finalizedText,
+                            volatile: snapshot.volatileText,
+                            level: snapshot.audioLevel,
+                            viaRelay: true
+                        )
+                        return
+                    }
                 }
-            default:
-                break
             }
+        }
+
+        // Detect stalled start or suspended companion app when no terminal snapshot arrived.
+        if case .starting = state, now - relayStartedAt > 3.5 {
+            failDisconnectedRelay()
+        } else if case .listening = state, !relayAlive {
+            failDisconnectedRelay()
         }
     }
 

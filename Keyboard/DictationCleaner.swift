@@ -293,6 +293,34 @@ enum RuleBasedDictationCleaner {
         return text
     }
 
+    /// Finds the last true sentence boundary (`.`, `!`, `?`, or `\n`), ignoring embedded periods
+    /// inside decimals (`3.5`) or identifiers (`foo.bar`).
+    private static func lastSentenceBoundary(in text: String) -> String.Index? {
+        var idx = text.endIndex
+        while idx > text.startIndex {
+            idx = text.index(before: idx)
+            let c = text[idx]
+            if c == "\n" || c == "!" || c == "?" {
+                return idx
+            }
+            if c == "." {
+                let prevIsAlnum = idx > text.startIndex && {
+                    let p = text[text.index(before: idx)]
+                    return p.isLetter || p.isNumber
+                }()
+                let nextIdx = text.index(after: idx)
+                let nextIsAlnum = nextIdx < text.endIndex && {
+                    let n = text[nextIdx]
+                    return n.isLetter || n.isNumber
+                }()
+                if !(prevIsAlnum && nextIsAlnum) {
+                    return idx
+                }
+            }
+        }
+        return nil
+    }
+
     /// Splits `before` into `(preservedEarlierSentences, targetClause)` so that if automatic
     /// punctuation placed a `.`/`!`/`?` immediately before a repair/reset cue, we target that
     /// immediately preceding sentence instead of leaving it intact.
@@ -300,13 +328,13 @@ enum RuleBasedDictationCleaner {
         let stripped = before.trimmingCharacters(in: .whitespaces)
         guard !stripped.isEmpty else { return ("", "") }
 
-        if let lastEnd = stripped.lastIndex(where: { ".!?\n".contains($0) }) {
+        if let lastEnd = lastSentenceBoundary(in: stripped) {
             let afterLastEnd = String(stripped[stripped.index(after: lastEnd)...])
                 .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",;:—–-")))
             if afterLastEnd.isEmpty {
                 // Automatic punctuation ended the immediately preceding sentence right before the cue.
                 let withoutEnd = String(stripped[..<lastEnd]).trimmingCharacters(in: .whitespaces)
-                if let earlierEnd = withoutEnd.lastIndex(where: { ".!?\n".contains($0) }) {
+                if let earlierEnd = lastSentenceBoundary(in: withoutEnd) {
                     let preserved = String(withoutEnd[...earlierEnd]).trimmingCharacters(in: .whitespaces)
                     let target = String(withoutEnd[withoutEnd.index(after: earlierEnd)...]).trimmingCharacters(in: .whitespaces)
                     return (preserved, target)
@@ -321,18 +349,35 @@ enum RuleBasedDictationCleaner {
     }
 
     /// Handles "scratch that" / "never mind" / "forget that" / "start over":
-    /// drops the aborted current sentence while preserving earlier completed sentences.
+    /// drops the aborted current sentence while preserving earlier completed sentences,
+    /// skipping negated or grammatical mentions like "Don't start over".
     private static func resolveFullResets(_ input: String) -> String {
         let cues = #"(?i)\b(?:scratch that|never\s?mind|forget that|start over)\b"#
         guard let regex = try? NSRegularExpression(pattern: cues) else { return input }
+        let nonRepairPreceders: Set<String> = [
+            "don't", "dont", "not", "never", "to", "won't", "wont", "can't", "cant",
+            "shouldn't", "shouldnt", "wouldn't", "wouldnt", "didn't", "didnt", "please",
+            "will", "would", "could", "should", "must", "might", "may", "let's", "lets"
+        ]
 
         var text = input
+        var searchLocation = 0
         for _ in 0..<4 {
             let ns = text as NSString
-            guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
+            guard searchLocation < ns.length,
+                  let match = regex.firstMatch(in: text, range: NSRange(location: searchLocation, length: ns.length - searchLocation)) else {
                 break
             }
             let before = ns.substring(to: match.range.location)
+            let precedingWord = before.split(whereSeparator: \.isWhitespace).last
+                .map { String($0).lowercased().trimmingCharacters(in: .punctuationCharacters) } ?? ""
+            let endsWithPunctuation = before.trimmingCharacters(in: .whitespaces).last
+                .map { ",.;:!?—–-\n".contains($0) } == true
+            if !endsWithPunctuation && nonRepairPreceders.contains(precedingWord) {
+                searchLocation = match.range.location + match.range.length
+                continue
+            }
+
             let after = ns.substring(from: match.range.location + match.range.length)
                 .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",.:;—–-")))
 
@@ -346,6 +391,7 @@ enum RuleBasedDictationCleaner {
                 let joiner = preservedPrefix.hasSuffix("\n") ? "" : " "
                 text = preservedPrefix + joiner + after
             }
+            searchLocation = 0
         }
         return text
     }
@@ -522,7 +568,9 @@ enum RuleBasedDictationCleaner {
     private static func normalizeSpacingAndPunctuation(_ input: String) -> String {
         let paragraphs = input.components(separatedBy: "\n")
         return paragraphs.map { line in
-            var s = line
+            // Protect URLs/URIs (e.g. https://example.com?name=alice) from punctuation-spacing edits.
+            var protected = [String]()
+            var s = protectURLs(in: line, storage: &protected)
             s = replaceRegex(s, pattern: #"[ \t]{2,}"#, with: " ")
             s = replaceRegex(s, pattern: #"\s+([,.;:!?])"#, with: "$1")
             s = replaceRegex(s, pattern: #"([,;:!?])([^\s\d"'”’)\]}.,;:!?])"#, with: "$1 $2")
@@ -533,8 +581,28 @@ enum RuleBasedDictationCleaner {
             // Remove stray leading punctuation left behind by filler removal.
             s = replaceRegex(s, pattern: #"^\s*[,;:]+\s*"#, with: "")
             s = replaceRegex(s, pattern: #"(?<=[.!?]\s)[,;:]+\s*"#, with: "")
+            for (index, original) in protected.enumerated() {
+                s = s.replacingOccurrences(of: "\u{FFFC}URL\(index)\u{FFFC}", with: original)
+            }
             return s.trimmingCharacters(in: .whitespaces)
         }.joined(separator: "\n")
+    }
+
+    private static func protectURLs(in line: String, storage: inout [String]) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"(?i)\b[a-z][a-z0-9+.-]*://\S+"#) else {
+            return line
+        }
+        let ns = line as NSString
+        let matches = regex.matches(in: line, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return line }
+        var result = line
+        for match in matches.reversed() {
+            let value = (result as NSString).substring(with: match.range)
+            let token = "\u{FFFC}URL\(storage.count)\u{FFFC}"
+            storage.append(value)
+            result = (result as NSString).replacingCharacters(in: match.range, with: token)
+        }
+        return result
     }
 
     private static func fixPronounI(_ input: String) -> String {
@@ -629,6 +697,7 @@ enum RuleBasedDictationCleaner {
 
 /// Adapts cleaned dictation text to the surrounding cursor context (leading/trailing spaces,
 /// mid-sentence casing, and trailing period suppression when inserting before existing text).
+@MainActor
 enum DictationInsertionFormatter {
     private static let preserveMidSentenceCap: Set<String> = [
         "I", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
@@ -692,8 +761,26 @@ enum DictationInsertionFormatter {
     }
 
     private static func isProperName(_ firstWord: String, in text: String) -> Bool {
+        // 1. Check UITextChecker: words that are only valid when capitalized (e.g. Sarah, London, Paris)
+        // are proper nouns on every iOS device and simulator without needing NER asset downloads.
+        let lower = firstWord.lowercased()
+        let checker = UITextChecker()
+        let lowerRange = NSRange(location: 0, length: (lower as NSString).length)
+        let capRange = NSRange(location: 0, length: (firstWord as NSString).length)
+        let lowerMisspelled = checker.rangeOfMisspelledWord(
+            in: lower, range: lowerRange, startingAt: 0, wrap: false, language: "en_US"
+        ).location != NSNotFound
+        if lowerMisspelled {
+            let capValid = checker.rangeOfMisspelledWord(
+                in: firstWord, range: capRange, startingAt: 0, wrap: false, language: "en_US"
+            ).location == NSNotFound
+            if capValid {
+                return true
+            }
+        }
+
+        // 2. Also consult on-device NLTagger for proper names whose lowercase forms are common words.
         let tagger = NLTagger(tagSchemes: [.nameType])
-        // Probe inside a neutral English sentence so sentence-initial position doesn't bias NER.
         for (prefix, subject) in [("I sent it to ", firstWord), ("In ", firstWord), ("Talk to ", text)] {
             let probe = "\(prefix)\(subject) yesterday."
             tagger.string = probe

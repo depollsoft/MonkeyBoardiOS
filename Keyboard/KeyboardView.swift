@@ -1201,7 +1201,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func insertDictation(_ delivery: DictationController.Delivery) {
-        guard let host, !delivery.insertedText.isEmpty else { return }
+        guard let host else { return }
         if dictationPanel != nil {
             dictationPanel = nil
             suggestions.isHidden = false
@@ -1210,21 +1210,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             panel = nil
             buttons.forEach { $0.isHidden = false }
         }
+        // Format against the live cursor context right at insertion time in case the cursor moved while recording.
+        let liveContext = dictationContext(for: host)
+        let formatted = delivery.formatted(for: liveContext)
+        guard !formatted.inserted.isEmpty else { return }
         swipeInsertion = nil
         correction = nil
         keepSpellingContext = nil
         let before = host.beforeCursor ?? ""
         let after = host.afterCursor ?? ""
-        host.apply(.insert(delivery.insertedText))
+        host.apply(.insert(formatted.inserted))
         let leading = String(before.suffix(20))
-        let alternate = delivery.usedSmartCleanup && delivery.rawInsertion != delivery.insertedText
-            ? delivery.rawInsertion
+        let alternate = delivery.usedSmartCleanup && formatted.raw != formatted.inserted
+            ? formatted.raw
             : nil
         dictationInsertion = (
-            inserted: delivery.insertedText,
+            inserted: formatted.inserted,
             alternate: alternate,
             showingCleaned: true,
-            context: String((leading + delivery.insertedText).suffix(40)),
+            context: String((leading + formatted.inserted).suffix(40)),
             following: String(after.prefix(20))
         )
         sync(cursorMoved: true)

@@ -2298,12 +2298,28 @@ final class DictationTests: XCTestCase {
             RuleBasedDictationCleaner.cleanSmart("call foo.bar"),
             "Call foo.bar."
         )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("open https://example.com?name=alice"),
+            "Open https://example.com?name=alice."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanVerbatim("open https://example.com?name=alice"),
+            "Open https://example.com?name=alice"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Don't start over"),
+            "Don't start over."
+        )
     }
 
     func testRamblerSelfCorrectionsAndResets() {
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("let's meet at 3, actually no, 4"),
             "Let's meet at 4."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("set it to 3.5, actually no, 4.5"),
+            "Set it to 4.5."
         )
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("Let's meet at 3. Actually no, 4"),
@@ -2379,6 +2395,7 @@ final class DictationTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testContextAwareInsertionFormatting() {
         let start = DictationCleanupContext(beforeCursor: "", afterCursor: "", capitalization: .sentences)
         XCTAssertEqual(DictationInsertionFormatter.format("Hello world.", context: start), "Hello world.")
@@ -2482,9 +2499,13 @@ final class DictationTests: XCTestCase {
         controller.finish()
         await fulfillment(of: [deliveredExp], timeout: 5)
         let result = try XCTUnwrap(delivered)
-        XCTAssertEqual(result.insertedText, "Let's meet at 4.")
-        XCTAssertEqual(result.rawInsertion, "Um let's meet at 3, actually no, 4")
+        let formatted = result.formatted(for: DictationCleanupContext())
+        XCTAssertEqual(formatted.inserted, "Let's meet at 4.")
+        XCTAssertEqual(formatted.raw, "Um let's meet at 3, actually no, 4")
         XCTAssertTrue(result.usedSmartCleanup)
+        // Formatting against a moved cursor adapts spacing cleanly.
+        let movedFormatted = result.formatted(for: DictationCleanupContext(beforeCursor: "Hello", afterCursor: "", capitalization: .sentences))
+        XCTAssertEqual(movedFormatted.inserted, " let's meet at 4.")
         XCTAssertEqual(controller.state, .idle)
 
         // 2. Extension without Full Access shows actionable Full Access notice (never delegates to Apple keyboard).

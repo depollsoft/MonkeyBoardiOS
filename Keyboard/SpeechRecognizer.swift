@@ -97,31 +97,19 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         guard captureGeneration == generation else { return }
 
         try configureAudioSession()
-        guard captureGeneration == generation else {
-            deactivateAudioSessionIfNeeded()
-            return
-        }
+        guard captureGeneration == generation else { return }
 
         if #available(iOS 26.0, *) {
             if await startModernTranscriberIfInstalled(generation: generation) {
-                guard captureGeneration == generation else {
-                    await cancelInternal(deactivateSession: !keepSessionWarm)
-                    return
-                }
+                guard captureGeneration == generation else { return }
                 isListening = true
                 return
             }
-            guard captureGeneration == generation else {
-                deactivateAudioSessionIfNeeded()
-                return
-            }
+            guard captureGeneration == generation else { return }
         }
 
         try startLegacySFSpeechRecognizer(generation: generation)
-        guard captureGeneration == generation else {
-            await cancelInternal(deactivateSession: !keepSessionWarm)
-            return
-        }
+        guard captureGeneration == generation else { return }
         isListening = true
     }
 

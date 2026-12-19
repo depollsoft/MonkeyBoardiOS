@@ -468,11 +468,7 @@ private struct SetupGuide: View {
                 } header: {
                     Text("Use Monkey Keyboard in other apps")
                 } footer: {
-<<<<<<< HEAD
-                    Text("Typing works without Full Access. Turn on Allow Full Access to sync settings and your dictionary with this app and use the Paste key. Everything stays on your device.")
-=======
-                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and settings sync. Monkey Keyboard never sends your typing or audio off device.")
->>>>>>> c1a2b76 (Add on-device dictation with Rambler cleanup and private voice relay)
+                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Everything stays on your device.")
                 }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
