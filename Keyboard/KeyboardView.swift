@@ -64,6 +64,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var letterTop: CGFloat = 0
     private var toolbarBottom: CGFloat = 0
     private var keyPitch: CGFloat = 44
+    private var keyRowHeight: CGFloat = 44
 
     init(frame: CGRect, userDictionary: UserDictionary) {
         self.userDictionary = userDictionary
@@ -176,9 +177,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         lastLayout = layout
         let placements = layout.placements()
         toolbarBottom = layout.suggestionFrame.maxY
+        let gridPlacements = placements.filter { $0.frame.minY >= 16 }
+        let bottomRowMinY = gridPlacements.map(\.frame.minY).max() ?? bounds.maxY
+        let standardRowTextPlacements = gridPlacements.filter { placement in
+            guard placement.frame.minY < bottomRowMinY - 4, case .text = placement.key else { return false }
+            return true
+        }
         let letterPlacements = placements.filter(\.key.isLetter)
         letterTop = letterPlacements.map(\.frame.minY).min() ?? toolbarBottom
-        keyPitch = letterPlacements.first?.frame.width ?? 44
+        keyPitch = standardRowTextPlacements.first?.frame.width ?? max(32, bounds.width / 10)
+        keyRowHeight = standardRowTextPlacements.map(\.frame.height).max() ?? 44
         trail.clear(animated: false)
         tapTrace.removeAll()
         if layout.layer == .letters {
@@ -237,7 +245,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         for (button, placement) in zip(buttons, placements) {
             button.frame = placement.frame
-            if button.key == .space {
+            if placement.frame.minY >= bottomRowMinY - 4 {
                 let extraBottom = max(0, bounds.maxY - placement.frame.maxY)
                 button.hitInsets = UIEdgeInsets(top: 0, left: 0, bottom: extraBottom, right: 0)
             } else {
@@ -266,21 +274,28 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if let button = direct as? KeyButton, button.frame.minY < 16 {
             return button
         }
-        // Make settings and hide-keyboard buttons forgiving when a tap lands in adjacent empty toolbar space.
-        if direct === self || direct == nil {
+        let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
+        let keyGridMinY = gridButtons.map(\.frame.minY).min() ?? bounds.maxY
+        // Make settings and hide-keyboard buttons forgiving only inside the toolbar strip,
+        // never stealing touches from the top key row or its outer margins.
+        if (direct === self || direct == nil), point.y < keyGridMinY {
             for control in [settingsButton, dismissButton] where !control.isHidden {
                 if control.frame.insetBy(dx: -16, dy: -10).contains(point) {
                     return control
                 }
             }
         }
-        let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
         guard !gridButtons.isEmpty else { return direct ?? self }
 
-        let keyGridMinY = gridButtons.map(\.frame.minY).min() ?? 0
         let bottomRowMinY = gridButtons.map(\.frame.minY).max() ?? 0
         let bottomRowMaxY = gridButtons.map(\.frame.maxY).max() ?? bounds.maxY
         let spaces = gridButtons.filter { $0.key == .space }.sorted { $0.frame.minX < $1.frame.minX }
+        let leftClusterMaxX = spaces.count == 2
+            ? (gridButtons.filter { $0.frame.midX < bounds.midX }.map(\.frame.maxX).max() ?? spaces[0].frame.maxX)
+            : 0
+        let rightClusterMinX = spaces.count == 2
+            ? (gridButtons.filter { $0.frame.midX > bounds.midX }.map(\.frame.minX).min() ?? spaces[1].frame.minX)
+            : bounds.width
 
         // 1. Padding below the bottom row: space bars own the area beneath them (and the gap between them),
         //    with generous side forgiveness; other bottom-row keys catch touches directly below them.
@@ -297,11 +312,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
 
         // 2. Empty split gap between the two space bars on the bottom row.
-        //    Restrict to empty-area hits so lower-edge touches on staggered V keys still go through normal disambiguation.
+        //    Restrict to the Space row (or well clear of staggered V keys) so near-misses beside V still hit V.
         if (direct === self || direct == nil),
            spaces.count == 2,
-           point.y >= spaces[0].frame.minY - 6,
-           point.x > spaces[0].frame.maxX && point.x < spaces[1].frame.minX {
+           point.x > spaces[0].frame.maxX && point.x < spaces[1].frame.minX,
+           (point.y >= spaces[0].frame.minY
+                || (point.y >= spaces[0].frame.minY - 6
+                    && point.x > leftClusterMaxX + 12 && point.x < rightClusterMinX - 12)) {
             let dLeft = point.x - spaces[0].frame.maxX
             let dRight = spaces[1].frame.minX - point.x
             return dLeft <= dRight ? spaces[0] : spaces[1]
@@ -322,7 +339,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         // 4. Outer horizontal dead zones (left of A/Q/1/Shift/?123 and right of L/P/0/Backspace/Enter).
         let exactRow = gridButtons.filter { point.y >= $0.frame.minY && point.y <= $0.frame.maxY }
         let rowButtons = exactRow.isEmpty
-            ? gridButtons.filter { point.y >= $0.frame.minY - 4 && point.y <= $0.frame.maxY + 4 }
+            ? gridButtons.filter { point.y >= $0.frame.minY - 6 && point.y <= $0.frame.maxY + 6 }
             : exactRow
         if !rowButtons.isEmpty {
             if let leftmost = rowButtons.min(by: { $0.frame.minX < $1.frame.minX }), point.x < leftmost.frame.minX {
@@ -333,22 +350,42 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             }
         }
 
-        let pitch = keyMap?.pitch ?? max(32, bounds.width / 10)
-        let rowHeight = keyMap?.rowHeight ?? max(34, (bottomRowMaxY - keyGridMinY) / 5)
+        let pitch = keyMap?.pitch ?? keyPitch
+        let rowHeight = keyMap?.rowHeight ?? keyRowHeight
 
-        // 5. Inner split-gap forgiveness: reach slightly past inner edge keys (5/T/G/V and 6/Y/G/V)
-        //    while leaving the middle of the fold neutral.
+        // 5. Inner split-gap forgiveness (and any empty seam inside the key grid):
+        //    cover each thumb cluster's full bounding box plus inner edge reach while keeping the fold center neutral.
         if direct === self || direct == nil {
-            let reachX = max(22, pitch * 0.42)
-            let candidates = gridButtons.filter { button in
-                let dx = Self.horizontalDistance(from: point.x, to: button.frame)
-                let dy = Self.verticalDistance(from: point.y, to: button.frame)
-                return dx <= reachX && dy <= 10
+            if spaces.count == 2 {
+                let clusterGap = max(0, rightClusterMinX - leftClusterMaxX)
+                let foldNeutralHalfWidth = min(40, max(16, clusterGap * 0.25))
+                if abs(point.x - bounds.midX) < foldNeutralHalfWidth {
+                    return self
+                }
+                let reachX = max(26, pitch * 0.65)
+                let reachY = max(12, rowHeight * 0.45)
+                var candidates = gridButtons.filter { button in
+                    let dx = Self.horizontalDistance(from: point.x, to: button.frame)
+                    let dy = Self.verticalDistance(from: point.y, to: button.frame)
+                    return dx <= reachX && dy <= reachY
+                }
+                if candidates.isEmpty, point.x <= leftClusterMaxX || point.x >= rightClusterMinX {
+                    candidates = gridButtons.filter {
+                        point.x <= leftClusterMaxX ? $0.frame.midX < bounds.midX : $0.frame.midX > bounds.midX
+                    }
+                }
+                if candidates.isEmpty {
+                    return self
+                }
+                return disambiguateKey(at: point, candidates: candidates, pitch: pitch, rowHeight: rowHeight) ?? self
+            } else {
+                let candidates = gridButtons.filter { button in
+                    Self.horizontalDistance(from: point.x, to: button.frame) <= pitch
+                        && Self.verticalDistance(from: point.y, to: button.frame) <= rowHeight
+                }
+                return disambiguateKey(at: point, candidates: candidates.isEmpty ? gridButtons : candidates,
+                                       pitch: pitch, rowHeight: rowHeight) ?? self
             }
-            if candidates.isEmpty {
-                return self
-            }
-            return disambiguateKey(at: point, candidates: candidates, pitch: pitch, rowHeight: rowHeight) ?? self
         }
 
         // 6. Central core of any directly hit key stays locked to that key so deliberate taps always register.
@@ -509,7 +546,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             travel += hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
         }
         let span = hypot(last.x - first.x, last.y - first.y)
-        return travel < pitch * 0.90 && span < pitch * 0.78
+        return travel < max(pitch * 1.0, 42) && span < max(pitch * 0.85, 34)
     }
 
     @objc private func pinchRecognized(_ recognizer: UIPinchGestureRecognizer) {
@@ -663,10 +700,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             guard state.layer == .letters, panel == nil,
                   let fallbackKey, let first = points.first, let last = points.last,
                   bounds.insetBy(dx: -28, dy: -16).contains(last),
-                  last.y >= toolbarBottom - 4 else { return }
-            let pitch = keyMap?.pitch ?? max(32, bounds.width / 10)
+                  last.y >= toolbarBottom - 12 else { return }
+            let pitch = keyMap?.pitch ?? keyPitch
             let maxDisplacement = points.reduce(CGFloat(0)) { max($0, hypot($1.x - first.x, $1.y - first.y)) }
-            let withinOrigin = originFrame?.insetBy(dx: -14, dy: -20).contains(last) ?? true
+            let originBounds = originFrame.map { $0.union(CGRect(origin: first, size: .zero)) }
+            let withinOrigin = originBounds?.insetBy(dx: -14, dy: -20).contains(last) ?? true
             if (maxDisplacement <= max(pitch * 0.65, 22) && withinOrigin) || Self.isShortRolledTap(points, pitch: pitch) {
                 press(fallbackKey, at: first)
             }
@@ -1056,6 +1094,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 private final class ToolbarActionButton: UIControl {
     var onTap: (() -> Void)?
     private let iconView = UIImageView()
+    private var localOrigin: CGPoint?
     private var cancelled = false
 
     init(systemImage: String, label: String, identifier: String? = nil) {
@@ -1092,14 +1131,16 @@ private final class ToolbarActionButton: UIControl {
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         cancelled = false
+        localOrigin = touch.location(in: self)
         isHighlighted = true
         return true
     }
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let point = touch.location(in: self)
-        if !bounds.insetBy(dx: -22, dy: -22).contains(point) {
+        if !KeyButton.isWithinTrackingBounds(point: point, bounds: bounds, origin: localOrigin, dx: -22, dy: -22) {
             cancelled = true
+            localOrigin = nil
             isHighlighted = false
             return false
         }
@@ -1109,12 +1150,14 @@ private final class ToolbarActionButton: UIControl {
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
         let shouldFire = !cancelled
         cancelled = false
+        localOrigin = nil
         isHighlighted = false
         if shouldFire { onTap?() }
     }
 
     override func cancelTracking(with event: UIEvent?) {
         cancelled = true
+        localOrigin = nil
         isHighlighted = false
     }
 }

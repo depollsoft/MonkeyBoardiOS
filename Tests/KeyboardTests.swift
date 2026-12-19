@@ -1830,6 +1830,125 @@ final class TouchDisambiguationTests: XCTestCase {
         // Ambiguous 3-letter transposition ("hwo" -> how vs who) stays un-forced even with tap points.
         XCTAssertNil(fix("hwo", tapPoints: [center("h"), center("w"), center("o")], keyMap: keyMap))
     }
+
+    @MainActor
+    func testZeroDeadSpacePixelSweepAcrossLayouts() throws {
+        let host = MockKeyboardHost()
+        let initialPreferences = KeyboardPreferences.load()
+        defer { initialPreferences.save(syncShared: true) }
+
+        let configs: [(name: String, width: CGFloat, height: CGFloat, split: Bool)] = [
+            ("iPhone390-std", 390, 271, true),
+            ("iPhone440-std", 440, 271, true),
+            ("Duo640-split", 640, 271, true),
+            ("Duo801-split", 801, 271, true),
+            ("Duo801-unsplit", 801, 271, false),
+            ("Duo951-split", 951, 271, true),
+        ]
+        for cfg in configs {
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: cfg.width, height: cfg.height))
+            keyboard.host = host
+            keyboard.showsGlobe = true
+            if cfg.width >= 640, keyboard.preferences.split != cfg.split {
+                _ = keyboard.applyPinch(scale: cfg.split ? 1.4 : 0.6, distanceDelta: cfg.split ? 60 : -60)
+            }
+            keyboard.layoutIfNeeded()
+            let gridButtons = keyboard.subviews.compactMap { $0 as? KeyButton }.filter { !$0.isHidden && $0.frame.minY >= 16 }
+            let gridMinY = gridButtons.map(\.frame.minY).min()!
+            let bottomRowMinY = gridButtons.map(\.frame.minY).max()!
+            let isSplit = cfg.split && cfg.width >= 640
+            let leftClusterMaxX = isSplit ? (gridButtons.filter { $0.frame.midX < cfg.width / 2 }.map(\.frame.maxX).max() ?? 0) : 0
+            let rightClusterMinX = isSplit ? (gridButtons.filter { $0.frame.midX > cfg.width / 2 }.map(\.frame.minX).min() ?? cfg.width) : cfg.width
+
+            var deadPoints = [CGPoint]()
+            var y = gridMinY
+            while y <= cfg.height - 1 {
+                var x: CGFloat = 1
+                while x <= cfg.width - 1 {
+                    let pt = CGPoint(x: x, y: y)
+                    let hit = keyboard.hitTest(pt, with: nil)
+                    // On split layouts above the bottom row, only the open fold gap beyond each thumb cluster
+                    // (including each cluster's full staggered bounding box) may stay neutral.
+                    let inSplitGap = isSplit && y < bottomRowMinY && x > leftClusterMaxX && x < rightClusterMinX
+                    if !inSplitGap && !(hit is KeyButton) {
+                        deadPoints.append(pt)
+                    }
+                    x += 12
+                }
+                y += 12
+            }
+            XCTAssertTrue(deadPoints.isEmpty, "\(cfg.name): found \(deadPoints.count) dead points, first 10: \(deadPoints.prefix(10))")
+
+            if isSplit {
+                // Fold center on upper rows stays neutral, while bottom row routes to Space.
+                XCTAssertTrue(keyboard.hitTest(CGPoint(x: cfg.width / 2, y: gridMinY + 50), with: nil) === keyboard, cfg.name)
+                let bottomHit = keyboard.hitTest(CGPoint(x: cfg.width / 2, y: bottomRowMinY + 12), with: nil) as? KeyButton
+                XCTAssertEqual(bottomHit?.key, .space, cfg.name)
+            }
+        }
+    }
+
+    @MainActor
+    func testTopRowMarginsSuggestionPassThroughSymbolsPitchAndRolledTaps() throws {
+        let host = MockKeyboardHost()
+        let duo = makeKeyboard(width: 801, height: 271, host: host)
+        let key1 = button(.text("1"), in: duo)
+        let key0 = button(.text("0"), in: duo)
+        let key6 = button(.text("6"), in: duo)
+        let keyT = button(.text("t"), in: duo)
+        let leftG = button(.text("g"), in: duo, right: false)
+        let leftV = button(.text("v"), in: duo, right: false)
+        let rightV = button(.text("v"), in: duo, right: true)
+
+        // Outer margins beside 1 and 0 hit 1 and 0 instead of toolbar settings/dismiss controls.
+        XCTAssertTrue(duo.hitTest(CGPoint(x: 2, y: key1.frame.minY + 3), with: nil) === key1)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: duo.bounds.width - 2, y: key0.frame.minY + 3), with: nil) === key0)
+
+        // Inactive/hidden SuggestionBar passes high taps just above the top row through to the key below.
+        host.allowsCorrection = false
+        duo.sync(cursorMoved: true)
+        let justAbove6 = CGPoint(x: key6.frame.midX, y: key6.frame.minY - 3)
+        XCTAssertTrue(duo.hitTest(justAbove6, with: nil) === key6)
+        host.allowsCorrection = true
+
+        // Duo overhang directly above G (to the right of T) resolves to T instead of dropping,
+        // and near-misses just outside staggered V stay V instead of jumping to Space.
+        XCTAssertTrue(duo.hitTest(CGPoint(x: leftG.frame.maxX - 2, y: keyT.frame.midY), with: nil) === keyT)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: leftV.frame.maxX + 4, y: leftV.frame.maxY - 3), with: nil) === leftV)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: rightV.frame.minX - 4, y: rightV.frame.maxY - 3), with: nil) === rightV)
+
+        // Non-letter layers (.symbols) use the real grid pitch so the More/* breathing gap splits fairly by cap edges.
+        let symbolsButton = button(.symbols, in: duo)
+        symbolsButton.onPress?(.symbols, nil)
+        duo.layoutIfNeeded()
+        let moreButton = button(.more, in: duo)
+        let starButton = button(.text("*"), in: duo)
+        let moreCap = moreButton.capFrameInSuperview
+        let starCap = starButton.capFrameInSuperview
+        XCTAssertTrue(duo.hitTest(CGPoint(x: moreCap.maxX + 4, y: moreButton.frame.midY), with: nil) === moreButton)
+        XCTAssertTrue(duo.hitTest(CGPoint(x: starCap.minX - 4, y: starButton.frame.midY), with: nil) === starButton)
+
+        // Switch back to letters and verify rolled taps on number row with slight upward drift still insert the key.
+        button(.letters, in: duo).onPress?(.letters, nil)
+        duo.layoutIfNeeded()
+        host.beforeCursor = ""
+        let key5 = button(.text("5"), in: duo)
+        let fiveOrigin = CGPoint(x: key5.frame.midX, y: key5.frame.minY + 4)
+        let slightUpDrift = CGPoint(x: key5.frame.midX + 16, y: key5.frame.minY - 8)
+        key5.onStroke?(.ended([fiveOrigin, slightUpDrift], fallback: .text("5"), originFrame: key5.frame))
+        XCTAssertEqual(host.beforeCursor, "5")
+
+        // Rescued outer-margin tap beside A with a small thumb roll still falls back to inserting A.
+        host.beforeCursor = ""
+        let keyA = button(.text("a"), in: duo)
+        let rescuedStart = CGPoint(x: 4, y: keyA.frame.midY)
+        let rescuedEnd = CGPoint(x: 22, y: keyA.frame.midY + 4)
+        keyA.onStroke?(.ended([rescuedStart, rescuedEnd], fallback: .text("a"), originFrame: keyA.frame))
+        XCTAssertEqual(host.beforeCursor, "a")
+
+        // Narrow iPhone single-key roll (32pt on 39pt pitch) counts as a short rolled tap.
+        XCTAssertTrue(KeyboardView.isShortRolledTap([CGPoint(x: 100, y: 100), CGPoint(x: 132, y: 100)], pitch: 39))
+    }
 }
 
 final class UserDictionaryTests: XCTestCase {
