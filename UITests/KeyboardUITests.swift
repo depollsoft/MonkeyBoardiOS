@@ -238,7 +238,7 @@ final class KeyboardUITests: XCTestCase {
 
         // 4. Breathing gap between Shift and Z -> O = "So" / "Zoo" (must decode a word without toggling Shift).
         app.buttons["Clear"].tap()
-        key("shift").coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(
+        key("shift").coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).press(
             forDuration: 0.05, thenDragTo: key("o").coordinate(withNormalizedOffset: center),
             withVelocity: .default, thenHoldForDuration: 0
         )
@@ -253,14 +253,14 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "My")
 
         // 6. Breathing gap between M and Delete -> Y = "my" without deleting existing text.
-        key("delete").coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).press(
+        key("delete").coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).press(
             forDuration: 0.05, thenDragTo: key("y").coordinate(withNormalizedOffset: center),
             withVelocity: .default, thenHoldForDuration: 0
         )
         XCTAssertEqual(editor.value as? String, "My my")
 
         // 7. Tapping the Delete breathing gap still deletes (deferred backspace preserves tap forgiveness).
-        key("delete").coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
+        key("delete").coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).tap()
         XCTAssertEqual(editor.value as? String, "My")
     }
 

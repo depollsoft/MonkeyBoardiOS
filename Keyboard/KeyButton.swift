@@ -13,6 +13,7 @@ final class KeyButton: UIControl {
     var canBeginRescueStroke: ((CGPoint) -> Bool)?
     var shouldStartRescueSwipe: (([CGPoint]) -> Bool)?
     var hitInsets = UIEdgeInsets.zero
+    var columnPitch: CGFloat?
     private var stroke = [CGPoint]()
     private var swiping = false
     private var isRescueStroke = false
@@ -74,15 +75,20 @@ final class KeyButton: UIControl {
         return self
     }
 
+    static func horizontalInset(forPitch pitch: CGFloat) -> CGFloat {
+        pitch < 36 ? 2.0 : 2.5
+    }
+
     private func computedCapRect(for rect: CGRect) -> CGRect {
-        let gap = min(5.5, max(rect.height < 26 ? 1.8 : 2.2, (rect.height - 29) * 0.22))
-        let side: CGFloat = rect.width < 44 ? 3 : 5
+        let gap = min(3.0, max(rect.height < 26 ? 1.5 : 2.0, (rect.height - 22) * 0.10))
+        let pitch = columnPitch ?? rect.width
+        let side = Self.horizontalInset(forPitch: pitch)
         var leftInset = side
         var rightInset = side
         if (key == .shift || key == .more) && rect.width > 56 {
-            rightInset = min(16.5, rect.width * 0.19)
+            rightInset = side + (pitch >= 52 ? 4.5 : 4.0)
         } else if key == .backspace && rect.width > 56 {
-            leftInset = min(16.5, rect.width * 0.19)
+            leftInset = side + (pitch >= 52 ? 4.5 : 4.0)
         }
         return CGRect(x: leftInset, y: gap,
                       width: max(0, rect.width - leftInset - rightInset),
@@ -251,7 +257,7 @@ final class KeyButton: UIControl {
         }
         let width = cap.bounds.width
         let height = cap.bounds.height
-        let radius = min(height * 0.31, width * 0.31)
+        let radius = min(10.5, min(height, width) * 0.27)
         cap.layer.cornerRadius = radius
         if let capEffectView {
             capEffectView.frame = cap.bounds

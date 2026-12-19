@@ -1976,7 +1976,7 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(duo.hitTest(nearZInShiftGap, with: nil) === keyZ)
         XCTAssertTrue(duo.hitTest(CGPoint(x: shiftCap.midX, y: shiftCap.midY), with: nil) === shift)
         host.allowsCorrection = false
-        let nearShiftInGap = CGPoint(x: shiftCap.maxX + 6, y: keyZ.frame.midY)
+        let nearShiftInGap = CGPoint(x: shiftCap.maxX + 3, y: keyZ.frame.midY)
         XCTAssertTrue(duo.hitTest(nearShiftInGap, with: nil) === shift)
         host.allowsCorrection = true
 
@@ -1986,7 +1986,7 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(duo.hitTest(nearMInBackspaceGap, with: nil) === keyM)
         XCTAssertTrue(duo.hitTest(CGPoint(x: backCap.midX, y: backCap.midY), with: nil) === backspace)
         host.allowsCorrection = false
-        let nearBackInGap = CGPoint(x: backCap.minX - 6, y: keyM.frame.midY)
+        let nearBackInGap = CGPoint(x: backCap.minX - 3, y: keyM.frame.midY)
         XCTAssertTrue(duo.hitTest(nearBackInGap, with: nil) === backspace)
         host.allowsCorrection = true
 
@@ -2485,6 +2485,74 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(voiceButton.continueTracking(voiceTouch, with: nil), "30pt thumb roll on Dictate toolbar button should not cancel")
         voiceTouch.pointInReference = CGPoint(x: voiceButton.frame.midX, y: voiceButton.frame.maxY + 55)
         XCTAssertFalse(voiceButton.continueTracking(voiceTouch, with: nil), "55pt drag-away on Dictate toolbar button should cancel")
+    }
+
+    @MainActor
+    func testTightConsistentKeySpacingAcrossFoldedUnfoldedAndCompactWidths() {
+        let host = MockKeyboardHost()
+        let configs: [(name: String, width: CGFloat, height: KeyboardPreferences.Height)] = [
+            ("iPhone-390-standard", 390, .standard),
+            ("Duo-folded-466-standard", 466, .standard),
+            ("Duo-unfolded-801-standard", 801, .standard),
+            ("Duo-unfolded-951-standard", 951, .standard),
+            ("Duo-folded-466-tall", 466, .tall),
+            ("Duo-unfolded-801-tall", 801, .tall),
+        ]
+        for cfg in configs {
+            let height = KeyboardLayout.preferredHeight(width: cfg.width, compactHeight: false, height: cfg.height)
+            let keyboard = makeKeyboard(width: cfg.width, height: height, host: host)
+            let key1 = button(.text("1"), in: keyboard)
+            let key0 = button(.text("0"), in: keyboard)
+            let keyQ = button(.text("q"), in: keyboard)
+            let keyW = button(.text("w"), in: keyboard)
+            let keyP = button(.text("p"), in: keyboard)
+            let keyA = button(.text("a"), in: keyboard)
+            let keyZ = button(.text("z"), in: keyboard)
+            let keyM = button(.text("m"), in: keyboard)
+            let shift = button(.shift, in: keyboard)
+            let backspace = button(.backspace, in: keyboard)
+            let symbols = button(.symbols, in: keyboard)
+            let globe = button(.globe, in: keyboard)
+            let comma = button(.text(","), in: keyboard)
+            let space = button(.space, in: keyboard)
+            let period = button(.text("."), in: keyboard)
+            let enter = button(.enter, in: keyboard)
+
+            // Tight horizontal inter-key spacing (no 10 pt trenches on folded or unfolded Duo).
+            let letterHorizontalGap = keyW.capFrameInSuperview.minX - keyQ.capFrameInSuperview.maxX
+            XCTAssertGreaterThanOrEqual(letterHorizontalGap, 4.0, cfg.name)
+            XCTAssertLessThanOrEqual(letterHorizontalGap, 5.5, cfg.name)
+
+            // Bottom-row keys match letter-row horizontal spacing rather than jumping insets on wider keys.
+            XCTAssertEqual(globe.capFrameInSuperview.minX - symbols.capFrameInSuperview.maxX,
+                           letterHorizontalGap, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(comma.capFrameInSuperview.minX - globe.capFrameInSuperview.maxX,
+                           letterHorizontalGap, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(space.capFrameInSuperview.minX - comma.capFrameInSuperview.maxX,
+                           letterHorizontalGap, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(enter.capFrameInSuperview.minX - period.capFrameInSuperview.maxX,
+                           letterHorizontalGap, accuracy: 0.1, cfg.name)
+
+            // Outer left and right keycap edges align vertically down the keyboard.
+            XCTAssertEqual(key1.capFrameInSuperview.minX, keyQ.capFrameInSuperview.minX, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(shift.capFrameInSuperview.minX, keyQ.capFrameInSuperview.minX, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(symbols.capFrameInSuperview.minX, keyQ.capFrameInSuperview.minX, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(key0.capFrameInSuperview.maxX, keyP.capFrameInSuperview.maxX, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(backspace.capFrameInSuperview.maxX, keyP.capFrameInSuperview.maxX, accuracy: 0.1, cfg.name)
+            XCTAssertEqual(enter.capFrameInSuperview.maxX, keyP.capFrameInSuperview.maxX, accuracy: 0.1, cfg.name)
+
+            // Tight vertical spacing between letter rows across Standard and Tall heights.
+            let verticalGap = keyA.capFrameInSuperview.minY - keyQ.capFrameInSuperview.maxY
+            XCTAssertGreaterThanOrEqual(verticalGap, 3.8, cfg.name)
+            XCTAssertLessThanOrEqual(verticalGap, cfg.height == .tall ? 6.2 : 5.2, cfg.name)
+
+            // Shift/Z and M/Backspace keep a subtle breathing gap without an oversized void.
+            let shiftGap = keyZ.capFrameInSuperview.minX - shift.capFrameInSuperview.maxX
+            let deleteGap = backspace.capFrameInSuperview.minX - keyM.capFrameInSuperview.maxX
+            XCTAssertGreaterThan(shiftGap, letterHorizontalGap + 2.0, cfg.name)
+            XCTAssertLessThanOrEqual(shiftGap, 10.5, cfg.name)
+            XCTAssertEqual(shiftGap, deleteGap, accuracy: 0.1, cfg.name)
+        }
     }
 }
 
