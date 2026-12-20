@@ -271,6 +271,7 @@ struct ContextLanguageModel: Sendable {
     private let predecessors: [UInt16]
     private let trigramKeys: [UInt64]
     private let trigramScores: [UInt8]
+    private var backoffByHistory = [UInt32: Double]()
     private let logMin: Double
     private let logMax: Double
 
@@ -368,7 +369,7 @@ struct ContextLanguageModel: Sendable {
             for i in 0..<bigramCount {
                 let w1 = readUInt16(offset)
                 let w2 = readUInt16(offset + 2)
-                guard w1 < vocabCount, w2 < vocabCount else { return nil }
+                guard w1 < vocabCount, w2 < vocabCount, base[offset + 4] > 0 else { return nil }
                 bKeys[i] = (UInt32(w1) << 16) | UInt32(w2)
                 bScores[i] = base[offset + 4]
                 offset += 5
@@ -380,7 +381,7 @@ struct ContextLanguageModel: Sendable {
                 let w1 = readUInt16(offset)
                 let w2 = readUInt16(offset + 2)
                 let w3 = readUInt16(offset + 4)
-                guard w1 < vocabCount, w2 < vocabCount, w3 < vocabCount else { return nil }
+                guard w1 < vocabCount, w2 < vocabCount, w3 < vocabCount, base[offset + 6] > 0 else { return nil }
                 tKeys[i] = (UInt64(w1) << 32) | (UInt64(w2) << 16) | UInt64(w3)
                 tScores[i] = base[offset + 6]
                 offset += 7
@@ -415,6 +416,38 @@ struct ContextLanguageModel: Sendable {
         self.trigramScores = parsed.trigramScores
         self.logMin = parsed.logMin
         self.logMax = parsed.logMax
+        indexBackoffWeights()
+    }
+
+    // A missing triple isn't the same as an unknown history. If "how are"
+    // already assigns nearly all its probability to "you" and "they", don't
+    // give "not" the full probability it gets after "are" alone.
+    private mutating func indexBackoffWeights() {
+        // The keys are sorted by history. Accumulate just one group at a time.
+        var index = 0
+        while index < trigramKeys.count {
+            let history = UInt32(trigramKeys[index] >> 16)
+            let last = UInt16(truncatingIfNeeded: history)
+            var pairMass = 0.0
+            var tripleMass = 0.0
+            repeat {
+                let word = UInt16(truncatingIfNeeded: trigramKeys[index])
+                let pair = bigramScore(w1: last, w2: word)
+                if pair > 0 { pairMass += exp(dequantize(pair)) }
+                tripleMass += exp(dequantize(trigramScores[index]))
+                index += 1
+            } while index < trigramKeys.count && trigramKeys[index] >> 16 == history
+
+            // Redistribute the remaining probability among unseen successors
+            // in proportion to their bigram scores. Never boost a missing match.
+            guard tripleMass > pairMass, pairMass < 1 else { continue }
+            let residual = max(0, 1 - tripleMass) / (1 - pairMass)
+            backoffByHistory[history] = log((1 + 4 * residual) / 5)
+        }
+    }
+
+    private func backoff(first: UInt16, second: UInt16) -> Double {
+        backoffByHistory[UInt32(first) << 16 | UInt32(second)] ?? 0
     }
 
     var isLoaded: Bool { !vocab.isEmpty }
@@ -639,7 +672,7 @@ struct ContextLanguageModel: Sendable {
 
     /// Returns a contextual fit score in nats (higher = better match to surrounding words).
     /// Zero means neutral/no contextual evidence; negative values indicate mild grammatical clash.
-    func contextualFit(for candidate: String, in context: SurroundingContext) -> Double {
+    func contextualFit(for candidate: String, in context: SurroundingContext, matchingPrefixLength: Int = 0) -> Double {
         guard isLoaded else { return 0 }
         let lower = candidate.replacingOccurrences(of: "’", with: "'").lowercased()
         var total = 0.0
@@ -675,6 +708,10 @@ struct ContextLanguageModel: Sendable {
                     let triQ = trigramScore(w1: p2ID, w2: p1ID, w3: cID)
                     if triQ > 0 {
                         leftLexical = combinedGain(bigram: leftLexical, trigram: dequantize(triQ) - logMin)
+                    } else if leftLexical > 0 && matchingPrefixLength < 3 {
+                        // Several matching letters are stronger evidence for
+                        // a rare completion than its absence from a pruned triple list.
+                        leftLexical = max(0, leftLexical + backoff(first: p2ID, second: p1ID))
                     }
                 }
             }
@@ -767,65 +804,69 @@ struct ContextLanguageModel: Sendable {
 
     /// Cost adjustment for tap spelling recovery (negative = better).
     func correctionCostAdjustment(for candidate: String, in context: SurroundingContext) -> Double {
-        let fit = contextualFit(for: candidate, in: context)
-        let bonus = fit >= 0
-            ? 1.85 * tanh(fit / 14.0)
-            : max(-0.20, 0.12 * fit)
-        return -bonus
+        Self.correctionCostAdjustment(fit: contextualFit(for: candidate, in: context))
+    }
+
+    static func correctionCostAdjustment(fit: Double) -> Double {
+        fit >= 0 ? -1.85 * tanh(fit / 14.0) : min(0.20, -0.12 * fit)
     }
 
     /// Predicts likely next words given the surrounding context (used when prefix is empty).
     func nextWordPredictions(in context: SurroundingContext, limit: Int = 6) -> [String] {
         guard isLoaded, limit > 0 else { return [] }
-        var scores = [UInt16: Double]()
-
-        func addBigramSuccessors(of headID: UInt16, weight: Double) {
-            let range = bigramRange(forFirst: headID)
-            for idx in range {
-                let w2 = UInt16(bigramKeys[idx] & 0xFFFF)
-                guard w2 >= 2 else { continue }
-                let val = weight * max(0, dequantize(bigramScores[idx]) - logMin)
-                scores[w2, default: 0] += val
-            }
+        // Successor IDs are sorted in both tables. Merge the two ranges in
+        // order and keep only the requested winners. This is also used on the
+        // tap path, where sorting thousands of words after "the" is expensive.
+        let opening = context.atSentenceStart || context.afterClauseBreak
+        let head = opening ? Self.bosID : context.previous1.flatMap { wordToID[$0] }
+        let history = context.previous2 == nil ? Self.bosID : context.previous2.flatMap { wordToID[$0] }
+        let pairs = head.map(bigramRange(forFirst:)) ?? 0..<0
+        let triples: Range<Int>
+        let adjustment: Double
+        if !opening, let history, let head {
+            triples = trigramRange(forFirst: history, second: head)
+            adjustment = backoff(first: history, second: head)
+        } else {
+            triples = 0..<0
+            adjustment = 0
         }
 
-        if context.atSentenceStart || context.afterClauseBreak {
-            addBigramSuccessors(of: Self.bosID, weight: 0.75)
-        } else if let p1 = context.previous1, let p1ID = wordToID[p1] {
-            addBigramSuccessors(of: p1ID, weight: 1)
-            let p2ID = context.previous2 == nil ? Self.bosID : context.previous2.flatMap { wordToID[$0] }
-            if let p2ID {
-                for idx in trigramRange(forFirst: p2ID, second: p1ID) {
-                    let w3 = UInt16(trigramKeys[idx] & 0xffff)
-                    guard w3 >= 2 else { continue }
-                    scores[w3] = combinedGain(bigram: scores[w3] ?? 0, trigram: dequantize(trigramScores[idx]) - logMin)
-                }
+        let next = context.beforeClauseBreak ? nil : context.next1.flatMap { wordToID[$0] }
+        let right = next.map(predecessors(of:)) ?? []
+        var b = pairs.lowerBound, t = triples.lowerBound, r = right.startIndex
+        var best = [(word: String, score: Double)]()
+        while b < pairs.upperBound || t < triples.upperBound || r < right.endIndex {
+            let pairID = b < pairs.upperBound ? UInt16(truncatingIfNeeded: bigramKeys[b]) : UInt16.max
+            let tripleID = t < triples.upperBound ? UInt16(truncatingIfNeeded: trigramKeys[t]) : UInt16.max
+            let rightID = r < right.endIndex ? right[r] : UInt16.max
+            let id = min(pairID, tripleID, rightID)
+            let pair = id == pairID ? dequantize(bigramScores[b]) - logMin : 0
+            let triple = id == tripleID ? dequantize(trigramScores[t]) - logMin : 0
+            if id == pairID { b += 1 }
+            if id == tripleID { t += 1 }
+            if id == rightID { r += 1 }
+            guard id >= 2 else { continue }
+
+            let word = vocab[Int(id)]
+            if !context.afterClauseBreak && word == context.previous1 { continue }
+            let score: Double
+            if next != nil {
+                score = contextualFit(for: word, in: context)
+            } else {
+                score = triple > 0 ? combinedGain(bigram: pair, trigram: triple) : max(0, pair + adjustment)
+            }
+            if best.count == limit, score < best[limit - 1].score { continue }
+            guard !SwipeLexicon.isExcludedCompletion(word) else { continue }
+            let display = displayWord(word)
+            let position = best.firstIndex {
+                score > $0.score || (score == $0.score && display < $0.word)
+            } ?? best.count
+            if position < limit {
+                best.insert((display, score), at: position)
+                if best.count > limit { best.removeLast() }
             }
         }
-
-        // Include words seen only on the right, even if some left matches exist.
-        // Score the union with the same two-sided evidence as prefix completions.
-        if !context.beforeClauseBreak, let next = context.next1, let id = wordToID[next] {
-            for head in predecessors(of: id) where head >= 2 { scores[head] = 0 }
-            for candidate in scores.keys {
-                scores[candidate] = contextualFit(for: vocab[Int(candidate)], in: context)
-            }
-        }
-
-        let previousLower = context.afterClauseBreak ? nil : context.previous1
-        let ranked = scores
-            .compactMap { (id, score) -> (String, Double)? in
-                let word = vocab[Int(id)]
-                guard !SwipeLexicon.isExcludedCompletion(word) else { return nil }
-                if let previousLower, word == previousLower { return nil }
-                return (displayWord(word), score)
-            }
-            .sorted { lhs, rhs in
-                if abs(lhs.1 - rhs.1) > 0.0001 { return lhs.1 > rhs.1 }
-                return lhs.0 < rhs.0
-            }
-
-        return Array(ranked.prefix(limit).map(\.0))
+        return best.map(\.word)
     }
 
     /// Predicts completions matching a lowercase prefix using surrounding context.
@@ -885,7 +926,7 @@ struct ContextLanguageModel: Sendable {
         for id in candidateIDs {
             let word = vocab[Int(id)]
             guard !SwipeLexicon.isExcludedCompletion(word) else { continue }
-            let fit = contextualFit(for: word, in: context)
+            let fit = contextualFit(for: word, in: context, matchingPrefixLength: lowerPrefix.count)
             if fit > 0.5 {
                 scored.append((displayWord(word), fit))
             }
