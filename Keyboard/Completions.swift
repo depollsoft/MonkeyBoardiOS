@@ -445,9 +445,9 @@ final class Completions {
                 return nil
             }
             if opening { return contraction }
-            guard let lead = surrounding.previous1, Self.invitationLeads.contains(lead) else { return nil }
-            // "Now lets" can open a request, but "the app now lets" is a verb.
-            if surrounding.previous2 != nil && ["now", "then", "and"].contains(lead) { return nil }
+            // "Sure lets" can open a request, but "this sure lets" needs the verb.
+            guard surrounding.previous2 == nil, let lead = surrounding.previous1,
+                  Self.invitationLeads.contains(lead) else { return nil }
             return contraction
         }
         guard !surrounding.recentWords.contains(lower) else { return nil }

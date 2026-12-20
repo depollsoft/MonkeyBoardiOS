@@ -1314,9 +1314,10 @@ def build_model(
     encoded_trigrams: list[tuple[int, int, int, int]] = []
     for w1, w2, w3 in keep_trigrams:
         count = raw_trigrams[(w1, w2, w3)]
-        denom = max(trigram_totals[(w1, w2)], raw_bigrams.get((w1, w2), 0))
-        smooth = 0.0 if w1 == BOS else alpha_tri
-        prob = count / max(1.0, denom + smooth)
+        # Normalize over continuations from the same observations. The much
+        # larger web bigram source has no corresponding trigram observations.
+        # Smooth sparse histories, including rare sentence openings.
+        prob = count / (trigram_totals[(w1, w2)] + alpha_tri)
         q = quantize_log_prob(math.log(max(prob, 1e-12)))
         encoded_trigrams.append((word_to_id[w1], word_to_id[w2], word_to_id[w3], q))
     encoded_trigrams.sort(key=lambda item: (item[0], item[1], item[2]))

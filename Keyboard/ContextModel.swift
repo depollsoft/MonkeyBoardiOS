@@ -630,13 +630,11 @@ struct ContextLanguageModel: Sendable {
         return scored
     }
 
-    // The two histories predict the same event. Interpolate their probabilities
-    // (4:1 in favor of the longer history) instead of adding log gains, which
-    // rewarded even weak three-word matches twice. The common denominator
-    // cancels for ranking. Zero means no evidence above the model floor.
+    // Average probabilities with four times the weight on the longer history.
+    // Normalize so mixed scores and bigram-only backoff share the same scale.
     private func combinedGain(bigram: Double, trigram: Double) -> Double {
         guard trigram > 0 else { return bigram }
-        return log(exp(bigram) + 4 * exp(trigram))
+        return log((exp(bigram) + 4 * exp(trigram)) / 5)
     }
 
     /// Returns a contextual fit score in nats (higher = better match to surrounding words).

@@ -61,7 +61,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private weak var dictationPanel: DictationPanel?
     // Only a continuous run of our own letter/space taps can revise an
     // earlier word. Never infer eligibility from text loaded from the host.
-    private var typedRun: (text: String, document: UUID?)?
+    private struct TypedRun {
+        let text: String
+        let document: UUID?
+        // Compare the entire visible edit location without retaining host text.
+        // A host replacement can keep the same document ID and typed suffix.
+        let expectedBeforeHash: Int
+
+        func matches(before: String?, document: UUID?) -> Bool {
+            guard self.document == document, let before else { return false }
+            return before.hasSuffix(text) && before.hashValue == expectedBeforeHash
+        }
+    }
+    private var typedRun: TypedRun?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -966,8 +978,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func validateTypedRun(in host: KeyboardHost) {
         guard let run = typedRun else { return }
-        if host.hasSelection || host.documentIdentifier != run.document || !host.allowsCorrection ||
-            host.afterCursor?.isEmpty == false || host.beforeCursor?.hasSuffix(run.text) != true {
+        if host.hasSelection || !host.allowsCorrection || host.afterCursor?.isEmpty == false ||
+            !run.matches(before: host.beforeCursor, document: host.documentIdentifier) {
             typedRun = nil
         }
     }
@@ -1386,7 +1398,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         guard var context = WordContext(before: before, after: after, selected: host.hasSelection,
                                         shift: state.shift) else { return nil }
         if let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
-           before.hasSuffix(run.text), run.document == host.documentIdentifier,
+           run.matches(before: before, document: host.documentIdentifier),
            let pair = suggestions.completions.precedingContraction(before: before, current: context),
            run.text.hasSuffix(pair.original) {
             context.phraseCorrection = pair
@@ -1516,12 +1528,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             if case let .insert(value) = edit, key.isLetter || key == .space,
                preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
                host.afterCursor?.isEmpty != false {
-                // Retain only the last few key presses, never a copy of host text.
                 let document = host.documentIdentifier
                 let previousRun = typedRun.flatMap { run in
-                    run.document == document && before?.hasSuffix(run.text) == true ? run.text : nil
+                    run.matches(before: before, document: document) ? run.text : nil
                 } ?? ""
-                typedRun = (String((previousRun + value).suffix(20)), document)
+                typedRun = TypedRun(text: String((previousRun + value).suffix(20)), document: document,
+                                    expectedBeforeHash: ((before ?? "") + value).hashValue)
             } else {
                 typedRun = nil
             }

@@ -4383,6 +4383,18 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertNil(beforeCRLF.next1)
     }
 
+    func testMixedPredictionsStayOnTheBigramGainScale() throws {
+        let model = ContextLanguageModel.shared
+        let gain = model.bigramGain("want", "to")
+        let bigram = try XCTUnwrap(model.bigramLogProbability("want", "to"))
+        let trigram = try XCTUnwrap(model.trigramLogProbability("i", "want", "to"))
+        let mixed = SurroundingContext.extract(before: "I want ", after: "")
+        let backoff = SurroundingContext.extract(before: "Zorgblat want ", after: "")
+        XCTAssertEqual(model.contextualFit(for: "to", in: backoff), gain, accuracy: 1e-9)
+        let probability = (exp(bigram) + 4 * exp(trigram)) / 5
+        XCTAssertEqual(model.contextualFit(for: "to", in: mixed) - gain, log(probability) - bigram, accuracy: 1e-9)
+    }
+
     func testContextLanguageModelLoadsAndScoresSurroundings() {
         let model = ContextLanguageModel.shared
         XCTAssertTrue(model.isLoaded)
@@ -4642,6 +4654,10 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertNil(engine.correction(for: try context("the cat's")))
         XCTAssertNil(engine.correction(for: try context("She'd")))
         XCTAssertNil(engine.correction(for: try context("it'd")))
+        for lead in ["sure", "well", "now", "then", "maybe", "so", "and"] {
+            XCTAssertNil(engine.correction(for: try context("This \(lead) lets")), lead)
+            XCTAssertEqual(engine.correction(for: try context("Great! \(lead) lets")), "let's", lead)
+        }
         XCTAssertNil(engine.correction(for: try context("the app now lets")))
         XCTAssertFalse(engine.isAssumedMisspelled(for: try context("Lets")))
     }
@@ -4699,7 +4715,8 @@ final class ContextualPredictionTests: XCTestCase {
             ("were going ", "We're going "), ("well see.", "We'll see."), ("wed love ", "We'd love "),
             ("its own ", "Its own "), ("well done ", "Well done "), ("were you ", "Were you "),
             ("ill will ", "Ill will "), ("they were going ", "They were going "),
-            ("he never lets go ", "He never lets go "), ("she lets me ", "She lets me ")
+            ("he never lets go ", "He never lets go "), ("she lets me ", "She lets me "),
+            ("this sure lets me ", "This sure lets me ")
         ] {
             begin()
             try type(input)
@@ -4727,6 +4744,28 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Its going")
         try press(.space)
         XCTAssertEqual(host.beforeCursor, "Its going ")
+
+        // A replacement in the same document can preserve every letter we typed.
+        begin()
+        try type("ill be")
+        host.beforeCursor = "Note. Ill be"
+        keyboard.sync()
+        await bar.pendingUpdate()
+        XCTAssertFalse(bar.visibleButtons.contains { $0.title(for: .normal) == "I'll be" })
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Note. Ill be ")
+
+        // Host callbacks can lag behind a tap or a delimiter.
+        begin("First. ")
+        try type("ill b")
+        host.beforeCursor = "Other. Ill b"
+        try type("e ")
+        XCTAssertEqual(host.beforeCursor, "Other. Ill be ")
+        begin()
+        try type("ill be")
+        host.beforeCursor = "Note. Ill be"
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Note. Ill be ")
 
         // Never rewrite preexisting host text, even if the final spelling matches.
         begin("Ill ")
