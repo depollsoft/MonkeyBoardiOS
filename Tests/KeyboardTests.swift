@@ -6428,4 +6428,170 @@ final class KeyboardToolsTests: XCTestCase {
         }
         XCTAssertTrue(TypingState.allowsClipboardHistory(contentType: nil, isSecure: false))
     }
+
+    @MainActor
+    func testKeyboardReusesKeyButtonsAcrossStartEditingAndResizes() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        let initialButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(initialButtons.count, 35)
+        let initialQ = try XCTUnwrap(initialButtons.first { $0.key == .text("q") })
+        let initialSpace = try XCTUnwrap(initialButtons.first { $0.key == .space })
+
+        // Repeated presentations should reuse the existing key buttons rather than churning glass views.
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let afterStart = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterStart.first { $0.key == .text("q") } === initialQ)
+        XCTAssertTrue(afterStart.first { $0.key == .space } === initialSpace)
+
+        // Adding the globe key or resizing across Duo widths should reuse unchanged buttons.
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+        let afterGlobe = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterGlobe.contains { $0.key == .globe })
+        XCTAssertTrue(afterGlobe.first { $0.key == .text("q") } === initialQ)
+
+        keyboard.frame = CGRect(x: 0, y: 0, width: 951, height: 255)
+        keyboard.setNeedsLayout()
+        keyboard.layoutIfNeeded()
+        let afterWide = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterWide.first { $0.key == .text("q") } === initialQ)
+        XCTAssertEqual(afterWide.filter { $0.key == .space }.count, 2)
+        XCTAssertTrue(afterWide.contains { $0 === initialSpace })
+    }
+
+    @MainActor
+    func testOffScreenMemoryWarningShedsKeysAndRecoversOnNextLayout() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 466, height: 255))
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        XCTAssertGreaterThan(keyboard.subviews.compactMap { $0 as? KeyButton }.count, 35)
+
+        // While detached (window == nil), memory pressure sheds buttons and reloads cleanly on next layout.
+        keyboard.releaseCachedMemory()
+        XCTAssertTrue(keyboard.subviews.compactMap { $0 as? KeyButton }.isEmpty)
+
+        keyboard.startEditing()
+        keyboard.setNeedsLayout()
+        keyboard.layoutIfNeeded()
+        let recovered = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(recovered.count, 35)
+        XCTAssertTrue(recovered.allSatisfy { !$0.isHidden })
+    }
+
+    @MainActor
+    func testKeyboardViewControllerMemoryWarningShedsOffScreenKeysAndRecovers() throws {
+        let controller = KeyboardViewController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 466, height: 255)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+
+        let keyboard = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? KeyboardView }.first)
+        let initialKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(initialKeys.count, 35)
+        XCTAssertTrue(initialKeys.allSatisfy { !$0.isHidden })
+
+        // Off-screen memory warning sheds keys; the next layout pass rebuilds them cleanly.
+        controller.didReceiveMemoryWarning()
+        XCTAssertTrue(keyboard.subviews.compactMap { $0 as? KeyButton }.isEmpty)
+
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        let restoredKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(restoredKeys.count, 35)
+        XCTAssertTrue(restoredKeys.allSatisfy { !$0.isHidden })
+
+        NotificationCenter.default.post(name: .NSExtensionHostWillResignActive, object: nil)
+        NotificationCenter.default.post(name: .NSExtensionHostDidBecomeActive, object: nil)
+        controller.view.layoutIfNeeded()
+        XCTAssertGreaterThan(keyboard.subviews.compactMap { $0 as? KeyButton }.count, 35)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
+    func testOnScreenMemoryWarningKeepsKeyboardVisible() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 466, height: 255))
+        defer { window.isHidden = true }
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        let keyboard = KeyboardView(frame: window.bounds)
+        keyboard.host = host
+        window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+
+        let initialKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(initialKeys.count, 35)
+        XCTAssertTrue(initialKeys.allSatisfy { !$0.isHidden })
+
+        // An on-screen memory warning must keep the visible key grid intact.
+        keyboard.releaseCachedMemory()
+        let duringWarning = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertEqual(duringWarning.count, initialKeys.count)
+        XCTAssertTrue(duringWarning.allSatisfy { !$0.isHidden })
+
+        // Once detached from the window, memory pressure sheds off-screen keys and reattaching restores them.
+        keyboard.removeFromSuperview()
+        keyboard.releaseCachedMemory()
+        XCTAssertTrue(keyboard.subviews.compactMap { $0 as? KeyButton }.isEmpty)
+
+        window.addSubview(keyboard)
+        keyboard.setNeedsLayout()
+        keyboard.layoutIfNeeded()
+        let recoveredKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(recoveredKeys.count, 35)
+        XCTAssertTrue(recoveredKeys.allSatisfy { !$0.isHidden })
+    }
+    #endif
+
+    @MainActor
+    func testDictationCancelReleasesPrewarmedSession() {
+        final class SpyCleaner: DictationTextRefining, @unchecked Sendable {
+            let lock = NSLock()
+            var releasedCount = 0
+            var supportsLocalLLM: Bool { true }
+            func prewarm() {}
+            func releasePrewarmedSession() { lock.withLock { releasedCount += 1 } }
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                DictationCleanupResult(text: raw, raw: raw, usedLocalLLM: false)
+            }
+        }
+        final class DummyEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            func start(input: SpeechInput) async throws {}
+            func finish() async -> String { "" }
+            func cancel() {}
+        }
+
+        let cleaner = SpyCleaner()
+        let controller = DictationController(engine: DummyEngine(), cleaner: cleaner)
+        controller.cancel()
+        XCTAssertEqual(cleaner.lock.withLock { cleaner.releasedCount }, 1)
+    }
+
+    func testPurgeableLexiconContextModelAndEmojiCatalogReloadCleanly() {
+        let contextBefore = SurroundingContext.extract(before: "", after: " you")
+        let nextBefore = ContextLanguageModel.shared.nextWordPredictions(in: contextBefore, limit: 5)
+        let swipeBefore = SwipeLexicon.shared.completions(forPrefix: "th", limit: 5)
+        let emojiBefore = EmojiCatalog.shared.search("monkey")
+
+        ContextLanguageModel.releaseSharedTransientMemory()
+        XCTAssertEqual(ContextLanguageModel.shared.nextWordPredictions(in: contextBefore, limit: 5), nextBefore)
+
+        SwipeLexicon.clearCache()
+        ContextLanguageModel.clearCache()
+        EmojiCatalog.clearCache()
+
+        XCTAssertEqual(ContextLanguageModel.shared.nextWordPredictions(in: contextBefore, limit: 5), nextBefore)
+        XCTAssertEqual(SwipeLexicon.shared.completions(forPrefix: "th", limit: 5).map(\.word), swipeBefore.map(\.word))
+        XCTAssertEqual(EmojiCatalog.shared.search("monkey"), emojiBefore)
+    }
 }
