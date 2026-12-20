@@ -4862,7 +4862,8 @@ final class ContextualPredictionTests: XCTestCase {
             ("Looking forwra", "forward"), ("happy brith", "birthday"),
             ("Tomro", "Tomorrow"), ("Becua", "Because"), ("Zorgblat recie", "receive"),
             ("123 tomro", "tomorrow"), ("👍 tomro", "tomorrow"),
-            ("123 tmor", "tomorrow"), ("👍 tmoor", "tomorrow")
+            ("123 tmor", "tomorrow"), ("👍 tmoor", "tomorrow"),
+            ("123 countir", "countries"), ("123 teyr", "they're")
         ] {
             let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
             for auto in [true, false] {
@@ -4889,9 +4890,32 @@ final class ContextualPredictionTests: XCTestCase {
                 button.onPress?(button.key, nil)
             }
         }
-        try type("tomro")
-        await bar.pendingUpdate()
-        let option = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
+        func displayTomorrow() async throws -> UIButton {
+            host.beforeCursor = "See you "
+            host.documentIdentifier = UUID()
+            keyboard.startEditing()
+            try type("tomro")
+            await bar.pendingUpdate()
+            return try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
+        }
+
+        let differentField = try await displayTomorrow()
+        host.documentIdentifier = UUID()
+        host.beforeCursor = "See you tomror"
+        differentField.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomror")
+
+        let externalEdit = try await displayTomorrow()
+        host.beforeCursor = "See you tomror"
+        externalEdit.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomror")
+
+        let sameSpelling = try await displayTomorrow()
+        host.documentIdentifier = UUID()
+        sameSpelling.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let option = try await displayTomorrow()
         try type("r")
         option.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "See you tomorrow ")

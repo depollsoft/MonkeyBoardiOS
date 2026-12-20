@@ -75,6 +75,8 @@ struct WordContext: Equatable {
     let atEnd: Bool
     let canCorrect: Bool
     let shift: TypingState.Shift
+    // Shared only by snapshots connected by this keyboard's own taps.
+    var completionRunID: UUID?
 
     struct PhraseCorrection: Equatable {
         let original: String
@@ -1471,17 +1473,21 @@ final class Completions {
         let range = NSRange(typed.startIndex..., in: typed)
         guard checker.rangeOfMisspelledWord(in: typed, range: range, startingAt: 0, wrap: false,
                                              language: "en_US").location != NSNotFound else { return }
-        // Include edits at the second key in the same budget. If that key
-        // differs, the rest must line up after one insertion, deletion, swap
-        // or substitution. The normal cost check still decides eligibility.
-        let exact = String(typed.prefix(2))
+        // Apply the budget to actual matches. A long list of words starting
+        // with "co" must not crowd out "countries" for "countir". Use the
+        // same apostrophe-free spelling for shortlisting and final scoring.
+        let exact = typed.utf8.prefix(2)
         let tail = typed.utf8.dropFirst(2)
         let swapped = String(typed.prefix(1)) + String(typed.dropFirst().prefix(2).reversed()) + typed.dropFirst(3)
         let matches = lexicon.completions(forPrefix: String(typed.prefix(1)), limit: 96) { word in
-            if word.hasPrefix(exact) || word.hasPrefix(swapped) { return true }
-            let rest = word.utf8.dropFirst()
-            return rest.starts(with: tail) || rest.dropFirst().starts(with: typed.utf8.dropFirst()) ||
-                rest.dropFirst().starts(with: tail)
+            let bare = word.utf8.contains(39) ? word.replacingOccurrences(of: "'", with: "") : word
+            // If the second letter differs, the remaining taps must already
+            // line up after one edit. Reject impossible alignments cheaply.
+            let rest = bare.utf8.dropFirst()
+            guard bare.utf8.starts(with: exact) || bare.hasPrefix(swapped) || rest.starts(with: tail) ||
+                    rest.dropFirst().starts(with: typed.utf8.dropFirst()) || rest.dropFirst().starts(with: tail)
+            else { return false }
+            return Self.prefixTypoCost(typed, bare) != nil
         }
         for match in matches {
             let lower = match.word.lowercased().replacingOccurrences(of: "'", with: "")

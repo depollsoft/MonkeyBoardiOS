@@ -74,6 +74,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
     private var typedRun: TypedRun?
+
+    // A visible suggestion can outlive a text or focus change. Preserve its
+    // identity only across verified keystrokes in the same editing session.
+    private struct CompletionRun {
+        let id: UUID
+        let document: UUID?
+        var beforeHash: Int
+        let afterHash: Int
+
+        func matches(before: String?, after: String?, document: UUID?) -> Bool {
+            self.document == document && beforeHash == (before ?? "").hashValue &&
+                afterHash == (after ?? "").hashValue
+        }
+    }
+    private var completionRun: CompletionRun?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -926,6 +941,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         dictationInsertion = nil
         clearTapTrace()
         state = TypingState()
+        completionRun = nil
         typedRun = nil
         correction = nil
         keepSpellingContext = nil
@@ -1388,8 +1404,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private var wordContext: WordContext? {
-        guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
-        return makeWordContext(before: host.beforeCursor, after: host.afterCursor, in: host)
+        guard let host, host.allowsCorrection, state.layer == .letters else {
+            completionRun = nil
+            return nil
+        }
+        let before = host.beforeCursor
+        let after = host.afterCursor
+        guard var context = makeWordContext(before: before, after: after, in: host) else {
+            completionRun = nil
+            return nil
+        }
+        let document = host.documentIdentifier
+        if completionRun?.matches(before: before, after: after, document: document) != true {
+            completionRun = CompletionRun(id: UUID(), document: document,
+                                          beforeHash: (before ?? "").hashValue, afterHash: (after ?? "").hashValue)
+        }
+        context.completionRunID = completionRun?.id
+        return context
     }
 
     // The strip, an explicit tap, and a delimiter must agree on both the
@@ -1407,7 +1438,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
-        guard let host, let liveContext = wordContext else { return }
+        guard let host, let liveContext = wordContext,
+              let runID = context.completionRunID, liveContext.completionRunID == runID else { return }
         let effectiveContext: WordContext
         if liveContext == context {
             effectiveContext = liveContext
@@ -1526,6 +1558,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
+            let continuing = key.isLetter && !host.hasSelection &&
+                completionRun?.matches(before: before, after: host.afterCursor, document: host.documentIdentifier) == true
             var pendingRun: (text: String, document: UUID?, inserted: String)?
             if case let .insert(value) = edit, key.isLetter || key == .space,
                preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
@@ -1545,6 +1579,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             autoSpaceContext = nil
             host.apply(edit)
             let updatedBefore = host.beforeCursor
+            if continuing, case let .insert(value) = edit, let updatedBefore,
+               updatedBefore.hasSuffix(value), ((before ?? "") + value).hasSuffix(updatedBefore) {
+                completionRun?.beforeHash = updatedBefore.hashValue
+            } else {
+                completionRun = nil
+            }
             // Hosts can slide their visible window on insertion. Accept only
             // the expected edit, possibly clipped on the left, then validate
             // future events against the whole window actually returned.
