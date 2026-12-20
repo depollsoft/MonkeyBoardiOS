@@ -162,8 +162,13 @@ enum DictationRepairs {
                     let clause = result[start...]
                     let resetValue = previous.value != nil && previous.value == after.first?.value
                     let resetName = previous.isName && after.first?.isName == true && after.count == 1
+                    if cue.kind == .reset && isLiteralVerb(in: clause) {
+                        result.append(contentsOf: cueWords)
+                        i = end
+                        continue
+                    }
                     if cue.kind == .reset && !resetValue && !resetName {
-                        if isReset(in: clause, marker: words[i], after: after) {
+                        if isReset(in: clause, cue: cueWords, after: after) {
                             result.removeSubrange(start...)
                             i = end
                             continue
@@ -231,15 +236,26 @@ enum DictationRepairs {
         return newEnd
     }
 
-    private static func isReset(in clause: ArraySlice<Word>, marker: Word, after: ArraySlice<Word>) -> Bool {
-        guard let last = clause.last,
-              last.paused || (!literalPreceders.contains(last.key) && !last.beginsThought) else { return false }
-        if marker.key == "scratch" { return true }
-        if marker.key == "start" && last.paused { return true }
+    /// In “could you very gently scratch that spot”, the subject still
+    /// governs the verb even though several modifiers intervene.
+    private static func isLiteralVerb(in clause: ArraySlice<Word>) -> Bool {
+        let preceding = clause.reversed().drop { word in
+            !word.paused && ((word.key.hasSuffix("ly") && !word.isName)
+                || ["very", "quite", "still", "rather", "sometimes"].contains(word.key))
+        }
+        guard let word = preceding.first else { return true }
+        return !word.paused && (literalPreceders.contains(word.key) || word.beginsThought)
+    }
+
+    private static func isReset(in clause: ArraySlice<Word>, cue: ArraySlice<Word>, after: ArraySlice<Word>) -> Bool {
+        let explicit = cue.first?.key == "scratch" || cue.first?.key == "start"
+        if explicit && (after.isEmpty || cue.last?.paused == true) { return true }
+        // Without a pause after the cue, require a restart. Otherwise "that"
+        // can introduce an object, even at the start of a new sentence.
         guard let next = after.first else { return false }
-        // "I'll start over tomorrow" and "never mind the details" are ordinary
-        // speech. A weaker reset needs an actual restart to follow it.
-        return restarts.contains(next.key) || next.key == clause.first?.key || (last.paused && !anchors.contains(next.key))
+        if next.key == clause.first?.key || restarts.contains(next.key) { return true }
+        return explicit && after.count > 1 &&
+            ["buy", "get", "take", "bring", "call", "go", "book", "meet", "pick"].contains(next.key)
     }
 
     /// Speech sometimes renders "four thirty" as 430. Only restore the colon

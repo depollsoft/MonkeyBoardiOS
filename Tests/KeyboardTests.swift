@@ -3966,6 +3966,30 @@ final class DictationTests: XCTestCase {
         XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Measure .5 liters.", forDraft: "measure .5 liters"))
     }
 
+    func testResetCuesUsedAsVerbsKeepTheirObjects() {
+        for sentence in [
+            "Can you gently scratch that spot?", "Please carefully scratch that itch.",
+            "Could you very gently scratch that spot behind my ear?",
+            "Don't accidentally scratch that table.", "He might still scratch that door.",
+            "Go ahead and scratch that spot.", "I can easily scratch that.",
+            "The dog is here. Scratch that spot behind his ear.",
+            "The seats are expensive. Scratch that plan and take the bus.",
+            "I could easily forget that we already paid.", "We can always start over."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(sentence), sentence)
+        }
+        for (spoken, expected) in [
+            ("Buy apples. Scratch that. Buy oranges.", "Buy oranges."),
+            ("Buy apples scratch that buy oranges", "Buy oranges."),
+            ("Keep this. Buy pears scratch that get apples.", "Keep this. Get apples."),
+            ("I want coffee scratch that I want tea", "I want tea."),
+            ("Call Sam. Buy lunch. Scratch that.", "Call Sam."),
+            ("Meet on Monday. Scratch that, Thursday.", "Meet on Thursday.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected)
+        }
+    }
+
     func testReportedCommandsRemainInsideQuotes() {
         for sentence in [
             "He shouted “buy apples scratch that” yesterday.",
