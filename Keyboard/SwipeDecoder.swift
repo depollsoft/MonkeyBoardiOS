@@ -38,10 +38,12 @@ struct SwipeLexicon: Sendable {
         return SwipeLexicon(text)
     }()
 
-    // Broken contraction stems split out of OpenSubtitles (e.g. "didn't" -> "didn").
+    // Broken contraction stems and joined-word typos split out of OpenSubtitles
+    // (e.g. "didn't" -> "didn", "of the" -> "ofthe").
     private static let excludedTokens: Set<String> = [
         "didn", "doesn", "couldn", "wouldn", "shouldn", "isn", "aren",
-        "wasn", "weren", "hasn", "hadn", "ain", "mustn", "needn", "shan"
+        "wasn", "weren", "hasn", "hadn", "ain", "mustn", "needn", "shan",
+        "ofthe", "forthe", "foryou", "ifyou", "thankyou"
     ]
 
     // Excluded from default prefix suggestions (still allowed when explicitly typed or swiped).

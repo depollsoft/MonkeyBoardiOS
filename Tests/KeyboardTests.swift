@@ -4069,4 +4069,256 @@ final class ContextualPredictionTests: XCTestCase {
         let contMass = withContPred.letterProbabilities.reduce(0, +) + withContPred.endOfWordProbability
         XCTAssertEqual(contMass, 1.0, accuracy: 0.001)
     }
+
+    @MainActor
+    func testJoinedBigramAutoCorrection() {
+        let engine = Completions()
+        func fix(_ before: String, after: String = "", shift: TypingState.Shift = .off) -> String? {
+            WordContext(before: before, after: after, selected: false, shift: shift).flatMap(engine.correction)
+        }
+
+        // Space-adjacent typo ("Sobmuch" -> "So much") and omitted space ("somuch" -> "so much").
+        XCTAssertEqual(fix("Sobmuch"), "So much")
+        // Out-of-vocabulary previous2 does not receive a sentence-start trigram bonus in bigramBridgeFit.
+        let bosThank = SurroundingContext.extract(before: "thank ", after: "")
+        let oovThank = SurroundingContext.extract(before: "zorgblat thank ", after: "")
+        XCTAssertGreaterThan(
+            ContextLanguageModel.shared.bigramBridgeFit(first: "you", second: "so", in: bosThank),
+            ContextLanguageModel.shared.bigramBridgeFit(first: "you", second: "so", in: oovThank)
+        )
+        XCTAssertEqual(fix("sobmuch"), "so much")
+        XCTAssertEqual(fix("sovmuch"), "so much")
+        XCTAssertEqual(fix("sonmuch"), "so much")
+        XCTAssertEqual(fix("somuch"), "so much")
+        XCTAssertEqual(fix("I love you sobmuch"), "so much")
+
+        // High-frequency bigrams with space-adjacent separator or omitted space.
+        XCTAssertEqual(fix("inbthe"), "in the")
+        XCTAssertEqual(fix("inthe"), "in the")
+        XCTAssertEqual(fix("tobthe"), "to the")
+        XCTAssertEqual(fix("tothe"), "to the")
+        XCTAssertEqual(fix("ofbthe"), "of the")
+        XCTAssertEqual(fix("ofthe"), "of the")
+        XCTAssertEqual(fix("forbthe"), "for the")
+        XCTAssertEqual(fix("forthe"), "for the")
+        XCTAssertEqual(fix("foryou"), "for you")
+        XCTAssertEqual(fix("ifyou"), "if you")
+        XCTAssertEqual(fix("thankbyou"), "thank you")
+        XCTAssertEqual(fix("thankyou"), "thank you")
+        XCTAssertEqual(fix("goodbmorning"), "good morning")
+        XCTAssertEqual(fix("goodmorning"), "good morning")
+        XCTAssertEqual(fix("rightbnow"), "right now")
+        XCTAssertEqual(fix("rightnow"), "right now")
+        XCTAssertEqual(fix("ofbcourse"), "of course")
+        XCTAssertEqual(fix("ofcourse"), "of course")
+        XCTAssertEqual(fix("webare"), "we are")
+        XCTAssertEqual(fix("inbfront"), "in front")
+        XCTAssertEqual(fix("infront"), "in front")
+        XCTAssertEqual(fix("atbleast"), "at least")
+        XCTAssertEqual(fix("atleast"), "at least")
+        XCTAssertEqual(fix("asbwell"), "as well")
+        XCTAssertEqual(fix("aswell"), "as well")
+
+        // Contractions (bare and apostrophe forms) inside joined bigrams.
+        XCTAssertEqual(fix("dontbknow"), "don't know")
+        XCTAssertEqual(fix("dontknow"), "don't know")
+        XCTAssertEqual(fix("don'tbknow"), "don't know")
+        XCTAssertEqual(fix("imbgoing"), "I'm going")
+        XCTAssertEqual(fix("imgoing"), "I'm going")
+        XCTAssertEqual(fix("i'mbgoing"), "I'm going")
+        XCTAssertEqual(fix("cantbwait"), "can't wait")
+        XCTAssertEqual(fix("cantwait"), "can't wait")
+        XCTAssertEqual(fix("itsbnot"), "it's not")
+        XCTAssertEqual(fix("letsbgo"), "let's go")
+        XCTAssertEqual(fix("thatsbgood"), "that's good")
+
+        // Capitalization, 1-letter words, and canonical camelCase inside joined bigrams.
+        XCTAssertEqual(fix("Canbi"), "Can I")
+        XCTAssertEqual(fix("canbi"), "can I")
+        XCTAssertEqual(fix("ibam"), "I am")
+        XCTAssertEqual(fix("ibthink"), "I think")
+        XCTAssertEqual(fix("haveba"), "have a")
+        XCTAssertEqual(fix("inba"), "in a")
+        XCTAssertEqual(fix("ablot"), "a lot")
+        XCTAssertEqual(fix("Onbmonday"), "On Monday")
+        XCTAssertEqual(fix("Mybiphone"), "My iPhone")
+        XCTAssertEqual(fix("Iphonebis"), "iPhone is")
+
+        // Common pairs not in the top bigram table still recover when joined by a space-bar typo.
+        XCTAssertEqual(fix("lunchbtoday"), "lunch today")
+        XCTAssertEqual(fix("dogbpark"), "dog park")
+        XCTAssertEqual(fix("coffeebshop"), "coffee shop")
+        XCTAssertEqual(fix("phonebnumber"), "phone number")
+
+        // Single-word typos still win over bigram splits.
+        XCTAssertEqual(fix("befor"), "before")
+        XCTAssertEqual(fix("intoo"), "into")
+        XCTAssertEqual(fix("ontoo"), "onto")
+        XCTAssertEqual(fix("somthing"), "something")
+        XCTAssertEqual(fix("gona"), "gonna")
+        XCTAssertEqual(fix("tghis"), "this")
+        XCTAssertEqual(fix("frgiving"), "forgiving")
+        XCTAssertEqual(fix("ctually"), "actually")
+        XCTAssertEqual(fix("helllo"), "hello")
+        XCTAssertEqual(fix("ita"), "its")
+
+        // Compound neologisms, all-caps tokens, valid words, and unknown terms are never split.
+        for untouched in ["SOBMUCH", "codebase", "worktree", "keycap", "monkeyboard",
+                          "outbox", "hotfix", "runbook", "playtest", "zorgblat", "depollian",
+                          "inam", "homepage", "filename",
+                          "cannot", "into", "something"] {
+            XCTAssertNil(fix(untouched), "Expected no split for \(untouched)")
+        }
+        for noSpaceSplit in ["dona", "toma", "mena"] {
+            XCTAssertFalse(fix(noSpaceSplit)?.contains(" ") == true,
+                           "Expected single-word or nil (not a split) for \(noSpaceSplit), got \(String(describing: fix(noSpaceSplit)))")
+        }
+    }
+
+    @MainActor
+    func testJoinedBigramCompletionsAndSuggestionBolding() throws {
+        let engine = Completions()
+        func suggest(_ before: String, autoCorrect: Bool = true) throws -> Completions.Suggestions {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            return engine.suggestions(for: ctx, autoCorrect: autoCorrect)
+        }
+
+        // Progressive typing of "Sobmuch": completions appear before the word is finished,
+        // and the full token bolds "So much" for space auto-correction.
+        for partial in ["Sobm", "Sobmu", "Sobmuc"] {
+            let res = try suggest(partial)
+            XCTAssertTrue(res.words.dropFirst().contains("So much"), "Expected 'So much' for \(partial), got \(res.words)")
+            XCTAssertNil(res.autoCorrectIndex, "Partial \(partial) should complete without forcing on space")
+        }
+        let fullAuto = try suggest("Sobmuch", autoCorrect: true)
+        XCTAssertEqual(fullAuto.words.dropFirst().first, "So much")
+        XCTAssertEqual(fullAuto.autoCorrectIndex, 1)
+        let fullManual = try suggest("Sobmuch", autoCorrect: false)
+        XCTAssertEqual(fullManual.words.dropFirst().first, "So much")
+        XCTAssertNil(fullManual.autoCorrectIndex)
+
+        // Omitted-space and space-typo partial completions.
+        for (input, expected) in [
+            ("somuc", "so much"),
+            ("goodbm", "good morning"),
+            ("goodbmor", "good morning"),
+            ("goodmor", "good morning"),
+            ("thankby", "thank you"),
+            ("thankbyo", "thank you"),
+            ("thanky", "thank you"),
+            ("thankyo", "thank you"),
+            ("dontbk", "don't know"),
+            ("dontbkno", "don't know"),
+            ("don'tbk", "don't know"),
+            ("youbdon'", "you don't"),
+            ("youdon'", "you don't"),
+            ("ofbcour", "of course"),
+            ("rightbno", "right now"),
+            ("lunchbtod", "lunch today")
+        ] {
+            let res = try suggest(input)
+            XCTAssertTrue(res.words.dropFirst().contains(expected),
+                          "Expected '\(expected)' for '\(input)', got \(res.words)")
+        }
+
+        // Excluded profanity words never leak into bigram completions.
+        XCTAssertFalse((try suggest("shitbhapp")).words.dropFirst().contains("shit happens"))
+        XCTAssertFalse((try suggest("fuckbth")).words.dropFirst().contains(where: { $0.lowercased().hasPrefix("fuck ") }))
+
+        // Real single-word prefixes are not displaced by bigram completions.
+        let forb = try suggest("forb")
+        XCTAssertTrue(forb.words.dropFirst().contains("forbidden"), "Unexpected 'forb' suggestions: \(forb.words)")
+        XCTAssertEqual((try suggest("Work")).words, ["Work", "Working", "Worked"])
+        XCTAssertEqual((try suggest("Hel")).words, ["Hel", "Hello", "Help"])
+    }
+
+    @MainActor
+    func testBigramTapSpaceProximityAndKeyboardViewFlow() async throws {
+        // Space-bar proximity in KeyboardKeyMap validates near-space taps and rejects distant taps.
+        let layout = KeyboardLayout(size: CGSize(width: 801, height: 255), layer: .letters, showsGlobe: true)
+        let placements = layout.placements()
+        let centers: [(Character, CGPoint)] = placements.compactMap { placement in
+            guard case .text(let label) = placement.key,
+                  placement.key.isLetter || placement.key.isNumber,
+                  let ch = label.lowercased().first else { return nil }
+            return (ch, CGPoint(x: placement.frame.midX, y: placement.frame.midY))
+        }
+        let spaceFrames = placements.filter { $0.key == .space }.map(\.frame)
+        let pitch = placements.first { $0.key == .text("q") }!.frame.width
+        let rowHeight = placements.first { $0.key == .text("q") }!.frame.height
+        let keyMap = KeyboardKeyMap(pitch: pitch, rowHeight: rowHeight, keys: centers, spaceFrames: spaceFrames)
+        func center(_ ch: Character) -> CGPoint { centers.first { $0.0 == ch }!.1 }
+
+        let engine = Completions()
+        let sobmuchCtx = try XCTUnwrap(WordContext(before: "Sobmuch", after: "", selected: false, shift: .off))
+        let bNearSpace = CGPoint(x: center("b").x, y: center("b").y + rowHeight * 0.35)
+        let nearSpaceTaps = [center("s"), center("o"), bNearSpace, center("m"), center("u"), center("c"), center("h")]
+        XCTAssertEqual(engine.correction(for: sobmuchCtx, tapPoints: nearSpaceTaps, keyMap: keyMap), "So much")
+
+        // End-to-end KeyboardView flow: auto-correct, undo, debounce completion tap, and dictionary learning.
+        let suite = "BigramKeyboardFlowTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: dictionary)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        func press(_ key: Key) {
+            let button = keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }
+            button?.onPress?(key, button.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) })
+        }
+
+        // 1. Type "Sobmuch" -> Space auto-corrects to "So much ", Backspace undoes to "Sobmuch",
+        //    and pressing Space again keeps "Sobmuch ".
+        for ch in "sobmuch" { press(.text(String(ch))) }
+        XCTAssertEqual(host.beforeCursor, "Sobmuch")
+        await bar.pendingUpdate()
+        let boldBtn = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "So much" })
+        XCTAssertTrue(boldBtn.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "So much ")
+        press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Sobmuch")
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "Sobmuch ")
+
+        // Debounce matcher normalizes apostrophes, split-part substitutions, and any bottom-row separator.
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youbdont"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youbdon't"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youdont"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("the morning", typed: "tehbmorn"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("the morning", typed: "tehmorn"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("in the", typed: "inbteh"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sozmuc"))
+        XCTAssertFalse(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sobmucx"))
+
+        // 2. Type "Sobmuc", let suggestion bar show "So much", type "h" and tap immediately during debounce.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        for ch in "sobmuc" { press(.text(String(ch))) }
+        await bar.pendingUpdate()
+        let soMuchBtn = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "So much" })
+        press(.text("h"))
+        soMuchBtn.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "So much ")
+
+        // 3. Explicitly choosing quoted "“Sobmuch”" learns it so Space no longer splits it.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        for ch in "sobmuch" { press(.text(String(ch))) }
+        await bar.pendingUpdate()
+        let literalBtn = try XCTUnwrap(bar.visibleButtons.first)
+        literalBtn.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Sobmuch ")
+        XCTAssertTrue(dictionary.contains("sobmuch"))
+
+        for ch in "sobmuch" { press(.text(String(ch))) }
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "Sobmuch sobmuch ")
+    }
 }
