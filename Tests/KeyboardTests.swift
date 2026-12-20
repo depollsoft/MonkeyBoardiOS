@@ -3823,6 +3823,46 @@ final class DictationTests: XCTestCase {
                        "I finished the report. Can you review it?")
     }
 
+    func testQuestionDetectionRespectsDependentClausesAndRecognizedPeriods() {
+        for sentence in [
+            "When you get home can you call me?", "If you have time could you take a look?",
+            "After the meeting will you call?", "Before we leave can we check the door?",
+            "Once the train arrives are you free?", "What matters is the result.",
+            "What you said was true.", "How this works is unclear.",
+            "Do your homework.", "Do the dishes.", "Do your best today.", "Have some coffee.",
+            "Have the team ready by noon.", "What happened was a mistake."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(sentence), sentence)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("what matters is the result"), "What matters is the result.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("do your homework"), "Do your homework.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("do the dishes when you get home"),
+                       "Do the dishes when you get home.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("can we leave now."), "Can we leave now?")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("where are you."), "Where are you?")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("when you get home can you call me"),
+                       "When you get home can you call me?")
+    }
+
+    func testWeakCuesKeepExclusionsAndIndependentStatements() {
+        for sentence in [
+            "I want red paint but no blue paint.", "I want red paint and no blue paint.",
+            "Red shirts, but no blue shirts.", "We ordered six tickets and no extra seats.",
+            "I like green but absolutely no orange.", "Let's meet Tuesday. Actually, Wednesday looks better.",
+            "Let's meet Tuesday. Actually, Wednesday seems better.", "Call Sarah. Actually, John left today.",
+            "We chose blue. Actually, red suits us more.", "We chose blue. Actually, red and white go well together.",
+            "I think I mean business.", "I hope you know I mean well.", "This time I mean business.",
+            "I know I meant every word.", "You know I mean no harm.",
+            "I saw the report. Actually, I have a question."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(sentence), sentence)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("let's meet Tuesday, actually Wednesday instead"),
+                       "Let's meet Wednesday instead.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("please call Anna, I mean Beth"), "Please call Beth.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("order coffee, I mean tea"), "Order tea.")
+    }
+
     func testAmbiguousNumericClausesAreNotCorrections() {
         for sentence in [
             "We ordered two. Actually three people came.",
@@ -3840,6 +3880,11 @@ final class DictationTests: XCTestCase {
 
     func testDictationRepairsPreserveUnitsAndWholeTimes() {
         for (spoken, expected) in [
+            ("We need twenty five tickets, make that thirty.", "We need thirty tickets."),
+            ("Book twenty five seats, correction twenty six.", "Book twenty six seats."),
+            ("Meet at three thirty, no, four.", "Meet at four."),
+            ("The code is 1 2 3 4, actually 9876.", "The code is 9876."),
+            ("We need two chairs and twenty five tables, make that thirty.", "We need two chairs and thirty tables."),
             ("The tax is 5% of the price, correction 10%.", "The tax is 10% of the price."),
             ("Add 2% to the total, make that 3.5%!", "Add 3.5% to the total!"),
             ("Meet at three PM, no, four thirty.", "Meet at four thirty PM."),
@@ -3867,6 +3912,10 @@ final class DictationTests: XCTestCase {
     }
 
     func testDictationPreservesTechnicalTokenBoundariesAndCase() {
+        for token in ["/tmp", "/dont", "_dont", "dont_", "/usr/bin", "/i", ".env", "._cache"] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim(token), token)
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("Use " + token), "Use " + token + ".")
+        }
         for token in [".NET", ".env", ".gitignore", ".env.local"] {
             let text = "Use " + token
             XCTAssertEqual(DictationSpacing.join("Use", token), text)

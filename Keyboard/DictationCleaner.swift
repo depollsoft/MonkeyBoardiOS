@@ -217,8 +217,7 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
 
     private static func literalTokens(in line: String) -> [String] {
         line.split(whereSeparator: \.isWhitespace).compactMap { word in
-            guard word.contains("/") || word.contains("@") || word.contains("_")
-                    || DictationSpacing.isDotPrefixedWord(word) else { return nil }
+            guard DictationSpacing.isLiteralToken(word) else { return nil }
             // A leading dot can be part of a path. Strip sentence punctuation only at the end.
             let literal = word.drop { "\"“(".contains($0) }
             return String(literal.dropLast(literal.reversed().prefix { ".,;:!?\"”)".contains($0) }.count))
@@ -400,6 +399,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 let next = tokens.dropFirst(i + count).first?.lowercased()
                 let literalPeriod = phrase == "period" && isLiteralPeriod(after: output, before: next)
                 if let mark = commands[phrase], !literal.contains(previous), !literalPeriod,
+                   !DictationSpacing.isLiteralToken(token),
                    !token.hasPrefix("“"), !token.hasPrefix("\""),
                    (!output.isEmpty || i + count == tokens.count) {
                     if !output.isEmpty && output[output.count - 1].last.map({ ",.!?".contains($0) }) == true {
@@ -444,16 +444,12 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
             pattern: #"(?i),\s*(?:you know|i mean)\s*(?=[.!?\n]|$)"#,
             with: ""
         )
-        // Sentence-leading discourse filler chains ending with a comma ("okay, so basically, ", "um, so, ")
+        // Require a comma at the end of a leading filler chain. In ordinary
+        // speech, "you know I mean no harm" needs both "you know" and "I mean".
+        let filler = "(?:okay|alright|all right|well|so|like|you know|i mean|basically|literally)"
         text = replaceRegex(
             text,
-            pattern: #"(?i)(?:^|(?<=[.!?\n]\s))(?:(?:okay|alright|all right|well|so|like|you know|i mean|basically|literally)(?:\s*,\s*|\s+(?=(?:okay|alright|all right|well|so|like|you know|i mean|basically|literally)\b)))+"#,
-            with: ""
-        )
-        // Strip remaining single leading comma-followed discourse starter ("so, " / "well, " / "basically, ")
-        text = replaceRegex(
-            text,
-            pattern: #"(?i)(?:^|(?<=[.!?\n]\s))(?:okay|alright|all right|well|so|like|you know|i mean|basically|literally)\s*,\s*"#,
+            pattern: #"(?im)(?:^|(?<=[.!?] ))(?:\#(filler)(?:\h+\#(filler))*,\h*)+"#,
             with: ""
         )
         return text
@@ -501,6 +497,11 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         }
     }
 
+    private static let dependentOpeners: Set<String> = [
+        "when", "if", "before", "after", "until", "while", "once", "unless", "although", "though",
+        "as", "because", "since", "whenever", "wherever", "provided", "assuming", "given", "during"
+    ]
+
     /// A new direct question after a statement is a common missing boundary
     /// when the speaker does not pause ("I sent the link can you check it").
     private static func separateQuestions(_ input: String) -> String {
@@ -521,7 +522,8 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                       ["can", "could", "would", "did", "do", "have", "are", "will"].contains(words[i].lowercased()),
                       ["you", "we"].contains(words[i + 1].lowercased()) else { continue }
                 let preceding = words[start..<i].joined(separator: " ")
-                guard !hasLimitingOpening(preceding) else { continue }
+                guard !hasLimitingOpening(preceding),
+                      !dependentOpeners.contains(words[start].lowercased()) else { continue }
                 if words[i - 1].lowercased() == "and", i - start > 3 {
                     // A separate request is often run into the previous thought:
                     // "I sent the link and can you check it".
@@ -602,7 +604,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 if smart {
                     let final = i == words.count - 1 && lineIndex == lastLine
                     let sentence = words[start...i].joined(separator: " ")
-                    let question = isLikelyQuestion(sentence)
+                    let question = isLikelyQuestion(sentence, hasPeriod: boundary && words[i].hasSuffix("."))
                     if question, boundary, words[i].hasSuffix("."), !words[i].hasSuffix("...") {
                         words[i] = words[i].dropLast() + "?"
                     } else if !boundary && (final || question) {
@@ -628,9 +630,9 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     /// Require a whole word for case and apostrophe repairs. A URL, email
     /// address or identifier containing "i" or "dont" must survive verbatim.
     private static func formatWord(_ token: String, smart: Bool, atStart: Bool) -> String {
+        guard !DictationSpacing.isLiteralToken(token) else { return token }
         let word = token.trimmingCharacters(in: .punctuationCharacters)
-        guard !word.isEmpty, !DictationSpacing.isDotPrefixedWord(token),
-              !token.contains("@"), !token.hasPrefix("#"), let range = token.range(of: word),
+        guard !word.isEmpty, let range = token.range(of: word),
               word.allSatisfy({ $0.isLetter || "'’-".contains($0) }) else { return token }
         let lower = word.lowercased()
         var value = word
@@ -654,7 +656,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         return token.replacingCharacters(in: range, with: value)
     }
 
-    private static func isLikelyQuestion(_ sentence: String) -> Bool {
+    private static func isLikelyQuestion(_ sentence: String, hasPeriod: Bool = false) -> Bool {
         var lower = sentence.lowercased().replacingOccurrences(of: "’", with: "'")
             .trimmingCharacters(in: .punctuationCharacters)
         if let comma = lower.firstIndex(of: ","),
@@ -670,18 +672,35 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         }
         let first = String(words[0])
         let second = String(words[1])
-        if ["when", "where", "what", "how", "why", "who"].contains(first),
-           questionPronounSubjects.contains(second) || second == "to" { return false }
+        if dependentOpeners.contains(first), !hasPeriod {
+            // "When you get home can you call me" is a single question.
+            if words.indices.dropFirst().dropLast().contains(where: { i in
+                ["can", "could", "would", "will", "did", "do", "are"].contains(words[i])
+                    && ["you", "we"].contains(words[i + 1])
+            }) { return true }
+        }
         if ["don't", "dont"].contains(first) && !questionPronounSubjects.contains(second) { return false }
-        if first == "do" && (second == "not" || (second == "the" && words.count > 3 && words[3] == "when")) {
-            return false
+        if first == "do" && !questionPronounSubjects.contains(second) {
+            // "Do the tests pass" has a predicate after the noun. "Do the
+            // dishes when you get home" is an instruction with a time clause.
+            if second == "not" || words.count <= 3 || dependentOpeners.contains(String(words[3])) { return false }
         }
         if first == "may" && second.first?.isNumber == true { return false }
         if first == "will", words.count >= 3, ["is", "was", "has"].contains(words[2]) { return false }
         if first == "did", second == "it", words.count == 2 { return false }
         if questionStarters.contains(first) {
+            // Override a recognized full stop only for a clear question.
+            // "What matters is the result" and "Do your homework" are not questions.
             let wh = ["who", "what", "where", "when", "why", "how", "which"]
-            if wh.contains(where: { first == $0 || first.hasPrefix($0 + "'") }) { return true }
+            if wh.contains(first) {
+                if questionPronounSubjects.contains(second) || second == "to" { return false }
+                if questionStarters.contains(second) { return true }
+                if ["time", "many", "much", "long", "often", "far", "day", "one"].contains(second),
+                   words.dropFirst(2).prefix(2).contains(where: { questionStarters.contains(String($0)) }) { return true }
+                return !hasPeriod && !words.dropFirst(2).contains(where: { ["is", "was", "are", "were"].contains($0) })
+            }
+            if wh.contains(where: { first.hasPrefix($0 + "'") }) { return true }
+            if hasPeriod { return questionPronounSubjects.contains(second) }
             let determiners: Set<String> = [
                 "the", "a", "an", "my", "your", "our", "his", "its", "her", "their", "this", "that", "these", "those",
                 "anyone", "someone", "everyone", "anybody", "somebody", "everybody", "anything", "any", "all", "both"

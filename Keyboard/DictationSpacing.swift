@@ -18,6 +18,11 @@ enum DictationSpacing {
         return second.isLetter || second == "_"
     }
 
+    static func isLiteralToken(_ token: some StringProtocol) -> Bool {
+        token.contains("/") || token.contains("@") || token.contains("_") || token.hasPrefix("#")
+            || isDotPrefixedWord(token)
+    }
+
     static func needsSpace(between left: String, and right: some StringProtocol) -> Bool {
         guard let last = left.last, let first = right.first,
               !last.isWhitespace, !first.isWhitespace else { return false }

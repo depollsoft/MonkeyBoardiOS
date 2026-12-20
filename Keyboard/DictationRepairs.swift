@@ -9,8 +9,8 @@ enum DictationRepairs {
 
         init(_ text: String) {
             self.text = text
-            key = text.lowercased().replacingOccurrences(of: "’", with: "'")
-                .trimmingCharacters(in: .punctuationCharacters)
+            key = DictationSpacing.isLiteralToken(text) ? text : text.lowercased()
+                .replacingOccurrences(of: "’", with: "'").trimmingCharacters(in: .punctuationCharacters)
         }
 
         var paused: Bool { text.last.map { ",.;:!?…".contains($0) } == true }
@@ -42,7 +42,8 @@ enum DictationRepairs {
     private static let numbers: Set<String> = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
         "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
-        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "noon", "midnight"
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+        "hundred", "thousand", "million", "billion", "noon", "midnight"
     ]
     private static let days: Set<String> = [
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "today", "tomorrow", "yesterday"
@@ -192,21 +193,50 @@ enum DictationRepairs {
         return words[..<end]
     }
 
-    /// A bare "actually" plus a number can introduce a new statement.
-    /// Require the replacement to stand alone, repeat the old unit, or lead
-    /// into a time qualifier. Do not consume an unrelated subject and verb.
-    private static func isNumericFragment(_ words: ArraySlice<Word>, oldUnit: Word?) -> Bool {
-        let number = leadingValue(in: words)
-        var remaining = words[number.endIndex...]
-        guard number.last?.paused == false, let unit = remaining.first else { return true }
-        if unit.isMeridiem || unit.key == oldUnit?.key {
-            if unit.paused { return true }
+    /// A weak cue can introduce a new statement. Only consume a replacement
+    /// if the entire fragment aligns, including repeated units or a time
+    /// qualifier. An unknown continuation could be a predicate ("looks better").
+    private static func isReplacementFragment(_ words: ArraySlice<Word>, replacing old: ArraySlice<Word>) -> Bool {
+        guard let first = words.first, let previous = old.first else { return false }
+        var remaining = words
+        var original = old
+        if anchors.contains(first.key) && first.key == previous.key {
+            remaining = remaining.dropFirst()
+            original = original.dropFirst()
+        }
+        guard let head = remaining.first else { return false }
+        let value = leadingValue(in: remaining)
+        if value.last?.paused == true { return true }
+        remaining = remaining[value.endIndex...]
+        original = original.dropFirst()
+
+        // Consume a last name or a repeated unit ("John Smith" / "Jane Doe",
+        // "three tickets" / "four tickets") before checking the rest.
+        while let word = remaining.first, let oldWord = original.first,
+              word.key == oldWord.key || (head.isName && word.isName && oldWord.isName) {
+            if word.paused { return true }
+            remaining = remaining.dropFirst()
+            original = original.dropFirst()
+        }
+        if let next = remaining.first, next.isMeridiem {
+            if next.paused { return true }
             remaining = remaining.dropFirst()
         }
-        guard let next = remaining.first else { return true }
-        // In "three no four no five", the second cue ends the first edit.
-        if let edit = cue(in: remaining), remaining.dropFirst(edit.length).first?.value == .number { return true }
-        return next.value == .day || ["at", "on", "by", "for", "instead", "please", "tonight"].contains(next.key)
+        if let next = remaining.first, ["at", "on", "by", "for"].contains(next.key) {
+            guard let time = remaining.dropFirst().first, time.value == .day || time.value == .number else { return false }
+            remaining = remaining.dropFirst()
+        }
+        while let word = remaining.first {
+            if let edit = cue(in: remaining), remaining.dropFirst(edit.length).first?.value == head.value,
+               head.value != nil { return true }
+            if head.value == .day && word.beginsThought { return true }
+            guard word.value == .day || word.value == .number || word.isMeridiem ||
+                ["instead", "please", "tonight", "morning", "afternoon", "evening"].contains(word.key)
+            else { return false }
+            if word.paused { return true }
+            remaining = remaining.dropFirst()
+        }
+        return true
     }
 
     /// A correction must point at something in the unfinished thought. Short
@@ -220,11 +250,14 @@ enum DictationRepairs {
         let end = clause.endIndex
         let paused = last.paused || words.last?.paused == true
         let next = after.dropFirst().first
-        let repeatsStart = clause.count > 1 && clause.first?.key == first.key && next != nil
+        let repeatsStart = clause.count > 1 && next != nil &&
+            clause.prefix(2).elementsEqual(after.prefix(2), by: { $0.key == $1.key })
         let restart = restarts.contains(first.key) && next != nil
         let anchor = anchors.contains(first.key) ? clause.suffix(6).lastIndex { $0.key == first.key } : nil
         let value = first.value.flatMap { kind in clause.suffix(7).lastIndex { $0.value == kind } }
         let names = first.isName && last.isName && clause.count > 1
+        let nameStart = names && clause.count > 2 && clause[end - 2].isName && next?.isName == true
+            ? end - 2 : end - 1
 
         if marker.key == "i" {
             if ["it", "that", "to", "what", "this", "well", "every"].contains(first.key) || last.key == "what" { return nil }
@@ -236,20 +269,16 @@ enum DictationRepairs {
         }
         if words.last?.key == "no" && first.key == "longer" { return nil }
         if cue == .ambiguous {
-            let changeOfPlan = marker.key == "actually" && first.key == "let's"
-            guard value != nil || names || anchor != nil || repeatsStart || changeOfPlan else { return nil }
-            if marker.key == "wait" && !paused { return nil }
-            if first.value == .number, let value,
-               !isNumericFragment(after, oldUnit: clause[(value + 1)...].first) {
+            // "Red paint but no blue paint" is a coordinated exclusion, even
+            // though both sides contain a color and share the same noun.
+            if marker.key == "no" && clause.suffix(2).contains(where: { ["and", "but", "or", "yet", "with"].contains($0.key) }) {
                 return nil
             }
-            // "Actually, Wednesday works better" is a new clause, not a
-            // replacement for just "Tuesday". Keep it intact when unsure.
-            if !first.paused, let next, ["is", "was", "has", "had", "works", "will", "can", "would",
-                                         "does", "did", "needs", "wants"].contains(next.key) { return nil }
-            if first.value != .number && after.count > 4 && !after.prefix(4).contains(where: { $0.paused || $0.beginsThought })
-                && !repeatsStart && !changeOfPlan {
-                return nil
+            if marker.key == "wait" && !paused { return nil }
+            let changeOfPlan = marker.key == "actually" && first.key == "let's"
+            if !changeOfPlan && !repeatsStart {
+                guard let start = anchor ?? value ?? (names ? nameStart : nil),
+                      isReplacementFragment(after, replacing: clause[start...]) else { return nil }
             }
         }
 
@@ -260,7 +289,7 @@ enum DictationRepairs {
             // A code or phone number can span multiple consecutive numeric tokens.
             var start = value
             let correctedNumber = leadingValue(in: after)
-            if first.value == .number && (correctedNumber.count > 1 || last.isMeridiem) {
+            if first.value == .number {
                 while start > clause.startIndex, clause[start - 1].value == .number, !clause[start - 1].paused {
                     start -= 1
                 }
@@ -276,12 +305,16 @@ enum DictationRepairs {
             // "three oranges, actually four bananas" has no matching unit.
             return nil
         }
-        if names, clause.count > 2, clause[end - 2].isName, next?.isName == true {
-            return (end - 2)..<end
+        if names { return nameStart..<end }
+        // A bare "I mean" can be literal ("I think I mean business"). Require
+        // a marked object slot for an otherwise untyped one-word correction.
+        if marker.key == "i" {
+            guard last.text.hasSuffix(","), next == nil, clause.count >= 2,
+                  ["want", "order", "get", "bring", "buy", "need", "prefer"].contains(clause[end - 2].key)
+            else { return nil }
         }
-        if names { return (end - 1)..<end }
         if marker.key == "make" || marker.key == "correction" || cue != .repair { return nil }
-        // Allow an explicit short edit such as "coffee, I mean tea". Don't
+        // Allow an explicit short edit such as "order coffee, I mean tea". Don't
         // splice an unrelated sentence onto the final word.
         guard next == nil || first.paused || (paused && after.count <= 3) else { return nil }
         return (end - 1)..<end
