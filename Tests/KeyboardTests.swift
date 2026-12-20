@@ -91,6 +91,19 @@ final class KeyboardTests: XCTestCase {
 
     @MainActor
     func testKeyPressPopupGeometryStaysInsideBoundsAcrossLayouts() {
+        // Verify full KeyButton layout (default adaptive theme) matches capFrameInSuperview
+        // across letter, number, and symbol keys before sweeping all placements with a reused button.
+        let sampleFrame = CGRect(x: 12, y: 40, width: 39, height: 46)
+        for sampleKey in [Key.text("q"), .text("1"), .text("@")] {
+            let sampleButton = KeyButton(key: sampleKey, inToolbar: false)
+            sampleButton.frame = sampleFrame
+            sampleButton.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+            sampleButton.layoutIfNeeded()
+            let laidOutCap = sampleButton.subviews.first!.frame.offsetBy(dx: sampleFrame.minX, dy: sampleFrame.minY)
+            XCTAssertEqual(laidOutCap, sampleButton.capFrameInSuperview)
+        }
+
+        let probeButton = KeyButton(key: .text("q"), inToolbar: false, theme: .classic)
         for compact in [false, true] {
             for width in [320.0, 390, 466, 640, 801, 951, 1024] {
                 for heightSetting in KeyboardPreferences.Height.allCases {
@@ -105,11 +118,8 @@ final class KeyboardTests: XCTestCase {
                             )
                             for placement in layout.placements() {
                                 guard case .text = placement.key else { continue }
-                                let button = KeyButton(key: placement.key, inToolbar: false)
-                                button.frame = placement.frame
-                                button.configure(shift: .off, layer: layer, returnType: .default, showHints: true)
-                                button.layoutIfNeeded()
-                                let capRect = button.subviews.first!.frame.offsetBy(dx: placement.frame.minX, dy: placement.frame.minY)
+                                probeButton.frame = placement.frame
+                                let capRect = probeButton.capFrameInSuperview
                                 let capRadius = min(capRect.height * 0.31, capRect.width * 0.31)
                                 let geometry = KeyPopupView.layout(for: capRect, capRadius: capRadius, in: container)
 
@@ -132,6 +142,7 @@ final class KeyboardTests: XCTestCase {
     @MainActor
     func testKeyPressPopupLifecycleAndTransitions() throws {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.showsGlobe = true
         keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
@@ -201,6 +212,7 @@ final class KeyboardTests: XCTestCase {
     @MainActor
     func testSpaceBarForgivingHitTesting() {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.showsGlobe = true
         keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
@@ -234,6 +246,7 @@ final class KeyboardTests: XCTestCase {
     @MainActor
     func testTwoFingerPinchSplitsAndJoinsWideKeyboard() {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.layoutIfNeeded()
         let initialSplit = keyboard.preferences.split
         defer {
@@ -412,6 +425,7 @@ final class KeyboardTests: XCTestCase {
             }
 
             let keyboard = KeyboardView(frame: CGRect(origin: .zero, size: size))
+            keyboard.applyTheme(.classic)
             keyboard.layoutIfNeeded()
             let keyButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
             let voice = try XCTUnwrap(keyButtons.first { $0.key == .voice })
@@ -552,6 +566,7 @@ final class KeyboardTests: XCTestCase {
 
         let host = StubHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.startEditing()
         keyboard.layoutIfNeeded()
@@ -598,6 +613,7 @@ final class KeyboardTests: XCTestCase {
 
         let host = StubHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.startEditing()
         keyboard.layoutIfNeeded()
@@ -1194,6 +1210,7 @@ final class CompletionTests: XCTestCase {
         _ = SwipeLexicon.shared
         let host = MockHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()
@@ -1359,6 +1376,7 @@ final class CompletionTests: XCTestCase {
         _ = SwipeLexicon.shared
         let host = MockHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()
@@ -1694,6 +1712,7 @@ final class SwipeTests: XCTestCase {
         }
 
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.applyTheme(.classic)
         _ = SwipeLexicon.shared
         let host = MockHost()
         keyboard.host = host
@@ -1789,6 +1808,7 @@ final class SwipeTests: XCTestCase {
             let host = MockKeyboardHost()
             host.capitalization = .none
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.applyTheme(.classic)
             keyboard.host = host
             keyboard.showsGlobe = true
             keyboard.layoutIfNeeded()
@@ -2027,6 +2047,7 @@ final class SwipeTests: XCTestCase {
             let host = MockKeyboardHost()
             host.capitalization = .none
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.applyTheme(.classic)
             keyboard.host = host
             keyboard.showsGlobe = true
             keyboard.layoutIfNeeded()
@@ -2444,6 +2465,7 @@ final class TouchDisambiguationTests: XCTestCase {
     @MainActor
     private func makeKeyboard(width: CGFloat, height: CGFloat, host: MockKeyboardHost) -> KeyboardView {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: height))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.showsGlobe = true
         keyboard.layoutIfNeeded()
@@ -2667,6 +2689,7 @@ final class TouchDisambiguationTests: XCTestCase {
         ]
         for cfg in configs {
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: cfg.width, height: cfg.height))
+            keyboard.applyTheme(.classic)
             keyboard.host = host
             keyboard.showsGlobe = true
             if cfg.width >= 640, keyboard.preferences.split != cfg.split {
@@ -3241,6 +3264,7 @@ final class UserDictionaryTests: XCTestCase {
 
         let host = MockHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: dictionary)
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()
@@ -3371,8 +3395,21 @@ final class UserDictionaryTests: XCTestCase {
 
         // Deleting more than 200 words individually never resurrects stale entries on reload.
         let bulkWords = (0..<205).map { "bulkword\($0)" }
-        for word in bulkWords { XCTAssertTrue(extDict.add(word)) }
+        let baseState = sharedStore.stored ?? .empty
+        let bulkStamp = baseState.updatedAt + 1
+        var seededEntries = baseState.entries
+        for word in bulkWords {
+            seededEntries[word] = UserDictionary.StoredState.Entry(word: word, updatedAt: bulkStamp)
+        }
+        sharedStore.stored = UserDictionary.StoredState(
+            entries: seededEntries,
+            clearedAt: baseState.clearedAt,
+            updatedAt: bulkStamp
+        )
+        extDict.reload()
         appDict.reload()
+        XCTAssertEqual(extDict.words.count, 206)
+        XCTAssertEqual(appDict.words.count, 206)
         XCTAssertTrue(appDict.remove(bulkWords))
         extDict.reload()
         XCTAssertEqual(extDict.words, ["beta"])
