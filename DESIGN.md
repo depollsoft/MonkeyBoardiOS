@@ -1,23 +1,161 @@
-# MonkeyBoard for iOS
+---
+name: MonkeyBoard
+description: Split-first iOS keyboard combining iPhone Duo geometry with Pixel-style alternate symbols and on-device dictation.
+colors:
+  monkey-teal: "#006e63"
+  monkey-teal-dark: "#45d9c2"
+  monkey-teal-deep: "#006359"
+  swipe-trail: "#05a191"
+  icon-teal: "#14756c"
+  icon-teal-dark-top: "#35605f"
+  icon-teal-dark-bottom: "#233d40"
+  icon-green: "#7cff8a"
+  icon-silhouette: "#121417"
+  classic-canvas-light: "#dfe2e8"
+  classic-canvas-dark: "#292929"
+  classic-keycap-light: "#ffffff"
+  classic-keycap-dark: "#545454"
+  key-popup-dark: "#6b6b6b"
+  dictation-card-dark: "#3b3b3b"
+  picker-surface-dark: "#3d3d3d"
+  dictation-primary-fg-dark: "#141414"
+  system-blue: "#007aff"
+typography:
+  app-title-wide:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "28px"
+    fontWeight: 700
+    lineHeight: 1.2
+  app-title-compact:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "20px"
+    fontWeight: 700
+    lineHeight: 1.25
+  key-letter:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "22px"
+    fontWeight: 400
+    lineHeight: 1.0
+  key-number:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "16px"
+    fontWeight: 500
+    lineHeight: 1.0
+  key-alternate-hint:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "12px"
+    fontWeight: 600
+    lineHeight: 1.0
+  key-alternate-popup:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "29px"
+    fontWeight: 500
+    lineHeight: 1.0
+  key-press-popup:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "34px"
+    fontWeight: 400
+    lineHeight: 1.0
+  suggestion:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "14px"
+    fontWeight: 400
+    lineHeight: 1.2
+  body:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "17px"
+    fontWeight: 400
+    lineHeight: 1.35
+  footnote:
+    fontFamily: "SF Pro, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "13px"
+    fontWeight: 400
+    lineHeight: 1.35
+rounded:
+  keycap-max: "10.5px"
+  popup-head: "13px"
+  picker-panel: "14px"
+  dictation-card: "14px"
+  editor-card: "24px"
+  keyboard-top: "30px"
+  icon-mark: "10px"
+  pill: "9999px"
+spacing:
+  key-gap-compact: "2px"
+  key-gap-standard: "2.5px"
+  edge-inset-wide: "5px"
+  toolbar-spacing-wide: "4px"
+  panel-gutter: "12px"
+  app-padding-compact: "18px"
+  app-padding-wide: "38px"
+  split-gap-compact: "52px"
+  split-gap-duo: "64px"
+components:
+  keycap-classic-light:
+    backgroundColor: "{colors.classic-keycap-light}"
+    rounded: "{rounded.keycap-max}"
+  keycap-classic-dark:
+    backgroundColor: "{colors.classic-keycap-dark}"
+    rounded: "{rounded.keycap-max}"
+  keycap-action:
+    backgroundColor: "{colors.system-blue}"
+    textColor: "{colors.classic-keycap-light}"
+    rounded: "{rounded.keycap-max}"
+  key-alternate-preview:
+    backgroundColor: "{colors.monkey-teal}"
+    textColor: "{colors.classic-keycap-light}"
+    typography: "{typography.key-alternate-popup}"
+    rounded: "{rounded.picker-panel}"
+  dictation-primary-button-light:
+    backgroundColor: "{colors.monkey-teal}"
+    textColor: "{colors.classic-keycap-light}"
+    rounded: "{rounded.pill}"
+    height: "40px"
+    padding: "8px 16px"
+  dictation-primary-button-dark:
+    backgroundColor: "{colors.monkey-teal-dark}"
+    textColor: "{colors.dictation-primary-fg-dark}"
+    rounded: "{rounded.pill}"
+    height: "40px"
+    padding: "8px 16px"
+  dictation-transcript-card-dark:
+    backgroundColor: "{colors.dictation-card-dark}"
+    rounded: "{rounded.dictation-card}"
+    padding: "10px 12px"
+  punctuation-picker-dark:
+    backgroundColor: "{colors.picker-surface-dark}"
+    rounded: "{rounded.picker-panel}"
+    padding: "6px"
+---
 
-The reference for the keyboard is the system split layout on the wide Duo. The model for alternate characters is the user’s Pixel keyboard. Keep the same landmarks in both appearances. Someone typing outdoors in sunlight or at night in a terminal should be able to find punctuation without interrupting a sentence.
+# Design System: MonkeyBoard
 
-## Keyboard
-
-Use San Francisco and SF Symbols. Adaptive mode pairs translucent keycaps with the system backdrop using Liquid Glass on iOS 26 and newer or thin system material on iOS 18, falling back to solid surfaces when Reduce Transparency is on. Classic mode keeps opaque light keys on a cool gray keyboard and dark mode charcoal with lighter keycaps and high-contrast characters. Teal identifies a held alternate. Keep the main glyph centered and the smaller alternate at the upper right. Each key owns the gap up to the next key.
-
-Use the entire keyboard width allocated by iOS. Let the system backdrop extend behind the keys in the extension. In split mode leave a 52-point gap at the fold on the Duo and keep the outermost hit areas five points from the available edges. Preserve both copies of G and V. Standard uses 255 points for the extension itself, with the system adding its own insets. The Short and Tall sizes keep the same horizontal reach. Hiding the number row returns space to the host. The right thumb reaches text suggestions above the numbers. The left thumb can reach both tools in Toolbar mode on a wide display. On the narrow display, put the suggestions between compact tools.
-
-Tap on release. Touching a character key raises a preview above the finger until release, swipe, or hold. Holding a letter switches to its alternate just above the key, with a short lift and the selected haptic response. Skip the lift when Reduce Motion is on. Moving away after the preview appears cancels the key. Moving across letters before the hold begins draws a teal path. On release, show the recognized word and alternatives in the existing suggestion bar. A VoiceOver custom action offers the same symbol without a timed hold.
-
-## Companion app
-
-The editor and working keyboard are the first screen. A single setup sheet explains installation and optional access. Use system controls, semantic foregrounds, the app icon’s teal as the interaction tint, and Dynamic Type for explanations. The editor is ephemeral. Copy and Clear appear only while there is text to act on.
-
-## Assets
-
-The icon uses MonkeySSH’s silhouette, teal background and green foreground. Two winking keycap eyes replace the terminal prompt, with the right keycap pressed down. The silhouette and keycaps share one SVG layer. In Dark appearance, MonkeySSH’s teal gradient from `#35605F` to `#233D40` keeps the near-black silhouette visible.
-
-Edit \`App/AppIcon.icon/Assets/monkey.svg\` and \`App/AppIcon.icon/icon.json\`. With full Xcode selected, run \`swift Scripts/render-icon.swift\` to regenerate the opaque 1024-pixel fallback and the in-app light and dark marks. Xcode compiles the Icon Composer document for current iOS versions.
-
-Screenshots are captured from the app in iOS simulators. Display and runtime details are in Screenshots/README.md.
+<!-- impeccable:design-map -->
+Name: MonkeyBoard
+Colors: primary: monkey-teal #006e63; secondary: icon-green #7cff8a; neutral: classic-canvas-light #dfe2e8; primary: monkey-teal-dark #45d9c2; primary: monkey-teal-deep #006359 (+5 more in the sidecar)
+Fonts: SF Pro (app-title-wide, app-title-compact, key-letter, key-number, key-alternate-hint, key-alternate-popup, key-press-popup, suggestion, body, footnote)
+Spacing: key-gap-compact 2px, key-gap-standard 2.5px, edge-inset-wide 5px, toolbar-spacing-wide 4px, panel-gutter 12px, app-padding-compact 18px, app-padding-wide 38px, split-gap-compact 52px (+1 more in the frontmatter)
+Radius: keycap-max 10.5px, popup-head 13px, picker-panel 14px, dictation-card 14px, editor-card 24px, keyboard-top 30px, icon-mark 10px, pill 9999px
+North Star: "Precision Instrument on Native Glass"
+Rules:
+- The One Teal Voice Rule. Use teal only for active guidance, held alternates, swipe paths, dictation activity, and interactive tint.
+- The Uniform Suggestion Scale Rule. All visible suggestions in a bar share one fitted font size (floor 11 pt); weight signals selection or pending autocorrection, and selected suggestions also use `monkey-teal-deep` (light) or `systemMint` (dark).
+- The Flat-At-Rest Rule. Resting keys rely on contrast and translucency rather than drop shadows.
+Elevation:
+- Key press popup: Black shadow at 22% opacity (light) or 42% opacity (dark), radius 7 pt (8 pt dark), y-offset 2.5 pt (3 pt dark), tracing the curved callout CGPath.
+- (+2 more)
+Don't:
+- Don't hardcode an opaque background on `KeyboardView` inside the extension; let the system backdrop pass through.
+- Don't apply drop shadows to resting keycaps or toolbar buttons.
+- Don't mix non-SF icon sets into the keyboard or companion app.
+- Don't add a second competing accent hue beside teal (outside `systemBlue` for return actions and `systemOrange` for error dots).
+- Don't crop or hide the Copy/Clear controls when empty space is needed; toggle visibility based on editor text state.
+Map: Keyboard/KeyboardSettings.swift
+Map: App/AppIcon.icon/icon.json
+Map: Keyboard/KeyButton.swift
+Map: Keyboard/Completions.swift
+Map: Keyboard/KeyboardView.swift
+Map: Keyboard/SwipeInput.swift
+Map: Keyboard/DictationPanel.swift
+Map: App/MonkeyBoardApp.swift
+Full: .impeccable/design-full.md (read a section when you need its detail)

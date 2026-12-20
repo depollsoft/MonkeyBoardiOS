@@ -1,0 +1,372 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-20T15:44:36Z",
+  "title": "Design System: MonkeyBoard",
+  "extensions": {
+    "colorMeta": {
+      "monkey-teal": {
+        "role": "primary",
+        "displayName": "Monkey Teal",
+        "canonical": "oklch(48.2% 0.086 183.8)",
+        "tonalRamp": [
+          "oklch(16.0% 0.030 183.8)",
+          "oklch(27.0% 0.060 183.8)",
+          "oklch(39.0% 0.086 183.8)",
+          "oklch(51.0% 0.086 183.8)",
+          "oklch(63.0% 0.086 183.8)",
+          "oklch(75.0% 0.086 183.8)",
+          "oklch(86.0% 0.060 183.8)",
+          "oklch(95.0% 0.030 183.8)"
+        ]
+      },
+      "monkey-teal-dark": {
+        "role": "primary",
+        "displayName": "Monkey Teal (Dark)",
+        "canonical": "oklch(80.2% 0.128 180.4)",
+        "tonalRamp": [
+          "oklch(16.0% 0.045 180.4)",
+          "oklch(27.0% 0.089 180.4)",
+          "oklch(39.0% 0.128 180.4)",
+          "oklch(51.0% 0.128 180.4)",
+          "oklch(63.0% 0.128 180.4)",
+          "oklch(75.0% 0.128 180.4)",
+          "oklch(86.0% 0.089 180.4)",
+          "oklch(95.0% 0.045 180.4)"
+        ]
+      },
+      "monkey-teal-deep": {
+        "role": "primary",
+        "displayName": "Monkey Teal Deep",
+        "canonical": "oklch(45.0% 0.080 182.8)",
+        "tonalRamp": [
+          "oklch(16.0% 0.028 182.8)",
+          "oklch(27.0% 0.056 182.8)",
+          "oklch(39.0% 0.080 182.8)",
+          "oklch(51.0% 0.080 182.8)",
+          "oklch(63.0% 0.080 182.8)",
+          "oklch(75.0% 0.080 182.8)",
+          "oklch(86.0% 0.056 182.8)",
+          "oklch(95.0% 0.028 182.8)"
+        ]
+      },
+      "swipe-trail": {
+        "role": "primary",
+        "displayName": "Swipe Trail Teal",
+        "canonical": "oklch(63.6% 0.113 183.0)",
+        "tonalRamp": [
+          "oklch(16.0% 0.039 183.0)",
+          "oklch(27.0% 0.079 183.0)",
+          "oklch(39.0% 0.113 183.0)",
+          "oklch(51.0% 0.113 183.0)",
+          "oklch(63.0% 0.113 183.0)",
+          "oklch(75.0% 0.113 183.0)",
+          "oklch(86.0% 0.079 183.0)",
+          "oklch(95.0% 0.039 183.0)"
+        ]
+      },
+      "icon-teal": {
+        "role": "primary",
+        "displayName": "Icon Teal",
+        "canonical": "oklch(50.8% 0.084 185.2)",
+        "tonalRamp": [
+          "oklch(16.0% 0.030 185.2)",
+          "oklch(27.0% 0.059 185.2)",
+          "oklch(39.0% 0.084 185.2)",
+          "oklch(51.0% 0.084 185.2)",
+          "oklch(63.0% 0.084 185.2)",
+          "oklch(75.0% 0.084 185.2)",
+          "oklch(86.0% 0.059 185.2)",
+          "oklch(95.0% 0.030 185.2)"
+        ]
+      },
+      "icon-green": {
+        "role": "secondary",
+        "displayName": "Brand Icon Green",
+        "canonical": "oklch(89.9% 0.195 145.9)",
+        "tonalRamp": [
+          "oklch(16.0% 0.068 145.9)",
+          "oklch(27.0% 0.137 145.9)",
+          "oklch(39.0% 0.195 145.9)",
+          "oklch(51.0% 0.195 145.9)",
+          "oklch(63.0% 0.195 145.9)",
+          "oklch(75.0% 0.195 145.9)",
+          "oklch(86.0% 0.137 145.9)",
+          "oklch(95.0% 0.068 145.9)"
+        ]
+      },
+      "classic-canvas-light": {
+        "role": "neutral",
+        "displayName": "Classic Canvas (Light)",
+        "canonical": "oklch(91.2% 0.009 268.5)",
+        "tonalRamp": [
+          "oklch(16.0% 0.003 268.5)",
+          "oklch(27.0% 0.006 268.5)",
+          "oklch(39.0% 0.009 268.5)",
+          "oklch(51.0% 0.009 268.5)",
+          "oklch(63.0% 0.009 268.5)",
+          "oklch(75.0% 0.009 268.5)",
+          "oklch(86.0% 0.006 268.5)",
+          "oklch(95.0% 0.003 268.5)"
+        ]
+      },
+      "classic-canvas-dark": {
+        "role": "neutral",
+        "displayName": "Classic Canvas (Dark)",
+        "canonical": "oklch(28.0% 0.000 89.9)",
+        "tonalRamp": [
+          "oklch(16.0% 0.000 89.9)",
+          "oklch(27.0% 0.000 89.9)",
+          "oklch(39.0% 0.000 89.9)",
+          "oklch(51.0% 0.000 89.9)",
+          "oklch(63.0% 0.000 89.9)",
+          "oklch(75.0% 0.000 89.9)",
+          "oklch(86.0% 0.000 89.9)",
+          "oklch(95.0% 0.000 89.9)"
+        ]
+      },
+      "classic-keycap-dark": {
+        "role": "neutral",
+        "displayName": "Classic Keycap (Dark)",
+        "canonical": "oklch(44.6% 0.000 89.9)",
+        "tonalRamp": [
+          "oklch(16.0% 0.000 89.9)",
+          "oklch(27.0% 0.000 89.9)",
+          "oklch(39.0% 0.000 89.9)",
+          "oklch(51.0% 0.000 89.9)",
+          "oklch(63.0% 0.000 89.9)",
+          "oklch(75.0% 0.000 89.9)",
+          "oklch(86.0% 0.000 89.9)",
+          "oklch(95.0% 0.000 89.9)"
+        ]
+      },
+      "icon-silhouette": {
+        "role": "neutral",
+        "displayName": "Icon Silhouette",
+        "canonical": "oklch(19.0% 0.007 258.4)",
+        "tonalRamp": [
+          "oklch(16.0% 0.002 258.4)",
+          "oklch(27.0% 0.005 258.4)",
+          "oklch(39.0% 0.007 258.4)",
+          "oklch(51.0% 0.007 258.4)",
+          "oklch(63.0% 0.007 258.4)",
+          "oklch(75.0% 0.007 258.4)",
+          "oklch(86.0% 0.005 258.4)",
+          "oklch(95.0% 0.002 258.4)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "app-title-wide": {
+        "displayName": "App Title (Wide)",
+        "purpose": "Header beside the 42 pt mark on widths >= 600 pt."
+      },
+      "app-title-compact": {
+        "displayName": "App Title (Compact)",
+        "purpose": "Header beside the 42 pt mark on widths < 600 pt."
+      },
+      "key-letter": {
+        "displayName": "Key Letter",
+        "purpose": "Centered primary glyph on letter keys, scaled to fit keycap bounds."
+      },
+      "key-number": {
+        "displayName": "Key Number",
+        "purpose": "Glyphs on the optional top number row."
+      },
+      "key-alternate-hint": {
+        "displayName": "Alternate Hint",
+        "purpose": "Upper-right secondary symbol at 74% label opacity."
+      },
+      "key-alternate-popup": {
+        "displayName": "Alternate Popup",
+        "purpose": "Held alternate symbol badge above the pressed key."
+      },
+      "key-press-popup": {
+        "displayName": "Key Press Popup",
+        "purpose": "Raised character callout shown above a touched key."
+      },
+      "suggestion": {
+        "displayName": "Suggestion Bar",
+        "purpose": "Uniform fitted word size across all 3 slots; weight indicates selection or autocorrect."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Settings labels and live dictation transcript (Dynamic Type)."
+      },
+      "footnote": {
+        "displayName": "Footnote",
+        "purpose": "Explanations, privacy copy, and monospaced version strings."
+      }
+    },
+    "shadows": [
+      {
+        "name": "key-popup-light",
+        "value": "0 2.5px 7px rgba(0, 0, 0, 0.22)",
+        "purpose": "Raised key press callout shadow in light mode."
+      },
+      {
+        "name": "key-popup-dark",
+        "value": "0 3px 8px rgba(0, 0, 0, 0.42)",
+        "purpose": "Raised key press callout shadow in dark mode."
+      },
+      {
+        "name": "punctuation-picker",
+        "value": "0 4px 10px rgba(0, 0, 0, 0.22)",
+        "purpose": "Floating multi-row punctuation picker shadow."
+      },
+      {
+        "name": "app-icon-group",
+        "value": "0 0 0 rgba(0, 0, 0, 0.40)",
+        "purpose": "Icon Composer neutral layer group shadow (opacity 0.4)."
+      }
+    ],
+    "motion": [
+      {
+        "name": "alternate-lift",
+        "value": "0.12s ease-out",
+        "purpose": "Held alternate badge rise and scale settle (skipped under Reduce Motion)."
+      },
+      {
+        "name": "picker-enter",
+        "value": "0.13s ease-out",
+        "purpose": "Punctuation picker fade and lift entrance (skipped under Reduce Motion)."
+      },
+      {
+        "name": "swipe-trail-fade",
+        "value": "0.18s linear",
+        "purpose": "Swipe path opacity fade-out after release (skipped under Reduce Motion)."
+      },
+      {
+        "name": "dictation-dot-pulse",
+        "value": "0.75s ease-in-out infinite alternate",
+        "purpose": "Active dictation status dot pulse from 1.0 to 0.28 opacity (skipped under Reduce Motion)."
+      },
+      {
+        "name": "waveform-step",
+        "value": "0.08s ease-out",
+        "purpose": "Live 15-bar audio level shift."
+      },
+      {
+        "name": "popup-linger",
+        "value": "55ms",
+        "purpose": "Brief key press popup hold after tap release."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow-toolbar",
+        "value": "360px"
+      },
+      {
+        "name": "app-wide",
+        "value": "600px"
+      },
+      {
+        "name": "split-keyboard",
+        "value": "640px"
+      },
+      {
+        "name": "duo-outer-edges",
+        "value": "720px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Keycap (Classic Light)",
+      "kind": "button",
+      "refersTo": "keycap-classic-light",
+      "description": "Opaque light keycap with centered letter and upper-right alternate hint.",
+      "html": "<button class=\"ds-key-light\" type=\"button\">M<span class=\"ds-key-hint\">?</span></button>",
+      "css": ".ds-key-light { position: relative; width: 48px; height: 46px; border: none; border-radius: 10.5px; background: #ffffff; color: #121417; font: 400 22px/1 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: background 0.08s ease; } .ds-key-light:hover, .ds-key-light:active { background: #d1d1d6; } .ds-key-light:focus-visible { outline: 2px solid #006e63; outline-offset: 2px; } .ds-key-hint { position: absolute; top: 3px; right: 4px; font-size: 11px; font-weight: 600; opacity: 0.74; }"
+    },
+    {
+      "name": "Keycap (Classic Dark)",
+      "kind": "button",
+      "refersTo": "keycap-classic-dark",
+      "description": "Opaque dark keycap on charcoal canvas with high-contrast label and hint.",
+      "html": "<button class=\"ds-key-dark\" type=\"button\">M<span class=\"ds-key-hint-dark\">?</span></button>",
+      "css": ".ds-key-dark { position: relative; width: 48px; height: 46px; border: none; border-radius: 10.5px; background: #545454; color: #ffffff; font: 400 22px/1 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: background 0.08s ease; } .ds-key-dark:hover, .ds-key-dark:active { background: #6b6b6b; } .ds-key-dark:focus-visible { outline: 2px solid #45d9c2; outline-offset: 2px; } .ds-key-hint-dark { position: absolute; top: 3px; right: 4px; font-size: 11px; font-weight: 600; opacity: 0.74; }"
+    },
+    {
+      "name": "Action Return Key",
+      "kind": "button",
+      "refersTo": "keycap-action",
+      "description": "Primary return action key (Search, Send, Go, Next, Done) in system blue.",
+      "html": "<button class=\"ds-key-action\" type=\"button\">Send</button>",
+      "css": ".ds-key-action { height: 46px; min-width: 78px; padding: 0 14px; border: none; border-radius: 10.5px; background: #007aff; color: #ffffff; font: 500 16px/1 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: opacity 0.1s ease; } .ds-key-action:hover, .ds-key-action:active { opacity: 0.86; } .ds-key-action:focus-visible { outline: 2px solid #006e63; outline-offset: 2px; }"
+    },
+    {
+      "name": "Held Alternate Preview",
+      "kind": "custom",
+      "refersTo": "key-alternate-preview",
+      "description": "Teal alternate symbol badge raised above a letter after the hold threshold.",
+      "html": "<div class=\"ds-alt-popup\">?</div>",
+      "css": ".ds-alt-popup { display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 52px; border-radius: 14px; background: #006e63; color: #ffffff; font: 500 29px/1 -apple-system, BlinkMacSystemFont, sans-serif; }"
+    },
+    {
+      "name": "Dictation Primary Button",
+      "kind": "button",
+      "refersTo": "dictation-primary-button-light",
+      "description": "Capsule teal primary action inside the inline dictation panel.",
+      "html": "<button class=\"ds-dictation-btn\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1zm0 3.2L4.8 7.4h2.3v4.4h1.8V7.4h2.3L8 4.2z\"/></svg>Insert</button>",
+      "css": ".ds-dictation-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 108px; height: 40px; padding: 8px 16px; border: none; border-radius: 9999px; background: #006e63; color: #ffffff; font: 600 15px/1 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: opacity 0.12s ease; } .ds-dictation-btn:hover { opacity: 0.9; } .ds-dictation-btn:active { opacity: 0.8; } .ds-dictation-btn:focus-visible { outline: 2px solid #45d9c2; outline-offset: 2px; }"
+    },
+    {
+      "name": "Punctuation Picker",
+      "kind": "custom",
+      "refersTo": "punctuation-picker-dark",
+      "description": "Floating multi-row grid anchored above the period key on hold.",
+      "html": "<div class=\"ds-picker\"><span>(</span><span>)</span><span>/</span><span class=\"ds-picker-selected\">?</span><span>!</span></div>",
+      "css": ".ds-picker { display: inline-flex; gap: 4px; padding: 6px; border-radius: 14px; background: #3d3d3d; border: 0.5px solid rgba(255,255,255,0.18); box-shadow: 0 4px 10px rgba(0,0,0,0.22); } .ds-picker span { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 38px; border-radius: 9px; color: #ffffff; font: 400 20px/1 -apple-system, BlinkMacSystemFont, sans-serif; } .ds-picker .ds-picker-selected { background: #006e63; font-size: 22px; font-weight: 600; }"
+    },
+    {
+      "name": "Suggestion Bar",
+      "kind": "nav",
+      "refersTo": null,
+      "description": "Three equal-width suggestion slots with 0.5 pt vertical hairlines.",
+      "html": "<div class=\"ds-suggestions\"><button type=\"button\">\u201chelo\u201d</button><button class=\"ds-sug-bold\" type=\"button\">hello</button><button class=\"ds-sug-selected\" type=\"button\">help</button></div>",
+      "css": ".ds-suggestions { display: inline-flex; align-items: center; height: 34px; width: 280px; background: transparent; } .ds-suggestions button { position: relative; flex: 1; height: 100%; border: none; background: transparent; color: #121417; font: 400 14px/1.2 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; padding: 0 6px; } .ds-suggestions button + button::before { content: \"\"; position: absolute; left: 0; top: 24%; height: 52%; width: 0.5px; background: rgba(60,60,67,0.29); } .ds-suggestions .ds-sug-bold { font-weight: 700; } .ds-suggestions .ds-sug-selected { color: #006359; font-weight: 600; } .ds-suggestions button:focus-visible { outline: 2px solid #006e63; outline-offset: -2px; border-radius: 6px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Precision Instrument on Native Glass",
+    "overview": "The reference for the keyboard is Apple's system split layout on the wide iPhone Duo. The model for alternate characters is the Pixel keyboard. Both light and dark appearances keep the same physical landmarks so someone typing outdoors in sunlight or at night in a terminal can reach punctuation without breaking a sentence.\n\nMonkeyBoard follows native iOS controls, San Francisco typography, SF Symbols, and semantic foregrounds. Personality lives in one restrained teal accent inherited from the app icon, exact split-gap geometry, forgiving hit targets, and responsive touch feedback that steps back when Reduce Motion or Reduce Transparency is enabled.",
+    "keyCharacteristics": [
+      "Native iOS Liquid Glass (UIGlassEffect on iOS 26+) or thin system material (iOS 18) in Adaptive mode, with opaque Classic surfaces as a setting and Reduce Transparency fallback.",
+      "Exact split Duo geometry with repeated G and V keys, a permanent optional number row, and full allocated extension width.",
+      "Single teal accent (monkey-teal / monkey-teal-dark) reserved for held alternates, swipe trails, active dictation status, selected suggestions, and companion-app tint.",
+      "Dynamic Type across the companion app, settings panel, and dictation panel, with tightly scaled keycap glyphs that fit the hit grid without clipping."
+    ],
+    "rules": [
+      {
+        "name": "The One Teal Voice Rule",
+        "body": "Use teal only for active guidance, held alternates, swipe paths, dictation activity, and interactive tint. Resting keys stay neutral.",
+        "section": "colors"
+      },
+      {
+        "name": "The Uniform Suggestion Scale Rule",
+        "body": "All visible suggestions in a bar share one fitted font size (floor 11 pt); weight signals selection or pending autocorrection, and selected suggestions also use monkey-teal-deep (light) or systemMint (dark).",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-At-Rest Rule",
+        "body": "Resting keys rely on contrast and translucency rather than drop shadows. Only raised interactive feedback (KeyPopupView, PunctuationPickerView) casts a shadow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep minimum 44 pt touch targets for companion app actions, Done, and modal close buttons.",
+      "Do use UIColor.monkeyTeal (#006e63 / #45d9c2) for teal accents instead of duplicating raw RGB values in new views.",
+      "Do check UIAccessibility.isReduceMotionEnabled before adding animations (lift, pulse, waveform scroll, trail fade) and UIAccessibility.isReduceTransparencyEnabled before relying on translucent materials.",
+      "Do expose timed hold alternates and settings gestures as VoiceOver custom actions.",
+      "Do preserve both copies of G and V in split mode and keep comma and period on the letters layer."
+    ],
+    "donts": [
+      "Don't hardcode an opaque background on KeyboardView inside the extension; let the system backdrop pass through.",
+      "Don't apply drop shadows to resting keycaps or toolbar buttons.",
+      "Don't mix non-SF icon sets into the keyboard or companion app.",
+      "Don't add a second competing accent hue beside teal (outside systemBlue for return actions and systemOrange for error dots).",
+      "Don't crop or hide the Copy/Clear controls when empty space is needed; toggle visibility based on editor text state."
+    ]
+  }
+}
