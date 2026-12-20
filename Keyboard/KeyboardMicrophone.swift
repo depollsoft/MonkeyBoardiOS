@@ -11,12 +11,12 @@ final class KeyboardMicrophone: NSObject, WKUIDelegate, WKNavigationDelegate, WK
 
     // The panel owns the web view. Its message handler retains us until stop().
     private weak var webView: WKWebView?
-    private var loaded = false
+    private var beganNavigation = false
     private var firstBuffer: CheckedContinuation<Void, Error>?
     private var onBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var onFailure: ((SpeechCaptureError) -> Void)?
     private var watchdog: Task<Void, Never>?
-    private var lastBuffer = ContinuousClock.now
+    private var deadline = ContinuousClock.now
 
     func start(
         in container: UIView,
@@ -47,14 +47,16 @@ final class KeyboardMicrophone: NSObject, WKUIDelegate, WKNavigationDelegate, WK
         webView = view
         self.onBuffer = onBuffer
         self.onFailure = onFailure
-        lastBuffer = .now
+        // Cold WebKit processes can take longer to launch than an already-loaded
+        // microphone takes to produce samples. Keep Cancel available throughout.
+        deadline = .now + .seconds(30)
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self else { return }
-                let limit: Duration = self.firstBuffer == nil ? .seconds(3) : .seconds(10)
-                if self.lastBuffer.duration(to: .now) > limit {
-                    self.fail(.audioCaptureRestricted)
+                if ContinuousClock.now >= self.deadline {
+                    self.fail(self.firstBuffer == nil ? .audioCaptureRestricted :
+                        .failed("Dictation took too long to start. Try again."))
                     return
                 }
             }
@@ -108,11 +110,17 @@ final class KeyboardMicrophone: NSObject, WKUIDelegate, WKNavigationDelegate, WK
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         // loadHTMLString uses a secure base URL for media capture. Never fetch a remote page.
-        guard webView === self.webView, !loaded, action.targetFrame?.isMainFrame == true,
+        guard webView === self.webView, !beganNavigation, action.targetFrame?.isMainFrame == true,
               action.navigationType == .other, action.request.url == Self.origin ||
               action.request.url?.absoluteString == "about:blank" else { return .cancel }
-        loaded = true
+        beganNavigation = true
         return .allow
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === self.webView, firstBuffer != nil {
+            deadline = .now + .seconds(10)
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -136,7 +144,7 @@ final class KeyboardMicrophone: NSObject, WKUIDelegate, WKNavigationDelegate, WK
             fail(DictationPermissions.issue ?? .audioCaptureRestricted)
             return
         }
-        lastBuffer = .now
+        deadline = .now + .seconds(3)
         onBuffer?(buffer)
         firstBuffer?.resume()
         firstBuffer = nil
