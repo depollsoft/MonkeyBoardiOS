@@ -26,6 +26,7 @@ enum DictationRepairs {
 
         var isName: Bool {
             text.first?.isUppercase == true && value == nil && !isMeridiem && !restarts.contains(key)
+                && !["hi", "hello", "hey", "goodbye", "bye", "thanks", "okay", "ok"].contains(key)
         }
         var beginsThought: Bool { ["i'll", "i'm", "we'll", "we're"].contains(key) }
         var isMeridiem: Bool { ["am", "pm", "a.m", "p.m", "o'clock"].contains(key) }
@@ -74,7 +75,7 @@ enum DictationRepairs {
         "shouldn't", "shouldnt", "wouldn't", "wouldnt", "didn't", "didnt", "please",
         "can", "will", "would", "could", "should", "must", "might", "may", "let's", "lets", "say", "said",
         "always", "ever", "just", "sometimes", "often", "i", "you", "they", "we", "he", "she", "word", "phrase",
-        "type", "press", "tap", "button", "shortcut"
+        "type", "press", "tap", "button", "shortcut", "and", "or", "but", "then", "me", "us", "them"
     ]
 
     private enum Cue { case reset, repair, chained, ambiguous }
@@ -171,7 +172,7 @@ enum DictationRepairs {
             var i = 0
             while i < words.count {
                 if let edit = spokenEdit(in: words[i...], previous: result) {
-                    edit.apply(to: &result)
+                    edit.apply(to: &result, inputEnd: words.endIndex)
                     i = edit.next
                     continue
                 }
@@ -203,7 +204,7 @@ enum DictationRepairs {
                     } else if cue.kind != .reset, let edit = targetedEdit(
                         in: clause, after: after, explicit: cue.kind == .repair || cue.kind == .chained
                     ) {
-                        edit.apply(to: &result)
+                        edit.apply(to: &result, inputEnd: words.endIndex)
                         i = edit.next
                         continue
                     } else if let replacement = replacement(in: clause, cue: cue.kind, words: cueWords, after: after) {
@@ -213,6 +214,16 @@ enum DictationRepairs {
                             i = replaceValue(replacement, in: &result, from: after)
                         } else {
                             let replaced = result[replacement.lowerBound]
+                            // Keep a grouped value together even for a bare
+                            // correction like “set it to (two), no, three”.
+                            if let first = after.first, let kind = replaced.value, first.value == kind,
+                               replacement.count == 1, replaced.text.contains(where: { "([{)]}".contains($0) }) {
+                                let value = leadingValue(in: after)
+                                Edit(target: replacement, replacement: value, next: value.endIndex)
+                                    .apply(to: &result, inputEnd: words.endIndex)
+                                i = value.endIndex
+                                continue
+                            }
                             result.removeSubrange(replacement)
                             i = end
                             if let first = after.first, let time = correctedTime(first, replacing: replaced) {
@@ -256,16 +267,13 @@ enum DictationRepairs {
             return after.startIndex
         }
 
-        let value = after[..<newEnd]
-        let finalWord = after[newEnd - 1]
-        let tail = result[result.count - 1]
-        let marks = finalWord.trailingMarks
-        let retained = tail.withoutMarks
-        result[result.count - 1] = Word(retained.hasSuffix(".") && marks == "." ? retained : retained + marks)
-        var corrected = Array(value.dropLast())
-        let time = value.count == 1 && tail.isMeridiem ? correctedTime(finalWord, replacing: tail) : nil
-        corrected.append(Word((time ?? finalWord).withoutMarks))
-        result.replaceSubrange(range.lowerBound..<oldEnd, with: corrected)
+        var value = after[..<newEnd]
+        if value.count == 1, let tail = result.last, tail.isMeridiem,
+           let first = value.first, let time = correctedTime(first, replacing: tail) {
+            value[value.startIndex] = time
+        }
+        Edit(target: range.lowerBound..<oldEnd, replacement: value, next: newEnd)
+            .apply(to: &result, inputEnd: after.endIndex)
         return newEnd
     }
 
@@ -409,9 +417,18 @@ enum DictationRepairs {
         if marker.key == "no" && clause.suffix(2).contains(where: { ["and", "but", "or", "yet", "with"].contains($0.key) }) {
             return false
         }
-        if marker.key == "i" && !last.paused &&
-            ["if", "that", "what", "because", "whether", "when", "who", "why", "how", "where", "think", "thought"].contains(last.key) {
-            return false
+        if marker.key == "i" && !last.paused {
+            if ["if", "that", "what", "because", "whether", "when", "who", "why", "how", "where", "think", "thought"].contains(last.key) {
+                return false
+            }
+            // A recipient can intervene between a reporting verb and its
+            // complement ("I told John I should have said Mary").
+            let reporting = ["told", "asked", "explained", "said", "wrote", "reminded", "informed", "assured"]
+            let context = clause.reversed().prefix(5).prefix(while: { !$0.paused })
+            if context.contains(where: { reporting.contains($0.key) }) { return false }
+            if cue.last?.key != "mean" && context.contains(where: { ["tell", "ask", "explain"].contains($0.key) }) {
+                return false
+            }
         }
         if cue.last?.key == "no" && first.key == "longer" { return false }
         return true

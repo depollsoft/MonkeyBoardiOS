@@ -366,17 +366,25 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     /// Interpret paired commands only when both delimiters were spoken.
     /// Turn spoken quotes into real spans before looking for editing cues.
     private static func spokenPairs(_ input: String) -> String {
+        // "Type open quote" describes keys. Apply the same instruction
+        // guard to both kinds of delimiter, including their short forms.
+        let opening = #"(?i)(?<!\S)(?<!\b(?:the|an|press|type|use|say|insert|enter|write|tap|hit|select) )open "#
+        let paren = #"(?:paren|parenthesis)"#
         var text = replaceRegex(
-            input, pattern: #"(?i)(?<!\S)(?<!\b(?:the|an) )open (?:paren|parenthesis)\h+(?!(?:and|or) close\b)(.+?)\h+close (?:paren|parenthesis)\b"#, with: "($1)"
+            input, pattern: opening + paren + #"\h+(?!(?:and|or|then) close\b)(.+?)\h+close "# + paren + #"\b"#,
+            with: "($1)"
         )
         guard let quotes = try? NSRegularExpression(
-            pattern: #"(?i)(?<!\S)(?<!\b(?:the|an) )open quote\h+(?!(?:and|or) (?:end|close) quote\b)(.+?)\h+(?:end|close) quote\b"#
+            pattern: opening + #"quote\h+(?!(?:and|or|then) (?:end|close) quote\b)(.+?)\h+(?:end|close) quote\b"#
         ) else { return text }
         for match in quotes.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let range = Range(match.range, in: text), let contents = Range(match.range(at: 1), in: text) else { continue }
-            let atEnd = text[range.upperBound...].allSatisfy { $0.isWhitespace || $0 == "." }
-            let value = formatSentences(applySpokenPunctuation(String(text[contents])), sentenceStart: true, smart: atEnd)
-            text.replaceSubrange(range.lowerBound..<(atEnd ? text.endIndex : range.upperBound), with: "“" + value + "”")
+            let suffix = text[range.upperBound...].prefix { !$0.isNewline }
+            let atEnd = suffix.allSatisfy { $0.isWhitespace || $0 == "." }
+            var value = formatSentences(applySpokenPunctuation(String(text[contents])), sentenceStart: true, smart: atEnd)
+            if atEnd, value.last?.isLetter == true { value += "." }
+            let end = atEnd ? suffix.endIndex : range.upperBound
+            text.replaceSubrange(range.lowerBound..<end, with: "“" + value + "”")
         }
         return text
     }
@@ -389,13 +397,28 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         return replaceRegex(text, pattern: #"[,;]\h*(?=\n)"#, with: "")
     }
 
+    private static let determiners: Set<String> = [
+        "a", "an", "the", "this", "that", "another", "each", "every", "any", "some",
+        "my", "your", "his", "her", "its", "our", "their"
+    ]
+
+    private static func isLiteralColon(after words: [String], before next: String?) -> Bool {
+        guard let previous = words.last?.lowercased() else { return false }
+        if ["have", "has", "had", "with", "of", "from"].contains(previous) ||
+            ["is", "was", "cancer", "health", "surgery"].contains(next ?? "") { return true }
+        // "Symptoms colon pain and fatigue" introduces a list. Possessives
+        // and articles in "my swollen colon" instead introduce a noun.
+        if next != nil && ["symptoms", "note", "notes", "list", "plan", "update", "summary", "example", "items"].contains(previous) {
+            return false
+        }
+        if next == "pain" && words.count > 1 { return true }
+        return words.dropLast().reversed().prefix(2).prefix { !DictationSpacing.endsSentence($0) }
+            .contains { determiners.contains($0.lowercased()) }
+    }
+
     /// In "her recovery period" or "a very difficult period", the determiner
     /// belongs to the noun even when one or more modifiers intervene.
     private static func isLiteralPeriod(after words: [String], before next: String?) -> Bool {
-        let determiners: Set<String> = [
-            "a", "an", "the", "this", "that", "another", "each", "every", "any", "some",
-            "my", "your", "his", "her", "its", "our", "their"
-        ]
         // A fresh sentence after "period" is evidence for a spoken command,
         // even if the preceding statement happens to end with a noun.
         if let next, questionPronounSubjects.contains(next) ||
@@ -433,9 +456,9 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 let previous = output.last?.lowercased().trimmingCharacters(in: .punctuationCharacters) ?? ""
                 let next = tokens.dropFirst(i + count).first?.lowercased().trimmingCharacters(in: .punctuationCharacters)
                 let literalPeriod = phrase == "period" && isLiteralPeriod(after: output, before: next)
-                if let mark = commands[phrase], !literal.contains(previous), !literalPeriod,
+                let literalColon = phrase == "colon" && isLiteralColon(after: output, before: next)
+                if let mark = commands[phrase], !literal.contains(previous), !literalPeriod, !literalColon,
                    !DictationSpacing.isLiteralToken(token),
-                   !(phrase == "colon" && ["is", "cancer", "health", "surgery"].contains(next ?? "")),
                    !token.hasPrefix("“"), !token.hasPrefix("\""),
                    (!output.isEmpty || i + count == tokens.count) {
                     if !output.isEmpty && output[output.count - 1].last.map({ ",.!?".contains($0) }) == true {

@@ -8,21 +8,51 @@ extension DictationRepairs {
         let replacement: ArraySlice<Word>
         let next: Int
 
-        func apply(to words: inout [Word]) {
-            let oldEnding = words[words.count - 1].trailingMarks
-            let originalStop = oldEnding.filter { ".!?…".contains($0) }
-            let newStop = replacement.last?.trailingMarks.filter { ".!?…".contains($0) } ?? ""
-            let stop = originalStop.isEmpty ? newStop : originalStop
+        func apply(to words: inout [Word], inputEnd: Int) {
+            let originalStop = words[words.count - 1].trailingMarks.filter { ".!?…".contains($0) }
+            let incoming = replacement.last?.trailingMarks ?? ""
+            let newStop = incoming.filter { ".!?…".contains($0) }
+            // A pause before "I meant John, who ..." is superseded by the
+            // replacement's comma. A contrast ("John, not Bob") consumes it.
+            let continues = next < inputEnd && next == replacement.endIndex && [",", ";", ":"].contains(incoming)
+            let stop = continues ? incoming : (originalStop.isEmpty ? newStop : originalStop)
             let middle = target.upperBound < words.endIndex
             var inserted = Array(replacement)
-            if let last = inserted.last {
-                let marks = middle ? words[target.upperBound - 1].trailingMarks : stop
-                inserted[inserted.count - 1] = Word(last.withoutMarks + marks)
+            if let first = inserted.first {
+                let opening = words[target.lowerBound].text.prefix { "([{".contains($0) }
+                let original = words[target.upperBound - 1]
+                let closing = String(original.withoutMarks.reversed().prefix { ")]}".contains($0) }.reversed())
+                if !opening.isEmpty && !first.text.hasPrefix(opening) {
+                    inserted[0] = Word(opening + first.text)
+                }
+                let last = inserted.count - 1
+                var value = inserted[last].withoutMarks
+                if !value.hasSuffix(closing) { value += closing }
+                inserted[last] = Word(value + (middle ? original.trailingMarks : stop))
             }
+            let closing = inserted.isEmpty ? Self.unmatchedClosers(in: words[target]) : ""
             words.replaceSubrange(target, with: inserted)
-            if (middle || inserted.isEmpty), let tail = words.last, !DictationSpacing.endsSentence(tail.text) {
-                words[words.count - 1] = Word(tail.withoutMarks + stop)
+            if (middle || inserted.isEmpty), let tail = words.last,
+               continues || !closing.isEmpty || !DictationSpacing.endsSentence(tail.text) {
+                let retained = tail.withoutMarks + closing
+                words[words.count - 1] = Word(retained.hasSuffix(".") && stop == "." ? retained : retained + stop)
             }
+        }
+
+        /// A counted deletion can remove the end of an aside. Keep only
+        /// the closers whose opening delimiters are in the surviving text.
+        private static func unmatchedClosers(in removed: ArraySlice<Word>) -> String {
+            var depth = 0
+            var closers = ""
+            for word in removed {
+                for char in word.text {
+                    if "([{".contains(char) { depth += 1 }
+                    if ")]}".contains(char) {
+                        if depth == 0 { closers.append(char) } else { depth -= 1 }
+                    }
+                }
+            }
+            return closers
         }
     }
 
@@ -71,8 +101,12 @@ extension DictationRepairs {
         // Only a complete editing command can remove words. A longer request
         // such as "delete the last word from the title" is dictated literally.
         let keys = command.dropFirst().map(\.key)
+        // A long prefix alone is not evidence of a pause. In “the editor
+        // lets me delete the last word” the command is an ordinary verb.
+        let unpunctuatedEdit = clause.count >= 3 &&
+            (!intro.isEmpty || last.value != nil || ["tonight", "later", "now"].contains(last.key))
         guard let article = keys.first, ["that", "the", "my"].contains(article),
-              keys.count >= 3, keys[1] == "last", last.paused || clause.count >= 3 else { return nil }
+              keys.count >= 3, keys[1] == "last", last.paused || unpunctuatedEdit else { return nil }
         // Speech can omit a sentence boundary. A trailing deletion must
         // never empty the entire recording when nothing would remain to undo.
         let canRemoveClause = clause.startIndex > 0 || command.endIndex < input.endIndex
@@ -83,20 +117,28 @@ extension DictationRepairs {
         let count: Int
         if keys.count == 3, keys[2] == "word" {
             count = 1
-        } else if keys.count == 4, keys[3] == "words",
-                  let amount = Int(keys[2]) ?? cardinalWords.firstIndex(of: keys[2]) {
+        } else if keys.count == 4, keys[3] == "words" {
+            // The punctuation-stripped matching key would turn "-2" into "2".
+            let spoken = command[command.startIndex + 3].text.lowercased()
+            guard let amount = Int(spoken) ?? cardinalWords.firstIndex(of: spoken) else { return nil }
             count = amount
         } else {
             return nil
         }
-        guard count > 0, count <= clause.count, count < clause.count || canRemoveClause else { return nil }
-        return Edit(target: clause.suffix(count).indices, replacement: [], next: command.endIndex)
+        // Explicit word counts can span sentences, but previous contains
+        // only the current unquoted line of this recording.
+        guard count > 0, count <= previous.count else { return nil }
+        let indices = previous.indices.reversed().lazy.filter { !previous[$0].key.isEmpty }.prefix(count)
+        guard indices.count == count, let start = indices.last,
+              command.endIndex < input.endIndex || previous[..<start].contains(where: { !$0.key.isEmpty }) else { return nil }
+        return Edit(target: start..<previous.endIndex, replacement: [], next: command.endIndex)
     }
 
     /// Speech sometimes omits the pause in "change A to B replace B
     /// with C". Split only when the second command names the first result.
     private static func commandPhrase(in words: ArraySlice<Word>) -> ArraySlice<Word> {
-        let phrase = firstPhrase(in: words, limit: 10)
+        // Two four-word phrases, verb, connector and the next command verb.
+        let phrase = firstPhrase(in: words, limit: 11)
         guard let last = phrase.last else { return phrase }
         if let verb = phrase.first?.key, verb == "change" || verb == "replace",
            let delimiter = phrase.firstIndex(where: { $0.key == (verb == "change" ? "to" : "with") }) {
