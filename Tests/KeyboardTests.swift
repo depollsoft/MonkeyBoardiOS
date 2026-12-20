@@ -4286,6 +4286,7 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("you don't", typed: "youdont"))
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("the morning", typed: "tehbmorn"))
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("the morning", typed: "tehmorn"))
+        XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("in the", typed: "inbteh"))
         XCTAssertTrue(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sozmuc"))
         XCTAssertFalse(KeyboardView.completionMatchesTypedPrefix("So much", typed: "Sobmucx"))
 

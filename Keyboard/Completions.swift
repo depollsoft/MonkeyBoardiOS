@@ -205,6 +205,8 @@ final class Completions {
             if second.hasPrefix(rawRight) { return true }
             let rightStripped = rawRight.replacingOccurrences(of: "'", with: "")
             if secondStripped.hasPrefix(rightStripped) { return true }
+            if let sub = substitutionsMap[rawRight], sub.lowercased() == second { return true }
+            if let contr = suggestedContractionsMap[rawRight], contr.lowercased() == second { return true }
             return false
         }
 
