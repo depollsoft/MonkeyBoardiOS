@@ -141,21 +141,35 @@ select_simulator() {
     echo "$SIMULATOR_UDID"
     return
   fi
-  xcrun simctl list devices available -j | IS_CI="${CI:-false}" PREFERRED_RUNTIME="${SIMULATOR_RUNTIME:-}" python3 -c '
+  local sdk_version
+  sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null || echo "")"
+  xcrun simctl list devices available -j | IS_CI="${CI:-false}" SDK_VERSION="$sdk_version" PREFERRED_RUNTIME="${SIMULATOR_RUNTIME:-}" python3 -c '
 import json, os, re, sys
 
+def parse_ver(raw):
+    nums = [int(n) for n in re.findall(r"\d+", raw)]
+    while len(nums) > 1 and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums)
+
 is_ci = os.environ.get("IS_CI", "").lower() == "true"
+sdk_raw = os.environ.get("SDK_VERSION", "").strip()
+sdk_ver = parse_ver(sdk_raw) if sdk_raw else ()
 preferred_raw = os.environ.get("PREFERRED_RUNTIME", "").strip()
-preferred_ver = tuple(map(int, re.findall(r"\d+", preferred_raw))) if preferred_raw else ()
+preferred_ver = parse_ver(preferred_raw) if preferred_raw else ()
 
 choices = []
 for runtime, devices in json.load(sys.stdin)["devices"].items():
     if ".iOS-" not in runtime:
         continue
-    version = tuple(map(int, re.findall(r"\d+", runtime)))
-    if version < (18,):
+    raw_nums = tuple(map(int, re.findall(r"\d+", runtime)))
+    version = parse_ver(runtime)
+    if not raw_nums or raw_nums[0] < 18:
         continue
-    runtime_match = (not preferred_ver) or (version == preferred_ver)
+    if preferred_ver:
+        runtime_match = (version == preferred_ver)
+    else:
+        runtime_match = (not sdk_ver) or (version <= sdk_ver)
     for device in devices:
         model = device["deviceTypeIdentifier"].split(".")[-1]
         if model.startswith("iPhone-"):
@@ -169,7 +183,7 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
                 model,
                 device["udid"],
                 device.get("name", model),
-                ".".join(map(str, version)),
+                ".".join(map(str, raw_nums)),
             ))
 
 if not choices:
@@ -220,7 +234,8 @@ run_test_suite() {
   shift 6
   local extra_build_flags=("$@")
 
-  local t_build0 t_build1 t_test0 t_test1 status=0
+  local t_build0 t_build1 t_test0 t_test1 build_status=0 status=0
+  local build_log="$work/${kind}-build.log"
   local test_log="$work/${kind}-test.log"
   local boot_file="$work/${kind}-boot.sec"
   local filter_args=()
@@ -252,9 +267,16 @@ run_test_suite() {
     "${common_build_flags[@]}" \
     "${extra_build_flags[@]+"${extra_build_flags[@]}"}" \
     -quiet \
-    build-for-testing
+    build-for-testing >"$build_log" 2>&1 || build_status=$?
   t_build1="$(now_sec)"
   echo "[timing] ${kind}_build=$(elapsed_sec "$t_build0" "$t_build1")s"
+  if [[ $build_status -ne 0 ]]; then
+    python3 Scripts/report-xcresult.py --log "$build_log" --status "$build_status" "$work/missing-build.xcresult" "$label (build)" || true
+    echo "Build log preserved at $build_log" >&2
+    return "$build_status"
+  elif [[ -s "$build_log" ]]; then
+    cat "$build_log"
+  fi
 
   local attempt
   for attempt in 1 2; do

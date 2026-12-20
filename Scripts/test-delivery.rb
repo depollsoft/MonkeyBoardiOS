@@ -211,8 +211,14 @@ assert(
   'CI job should be skipped on manual firebase-only dispatches'
 )
 assert(
-  deploy_jobs.dig('ci', 'with', 'skip-archive') == true,
-  'Deploy workflow should skip duplicate archive verification inside CI since build-archive runs it'
+  Array(deploy_jobs.dig('ci', 'needs')) == ['readiness'],
+  'Deploy CI job must depend on readiness so skip-archive only skips when build-archive runs'
+)
+skip_archive_expr = deploy_jobs.dig('ci', 'with', 'skip-archive').to_s
+assert(
+  skip_archive_expr.include?('needs.readiness.outputs.run-testflight') &&
+  skip_archive_expr.include?('needs.readiness.outputs.run-firebase'),
+  'Deploy workflow should skip archive inside CI only when readiness enables build-archive'
 )
 
 ci_workflow = YAML.safe_load(File.read(File.join(Delivery::ROOT, '.github/workflows/ci.yml')))
@@ -306,6 +312,23 @@ assert(!expected_specs.empty?, 'Expected at least one XCTestCase subclass with t
 assert(
   matrix_specs.sort == expected_specs,
   "CI ui-tests shards (#{matrix_specs.sort.join(', ')}) must match all UITests classes (#{expected_specs.join(', ')})"
+)
+
+pr_ui_workflow = YAML.safe_load(File.read(File.join(Delivery::ROOT, '.github/workflows/pr-ui-tests.yml')))
+pr_ui_on = pr_ui_workflow['on'] || pr_ui_workflow.fetch(true)
+assert(
+  Array(pr_ui_on.dig('pull_request', 'types')) == ['labeled'],
+  'PR UI Tests workflow must trigger on pull_request labeled events'
+)
+pr_ui_job = pr_ui_workflow.fetch('jobs').fetch('ui-tests')
+assert(
+  pr_ui_job['if'].to_s.include?("github.event.label.name == 'run-ui-tests'"),
+  'PR UI Tests job must only run for the run-ui-tests label'
+)
+pr_ui_specs = Array(pr_ui_job.dig('strategy', 'matrix', 'include')).flat_map { |entry| entry['only_testing'].to_s.split }
+assert(
+  pr_ui_specs.sort == expected_specs,
+  "PR UI Tests shards (#{pr_ui_specs.sort.join(', ')}) must match all UITests classes (#{expected_specs.join(', ')})"
 )
 puts 'Verified delivery workflow concurrency, job dependencies, and UI test shard coverage.'
 

@@ -19,10 +19,13 @@ permissions:
 jobs:
   ci:
     name: CI
-    if: github.event_name != 'workflow_dispatch' || inputs.target != 'firebase'
+    needs: readiness
+    if: >-
+      (needs.readiness.result == 'success' || needs.readiness.result == 'skipped') &&
+      (github.event_name != 'workflow_dispatch' || inputs.target != 'firebase')
     uses: ./.github/workflows/ci.yml
     with:
-      skip-archive: true
+      skip-archive: ${{ needs.readiness.outputs.run-testflight == 'true' || needs.readiness.outputs.run-firebase == 'true' }}
 
   readiness:
     name: Check delivery configuration

@@ -149,9 +149,47 @@ class ReportXCResultTests(unittest.TestCase):
                 exit_status=65,
             )
             self.assertIsNotNone(result)
-            console, _ = result
+            console, markdown = result
             self.assertIn("Unit Tests: Failed (no test cases executed)", console)
             self.assertIn("error: cannot find 'bar' in scope", console)
+            self.assertIn("**Log diagnostics:**", markdown)
+            self.assertIn("error: cannot find 'bar' in scope", markdown)
+
+    def test_xcresult_failure_without_test_failures_includes_log_diagnostics_in_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "Empty.xcresult"
+            bundle.mkdir()
+            log_path = Path(tmp) / "crash.log"
+            log_path.write_text(
+                "Testing failed:\n\tKeyboardUITests-Runner encountered an error: Timed out waiting for AX\n",
+                encoding="utf-8",
+            )
+
+            def fake_xcresult(subcommand, _bundle_path):
+                if subcommand == "summary":
+                    return {
+                        "result": "Failed",
+                        "totalTestCount": 0,
+                        "passedTests": 0,
+                        "failedTests": 0,
+                        "skippedTests": 0,
+                        "testFailures": [],
+                    }
+                return {"testNodes": []}
+
+            result = MODULE.summarize(
+                bundle,
+                label="UI Tests",
+                log_path=log_path,
+                exit_status=65,
+                xcresult_runner=fake_xcresult,
+            )
+            self.assertIsNotNone(result)
+            console, markdown = result
+            self.assertIn("Log diagnostics:", console)
+            self.assertIn("Testing failed:", console)
+            self.assertIn("**Log diagnostics:**", markdown)
+            self.assertIn("Testing failed:", markdown)
 
 
 if __name__ == "__main__":

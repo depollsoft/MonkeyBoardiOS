@@ -200,6 +200,14 @@ def format_report(summary: dict, tests_payload: dict, label: str = "Tests", top_
     )
 
 
+def append_log_diagnostics(console: str, markdown: str, errors: list[str]) -> tuple[str, str]:
+    if not errors:
+        return console, markdown
+    console_out = console + "\nLog diagnostics:\n" + "\n".join(f"  {line}" for line in errors)
+    md_out = markdown.rstrip("\n") + "\n\n**Log diagnostics:**\n```text\n" + "\n".join(errors) + "\n```\n"
+    return console_out, md_out
+
+
 def summarize(
     bundle_path: Path,
     label: str = "Tests",
@@ -225,9 +233,7 @@ def summarize(
             tests_payload = xcresult_runner("tests", bundle_path)
             console, markdown = format_report(summary, tests_payload, label=label)
             if exit_status != 0 and not (summary.get("testFailures") or []) and log_text:
-                errors = extract_log_errors(log_text)
-                if errors:
-                    console += "\nLog diagnostics:\n" + "\n".join(f"  {line}" for line in errors)
+                console, markdown = append_log_diagnostics(console, markdown, extract_log_errors(log_text))
             return console, markdown
         except Exception as exc:  # pylint: disable=broad-except
             sys.stderr.write(f"Warning: could not summarize {bundle_path}: {exc}\n")
@@ -241,17 +247,17 @@ def summarize(
                 result="Failed" if exit_status != 0 else "Passed",
             )
             if exit_status != 0:
-                errors = extract_log_errors(log_text)
-                if errors:
-                    console += "\nLog diagnostics:\n" + "\n".join(f"  {line}" for line in errors)
+                console, markdown = append_log_diagnostics(console, markdown, extract_log_errors(log_text))
             return console, markdown
         if exit_status != 0:
             errors = extract_log_errors(log_text)
             if errors:
-                console = f"{label}: Failed (no test cases executed)\n" + "\n".join(
-                    f"  {line}" for line in errors
+                console, markdown = append_log_diagnostics(
+                    f"{label}: Failed (no test cases executed)",
+                    f"### {label}: Failed (no test cases executed)",
+                    errors,
                 )
-                return console, f"### {label}: Failed (no test cases executed)\n"
+                return console, markdown
     return None
 
 
