@@ -88,6 +88,9 @@ struct SwipeLexicon: Sendable {
     // from the host text field is stored in the lexicon.
     private(set) var commonWords = [String: Int]()
     private var completionsByFirstLetter = Array(repeating: [(word: String, lower: String, rank: Int)](), count: 26)
+    // Offsets into each frequency-ordered letter bucket. Only 15,000
+    // completions are indexed, so offsets always fit in UInt16.
+    private var typoStarts = [UInt32: [UInt16]]()
 
     private let prefixEntries: [PrefixEntry]
     private let initialPrediction: PrefixPrediction
@@ -109,7 +112,15 @@ struct SwipeLexicon: Sendable {
             if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
                let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
                 let display = Self.canonicalCompletions[lowerWord] ?? word
-                completionsByFirstLetter[Int(firstByte - 97)].append((display, lowerWord, rank))
+                let bucket = Int(firstByte - 97)
+                let offset = UInt16(completionsByFirstLetter[bucket].count)
+                completionsByFirstLetter[bucket].append((display, lowerWord, rank))
+                let bare = Self.withoutApostrophes(lowerWord)
+                if bare.utf8.count > 4 {
+                    for key in Self.typoStartKeys(bare) {
+                        typoStarts[key, default: []].append(offset)
+                    }
+                }
             }
             if rank < 20_000 {
                 var cleanBytes = [UInt8]()
@@ -325,13 +336,48 @@ struct SwipeLexicon: Sendable {
         excludedCompletions.contains(word.lowercased())
     }
 
-    func completions(forPrefix prefix: String, limit: Int = 5,
-                     matching accepts: (String) -> Bool = { _ in true }) -> [(word: String, rank: Int)] {
+    private static func withoutApostrophes(_ word: String) -> String {
+        word.utf8.contains(39) ? word.replacingOccurrences(of: "'", with: "") : word
+    }
+
+    // Each supported edit preserves the first letter and at least two of
+    // the next three in order. Index the three possible subsequences of
+    // four letters, covering an insertion, deletion, substitution or swap.
+    private static func typoStartKeys(_ bare: String) -> [UInt32] {
+        let bytes = Array(bare.utf8.prefix(4))
+        guard bytes.count == 4 else { return [] }
+        func key(_ i: Int, _ j: Int) -> UInt32 {
+            (UInt32(bytes[0]) << 16) | (UInt32(bytes[i]) << 8) | UInt32(bytes[j])
+        }
+        return [key(1, 2), key(1, 3), key(2, 3)]
+    }
+
+    func typoCompletions(for typed: String, limit: Int,
+                         cost: (String) -> Double?) -> [(word: String, cost: Double)] {
+        guard limit > 0, let first = typed.utf8.first, (97...122).contains(first) else { return [] }
+        let bucket = completionsByFirstLetter[Int(first - 97)]
+        var offsets = Set<UInt16>()
+        for key in Self.typoStartKeys(typed) {
+            if let hits = typoStarts[key] { offsets.formUnion(hits) }
+        }
+        var results = [(word: String, cost: Double)]()
+        // Overlapping lists must be deduplicated and restored to frequency
+        // order. Only full spelling matches consume the candidate budget.
+        for offset in offsets.sorted() {
+            let item = bucket[Int(offset)]
+            guard let value = cost(Self.withoutApostrophes(item.lower)) else { continue }
+            results.append((item.word, value))
+            if results.count == limit { break }
+        }
+        return results
+    }
+
+    func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
         guard limit > 0, let firstByte = prefix.utf8.first, (97...122).contains(firstByte) else { return [] }
         var result = [(word: String, rank: Int)]()
         result.reserveCapacity(limit)
         for item in completionsByFirstLetter[Int(firstByte - 97)] {
-            if item.lower.hasPrefix(prefix), item.lower != prefix, accepts(item.lower) {
+            if item.lower.hasPrefix(prefix), item.lower != prefix {
                 result.append((item.word, item.rank))
                 if result.count >= limit { break }
             }

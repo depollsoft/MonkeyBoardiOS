@@ -5535,6 +5535,36 @@ final class ContextualPredictionTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAlternativesUseRightContextAfterClauseBreak() throws {
+        let engine = Completions()
+        for punctuation in [",", ":"] {
+            let before = "Okay" + punctuation + " ate"
+            let ctx = try XCTUnwrap(WordContext(before: before, after: " you", selected: false, shift: .off))
+            XCTAssertTrue(engine.suggestions(for: ctx).contains("are"))
+            XCTAssertNil(engine.correction(for: ctx))
+            let alone = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            XCTAssertFalse(engine.suggestions(for: alone).contains("are"))
+        }
+    }
+
+    func testTypoIndexOnlyChargesAcceptedDistinctCandidates() {
+        let lexicon = SwipeLexicon("tulips\ntunnel\ntomatillo\ntomorrow\ntomorrows\nthey're")
+        var visited = [String]()
+        let matches = lexicon.typoCompletions(for: "tmor", limit: 1) { bare in
+            visited.append(bare)
+            return bare == "tomorrow" ? 0.72 : nil
+        }
+        XCTAssertEqual(matches.map(\.word), ["tomorrow"])
+        XCTAssertEqual(visited, ["tomorrow"])
+        let words = lexicon.typoCompletions(for: "tomo", limit: 2) { bare in
+            bare.hasPrefix("tomor") ? 0.3 : nil
+        }
+        XCTAssertEqual(words.map(\.word), ["tomorrow", "tomorrows"])
+        let contraction = lexicon.typoCompletions(for: "teyr", limit: 1) { $0 == "theyre" ? 0.72 : nil }
+        XCTAssertEqual(contraction.first?.word, "they're")
+    }
+
     func testSpellingFilterRunsBeforeTwoSidedRanking() {
         let model = ContextLanguageModel.shared
         let context = SurroundingContext.extract(before: "I ", after: " the")
