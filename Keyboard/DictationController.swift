@@ -1,4 +1,24 @@
+import Security
 import UIKit
+
+/// Older versions put short-lived transcripts and cursor context in the shared Keychain.
+/// Delete just that retired service. Retry on the next app launch if the device was locked.
+enum LegacyDictationMigration {
+    static func run(
+        defaults: UserDefaults = .standard,
+        delete: ([String: Any]) -> OSStatus = { SecItemDelete($0 as CFDictionary) }
+    ) {
+        let completed = "removedLegacyDictationRelay"
+        guard !defaults.bool(forKey: completed) else { return }
+        let status = delete([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "xyz.depollsoft.monkeykeyboard.dictation"
+        ])
+        if status == errSecSuccess || status == errSecItemNotFound {
+            defaults.set(true, forKey: completed)
+        }
+    }
+}
 
 /// Each microphone tap owns one recording. Cursor context and transcripts stay on device.
 @MainActor

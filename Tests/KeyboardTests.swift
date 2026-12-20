@@ -2,6 +2,7 @@
 import XCTest
 import UIKit
 import WebKit
+import Security
 
 final class KeyboardTests: XCTestCase {
     func testPixelMappingInBothLayouts() {
@@ -4059,6 +4060,23 @@ final class DictationTests: XCTestCase {
             }
             XCTAssertEqual(controller.state, .idle)
         }
+    }
+
+    func testRetiredRelayCleanupIsScopedAndRetriesAfterFailure() throws {
+        let suite = "LegacyDictationMigrationTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var calls = 0
+        for result in [errSecInteractionNotAllowed, errSecSuccess, errSecItemNotFound] {
+            LegacyDictationMigration.run(defaults: defaults) { query in
+                calls += 1
+                XCTAssertEqual(query[kSecClass as String] as? String, kSecClassGenericPassword as String)
+                XCTAssertEqual(query[kSecAttrService as String] as? String, "xyz.depollsoft.monkeykeyboard.dictation")
+                XCTAssertEqual(query.count, 2)
+                return result
+            }
+        }
+        XCTAssertEqual(calls, 2)
     }
 
     @MainActor

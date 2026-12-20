@@ -31,6 +31,7 @@ private enum UITestSupport {
 @main
 struct MonkeyBoardApp: App {
     init() {
+        Task.detached(priority: .utility) { LegacyDictationMigration.run() }
         if UITestSupport.isEnabled {
             UIView.setAnimationsEnabled(false)
         }
