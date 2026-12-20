@@ -95,6 +95,24 @@ if [[ -n "$module_cache" ]]; then
   common_build_flags+=("CLANG_MODULE_CACHE_PATH=$module_cache")
 fi
 
+simulator=""
+used_simulator=0
+
+cleanup() {
+  # Shut down the simulator cleanly on CI so lingering DTServiceHub/CoreSimulator
+  # processes do not stall GitHub Actions "Complete job" orphan cleanup.
+  if [[ "$used_simulator" -eq 1 && -n "$simulator" && "${CI:-false}" == "true" ]]; then
+    python3 - "$simulator" <<'PY' >/dev/null 2>&1 || true
+import subprocess, sys
+try:
+    subprocess.run(["xcrun", "simctl", "shutdown", sys.argv[1]], timeout=10, check=False)
+except subprocess.TimeoutExpired:
+    pass
+PY
+  fi
+}
+trap cleanup EXIT
+
 run_delivery_checks() {
   local t0 t1
   t0="$(now_sec)"
@@ -120,13 +138,9 @@ select_simulator() {
     echo "$SIMULATOR_UDID"
     return
   fi
-  local sdk_version
-  sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null || echo "")"
-  xcrun simctl list devices available -j | SDK_VERSION="$sdk_version" IS_CI="${CI:-false}" python3 -c '
+  xcrun simctl list devices available -j | IS_CI="${CI:-false}" python3 -c '
 import json, os, re, sys
 
-sdk_raw = os.environ.get("SDK_VERSION", "")
-sdk_ver = tuple(map(int, re.findall(r"\d+", sdk_raw))) if sdk_raw else ()
 is_ci = os.environ.get("IS_CI", "").lower() == "true"
 
 choices = []
@@ -136,15 +150,11 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
     version = tuple(map(int, re.findall(r"\d+", runtime)))
     if version < (18,):
         continue
-    # Match simulator runtime <= active Xcode SDK version to prevent cross-version
-    # DTServiceHubClient service-hub disconnects on hosted runners.
-    sdk_compatible = (not sdk_ver) or (version <= sdk_ver)
     for device in devices:
         model = device["deviceTypeIdentifier"].split(".")[-1]
         if model.startswith("iPhone-"):
             prefer_booted = (not is_ci) and (device.get("state") == "Booted")
             choices.append((
-                sdk_compatible,
                 "Duo" not in model,
                 version,
                 prefer_booted,
@@ -158,70 +168,9 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
 if not choices:
     sys.exit("No compatible iPhone simulator found")
 best = max(choices)
-print(f"{best[6]}|{best[7]}|iOS {best[8]}")
+print(f"{best[5]}|{best[6]}|iOS {best[7]}")
 '
 }
-
-boot_pid=""
-boot_status_file="$work/sim_boot.status"
-
-start_simulator_boot() {
-  local udid="$1"
-  python3 - "$udid" "$boot_status_file" <<'PY' &
-import subprocess, sys, time
-
-udid, out_path = sys.argv[1], sys.argv[2]
-t0 = time.monotonic()
-
-def run(cmd, timeout=120):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-
-for attempt in (1, 2):
-    run(["xcrun", "simctl", "boot", udid], timeout=60)
-    try:
-        res = run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=120)
-        if res.returncode == 0:
-            elapsed = time.monotonic() - t0
-            with open(out_path, "w", encoding="utf-8") as f:
-                f.write(f"ok {elapsed:.1f} attempt={attempt}\n")
-            sys.exit(0)
-    except subprocess.TimeoutExpired:
-        pass
-    if attempt == 1:
-        run(["xcrun", "simctl", "shutdown", udid], timeout=30)
-        time.sleep(2)
-
-elapsed = time.monotonic() - t0
-with open(out_path, "w", encoding="utf-8") as f:
-    f.write(f"failed {elapsed:.1f}\n")
-sys.exit(1)
-PY
-  boot_pid=$!
-}
-
-wait_simulator_boot() {
-  if [[ -z "$boot_pid" ]]; then
-    return
-  fi
-  local t0 t1
-  t0="$(now_sec)"
-  if ! wait "$boot_pid"; then
-    echo "::warning::Simulator pre-boot failed ($(cat "$boot_status_file" 2>/dev/null || true)); letting xcodebuild recover."
-  fi
-  boot_pid=""
-  t1="$(now_sec)"
-  local info
-  info="$(cat "$boot_status_file" 2>/dev/null || echo "unknown")"
-  echo "[timing] sim_boot_wait=$(elapsed_sec "$t0" "$t1")s (bg_boot: $info)"
-}
-
-cleanup() {
-  if [[ -n "$boot_pid" ]]; then
-    kill "$boot_pid" 2>/dev/null || true
-    wait "$boot_pid" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
 
 run_test_suite() {
   local kind="$1"
@@ -232,7 +181,8 @@ run_test_suite() {
   shift 5
   local extra_build_flags=("$@")
 
-  local t_build0 t_build1 t_test0 t_test1 status=0
+  local t0 t1 status=0
+  local test_log="$work/${kind}-test.log"
   local filter_args=()
   for spec in "${only_testing[@]+"${only_testing[@]}"}"; do
     filter_args+=("-only-testing:$spec")
@@ -246,26 +196,9 @@ run_test_suite() {
     retry_args=(-retry-tests-on-failure -test-iterations "$retry_ui")
   fi
 
-  echo "==> Building $label (scheme $scheme)"
-  t_build0="$(now_sec)"
-  xcodebuild \
-    -project MonkeyBoard.xcodeproj \
-    -scheme "$scheme" \
-    -derivedDataPath "$derived_data" \
-    -destination "platform=iOS Simulator,id=$udid" \
-    -enableCodeCoverage NO \
-    "${common_build_flags[@]}" \
-    "${extra_build_flags[@]+"${extra_build_flags[@]}"}" \
-    -quiet \
-    build-for-testing
-  t_build1="$(now_sec)"
-  echo "[timing] ${kind}_build=$(elapsed_sec "$t_build0" "$t_build1")s"
-
-  wait_simulator_boot
-
   rm -rf "$xcresult"
-  echo "==> Running $label on $udid"
-  t_test0="$(now_sec)"
+  echo "==> Building and running $label (scheme $scheme) on $udid"
+  t0="$(now_sec)"
   xcodebuild \
     -project MonkeyBoard.xcodeproj \
     -scheme "$scheme" \
@@ -275,15 +208,17 @@ run_test_suite() {
     -enableCodeCoverage NO \
     -resultBundlePath "$xcresult" \
     -collect-test-diagnostics never \
+    "${common_build_flags[@]}" \
+    "${extra_build_flags[@]+"${extra_build_flags[@]}"}" \
     "${retry_args[@]+"${retry_args[@]}"}" \
     "${filter_args[@]+"${filter_args[@]}"}" \
-    test-without-building || status=$?
-  t_test1="$(now_sec)"
-  echo "[timing] ${kind}_test=$(elapsed_sec "$t_test0" "$t_test1")s"
+    test >"$test_log" 2>&1 || status=$?
+  t1="$(now_sec)"
+  echo "[timing] ${kind}_test=$(elapsed_sec "$t0" "$t1")s"
 
-  python3 Scripts/report-xcresult.py "$xcresult" "$label" || true
+  python3 Scripts/report-xcresult.py --log "$test_log" --status "$status" "$xcresult" "$label" || true
   if [[ $status -ne 0 ]]; then
-    echo "Result bundle preserved at $xcresult" >&2
+    echo "Result bundle preserved at $xcresult (log: $test_log)" >&2
     return "$status"
   fi
 }
@@ -333,10 +268,10 @@ if [[ $run_unit -eq 1 || $run_ui -eq 1 ]]; then
   sim_t0="$(now_sec)"
   sim_info="$(select_simulator)"
   simulator="${sim_info%%|*}"
+  used_simulator=1
   sim_t1="$(now_sec)"
   echo "Selected simulator: $sim_info"
   echo "[timing] sim_select=$(elapsed_sec "$sim_t0" "$sim_t1")s"
-  start_simulator_boot "$simulator"
 fi
 
 if [[ $run_unit -eq 1 ]]; then

@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""Print per-test timings and exact failure messages from an .xcresult bundle."""
+"""Print per-test timings and exact failure messages from xcodebuild logs / .xcresult."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+TEST_CASE_RE = re.compile(
+    r"Test Case '-\[([^\]]+)\]' (passed|failed|skipped) \(([0-9.]+) seconds\)\."
+    r"|Test Case '([^']+)' (passed|failed|skipped) \(([0-9.]+) seconds\)\."
+)
+ERROR_LINE_RE = re.compile(
+    r"(?:: error: |xcodebuild: error:|Testing failed:|\*\* TEST .*FAILED \*\*|\*\* BUILD FAILED \*\*)"
+)
 
 
 def run_xcresulttool(subcommand: str, bundle_path: Path) -> dict:
@@ -31,6 +41,45 @@ def run_xcresulttool(subcommand: str, bundle_path: Path) -> dict:
             f"xcresulttool {subcommand} failed ({proc.returncode}): {proc.stderr.strip()}"
         )
     return json.loads(proc.stdout)
+
+
+def parse_log_cases(log_text: str) -> list[dict]:
+    by_id: dict[str, dict] = {}
+    for line in log_text.splitlines():
+        match = TEST_CASE_RE.search(line)
+        if not match:
+            continue
+        if match.group(1) is not None:
+            raw_id = match.group(1).replace(" ", "/")
+            outcome = match.group(2)
+            duration = float(match.group(3))
+        else:
+            raw_id = match.group(4)
+            outcome = match.group(5)
+            duration = float(match.group(6))
+        result = {"passed": "Passed", "failed": "Failed", "skipped": "Skipped"}[outcome]
+        existing = by_id.get(raw_id)
+        if existing is None:
+            by_id[raw_id] = {
+                "id": raw_id,
+                "name": raw_id.split("/")[-1],
+                "result": result,
+                "duration": duration,
+                "attempts": 1,
+            }
+        else:
+            existing["result"] = result
+            existing["duration"] += duration
+            existing["attempts"] += 1
+    return list(by_id.values())
+
+
+def extract_log_errors(log_text: str, max_lines: int = 40) -> list[str]:
+    lines = log_text.splitlines()
+    matched = [line for line in lines if ERROR_LINE_RE.search(line)]
+    if matched:
+        return matched[-max_lines:]
+    return [line for line in lines if line.strip()][-max_lines:]
 
 
 def collect_test_cases(nodes: list[dict], suite_prefix: list[str] | None = None) -> list[dict]:
@@ -60,22 +109,37 @@ def collect_test_cases(nodes: list[dict], suite_prefix: list[str] | None = None)
     return cases
 
 
-def format_report(summary: dict, tests_payload: dict, label: str = "Tests", top_n: int = 12) -> tuple[str, str]:
-    total = summary.get("totalTestCount", 0)
-    passed = summary.get("passedTests", 0)
-    failed = summary.get("failedTests", 0)
-    skipped = summary.get("skippedTests", 0)
-    result = summary.get("result", "Unknown")
-    start = summary.get("startTime")
-    finish = summary.get("finishTime")
-    elapsed = (finish - start) if (isinstance(start, (int, float)) and isinstance(finish, (int, float))) else None
+def format_cases_report(
+    cases: list[dict],
+    failures: list[dict] | None = None,
+    *,
+    label: str = "Tests",
+    result: str | None = None,
+    elapsed: float | None = None,
+    total: int | None = None,
+    passed: int | None = None,
+    failed: int | None = None,
+    skipped: int | None = None,
+    top_n: int = 12,
+) -> tuple[str, str]:
+    failures = failures or []
+    if passed is None:
+        passed = sum(1 for c in cases if c["result"] == "Passed")
+    if failed is None:
+        failed = sum(1 for c in cases if c["result"] == "Failed")
+    if skipped is None:
+        skipped = sum(1 for c in cases if c["result"] == "Skipped")
+    if total is None:
+        total = len(cases)
+    if result is None:
+        result = "Failed" if failed > 0 or failures else "Passed"
+    if elapsed is None and cases:
+        elapsed = sum(c["duration"] for c in cases)
 
     elapsed_str = f" in {elapsed:.1f}s" if elapsed is not None else ""
     headline = f"{label}: {result} ({passed}/{total} passed, {failed} failed, {skipped} skipped{elapsed_str})"
 
-    cases = collect_test_cases(tests_payload.get("testNodes") or [])
     slowest = sorted(cases, key=lambda c: c["duration"], reverse=True)[:top_n]
-    failures = summary.get("testFailures") or []
 
     lines = [headline]
     if failures:
@@ -90,7 +154,9 @@ def format_report(summary: dict, tests_payload: dict, label: str = "Tests", top_
     if slowest:
         lines.append(f"Slowest {len(slowest)} test(s):")
         for case in slowest:
-            lines.append(f"  - {case['duration']:6.2f}s [{case['result']}] {case['id']}")
+            attempts = case.get("attempts", 1)
+            retry_note = f" ({attempts} attempts)" if attempts > 1 else ""
+            lines.append(f"  - {case['duration']:6.2f}s [{case['result']}] {case['id']}{retry_note}")
 
     md_lines = [f"### {headline}"]
     if failures:
@@ -111,26 +177,106 @@ def format_report(summary: dict, tests_payload: dict, label: str = "Tests", top_
     return "\n".join(lines), "\n".join(md_lines)
 
 
+def format_report(summary: dict, tests_payload: dict, label: str = "Tests", top_n: int = 12) -> tuple[str, str]:
+    start = summary.get("startTime")
+    finish = summary.get("finishTime")
+    elapsed = (
+        (finish - start)
+        if (isinstance(start, (int, float)) and isinstance(finish, (int, float)))
+        else None
+    )
+    cases = collect_test_cases(tests_payload.get("testNodes") or [])
+    return format_cases_report(
+        cases,
+        summary.get("testFailures") or [],
+        label=label,
+        result=summary.get("result", "Unknown"),
+        elapsed=elapsed,
+        total=summary.get("totalTestCount", len(cases)),
+        passed=summary.get("passedTests"),
+        failed=summary.get("failedTests"),
+        skipped=summary.get("skippedTests"),
+        top_n=top_n,
+    )
+
+
+def summarize(
+    bundle_path: Path,
+    label: str = "Tests",
+    log_path: Path | None = None,
+    exit_status: int = 0,
+    xcresult_runner=run_xcresulttool,
+) -> tuple[str, str] | None:
+    log_text = ""
+    if log_path is not None and log_path.is_file():
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+
+    # Fast path: on passing runs, parse xcodebuild's Test Case lines directly
+    # to avoid the ~10-20s xcresulttool overhead.
+    if exit_status == 0 and log_text:
+        cases = parse_log_cases(log_text)
+        if cases:
+            return format_cases_report(cases, label=label, result="Passed")
+
+    # Failure or missing log: query xcresulttool for structured failure messages.
+    if bundle_path.exists():
+        try:
+            summary = xcresult_runner("summary", bundle_path)
+            tests_payload = xcresult_runner("tests", bundle_path)
+            console, markdown = format_report(summary, tests_payload, label=label)
+            if exit_status != 0 and not (summary.get("testFailures") or []) and log_text:
+                errors = extract_log_errors(log_text)
+                if errors:
+                    console += "\nLog diagnostics:\n" + "\n".join(f"  {line}" for line in errors)
+            return console, markdown
+        except Exception as exc:  # pylint: disable=broad-except
+            sys.stderr.write(f"Warning: could not summarize {bundle_path}: {exc}\n")
+
+    if log_text:
+        cases = parse_log_cases(log_text)
+        if cases:
+            console, markdown = format_cases_report(
+                cases,
+                label=label,
+                result="Failed" if exit_status != 0 else "Passed",
+            )
+            if exit_status != 0:
+                errors = extract_log_errors(log_text)
+                if errors:
+                    console += "\nLog diagnostics:\n" + "\n".join(f"  {line}" for line in errors)
+            return console, markdown
+        if exit_status != 0:
+            errors = extract_log_errors(log_text)
+            if errors:
+                console = f"{label}: Failed (no test cases executed)\n" + "\n".join(
+                    f"  {line}" for line in errors
+                )
+                return console, f"### {label}: Failed (no test cases executed)\n"
+    return None
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        sys.stderr.write("Usage: report-xcresult.py <path.xcresult> [label]\n")
-        return 2
-    bundle_path = Path(argv[1])
-    label = argv[2] if len(argv) > 2 else "Tests"
-    if not bundle_path.exists():
-        sys.stderr.write(f"No xcresult bundle found at {bundle_path}\n")
+    parser = argparse.ArgumentParser(description="Summarize xcodebuild test logs and .xcresult bundles.")
+    parser.add_argument("--log", type=Path, default=None, help="Path to captured xcodebuild output log")
+    parser.add_argument("--status", type=int, default=0, help="Exit status of the xcodebuild command")
+    parser.add_argument("bundle", type=Path, help="Path to .xcresult bundle")
+    parser.add_argument("label", nargs="?", default="Tests", help="Display label for the test suite")
+    args = parser.parse_args(argv[1:])
+
+    report = summarize(
+        args.bundle,
+        label=args.label,
+        log_path=args.log,
+        exit_status=args.status,
+    )
+    if report is None:
         return 0
-    try:
-        summary = run_xcresulttool("summary", bundle_path)
-        tests_payload = run_xcresulttool("tests", bundle_path)
-        console_text, markdown_text = format_report(summary, tests_payload, label=label)
-        print(console_text)
-        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary_path:
-            with open(summary_path, "a", encoding="utf-8") as handle:
-                handle.write(markdown_text + "\n")
-    except Exception as exc:  # pylint: disable=broad-except
-        sys.stderr.write(f"Warning: could not summarize {bundle_path}: {exc}\n")
+    console_text, markdown_text = report
+    print(console_text)
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(markdown_text + "\n")
     return 0
 
 

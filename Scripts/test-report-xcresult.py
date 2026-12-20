@@ -2,6 +2,7 @@
 """Unit tests for Scripts/report-xcresult.py."""
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -76,6 +77,58 @@ class ReportXCResultTests(unittest.TestCase):
         self.assertNotIn("testFast()", console)
         self.assertIn("### UI Tests: Failed", markdown)
         self.assertIn("`KeyboardUITests/testSwipeAlternativesAndDelete()`", markdown)
+
+    def test_passing_log_fast_path_skips_xcresulttool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "unit.log"
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "Test Suite 'KeyboardTests' started at 2026-12-19 00:51:35.910",
+                        "Test Case '-[KeyboardTests.SwipeTests testFast]' passed (0.120 seconds).",
+                        "Test Case '-[KeyboardTests.SwipeTests testFlaky]' failed (1.000 seconds).",
+                        "Test Case '-[KeyboardTests.SwipeTests testFlaky]' passed (1.500 seconds).",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            called = []
+
+            def fail_if_called(subcommand, bundle_path):
+                called.append((subcommand, bundle_path))
+                raise AssertionError("xcresulttool should not run on passing logs")
+
+            result = MODULE.summarize(
+                Path(tmp) / "Missing.xcresult",
+                label="Unit Tests",
+                log_path=log_path,
+                exit_status=0,
+                xcresult_runner=fail_if_called,
+            )
+            self.assertIsNotNone(result)
+            console, markdown = result
+            self.assertEqual(called, [])
+            self.assertIn("Unit Tests: Passed (2/2 passed, 0 failed, 0 skipped in 2.6s)", console)
+            self.assertIn("2.50s [Passed] KeyboardTests.SwipeTests/testFlaky (2 attempts)", console)
+            self.assertIn("### Unit Tests: Passed", markdown)
+
+    def test_failure_without_xcresult_surfaces_build_errors_from_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "fail.log"
+            log_path.write_text(
+                "Compiling Foo.swift\n/repo/Foo.swift:12:5: error: cannot find 'bar' in scope\n** BUILD FAILED **\n",
+                encoding="utf-8",
+            )
+            result = MODULE.summarize(
+                Path(tmp) / "Missing.xcresult",
+                label="Unit Tests",
+                log_path=log_path,
+                exit_status=65,
+            )
+            self.assertIsNotNone(result)
+            console, _ = result
+            self.assertIn("Unit Tests: Failed (no test cases executed)", console)
+            self.assertIn("error: cannot find 'bar' in scope", console)
 
 
 if __name__ == "__main__":
