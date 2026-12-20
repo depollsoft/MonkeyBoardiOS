@@ -39,7 +39,7 @@ Toolbar is the default for new installs. Existing choices are preserved. Outer e
 2. Lift to insert the best match. Swipe again to start a new word with a space between them. Tap punctuation to attach it directly to the word.
 3. Tap an alternative above the digits to replace the word. Immediately tap Delete to undo the whole swipe. Once you move the cursor or type more, Delete returns to normal.
 
-Swipe typing runs locally and is enabled by default. It matches the path against a [frequency-ranked English word list](Keyboard/Words.md). Words with identical paths, such as “to” and “too”, may need a suggestion tap. Type unusual names, code and unlisted words with regular taps.
+Swipe typing runs locally and is enabled by default. It matches the path against a [frequency-ranked English word list](Keyboard/Words.md) and scores candidates against the surrounding words before and after the cursor using an on-device context model. Words with identical paths, such as “to” and “too”, use sentence context first and keep alternatives in the suggestion bar. Type unusual names, code and unlisted words with regular taps.
 
 Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
 
@@ -60,7 +60,7 @@ iOS restricts custom keyboard extensions from opening the microphone directly, s
 
 iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to MonkeyBoard afterward. On standalone email fields and one-time code fields where MonkeyBoard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. MonkeyBoard turns off auto-correction, double-space period and word suggestions on those literal fields.
 
-This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, a short list of common words and phrases, and any words you explicitly save to your local dictionary in the app. They are independent of Apple QuickType and do not record general typing history.
+This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, a bundled on-device word and phrase context model, and any words you explicitly save to your local dictionary in the app. They read only the live text around the cursor and do not record general typing history.
 
 ## CI, TestFlight, and Firebase App Distribution
 
@@ -78,4 +78,4 @@ For the final hardware check, type two-handed in a regular text field and a term
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
-The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. See [Keyboard/Words.md](Keyboard/Words.md) for the source and how to rebuild it.
+The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. The bundled context model in `Keyboard/ContextModel.bin` combines Google Books Ngram data (CC BY 3.0) and SymSpell's bigram dictionary (MIT). See [Keyboard/Words.md](Keyboard/Words.md) for sources and rebuild scripts.

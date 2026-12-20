@@ -104,6 +104,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
+        Task.detached(priority: .utility) { _ = ContextLanguageModel.shared }
         settingsButton.onFeedback = { [weak self] in self?.keyFeedback() }
         settingsButton.onTap = { [weak self] in
             self?.showSettings()
@@ -558,7 +559,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             && host?.allowsCorrection != false
             && (host == nil || context != nil)
         let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
-        let prediction = allowLanguageBias ? SwipeLexicon.shared.nextKeyPrediction(for: prefix) : nil
+        let surrounding = currentSwipe == nil
+            ? context?.surrounding
+            : SurroundingContext.extract(before: host?.beforeCursor, after: host?.afterCursor)
+        let prediction = allowLanguageBias
+            ? SwipeLexicon.shared.nextKeyPrediction(for: prefix, in: surrounding)
+            : nil
         let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
         let isNumberSequence = prefix.last?.isNumber == true
         let letterMaxBonus = prefix.isEmpty ? 0.10 : 0.28
@@ -1174,8 +1180,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
               bounds.insetBy(dx: -36, dy: -24).contains(last),
               last.y >= toolbarBottom - 12,
               isSwipeEligible(points) else { return false }
+        let before = host.beforeCursor
+        let after = host.afterCursor
+        let surrounding = host.allowsCorrection
+            ? SurroundingContext.extract(before: before, after: after)
+            : nil
         let decodePoints = trimmedLeadingOffLetterPrefix(points)
-        let words = decoder.candidates(for: decodePoints, extraBuckets: userDictionary.swipeBuckets).map { word in
+        let words = decoder.candidates(for: decodePoints, extraBuckets: userDictionary.swipeBuckets,
+                                       context: surrounding).map { word in
             if let saved = userDictionary.canonicalWord(for: word) {
                 return saved
             }
@@ -1184,12 +1196,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             }
             return word
         }
-        let before = host.beforeCursor
         var effective = state
         if let lastChar = before?.last, ".!?…".contains(lastChar) {
             effective.updateCapitalization(before: (before ?? "") + " ", style: preferences.autoCapitalize ? host.capitalization : .none)
         }
-        guard let result = SwipeInsertion(words: words, before: before, after: host.afterCursor,
+        guard let result = SwipeInsertion(words: words, before: before, after: after,
                                           shift: effective.shift, selected: host.hasSelection) else { return false }
         lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
         tapsSinceLastSwipe = 0

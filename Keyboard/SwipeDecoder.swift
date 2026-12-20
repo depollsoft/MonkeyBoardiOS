@@ -232,6 +232,93 @@ struct SwipeLexicon: Sendable {
         return initialPrediction
     }
 
+    /// Blends unigram prefix letter probabilities with contextual next-word and prefix predictions
+    /// from the surrounding sentence so border taps favor contextually expected keys.
+    func nextKeyPrediction(for prefix: String, in context: SurroundingContext?,
+                           contextModel: ContextLanguageModel = .shared) -> PrefixPrediction {
+        let base = nextKeyPrediction(for: prefix)
+        guard let context, contextModel.isLoaded, context.hasNeighborWords else { return base }
+
+        let normalized = prefix.replacingOccurrences(of: "’", with: "'")
+        var lookupBytes = [UInt8]()
+        lookupBytes.reserveCapacity(normalized.utf8.count)
+        var letterCount = 0
+        for byte in normalized.utf8 {
+            if byte == 39 { // '\''
+                lookupBytes.append(byte)
+            } else {
+                let lower = byte | 32
+                if (97...122).contains(lower) {
+                    lookupBytes.append(lower)
+                    letterCount += 1
+                }
+            }
+        }
+
+        var contextCounts = Array(repeating: 0.0, count: 26)
+        var contextTotal = 0.0
+
+        if letterCount == 0 {
+            let predictions = contextModel.nextWordPredictions(in: context, limit: 12)
+            for (rank, word) in predictions.enumerated() {
+                let firstByte = word.utf8.first.map { $0 | 32 } ?? 0
+                guard (97...122).contains(firstByte) else { continue }
+                let weight = 1.0 / Double(rank + 1)
+                contextCounts[Int(firstByte - 97)] += weight
+                contextTotal += weight
+            }
+            guard contextTotal > 0 else { return base }
+            let blended = (0..<26).map { i in
+                0.55 * base.letterProbabilities[i] + 0.45 * (contextCounts[i] / contextTotal)
+            }
+            return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: base.endOfWordProbability)
+        }
+
+        let lookup = String(decoding: lookupBytes, as: UTF8.self)
+        let prefixLength = lookupBytes.count
+        let matches = contextModel.prefixPredictions(for: lookup, in: context, limit: 10)
+        for item in matches {
+            let lower = item.word.lowercased()
+            let utf8 = lower.utf8
+            guard utf8.count > prefixLength else { continue }
+            var idx = utf8.index(utf8.startIndex, offsetBy: prefixLength)
+            while idx < utf8.endIndex && utf8[idx] == 39 {
+                idx = utf8.index(after: idx)
+            }
+            guard idx < utf8.endIndex else { continue }
+            let nextByte = utf8[idx]
+            guard (97...122).contains(nextByte) else { continue }
+            let weight = exp(min(item.fit, 10.0) * 0.45)
+            contextCounts[Int(nextByte - 97)] += weight
+            contextTotal += weight
+        }
+
+        let exactFit = contextModel.contextualFit(for: lookup, in: context)
+        var endProb = base.endOfWordProbability
+        if exactFit > 2.5 && commonWords[lookup] != nil {
+            endProb = min(0.95, max(endProb, 0.25 + min(0.55, exactFit * 0.05)))
+        }
+        let remainingMass = max(0.0, 1.0 - endProb)
+        let baseLetterSum = base.letterProbabilities.reduce(0, +)
+
+        guard contextTotal > 0 else {
+            if baseLetterSum > 0 && abs(baseLetterSum - remainingMass) > 0.0001 {
+                let scale = remainingMass / baseLetterSum
+                return PrefixPrediction(
+                    letterProbabilities: base.letterProbabilities.map { $0 * scale },
+                    endOfWordProbability: endProb
+                )
+            }
+            return PrefixPrediction(letterProbabilities: base.letterProbabilities, endOfWordProbability: endProb)
+        }
+        let blended = (0..<26).map { i -> Double in
+            let baseNorm = baseLetterSum > 0 ? base.letterProbabilities[i] / baseLetterSum : 0
+            let contextNorm = contextCounts[i] / contextTotal
+            return remainingMass * (0.50 * baseNorm + 0.50 * contextNorm)
+        }
+        return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb)
+    }
+
     static func isExcludedCompletion(_ word: String) -> Bool {
         excludedCompletions.contains(word.lowercased())
     }
@@ -459,7 +546,9 @@ struct SwipeDecoder: Sendable {
     }
 
     func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared,
-                    extraBuckets: [Int: [SwipeLexicon.Entry]] = [:]) -> [String] {
+                    extraBuckets: [Int: [SwipeLexicon.Entry]] = [:],
+                    context: SurroundingContext? = nil,
+                    contextModel: ContextLanguageModel = .shared) -> [String] {
         guard let first = input.first, let last = input.last else { return [] }
         let origin = normalize(first), end = normalize(last)
         var trace = [origin]
@@ -520,6 +609,8 @@ struct SwipeDecoder: Sendable {
         var dtwPrev = Array(repeating: Double.infinity, count: sampleCount)
         var dtwCurr = Array(repeating: Double.infinity, count: sampleCount)
 
+        let useContext = context != nil && contextModel.isLoaded
+        let poolLimit = useContext ? 14 : 3
         var best = [(word: String, score: Double)]()
         var ideal = [Point]()
         var template = [Point]()
@@ -542,7 +633,7 @@ struct SwipeDecoder: Sendable {
                     // the search even for unusual words with many repetitions.
                     var variants = 1
                     var variant = 0
-                    var bestScore = best.count == 3 ? best[2].score : 3.05
+                    var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 3.05
                     var matches = false
                     repeat {
                         ideal.removeAll(keepingCapacity: true)
@@ -622,11 +713,21 @@ struct SwipeDecoder: Sendable {
                             best.append((entry.word, bestScore))
                         }
                         best.sort { $0.score < $1.score }
-                        if best.count > 3 { best.removeLast() }
+                        if best.count > poolLimit { best.removeLast() }
                     }
                 }
             }
         }
-        return best.map(\.word)
+        if let context, useContext, !best.isEmpty {
+            let reranked = best.map { item -> (word: String, adjusted: Double, geometric: Double) in
+                let adjustment = contextModel.swipeCostAdjustment(for: item.word, in: context)
+                return (item.word, item.score + adjustment, item.score)
+            }.sorted { lhs, rhs in
+                if abs(lhs.adjusted - rhs.adjusted) > 0.0001 { return lhs.adjusted < rhs.adjusted }
+                return lhs.geometric < rhs.geometric
+            }
+            return Array(reranked.prefix(3).map(\.word))
+        }
+        return Array(best.prefix(3).map(\.word))
     }
 }

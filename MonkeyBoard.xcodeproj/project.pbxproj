@@ -17,6 +17,12 @@
 		40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
 		40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
 		40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
+		C07E00010000000000000001 /* ContextModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07EF0010000000000000001 /* ContextModel.swift */; };
+		C07E00010000000000000002 /* ContextModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07EF0010000000000000001 /* ContextModel.swift */; };
+		C07E00010000000000000003 /* ContextModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07EF0010000000000000001 /* ContextModel.swift */; };
+		C07E00020000000000000001 /* ContextModel.bin in Resources */ = {isa = PBXBuildFile; fileRef = C07EF0020000000000000001 /* ContextModel.bin */; };
+		C07E00020000000000000002 /* ContextModel.bin in Resources */ = {isa = PBXBuildFile; fileRef = C07EF0020000000000000001 /* ContextModel.bin */; };
+		C07E00020000000000000003 /* ContextModel.bin in Resources */ = {isa = PBXBuildFile; fileRef = C07EF0020000000000000001 /* ContextModel.bin */; };
 		3D6FD8D57DE164633CFFC44C /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */; };
 		47B367D930BB7BC997E92698 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		48D3C87477B35C3330BFA039 /* KeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */; };
@@ -114,6 +120,8 @@
 		A0BBA8E7B35D544FADF7521F /* KeyboardUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardUITests.swift; sourceTree = "<group>"; };
 		B831D30B779A9105E97B106B /* MonkeyBoard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MonkeyBoard.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B9942B123D5BCEB8C396785D /* English.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = English.txt; sourceTree = "<group>"; };
+		C07EF0010000000000000001 /* ContextModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContextModel.swift; sourceTree = "<group>"; };
+		C07EF0020000000000000001 /* ContextModel.bin */ = {isa = PBXFileReference; includeInIndex = 1; path = ContextModel.bin; sourceTree = "<group>"; };
 		BB9C49C9B567E8ED0F787E5D /* KeyboardTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KeyboardTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardSettings.swift; sourceTree = "<group>"; };
 		40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = UserDictionary.swift; sourceTree = "<group>"; };
@@ -190,6 +198,8 @@
 				9097C823ED72147E384D0FEE /* SwipeDecoder.swift */,
 				8AE7AE19145CB30FB4E7F552 /* SwipeInput.swift */,
 				B9942B123D5BCEB8C396785D /* English.txt */,
+				C07EF0010000000000000001 /* ContextModel.swift */,
+				C07EF0020000000000000001 /* ContextModel.bin */,
 				50C12E6D32606AA9635AC1DE /* Words.md */,
 				BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */,
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
@@ -383,6 +393,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				23226428BD2AED053A70E262 /* English.txt in Resources */,
+				C07E00020000000000000002 /* ContextModel.bin in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -392,6 +403,7 @@
 			files = (
 				52ADF3CEC1091114320120ED /* PrivacyInfo.xcprivacy in Resources */,
 				AA271E38F93F6EB067D6E61A /* English.txt in Resources */,
+				C07E00020000000000000003 /* ContextModel.bin in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -409,6 +421,7 @@
 				FB851B6466E128E23E26AA39 /* Assets.xcassets in Resources */,
 				FB9EAE8BE864E55041407BAB /* PrivacyInfo.xcprivacy in Resources */,
 				4AF08A4B02F692876D3A0FF0 /* English.txt in Resources */,
+				C07E00020000000000000001 /* ContextModel.bin in Resources */,
 				3D6FD8D57DE164633CFFC44C /* AppIcon.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -430,6 +443,7 @@
 				4DB82FFDAA48C8CAA58B7DDA /* SwipeInput.swift in Sources */,
 				38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */,
+				C07E00010000000000000001 /* ContextModel.swift in Sources */,
 				D1C700010000000000000001 /* DictationCleaner.swift in Sources */,
 				D1C700020000000000000001 /* SpeechRecognizer.swift in Sources */,
 				D1C700030000000000000001 /* DictationBridge.swift in Sources */,
@@ -451,6 +465,7 @@
 				587510428E9FD2812B3D0051 /* SwipeInput.swift in Sources */,
 				81ED621F054FF1CADED64D60 /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */,
+				C07E00010000000000000002 /* ContextModel.swift in Sources */,
 				D1C700010000000000000002 /* DictationCleaner.swift in Sources */,
 				D1C700020000000000000002 /* SpeechRecognizer.swift in Sources */,
 				D1C700030000000000000002 /* DictationBridge.swift in Sources */,
@@ -480,6 +495,7 @@
 				73ABDEC6A3857550C4BBB9D4 /* SwipeInput.swift in Sources */,
 				D3735F460C3755BD78C42E2E /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */,
+				C07E00010000000000000003 /* ContextModel.swift in Sources */,
 				D1C700010000000000000003 /* DictationCleaner.swift in Sources */,
 				D1C700020000000000000003 /* SpeechRecognizer.swift in Sources */,
 				D1C700030000000000000003 /* DictationBridge.swift in Sources */,
