@@ -3,6 +3,7 @@ import UIKit
 final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private let keyboard = KeyboardView()
     private var height: NSLayoutConstraint!
+    private var applyingEdit = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -77,7 +78,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     override func selectionDidChange(_ textInput: (any UITextInput)?) {
-        keyboard.sync(cursorMoved: true)
+        keyboard.selectionDidChange(duringKeyboardEdit: applyingEdit)
     }
 
     private func updateAppearance() {
@@ -114,6 +115,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var smartPeriod: Bool { allowsCorrection && !hasSelection }
 
     func apply(_ edit: TypingState.Edit) {
+        applyingEdit = true
+        defer { applyingEdit = false }
         let proxy = textDocumentProxy
         switch edit {
         case let .insert(text): proxy.insertText(text)

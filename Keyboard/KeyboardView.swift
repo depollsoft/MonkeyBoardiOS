@@ -82,7 +82,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let document: UUID?
         var beforeHash: Int
         let afterHash: Int
-        var awaitingSelectionEcho = false
 
         func matches(before: String?, after: String?, document: UUID?) -> Bool {
             self.document == document && beforeHash == (before ?? "").hashValue &&
@@ -956,10 +955,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         refreshKeys()
     }
 
-    // A spacebar drag or a selection made outside our editor edit is
-    // authoritative even when the two text windows are identical.
+    // A host can attribute a notification only while it applies our edit.
+    // Never carry an unused callback allowance into the next cursor move.
+    func selectionDidChange(duringKeyboardEdit: Bool) {
+        if !duringKeyboardEdit { cursorDidMove() }
+    }
+
     func cursorDidMove() {
-        completionRun = nil
         typedRun = nil
         clearTapTrace()
         sync(cursorMoved: true)
@@ -975,14 +977,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         validateTypedRun(in: host)
         let previous = state.shift
         if cursorMoved {
-            // The extension can receive a selection notification after a
-            // verified tap. Allow only that one echo at the expected location.
-            if let run = completionRun, run.awaitingSelectionEcho, !host.hasSelection,
-               run.matches(before: host.beforeCursor, after: host.afterCursor, document: host.documentIdentifier) {
-                completionRun?.awaitingSelectionEcho = false
-            } else {
-                completionRun = nil
-            }
+            completionRun = nil
             state.movedCursor()
             autoSpaceContext = nil
             let sameEditLocation = !host.hasSelection
@@ -1627,7 +1622,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             if continuing, case let .insert(value) = edit, let updatedBefore,
                updatedBefore.hasSuffix(value), ((before ?? "") + value).hasSuffix(updatedBefore) {
                 completionRun?.beforeHash = updatedBefore.hashValue
-                completionRun?.awaitingSelectionEcho = true
             } else {
                 completionRun = nil
             }

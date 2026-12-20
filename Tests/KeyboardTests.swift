@@ -3264,10 +3264,11 @@ final class TouchDisambiguationTests: XCTestCase {
         pressKey(.space)
         XCTAssertEqual(host.beforeCursor, "Give ")
 
-        // Repeat and verify tapping the preserved suggestion directly also completes cleanly.
+        // A callback the host can attribute to a keyboard edit preserves
+        // the visible button, without waiting for a replacement.
         typeGimeBiasedTowardGive()
         await bar.pendingUpdate()
-        keyboard.sync(cursorMoved: true)
+        keyboard.selectionDidChange(duringKeyboardEdit: true)
         let giveButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Give" })
         let syncFrame = keyboard.convert(giveButton.bounds, from: giveButton)
         let syncTouch = StubTouch(view: keyboard, point: CGPoint(x: syncFrame.midX, y: syncFrame.midY))
@@ -5449,10 +5450,11 @@ final class ContextualPredictionTests: XCTestCase {
         editorJump.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "See you tomro")
 
-        let repeated = try await displayTomorrow()
-        keyboard.sync(cursorMoved: true) // the insertion echo
-        keyboard.sync(cursorMoved: true) // no intervening keyboard edit
-        repeated.sendActions(for: .touchUpInside)
+        // The last tap may never generate a selection callback. An
+        // unattributed notification is a move even if the windows match.
+        let unacknowledged = try await displayTomorrow()
+        keyboard.selectionDidChange(duringKeyboardEdit: false)
+        unacknowledged.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "See you tomro")
 
         let differentField = try await displayTomorrow()
@@ -5482,7 +5484,7 @@ final class ContextualPredictionTests: XCTestCase {
         host.contextLimit = "Unique. See you tomro".count
         let clipped = try await displayTomorrow(preceding: longPrefix)
         try type("r")
-        keyboard.sync(cursorMoved: true)
+        keyboard.selectionDidChange(duringKeyboardEdit: true)
         clipped.sendActions(for: .touchUpInside)
         host.contextLimit = nil
         XCTAssertEqual(host.beforeCursor, longPrefix + "tomorrow ")
