@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   check:
-    name: Test and archive iOS
+    name: CI
     runs-on: xcode-27
     timeout-minutes: 30
     concurrency:
