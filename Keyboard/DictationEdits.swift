@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 extension DictationRepairs {
     /// Both ranges belong to this utterance. An edit can never delete text
@@ -139,21 +140,42 @@ extension DictationRepairs {
     /// even if the words happen to repeat an earlier name or date.
     static func hasCommandContext(_ clause: ArraySlice<Word>) -> Bool {
         guard let first = clause.first, let second = clause.dropFirst().first else { return false }
-        let subordinate = ["because", "since", "if", "when", "whenever", "whether", "while", "who", "which", "why", "how"]
+        let subordinate: Set<String> = [
+            "because", "since", "if", "when", "whenever", "whether", "while", "who", "whom", "whose",
+            "that", "which", "where", "why", "how", "unless"
+        ]
         if clause.contains(where: { subordinate.contains($0.key) }) { return false }
-        let actions = ["add", "book", "bring", "buy", "call", "email", "get", "invite", "meet", "order",
-                       "pack", "pick", "plan", "put", "reserve", "save", "schedule", "send", "set", "take",
-                       "tell", "text", "use", "visit", "write"]
-        if actions.contains(first.key) || ["please", "let's", "i'll", "we'll", "i'm", "we're"].contains(first.key) {
+        // A modal or polite opener isn't itself a request to edit. Inspect
+        // the main verb, including after "I will" or "can you please".
+        let actions: Set<String> = [
+            "add", "book", "bring", "buy", "call", "do", "email", "get", "go", "help", "invite", "leave",
+            "meet", "need", "order", "pack", "pick", "plan", "put", "reserve", "save", "schedule", "send", "set",
+            "take", "tell", "text", "use", "visit", "want", "write"
+        ]
+        if clause.dropFirst().contains(where: {
+            ["watch", "watched", "watching", "hear", "heard", "see", "saw", "observe", "notice",
+             "told", "said", "reported", "asked", "explained", "let", "lets"].contains($0.key)
+        }) { return false }
+        if actions.contains(first.key) { return true }
+        var predicate = clause.dropFirst()
+        if ["can", "could", "would", "will", "do", "did", "should"].contains(first.key) {
+            guard ["we", "you"].contains(second.key) else { return false }
+            predicate = predicate.dropFirst()
+        } else if ["i", "we"].contains(first.key) {
+            if ["can", "will", "should", "would", "could"].contains(second.key) {
+                predicate = predicate.dropFirst()
+            }
+        } else if first.key == "see" && second.key == "you" {
             return true
+        } else if !["please", "let's", "i'll", "we'll"].contains(first.key) {
+            predicate = []
         }
-        if ["i", "we"].contains(first.key) {
-            return actions.contains(second.key) ||
-                ["can", "will", "should", "would", "need", "want", "have", "am", "are"].contains(second.key)
+        if predicate.first?.key == "please" { predicate = predicate.dropFirst() }
+        if let firstVerb = predicate.first, ["need", "want"].contains(firstVerb.key),
+           predicate.dropFirst().first?.key == "to" {
+            predicate = predicate.dropFirst(2)
         }
-        if ["can", "could", "would", "will", "do", "did", "should", "see"].contains(first.key) {
-            return ["we", "you"].contains(second.key)
-        }
+        if let verb = predicate.first, actions.contains(verb.key) { return true }
         // A scheduled event often ends in “is on Monday” or “is at noon”.
         let ending = clause.suffix(3)
         return ending.first?.key == "is" && ["on", "at", "for"].contains(ending.dropFirst().first?.key ?? "")
@@ -270,9 +292,8 @@ extension DictationRepairs {
                 // An appositive follows the corrected name, before the
                 // untouched object or deadline. Decline uncertain attachment.
                 let aside = firstPhrase(in: after[phrase.endIndex...], limit: 8)
-                guard let start = aside.first, let end = aside.last, aside.count >= 2,
-                      ["our", "my", "your", "their", "his", "her", "the", "a", "an", "who", "whom", "whose"].contains(start.key),
-                      end.paused || aside.endIndex == after.endIndex else { return nil }
+                guard let end = aside.last, end.paused || aside.endIndex == after.endIndex,
+                      isNameDescription(aside) else { return nil }
                 return Edit(target: range, replacement: after[..<aside.endIndex], next: aside.endIndex, closeAside: true)
             }
             return Edit(target: range, replacement: phrase, next: phrase.endIndex)
@@ -296,6 +317,27 @@ extension DictationRepairs {
         return nil
     }
 
+    /// A determiner can start either "our new lead" or "our team left".
+    /// Only move a confirmed noun phrase or a relative clause beside the
+    /// corrected name. If tagging is unavailable, keep uncertain text in place.
+    private static func isNameDescription(_ words: ArraySlice<Word>) -> Bool {
+        guard let first = words.first, words.count >= 2, words.last?.text.hasSuffix("?") == false else { return false }
+        if ["who", "whom", "whose"].contains(first.key) { return true }
+        guard ["our", "my", "your", "their", "his", "her", "the", "a", "an"].contains(first.key) else { return false }
+        let phrase = words.map(\.withoutMarks).joined(separator: " ")
+        let prefix = "Email Lee, "
+        let text = prefix + phrase + ", the slides."
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        tagger.string = text
+        tagger.setLanguage(.english, range: text.startIndex..<text.endIndex)
+        let start = text.index(text.startIndex, offsetBy: prefix.count)
+        let end = text.index(start, offsetBy: phrase.count)
+        let tags = tagger.tags(in: start..<end, unit: .word, scheme: .lexicalClass,
+                               options: [.omitPunctuation, .omitWhitespace]).map(\.0)
+        return tags.count == words.count && tags.first == .determiner && tags.last == .noun &&
+            tags.dropFirst().allSatisfy { $0 == .noun || $0 == .adjective }
+    }
+
     private static func contrastiveEdit(in clause: ArraySlice<Word>, after: ArraySlice<Word>) -> Edit? {
         let sentence = after.prefix(10).prefix { !DictationSpacing.endsSentence($0.text) }
         guard let index = sentence.firstIndex(where: { $0.key == "not" || $0.key == "instead" }),
@@ -306,6 +348,14 @@ extension DictationRepairs {
         let old = firstPhrase(in: after[(index + (instead ? 2 : 1))...], limit: 4)
         guard let last = old.last, last.paused || old.endIndex == after.endIndex,
               let target = uniqueMatch(old, in: clause), isShortReplacement(replacement) else { return nil }
+        // “Lena, our new lead, not Nora” still needs the closing comma
+        // before the untouched text following Nora.
+        if target.upperBound < clause.endIndex,
+           let comma = replacement.firstIndex(where: { $0.trailingMarks == "," }),
+           comma + 1 < replacement.endIndex {
+            guard isNameDescription(replacement[(comma + 1)...]) else { return nil }
+            return Edit(target: target, replacement: replacement, next: old.endIndex, closeAside: true)
+        }
         return Edit(target: target, replacement: replacement, next: old.endIndex)
     }
 

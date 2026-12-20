@@ -4195,6 +4195,41 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("Tell John I mean Mary"), "Tell Mary.")
     }
 
+    func testEmbeddedPredicatesStayInTheMessage() {
+        for text in [
+            "I have an editor that can now delete the last word.",
+            "We have shortcuts that today delete the last word.",
+            "I will watch Bob replace Bob with Jim.",
+            "Can you watch Sam replace Sam with Alex?",
+            "I’ll see Bob replace Bob with Jane.",
+            "We want to hear Tina change Tina to Fran.",
+            "I will tell Bob to replace Bob with Jim.",
+            "We will watch the artists change blue to green.",
+            "I need an editor whose shortcuts now delete the last word.",
+            "I have an assistant who can now delete the last word."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I will call Bob tomorrow replace Bob with Jim"),
+                       "I will call Jim tomorrow.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I can leave later delete the last word"), "I can leave.")
+    }
+
+    func testNameCorrectionsDoNotMoveIndependentStatements() {
+        for ending in [
+            "the meeting is canceled.", "a meeting starts soon.", "our team left early.",
+            "the company needs help.", "our manager called.", "his flight was late.",
+            "our friends like her.", "the report will arrive tomorrow.", "the lead canceled it."
+        ] {
+            let input = "Email Nora the slides before lunch. I meant Lena, " + ending
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(input), input)
+        }
+        for phrase in ["my colleague", "our new lead", "our project manager", "who handles billing"] {
+            let input = "Email Nora the slides before lunch. I meant Lena, " + phrase + "."
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(input), "Email Lena, " + phrase + ", the slides before lunch.")
+        }
+    }
+
     func testUnpausedNarrativeEditsAndAmbiguousConnectorsStayLiteral() {
         for text in [
             "We picked blue because painters replace blue with green.",
@@ -4228,6 +4263,7 @@ final class DictationTests: XCTestCase {
             ("Email Nora the slides before lunch. I meant Lena, our new lead.",
              "Email Lena, our new lead, the slides before lunch."),
             ("Call Pat tomorrow. I meant Lee, who is on duty. Thanks.", "Call Lee, who is on duty, tomorrow. Thanks."),
+            ("Email Nora the slides. I meant Lena, our new lead, not Nora.", "Email Lena, our new lead, the slides."),
             ("Book (two) tickets. Change two to three.", "Book (three) tickets."),
             ("Book [two] tickets. I meant three, not two.", "Book [three] tickets."),
             ("Buy (dark blue) shoes. Replace dark blue with red.", "Buy (red) shoes."),
