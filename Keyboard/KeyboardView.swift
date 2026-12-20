@@ -54,7 +54,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var tapTrace = [(character: Character, point: CGPoint)]()
     private var tapTraceContext: (before: String, after: String)?
     private var swipeInsertion: SwipeInsertion?
-    private var dictationInsertion: (inserted: String, alternate: String?, showingCleaned: Bool, context: String, following: String)?
+    private struct DictationInsertion {
+        let inserted: String
+        let alternate: String?
+        let showingCleaned: Bool
+        let promptRaw: String?
+        let context: String
+        let following: String
+    }
+    private var dictationInsertion: DictationInsertion?
     private var correction: (original: String, replacement: String, context: String, following: String)?
     private let dictation: DictationController
     private var dictationDocumentID: UUID?
@@ -354,6 +362,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 button.showsPressPopup = preferences.keyPreview
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
+                button.onPromptDictation = { [weak self] in self?.startDictation(mode: .prompt) }
                 // An asynchronous paste may outlive the clipboard item and its
                 // concealment marker. Only capture history from the pasteboard itself.
                 button.onPaste = { [weak self] text in self?.insertToolText(text) }
@@ -1923,15 +1932,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if dictation.state != .idle { dictation.cancel() }
     }
 
-    func startDictation() {
+    func startDictation(mode: DictationCleanupMode? = nil) {
         guard let host else { return }
         reloadPreferences()
-        let view = presentDictationPanel()
+        let initialMode = mode ?? (preferences.smartDictation ? .smart : .verbatim)
+        let view = presentDictationPanel(mode: initialMode)
         dictationDocumentID = host.documentIdentifier
         view.microphoneView.isHidden = host.isPreview
         dictation.start(
             input: host.isPreview ? .app : .keyboard(microphoneView: view.microphoneView, hasFullAccess: host.hasFullAccess),
-            smartCleanup: preferences.smartDictation,
+            mode: initialMode,
             context: dictationContext(for: host)
         )
     }
@@ -1944,9 +1954,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         )
     }
 
-    private func presentDictationPanel() -> DictationPanel {
+    private func presentDictationPanel(mode: DictationCleanupMode) -> DictationPanel {
         dismissPanel()
-        let view = DictationPanel(smartCleanup: preferences.smartDictation)
+        let view = DictationPanel(mode: mode)
         view.onCancel = { [weak self] in
             self?.keyFeedback()
             self?.dictation.cancel()
@@ -1955,19 +1965,29 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             self?.keyFeedback()
             self?.dictation.finish()
         }
-        view.onToggleSmartCleanup = { [weak self] enabled in
+        view.onSelectMode = { [weak self] selectedMode in
             guard let self else { return }
             self.keyFeedback()
-            self.preferences.smartDictation = enabled
-            self.preferences.save(syncShared: true)
-            self.dictation.setSmartCleanup(enabled)
+            if selectedMode != .prompt {
+                self.preferences.smartDictation = selectedMode == .smart
+                if self.persistsPreferences {
+                    self.preferences.save(syncShared: true)
+                }
+            }
+            if case .error = self.dictation.state {
+                self.startDictation(mode: selectedMode)
+            } else {
+                self.dictation.setMode(selectedMode)
+            }
         }
         view.onErrorAction = { [weak self] action in
             guard let self, let host = self.host else { return }
             self.keyFeedback()
             switch action {
             case .retry:
-                self.startDictation()
+                self.startDictation(mode: self.dictation.mode)
+            case .retryPrompt:
+                self.dictation.retryPrompt()
             case .openSettings:
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     _ = host.openURL(url)
@@ -2012,10 +2032,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let alternate = delivery.usedSmartCleanup && formatted.raw != formatted.inserted
             ? formatted.raw
             : nil
-        dictationInsertion = (
+        let promptRaw = delivery.usedPromptGeneration ? delivery.rawText : nil
+        dictationInsertion = DictationInsertion(
             inserted: formatted.inserted,
             alternate: alternate,
             showingCleaned: true,
+            promptRaw: promptRaw,
             context: String((leading + formatted.inserted).suffix(40)),
             following: String(after.prefix(20))
         )
@@ -2026,7 +2048,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func showDictationPostActions() {
         guard let active = dictationInsertion else { return }
         var actions = [(title: String, accessibilityLabel: String)]()
-        if active.alternate != nil {
+        if active.promptRaw != nil {
+            actions.append(("Rewrite", "Rewrite with model"))
+        } else if active.alternate != nil {
             actions.append(active.showingCleaned
                 ? ("Use raw", "Use raw transcript")
                 : ("Use cleaned", "Use cleaned transcript"))
@@ -2035,8 +2059,28 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         suggestions.showDictationActions(actions) { [weak self] index in
             guard let self, let host = self.host, let current = self.dictationInsertion else { return }
             self.keyFeedback()
-            let hasToggle = current.alternate != nil
-            if hasToggle && index == 0, let alternate = current.alternate {
+            if let promptRaw = current.promptRaw, index == 0 {
+                let before = host.beforeCursor ?? ""
+                let after = host.afterCursor ?? ""
+                self.dictationInsertion = nil
+                guard !host.hasSelection,
+                      before.hasSuffix(current.context),
+                      String(after.prefix(20)) == current.following else {
+                    self.sync(cursorMoved: true)
+                    return
+                }
+                for _ in current.inserted { host.apply(.delete) }
+                self.sync(cursorMoved: true)
+                let view = self.presentDictationPanel(mode: .prompt)
+                self.dictationDocumentID = host.documentIdentifier
+                view.microphoneView.isHidden = true
+                self.dictation.regenerate(
+                    rawPrompt: promptRaw,
+                    context: self.dictationContext(for: host),
+                    isAppPreview: host.isPreview,
+                    variation: true
+                )
+            } else if current.promptRaw == nil, current.alternate != nil, index == 0, let alternate = current.alternate {
                 let before = host.beforeCursor ?? ""
                 let after = host.afterCursor ?? ""
                 guard !host.hasSelection,
@@ -2049,10 +2093,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 for _ in current.inserted { host.apply(.delete) }
                 host.apply(.insert(alternate))
                 let leading = String(before.dropLast(min(before.count, current.inserted.count)).suffix(20))
-                self.dictationInsertion = (
+                self.dictationInsertion = DictationInsertion(
                     inserted: alternate,
                     alternate: current.inserted,
                     showingCleaned: !current.showingCleaned,
+                    promptRaw: nil,
                     context: String((leading + alternate).suffix(40)),
                     following: String(after.prefix(20))
                 )

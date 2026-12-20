@@ -60,6 +60,12 @@ Cleanup runs when you tap **Insert**. Local rules handle common corrections, fil
 
 Choose **Raw** to keep the recognized words with light spacing and capitalization. After a cleaned insertion, tap **Use raw** to recover the original wording or **Undo** to remove the insertion.
 
+### Prompt the on-device model to write
+
+Switch the dictation panel to **Prompt**, or hold the microphone key, to speak instructions instead of the literal words. For example, say “Write me a letter apologizing for being late to soccer practice” and tap **Write**. MonkeyBoard cleans up spoken fillers and self-corrections in your request, passes it with nearby cursor context to Apple’s on-device language model on iOS 26 and later, streams the draft, and inserts the finished text into the active field.
+
+After insertion, tap **Rewrite** in the suggestion bar for another take or **Undo** (or Delete) to remove the whole draft. Prompt mode applies to the current dictation so normal microphone taps stay on **Clean** or **Raw**. Everything stays on device and requires Apple Intelligence to be enabled.
+
 ### Emoji
 
 Tap the smiley in the toolbar. Choose a category or tap **Search emoji** and type or swipe an English name or keyword on your regular keys. The query and matches share the toolbar. Tap a match to insert it, or press **Search** to expand the results. Tap the query to edit it again.
