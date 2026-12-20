@@ -16,7 +16,7 @@ The editor and working keyboard are the first screen. A single setup sheet expla
 
 ## Assets
 
-The icon uses MonkeySSH’s silhouette, teal background and green foreground. Two winking keycap eyes replace the terminal prompt, with the right keycap pressed down. The silhouette and keycaps share one SVG layer, so Icon Composer produces the same near-black dark appearance as MonkeySSH.
+The icon uses MonkeySSH’s silhouette, teal background and green foreground. Two winking keycap eyes replace the terminal prompt, with the right keycap pressed down. The silhouette and keycaps share one SVG layer. In Dark appearance, MonkeySSH’s teal gradient from `#35605F` to `#233D40` keeps the near-black silhouette visible.
 
 Edit \`App/AppIcon.icon/Assets/monkey.svg\` and \`App/AppIcon.icon/icon.json\`. With full Xcode selected, run \`swift Scripts/render-icon.swift\` to regenerate the opaque 1024-pixel fallback and the in-app light and dark marks. Xcode compiles the Icon Composer document for current iOS versions.
 
