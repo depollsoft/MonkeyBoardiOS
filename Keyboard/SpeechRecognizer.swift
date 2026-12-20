@@ -1,8 +1,10 @@
 @preconcurrency import AVFoundation
 import Foundation
+import UIKit
 @preconcurrency import Speech
 
 enum SpeechCaptureError: LocalizedError, Equatable, Sendable {
+    case setupRequired
     case microphonePermissionDenied
     case speechPermissionDenied
     case recognizerUnavailable
@@ -11,6 +13,8 @@ enum SpeechCaptureError: LocalizedError, Equatable, Sendable {
 
     var errorDescription: String? {
         switch self {
+        case .setupRequired:
+            "Open MonkeyBoard → Set Up → Enable Dictation, then return to your keyboard."
         case .microphonePermissionDenied:
             "Microphone access is turned off. Allow Microphone for MonkeyBoard in Settings."
         case .speechPermissionDenied:
@@ -18,7 +22,7 @@ enum SpeechCaptureError: LocalizedError, Equatable, Sendable {
         case .recognizerUnavailable:
             "On-device speech recognition isn't ready yet for this language."
         case .audioCaptureRestricted:
-            "iOS restricts keyboard extensions from opening the microphone directly."
+            "The microphone is unavailable. Check microphone access and try again."
         case .failed(let message):
             message
         }
@@ -47,10 +51,66 @@ struct SpeechTranscriptUpdate: Equatable, Sendable {
 protocol SpeechCaptureEngine: AnyObject {
     var onUpdate: ((SpeechTranscriptUpdate) -> Void)? { get set }
     var onError: ((SpeechCaptureError) -> Void)? { get set }
-    func start(keepAudioSessionWarm: Bool) async throws
+    func start(input: SpeechInput) async throws
     func finish() async -> String
-    func cancel() async
-    func releaseWarmAudioSession()
+    func cancel()
+}
+
+enum SpeechInput {
+    case app
+    case keyboard(microphoneView: UIView, hasFullAccess: Bool)
+}
+
+/// Only the containing app can present the initial system consent dialogs.
+@MainActor
+enum DictationPermissions {
+    static var issue: SpeechCaptureError? {
+        check(microphone: AVAudioApplication.shared.recordPermission, speech: SFSpeechRecognizer.authorizationStatus())
+    }
+
+    static func check(
+        microphone: AVAudioApplication.recordPermission, speech: SFSpeechRecognizerAuthorizationStatus
+    ) -> SpeechCaptureError? {
+        if microphone == .denied { return .microphonePermissionDenied }
+        if speech == .denied || speech == .restricted { return .speechPermissionDenied }
+        guard microphone == .granted, speech == .authorized else { return .setupRequired }
+        return nil
+    }
+
+    static func request() async throws {
+        let micGranted: Bool
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            micGranted = true
+        case .denied:
+            micGranted = false
+        case .undetermined:
+            micGranted = await AVAudioApplication.requestRecordPermission()
+        @unknown default:
+            micGranted = false
+        }
+        guard micGranted else { throw SpeechCaptureError.microphonePermissionDenied }
+
+        try Task.checkCancellation()
+        let speechStatus = await Self.requestSpeechAuthorization()
+        guard speechStatus == .authorized else {
+            throw SpeechCaptureError.speechPermissionDenied
+        }
+    }
+
+    /// Runs outside `@MainActor` so Swift 6 does not assert main-queue execution
+    /// when TCC delivers the Objective-C completion block on a background queue.
+    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        let current = SFSpeechRecognizer.authorizationStatus()
+        if current != .notDetermined {
+            return current
+        }
+        return await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
 }
 
 /// On-device speech capture and transcription engine.
@@ -64,7 +124,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     private let locale: Locale
     private var audioEngine: AVAudioEngine?
     private var isListening = false
-    private var keepSessionWarm = false
+    private var keyboardMicrophone: KeyboardMicrophone?
     private var audioSessionActive = false
     private var captureGeneration: UInt64 = 0
     private var finishingGeneration: UInt64?
@@ -85,43 +145,71 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         self.locale = locale
     }
 
-    func start(keepAudioSessionWarm: Bool = false) async throws {
-        let expectedCancelGen = captureGeneration &+ 1
-        await cancelInternal(deactivateSession: false)
-        guard captureGeneration == expectedCancelGen else { return }
-        captureGeneration &+= 1
+    func start(input: SpeechInput) async throws {
+        cancel()
         let generation = captureGeneration
-        self.keepSessionWarm = keepAudioSessionWarm
-        committedText = ""
-        currentSegmentText = ""
-        latestLevel = 0
-
-        try await requestPermissions()
-        guard captureGeneration == generation else { return }
-
-        try configureAudioSession()
-        guard captureGeneration == generation else { return }
-
-        if #available(iOS 26.0, *) {
-            if await startModernTranscriberIfInstalled(generation: generation) {
-                guard captureGeneration == generation else { return }
-                isListening = true
-                return
-            }
-            guard captureGeneration == generation else { return }
+        switch input {
+        case .app:
+            try await DictationPermissions.request()
+            try Task.checkCancellation()
+            guard captureGeneration == generation else { throw CancellationError() }
+            try configureAudioSession()
+        case .keyboard(_, let hasFullAccess):
+            guard hasFullAccess else { throw SpeechCaptureError.audioCaptureRestricted }
+            if let issue = DictationPermissions.issue { throw issue }
         }
 
-        try startLegacySFSpeechRecognizer(generation: generation)
-        guard captureGeneration == generation else { return }
+        // Both sources feed the same on-device recognizers. Never open a native audio session
+        // or request system permissions from the keyboard extension.
+        if #available(iOS 26.0, *) {
+            await prepareModernTranscriber(generation: generation)
+        }
+        try Task.checkCancellation()
+        guard captureGeneration == generation else { throw CancellationError() }
+        if modernSession == nil {
+            try startLegacySFSpeechRecognizer(generation: generation)
+        }
+
+        let append: @Sendable (AVAudioPCMBuffer) -> Void
+        if #available(iOS 26.0, *), let session = modernSession as? ModernSpeechSession {
+            append = { [weak session] buffer in session?.append(buffer) }
+        } else {
+            append = { [sfRequestBox] buffer in sfRequestBox.append(buffer) }
+        }
+        let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
+            append(buffer)
+            let level = Self.computeAudioLevel(from: buffer)
+            Task { @MainActor [weak self] in
+                guard let self, self.isListening, self.captureGeneration == generation else { return }
+                self.latestLevel = self.latestLevel * 0.45 + level * 0.55
+                self.onUpdate?(SpeechTranscriptUpdate(
+                    finalizedText: self.committedText,
+                    volatileText: self.currentSegmentText,
+                    audioLevel: self.latestLevel
+                ))
+            }
+        }
+
+        switch input {
+        case .app:
+            try startNativeMicrophone(onBuffer: onBuffer)
+        case .keyboard(let view, _):
+            let microphone = KeyboardMicrophone()
+            keyboardMicrophone = microphone
+            try await microphone.start(in: view, onBuffer: onBuffer) { [weak self] error in
+                self?.handleCaptureFailure(error, generation: generation)
+            }
+            guard captureGeneration == generation else { throw CancellationError() }
+        }
         isListening = true
     }
 
     func finish() async -> String {
         let activeGeneration = captureGeneration
         guard isListening else {
-            captureGeneration &+= 1
-            deactivateAudioSessionIfNeeded()
-            return combinedTranscript()
+            let transcript = combinedTranscript()
+            cancel()
+            return transcript
         }
         isListening = false
         finishingGeneration = activeGeneration
@@ -163,83 +251,28 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         return result
     }
 
-    func cancel() async {
-        await cancelInternal(deactivateSession: !keepSessionWarm)
-    }
-
-    func releaseWarmAudioSession() {
-        keepSessionWarm = false
-        if !isListening {
-            deactivateAudioSessionIfNeeded()
-        }
-    }
-
-    private func cancelInternal(deactivateSession: Bool) async {
-        let previousFinishing = finishingGeneration
-        finishingGeneration = nil
+    // Release the microphone synchronously, even if the extension is about to be suspended.
+    func cancel() {
         captureGeneration &+= 1
-        let cancelGeneration = captureGeneration
         isListening = false
+        finishingGeneration = nil
         stopAudioTap()
-        let activeModern = modernSession
-        modernSession = nil
+        deactivateAudioSessionIfNeeded()
+        if #available(iOS 26.0, *), let modern = modernSession as? ModernSpeechSession {
+            modernSession = nil
+            Task { await modern.cancel() }
+        }
         cleanupLegacyRecognizer()
-        resolveFinishContinuation(for: previousFinishing)
+        resolveFinishContinuation()
         committedText = ""
         currentSegmentText = ""
         latestLevel = 0
-        if #available(iOS 26.0, *), let modern = activeModern as? ModernSpeechSession {
-            await modern.cancel()
-        }
-        guard captureGeneration == cancelGeneration else { return }
-        if deactivateSession {
-            deactivateAudioSessionIfNeeded()
-        }
     }
 
     private func handleCaptureFailure(_ error: SpeechCaptureError, generation: UInt64) {
         guard captureGeneration == generation else { return }
-        Task { @MainActor [weak self] in
-            guard let self, self.captureGeneration == generation else { return }
-            let expectedCancelGeneration = generation &+ 1
-            await self.cancelInternal(deactivateSession: !self.keepSessionWarm)
-            guard self.captureGeneration == expectedCancelGeneration else { return }
-            self.onError?(error)
-        }
-    }
-
-    private func requestPermissions() async throws {
-        let micGranted: Bool
-        switch AVAudioApplication.shared.recordPermission {
-        case .granted:
-            micGranted = true
-        case .denied:
-            micGranted = false
-        case .undetermined:
-            micGranted = await AVAudioApplication.requestRecordPermission()
-        @unknown default:
-            micGranted = false
-        }
-        guard micGranted else { throw SpeechCaptureError.microphonePermissionDenied }
-
-        let speechStatus = await Self.requestSpeechAuthorization()
-        guard speechStatus == .authorized else {
-            throw SpeechCaptureError.speechPermissionDenied
-        }
-    }
-
-    /// Runs outside `@MainActor` so Swift 6 does not assert main-queue execution
-    /// when TCC delivers the Objective-C completion block on a background queue.
-    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
-        let current = SFSpeechRecognizer.authorizationStatus()
-        if current != .notDetermined {
-            return current
-        }
-        return await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status)
-            }
-        }
+        cancel()
+        onError?(error)
     }
 
     /// Wraps a buffer callback outside `@MainActor` so Swift 6 never emits a main-actor
@@ -290,7 +323,6 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             try session.setActive(true, options: .notifyOthersOnDeactivation)
             audioSessionActive = true
         } catch let error as NSError {
-            // CoreAudio '!pri' / AVAudioSession.ErrorCode.cannotStartRecording when called from a sandboxed keyboard extension.
             let code = error.code
             if code == Int(AVAudioSession.ErrorCode.cannotStartRecording.rawValue)
                 || code == 561017449 || code == 561145187 {
@@ -301,12 +333,27 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     private func deactivateAudioSessionIfNeeded() {
-        guard audioSessionActive, !keepSessionWarm else { return }
+        guard audioSessionActive else { return }
         audioSessionActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    private func startNativeMicrophone(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw SpeechCaptureError.audioCaptureRestricted
+        }
+        audioEngine = engine
+        Self.installAudioTap(on: input, bufferSize: 1024, onBuffer: onBuffer)
+        engine.prepare()
+        try engine.start()
+    }
+
     private func stopAudioTap() {
+        keyboardMicrophone?.stop()
+        keyboardMicrophone = nil
         if let engine = audioEngine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
@@ -318,10 +365,10 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     // MARK: - iOS 26+ SpeechAnalyzer + DictationTranscriber
 
     @available(iOS 26.0, *)
-    private func startModernTranscriberIfInstalled(generation: UInt64) async -> Bool {
+    private func prepareModernTranscriber(generation: UInt64) async {
         let targetLocale = await DictationTranscriber.supportedLocale(equivalentTo: locale)
             ?? Locale(identifier: "en_US")
-        guard captureGeneration == generation else { return false }
+        guard captureGeneration == generation else { return }
 
         let transcriber = DictationTranscriber(
             locale: targetLocale,
@@ -331,7 +378,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             attributeOptions: []
         )
         let status = await AssetInventory.status(forModules: [transcriber])
-        guard captureGeneration == generation else { return false }
+        guard captureGeneration == generation else { return }
 
         if status == .supported {
             // Start installing the on-device speech asset in the background for next time,
@@ -341,20 +388,13 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
                     try? await request.downloadAndInstall()
                 }
             }
-            return false
+            return
         }
-        guard status == .installed else { return false }
-
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let naturalFormat = inputNode.outputFormat(forBus: 0)
-        guard naturalFormat.sampleRate > 0, naturalFormat.channelCount > 0 else { return false }
+        guard status == .installed else { return }
 
         guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(
-            compatibleWith: [transcriber],
-            considering: naturalFormat
-        ) else { return false }
-        guard captureGeneration == generation else { return false }
+            compatibleWith: [transcriber]
+        ), captureGeneration == generation else { return }
 
         let session = ModernSpeechSession(
             transcriber: transcriber,
@@ -382,31 +422,11 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             try await session.start()
             guard captureGeneration == generation else {
                 await session.cancel()
-                return false
+                return
             }
-            Self.installAudioTap(on: inputNode, bufferSize: 2048) { [weak self, weak session] buffer in
-                let level = Self.computeAudioLevel(from: buffer)
-                session?.append(buffer)
-                Task { @MainActor [weak self] in
-                    guard let self, self.isListening, self.captureGeneration == generation else { return }
-                    self.latestLevel = self.latestLevel * 0.45 + level * 0.55
-                    self.onUpdate?(SpeechTranscriptUpdate(
-                        finalizedText: self.committedText,
-                        volatileText: self.currentSegmentText,
-                        audioLevel: self.latestLevel
-                    ))
-                }
-            }
-            engine.prepare()
-            try engine.start()
-            audioEngine = engine
             modernSession = session
-            return true
         } catch {
-            inputNode.removeTap(onBus: 0)
-            engine.stop()
             await session.cancel()
-            return false
         }
     }
 
@@ -419,43 +439,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             throw SpeechCaptureError.recognizerUnavailable
         }
         sfRecognizer = recognizer
-
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw SpeechCaptureError.audioCaptureRestricted
-        }
-
         beginLegacyRecognitionSegment(recognizer: recognizer, generation: generation)
-
-        let requestBox = sfRequestBox
-        Self.installAudioTap(on: inputNode, bufferSize: 1024) { [weak self] buffer in
-            requestBox.append(buffer)
-            let level = Self.computeAudioLevel(from: buffer)
-            Task { @MainActor [weak self] in
-                guard let self, self.isListening, self.captureGeneration == generation else { return }
-                self.latestLevel = self.latestLevel * 0.45 + level * 0.55
-                self.onUpdate?(SpeechTranscriptUpdate(
-                    finalizedText: self.committedText,
-                    volatileText: self.currentSegmentText,
-                    audioLevel: self.latestLevel
-                ))
-            }
-        }
-
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch let error as NSError {
-            inputNode.removeTap(onBus: 0)
-            cleanupLegacyRecognizer()
-            if error.code == 561017449 || error.code == 561145187 {
-                throw SpeechCaptureError.audioCaptureRestricted
-            }
-            throw SpeechCaptureError.failed(error.localizedDescription)
-        }
-        audioEngine = engine
     }
 
     private func beginLegacyRecognitionSegment(recognizer: SFSpeechRecognizer, generation: UInt64) {
@@ -473,8 +457,8 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // Only accept callbacks belonging to the active capture or the specific capture being finalized.
-                let isActive = self.isListening && self.captureGeneration == generation
                 let isFinishingThis = self.finishingGeneration == generation
+                let isActive = self.captureGeneration == generation && !isFinishingThis
                 guard isActive || isFinishingThis else { return }
                 if let transcript {
                     if isFinal {

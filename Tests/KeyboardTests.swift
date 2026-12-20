@@ -1,6 +1,8 @@
 @preconcurrency import AVFoundation
 import XCTest
 import UIKit
+import WebKit
+import Security
 
 final class KeyboardTests: XCTestCase {
     func testPixelMappingInBothLayouts() {
@@ -2738,6 +2740,7 @@ private final class StubTouch: UITouch {
 
 @MainActor
 private final class MockKeyboardHost: KeyboardHost {
+    var documentIdentifier: UUID?
     var beforeCursor: String? = ""
     var afterCursor: String? = ""
     var hasSelection = false
@@ -3946,7 +3949,7 @@ final class DictationTests: XCTestCase {
         let container = Container()
         let controller = KeyboardViewController()
         container.addSubview(controller.view)
-        // The Settings action shares the dictation launcher and is allowed without Full Access.
+        // The Full Access prompt may open Settings even before the keyboard is authorized.
         let settings = try XCTUnwrap(URL(string: UIApplication.openSettingsURLString))
         XCTAssertFalse(controller.openURL(settings), "A detached keyboard has no scene to open the URL")
         XCTAssertFalse(container.receivedURL)
@@ -3957,33 +3960,21 @@ final class DictationTests: XCTestCase {
         final class MockEngine: SpeechCaptureEngine {
             var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
             var onError: ((SpeechCaptureError) -> Void)?
-            var started = false
+            var inputs = [SpeechInput]()
             var cancelled = false
             var transcriptToReturn = "um let's meet at 3, actually no, 4"
 
-            func start(keepAudioSessionWarm: Bool) async throws {
-                started = true
+            func start(input: SpeechInput) async throws {
+                inputs.append(input)
                 onUpdate?(SpeechTranscriptUpdate(finalizedText: "", volatileText: transcriptToReturn, audioLevel: 0.6))
             }
 
             func finish() async -> String { transcriptToReturn }
-            func cancel() async { cancelled = true }
-            func releaseWarmAudioSession() {}
-        }
-
-        struct DeterministicCleaner: DictationTextRefining {
-            var supportsLocalLLM: Bool { false }
-            func prewarm() {}
-            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
-                let text = mode == .smart
-                    ? RuleBasedDictationCleaner.cleanSmart(raw, sentenceStart: context.isSentenceStart)
-                    : RuleBasedDictationCleaner.cleanVerbatim(raw, sentenceStart: context.isSentenceStart)
-                return DictationCleanupResult(text: text, raw: raw, usedLocalLLM: false)
-            }
+            func cancel() { cancelled = true }
         }
 
         let engine = MockEngine()
-        let controller = DictationController(engine: engine, cleaner: DeterministicCleaner())
+        let controller = DictationController(engine: engine, cleaner: RuleBasedDictationCleaner())
         let listeningExp = expectation(description: "listening")
         var fulfilledListening = false
         let deliveredExp = expectation(description: "delivered")
@@ -4001,17 +3992,14 @@ final class DictationTests: XCTestCase {
 
         // 1. Direct capture in preview mode.
         controller.start(
-            isPreview: true,
-            hasFullAccess: true,
+            input: .app,
             smartCleanup: true,
-            context: DictationCleanupContext(),
-            openCompanionApp: { _ in false }
+            context: DictationCleanupContext()
         )
         await fulfillment(of: [listeningExp], timeout: 5)
-        XCTAssertTrue(engine.started)
-        if case let .listening(_, volatile, _, viaRelay) = controller.state {
+        guard case .app = engine.inputs.first else { return XCTFail("Expected native input") }
+        if case let .listening(_, volatile, _) = controller.state {
             XCTAssertEqual(volatile, "um let's meet at 3, actually no, 4")
-            XCTAssertFalse(viaRelay)
         } else {
             XCTFail("Expected listening state, got \(controller.state)")
         }
@@ -4030,11 +4018,9 @@ final class DictationTests: XCTestCase {
 
         // 2. Extension without Full Access shows actionable Full Access notice (never delegates to Apple keyboard).
         controller.start(
-            isPreview: false,
-            hasFullAccess: false,
+            input: .keyboard(microphoneView: UIView(), hasFullAccess: false),
             smartCleanup: true,
-            context: DictationCleanupContext(),
-            openCompanionApp: { _ in false }
+            context: DictationCleanupContext()
         )
         if case let .error(title, _, action) = controller.state {
             XCTAssertEqual(title, "Turn on Full Access")
@@ -4043,24 +4029,212 @@ final class DictationTests: XCTestCase {
             XCTFail("Expected Full Access error, got \(controller.state)")
         }
 
-        // 3. Extension cold start opens companion app voice relay with correlated session ID.
-        var openedURL: URL?
-        controller.start(
-            isPreview: false,
-            hasFullAccess: true,
-            smartCleanup: true,
-            context: DictationCleanupContext(),
-            openCompanionApp: { url in
-                openedURL = url
-                return true
+        XCTAssertEqual(engine.inputs.count, 1)
+
+        // 3. Every installed keyboard tap uses its own inline input, including the first one.
+        for attempt in 1...2 {
+            let listening = expectation(description: "inline listening")
+            let icon = UIView()
+            controller.onStateChange = { if case .listening = $0 { listening.fulfill() } }
+            controller.start(
+                input: .keyboard(microphoneView: icon, hasFullAccess: true),
+                smartCleanup: true,
+                context: DictationCleanupContext()
+            )
+            await fulfillment(of: [listening], timeout: 5)
+            XCTAssertEqual(engine.inputs.count, 1 + attempt)
+            guard case .keyboard(let view, true) = engine.inputs.last else { return XCTFail("Expected inline input") }
+            XCTAssertTrue(view === icon)
+            if attempt == 1 {
+                engine.cancelled = false
+                controller.cancel()
+                XCTAssertTrue(engine.cancelled)
+            } else {
+                let inserted = expectation(description: "inline insertion")
+                controller.onDeliver = {
+                    XCTAssertEqual($0.cleanedText, "Let's meet at 4.")
+                    inserted.fulfill()
+                }
+                controller.finish()
+                await fulfillment(of: [inserted], timeout: 5)
             }
-        )
-        let launched = try XCTUnwrap(openedURL)
-        XCTAssertTrue(DictationURL.isDictationLaunch(launched))
-        XCTAssertNotNil(DictationURL.sessionID(from: launched))
-        XCTAssertEqual(controller.state, .waitingForCompanionApp)
+            XCTAssertEqual(controller.state, .idle)
+        }
+    }
+
+    func testRetiredRelayCleanupIsScopedAndRetriesAfterFailure() throws {
+        let suite = "LegacyDictationMigrationTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var calls = 0
+        for result in [errSecInteractionNotAllowed, errSecSuccess, errSecItemNotFound] {
+            LegacyDictationMigration.run(defaults: defaults) { query in
+                calls += 1
+                XCTAssertEqual(query[kSecClass as String] as? String, kSecClassGenericPassword as String)
+                XCTAssertEqual(query[kSecAttrService as String] as? String, "xyz.depollsoft.monkeykeyboard.dictation")
+                XCTAssertEqual(query.count, 2)
+                return result
+            }
+        }
+        XCTAssertEqual(calls, 2)
+    }
+
+    @MainActor
+    func testInlineDictationRequiresBothPermissions() {
+        XCTAssertEqual(DictationPermissions.check(microphone: .undetermined, speech: .authorized), .setupRequired)
+        XCTAssertEqual(DictationPermissions.check(microphone: .granted, speech: .notDetermined), .setupRequired)
+        XCTAssertEqual(DictationPermissions.check(microphone: .denied, speech: .authorized), .microphonePermissionDenied)
+        XCTAssertEqual(DictationPermissions.check(microphone: .granted, speech: .restricted), .speechPermissionDenied)
+        XCTAssertNil(DictationPermissions.check(microphone: .granted, speech: .authorized))
+    }
+
+    @MainActor
+    func testKeyboardMicrophoneDecodesOnlyCompleteMonoPackets() throws {
+        var samples = [Float](repeating: 0, count: 2048)
+        samples[0] = -0.5
+        samples[2047] = 0.75
+        let data = samples.withUnsafeBytes { Data($0) }
+        let pcm = data.base64EncodedString()
+        let buffer = try XCTUnwrap(KeyboardMicrophone.decode(pcm, sampleRate: 48_000))
+        XCTAssertEqual(buffer.format.sampleRate, 48_000)
+        XCTAssertEqual(buffer.frameLength, 2048)
+        XCTAssertEqual(buffer.format.channelCount, 1)
+        XCTAssertEqual(buffer.floatChannelData?[0][0], -0.5)
+        XCTAssertEqual(buffer.floatChannelData?[0][2047], 0.75)
+        XCTAssertNil(KeyboardMicrophone.decode(pcm, sampleRate: .nan))
+        XCTAssertNil(KeyboardMicrophone.decode(pcm, sampleRate: 0))
+        XCTAssertNil(KeyboardMicrophone.decode(data.dropLast().base64EncodedString(), sampleRate: 16_000))
+        XCTAssertNil(KeyboardMicrophone.decode("invalid", sampleRate: 16_000))
+    }
+
+    // The unhosted Mac Catalyst test runner has no NSApplication for WebKit.
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
+    func testKeyboardMicrophoneRunsOfflineAndReleasesTracks() async throws {
+        // Exercise the actual WebKit document and Swift bridge without requesting a real microphone.
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.addUserScript(WKUserScript(source: """
+            window.trackStopped = false;
+            const fakeTrack = {stop: () => { window.trackStopped = true; }};
+            Object.defineProperty(navigator, "mediaDevices", {value: {
+                getUserMedia: async () => ({getAudioTracks: () => [fakeTrack], getTracks: () => [fakeTrack]})
+            }});
+            window.AudioContext = class {
+                sampleRate = 48000;
+                createMediaStreamSource() { return {connect() {}, disconnect() {}}; }
+                createScriptProcessor(size) {
+                    return {
+                        connect() {
+                            const samples = new Float32Array(size).fill(0.25);
+                            this.onaudioprocess({inputBuffer: {getChannelData: () => samples}});
+                        },
+                        disconnect() {}
+                    };
+                }
+                async resume() {}
+                close() {}
+            };
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let icon = UIView(frame: CGRect(x: 0, y: 0, width: 24, height: 30))
+        window.addSubview(icon)
+        let microphone = KeyboardMicrophone()
+        defer { microphone.stop() }
+        let received = expectation(description: "received audio")
+        try await microphone.start(in: icon, configuration: configuration) { buffer in
+            XCTAssertEqual(buffer.frameLength, 2048)
+            XCTAssertEqual(buffer.floatChannelData?[0][0], 0.25)
+            received.fulfill()
+        } onFailure: { error in
+            XCTFail(error.localizedDescription)
+        }
+        await fulfillment(of: [received], timeout: 2)
+        let view = try XCTUnwrap(icon.subviews.first as? WKWebView)
+        microphone.stop()
+        XCTAssertNil(view.superview)
+        let stopped = try await view.evaluateJavaScript("window.trackStopped") as? Bool
+        XCTAssertEqual(stopped, true)
+    }
+    #endif
+
+    @MainActor
+    func testCancellingDuringMicrophoneStartupIgnoresLateCompletion() async {
+        final class PendingEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var started = XCTestExpectation(description: "setup began")
+            var continuation: CheckedContinuation<Void, Never>?
+            func start(input: SpeechInput) async throws {
+                await withCheckedContinuation {
+                    continuation = $0
+                    started.fulfill()
+                }
+                throw SpeechCaptureError.audioCaptureRestricted
+            }
+            func finish() async -> String { "" }
+            func cancel() {
+                continuation?.resume()
+                continuation = nil
+            }
+        }
+
+        let engine = PendingEngine()
+        let controller = DictationController(engine: engine)
+        controller.start(input: .keyboard(microphoneView: UIView(), hasFullAccess: true),
+                         smartCleanup: false, context: DictationCleanupContext())
+        await fulfillment(of: [engine.started], timeout: 5)
         controller.cancel()
+        XCTAssertNil(engine.continuation)
+        await Task.yield()
         XCTAssertEqual(controller.state, .idle)
+    }
+
+    @MainActor
+    func testKeyboardDismissalAndDocumentChangesStopCapture() async throws {
+        final class Recording: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var listening = false
+            var started: XCTestExpectation?
+            func start(input: SpeechInput) async throws {
+                listening = true
+                started?.fulfill()
+            }
+            func finish() async -> String { "private transcript" }
+            func cancel() { listening = false }
+        }
+
+        let engine = Recording()
+        let controller = DictationController(engine: engine)
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.documentIdentifier = UUID()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 260),
+                                    userDictionary: .shared, dictation: controller)
+        keyboard.host = host
+        enum Interruption: CaseIterable { case changeDocument, dismissKeyboard, deactivatePlayground }
+        for interruption in Interruption.allCases {
+            host.isPreview = interruption == .deactivatePlayground
+            let started = expectation(description: "started")
+            engine.started = started
+            keyboard.startDictation()
+            await fulfillment(of: [started], timeout: 5)
+            XCTAssertTrue(engine.listening)
+            switch interruption {
+            case .changeDocument:
+                host.documentIdentifier = UUID()
+                keyboard.sync(cursorMoved: true)
+            case .dismissKeyboard:
+                keyboard.willMove(toWindow: nil)
+            case .deactivatePlayground:
+                XCTAssertEqual(controller.state, .listening(finalized: "", volatile: "", level: 0))
+                keyboard.cancelDictation(unlessRequestingPermission: true)
+            }
+            XCTAssertFalse(engine.listening)
+            XCTAssertEqual(controller.state, .idle)
+            XCTAssertNil(keyboard.subviews.first { $0 is DictationPanel })
+        }
+        XCTAssertEqual(host.beforeCursor, "")
     }
 
     @MainActor
@@ -4068,35 +4242,39 @@ final class DictationTests: XCTestCase {
         final class SlowEngine: SpeechCaptureEngine {
             var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
             var onError: ((SpeechCaptureError) -> Void)?
-            func start(keepAudioSessionWarm: Bool) async throws {}
+            let started = XCTestExpectation(description: "listening")
+            func start(input: SpeechInput) async throws { started.fulfill() }
             func finish() async -> String {
                 try? await Task.sleep(for: .milliseconds(60))
                 return "stale text"
             }
-            func cancel() async {}
-            func releaseWarmAudioSession() {}
+            func cancel() {}
         }
 
         struct SlowCleaner: DictationTextRefining {
+            let started = XCTestExpectation(description: "cleaning")
             var supportsLocalLLM: Bool { false }
             func prewarm() {}
             func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                started.fulfill()
                 try? await Task.sleep(for: .milliseconds(80))
                 return DictationCleanupResult(text: "Stale text.", raw: raw, usedLocalLLM: false)
             }
         }
 
-        let controller = DictationController(engine: SlowEngine(), cleaner: SlowCleaner())
+        let engine = SlowEngine()
+        let cleaner = SlowCleaner()
+        let controller = DictationController(engine: engine, cleaner: cleaner)
         var deliveredCount = 0
         controller.onDeliver = { _ in deliveredCount += 1 }
         controller.start(
-            isPreview: true,
-            hasFullAccess: true,
+            input: .app,
             smartCleanup: true,
-            context: DictationCleanupContext(),
-            openCompanionApp: { _ in false }
+            context: DictationCleanupContext()
         )
+        await fulfillment(of: [engine.started], timeout: 5)
         controller.finish()
+        await fulfillment(of: [cleaner.started], timeout: 5)
         controller.cancel()
         try await Task.sleep(for: .milliseconds(180))
         XCTAssertEqual(deliveredCount, 0)

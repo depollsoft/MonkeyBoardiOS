@@ -203,7 +203,17 @@ private struct CleanedDictationOutput {
 
 /// Deterministic Rambler-style transcript cleaner: removes fillers, resolves common
 /// self-corrections, collapses stutters, and restores punctuation and capitalization.
-enum RuleBasedDictationCleaner {
+struct RuleBasedDictationCleaner: DictationTextRefining {
+    var supportsLocalLLM: Bool { false }
+    func prewarm() {}
+
+    func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+        let text = mode == .smart
+            ? Self.cleanSmart(raw, sentenceStart: context.isSentenceStart)
+            : Self.cleanVerbatim(raw, sentenceStart: context.isSentenceStart)
+        return DictationCleanupResult(text: text, raw: raw, usedLocalLLM: false)
+    }
+
     private static let intentionalDoubles: Set<String> = [
         "very", "really", "so", "too", "much", "more", "ha", "no", "yes", "bye", "far", "long", "many",
         "had", "is", "that"

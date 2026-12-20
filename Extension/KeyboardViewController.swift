@@ -7,6 +7,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewDidLoad() {
         super.viewDidLoad()
         keyboard.host = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(hostWillResignActive),
+            name: .NSExtensionHostWillResignActive, object: nil
+        )
         // Keep the system material continuous beyond the extension's bounds.
         keyboard.backgroundColor = .clear
         hasDictationKey = false
@@ -28,6 +32,15 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.startEditing()
         applyKeyboardSize(keyboard.preferences)
         updateAppearance()
+    }
+
+    @objc private func hostWillResignActive() {
+        keyboard.cancelDictation()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        keyboard.cancelDictation()
+        super.viewWillDisappear(animated)
     }
 
     override func viewWillLayoutSubviews() {
@@ -60,6 +73,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
     }
 
+    var documentIdentifier: UUID? { textDocumentProxy.documentIdentifier }
     var beforeCursor: String? { textDocumentProxy.documentContextBeforeInput }
     var afterCursor: String? { textDocumentProxy.documentContextAfterInput }
     var hasSelection: Bool { textDocumentProxy.selectedText?.isEmpty == false }
@@ -95,10 +109,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     func openURL(_ url: URL) -> Bool {
-        // Allow opening Settings even when Full Access is off so the Full Access prompt button can try it.
-        if !hasFullAccess && url.absoluteString != UIApplication.openSettingsURLString {
-            return false
-        }
+        guard url.absoluteString == UIApplication.openSettingsURLString else { return false }
         // UIScene and UIApplication share an Objective-C selector but take different options types.
         guard let scene = viewIfLoaded?.window?.windowScene else { return false }
         scene.open(url, options: nil, completionHandler: nil)

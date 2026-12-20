@@ -20,7 +20,7 @@ The supplied references show the iPhone Duo split keyboard and a Pixel 11 Pro wi
 
 ## Constraints
 
-Keyboard extensions work through the host text field. The host can restrict third-party keyboards. Let iOS handle dictation in other apps and provide a path to the system keyboard. Keep ordinary typing available with Full Access disabled.
+Keyboard extensions work through the host text field. The host can restrict third-party keyboards. Keep dictation in the keyboard after one-time setup. Release the microphone between recordings and provide a path to the system keyboard. Keep ordinary typing available with Full Access disabled.
 
 ## Design assumptions
 

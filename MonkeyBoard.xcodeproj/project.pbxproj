@@ -62,9 +62,12 @@
 		D1C700020000000000000001 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
 		D1C700020000000000000002 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
 		D1C700020000000000000003 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
-		D1C700030000000000000001 /* DictationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationBridge.swift */; };
-		D1C700030000000000000002 /* DictationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationBridge.swift */; };
-		D1C700030000000000000003 /* DictationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationBridge.swift */; };
+		D1C700030000000000000001 /* DictationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationController.swift */; };
+		D1C700050000000000000001 /* KeyboardMicrophone.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F00B0000000000000001 /* KeyboardMicrophone.swift */; };
+		D1C700030000000000000002 /* DictationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationController.swift */; };
+		D1C700050000000000000002 /* KeyboardMicrophone.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F00B0000000000000001 /* KeyboardMicrophone.swift */; };
+		D1C700030000000000000003 /* DictationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0030000000000000001 /* DictationController.swift */; };
+		D1C700050000000000000003 /* KeyboardMicrophone.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F00B0000000000000001 /* KeyboardMicrophone.swift */; };
 		D1C700040000000000000001 /* DictationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0040000000000000001 /* DictationPanel.swift */; };
 		D1C700040000000000000002 /* DictationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0040000000000000001 /* DictationPanel.swift */; };
 		D1C700040000000000000003 /* DictationPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0040000000000000001 /* DictationPanel.swift */; };
@@ -132,7 +135,8 @@
 		F31206BC8659F1581951EF1E /* TypingState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TypingState.swift; sourceTree = "<group>"; };
 		D1C7F0010000000000000001 /* DictationCleaner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationCleaner.swift; sourceTree = "<group>"; };
 		D1C7F0020000000000000001 /* SpeechRecognizer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SpeechRecognizer.swift; sourceTree = "<group>"; };
-		D1C7F0030000000000000001 /* DictationBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationBridge.swift; sourceTree = "<group>"; };
+		D1C7F0030000000000000001 /* DictationController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationController.swift; sourceTree = "<group>"; };
+		D1C7F00B0000000000000001 /* KeyboardMicrophone.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardMicrophone.swift; sourceTree = "<group>"; };
 		D1C7F0040000000000000001 /* DictationPanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationPanel.swift; sourceTree = "<group>"; };
 		D1C7F0050000000000000001 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F5F2E67FC97BE37420CDF040 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -206,7 +210,8 @@
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
 				D1C7F0010000000000000001 /* DictationCleaner.swift */,
 				D1C7F0020000000000000001 /* SpeechRecognizer.swift */,
-				D1C7F0030000000000000001 /* DictationBridge.swift */,
+				D1C7F0030000000000000001 /* DictationController.swift */,
+				D1C7F00B0000000000000001 /* KeyboardMicrophone.swift */,
 				D1C7F0040000000000000001 /* DictationPanel.swift */,
 			);
 			name = Keyboard;
@@ -447,7 +452,8 @@
 				C07E00010000000000000001 /* ContextModel.swift in Sources */,
 				D1C700010000000000000001 /* DictationCleaner.swift in Sources */,
 				D1C700020000000000000001 /* SpeechRecognizer.swift in Sources */,
-				D1C700030000000000000001 /* DictationBridge.swift in Sources */,
+				D1C700030000000000000001 /* DictationController.swift in Sources */,
+				D1C700050000000000000001 /* KeyboardMicrophone.swift in Sources */,
 				D1C700040000000000000001 /* DictationPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -470,7 +476,8 @@
 				C07E00010000000000000002 /* ContextModel.swift in Sources */,
 				D1C700010000000000000002 /* DictationCleaner.swift in Sources */,
 				D1C700020000000000000002 /* SpeechRecognizer.swift in Sources */,
-				D1C700030000000000000002 /* DictationBridge.swift in Sources */,
+				D1C700030000000000000002 /* DictationController.swift in Sources */,
+				D1C700050000000000000002 /* KeyboardMicrophone.swift in Sources */,
 				D1C700040000000000000002 /* DictationPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -500,7 +507,8 @@
 				C07E00010000000000000003 /* ContextModel.swift in Sources */,
 				D1C700010000000000000003 /* DictationCleaner.swift in Sources */,
 				D1C700020000000000000003 /* SpeechRecognizer.swift in Sources */,
-				D1C700030000000000000003 /* DictationBridge.swift in Sources */,
+				D1C700030000000000000003 /* DictationController.swift in Sources */,
+				D1C700050000000000000003 /* KeyboardMicrophone.swift in Sources */,
 				D1C700040000000000000003 /* DictationPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
