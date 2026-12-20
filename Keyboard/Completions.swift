@@ -213,39 +213,40 @@ final class Completions {
     static func matchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
         let lowerCompletion = completion.replacingOccurrences(of: "’", with: "'").lowercased()
         let lowerTyped = typed.replacingOccurrences(of: "’", with: "'").lowercased()
-        if lowerCompletion.hasPrefix(lowerTyped) { return true }
-        let strippedCompletion = lowerCompletion.replacingOccurrences(of: "'", with: "")
-        let strippedTyped = lowerTyped.replacingOccurrences(of: "'", with: "")
-        // A missing apostrophe is fine, but never erase one the user just
-        // added to a single-word prefix while an old suggestion is visible.
-        if strippedCompletion.hasPrefix(strippedTyped) && !lowerTyped.contains("'") { return true }
+        // Only the proposed spelling may supply missing apostrophes. Consume
+        // every apostrophe the person actually typed at its original position.
+        func matches(_ word: String, _ input: String, whole: Bool = false) -> Bool {
+            var remaining = word[...]
+            for letter in input {
+                if letter != "'" { remaining = remaining.drop(while: { $0 == "'" }) }
+                guard remaining.first == letter else { return false }
+                remaining = remaining.dropFirst()
+            }
+            return !whole || remaining.isEmpty
+        }
+        if matches(lowerCompletion, lowerTyped) { return true }
         guard let spaceIndex = lowerCompletion.firstIndex(of: " ") else {
             // Only keep an existing typo-tolerant match alive. A stale exact
             // match must not acquire permission to replace a new spelling.
+            let strippedCompletion = lowerCompletion.replacingOccurrences(of: "'", with: "")
             guard let previous, previous.count < lowerTyped.count,
                   lowerTyped.allSatisfy({ $0.isASCII && $0.isLetter }),
                   lowerTyped.hasPrefix(previous.lowercased()),
                   prefixTypoCost(previous.lowercased(), strippedCompletion) != nil else { return false }
-            // The last matching tap can finish the word during debounce.
-            return prefixTypoCost(lowerTyped, strippedCompletion) != nil ||
-                (typoCost(lowerTyped, strippedCompletion) ?? .infinity) <= 0.8
+            return prefixTypoCost(lowerTyped, strippedCompletion, revalidating: true) != nil
         }
         let first = String(lowerCompletion[..<spaceIndex])
         let second = String(lowerCompletion[lowerCompletion.index(after: spaceIndex)...])
-        let firstStripped = first.replacingOccurrences(of: "'", with: "")
-        let secondStripped = second.replacingOccurrences(of: "'", with: "")
 
         func firstPartMatches(_ rawLeft: String) -> Bool {
-            if rawLeft == first || rawLeft == firstStripped { return true }
+            if matches(first, rawLeft, whole: true) { return true }
             if let sub = substitutionsMap[rawLeft], sub.lowercased() == first { return true }
             if let contr = suggestedContractionsMap[rawLeft], contr.lowercased() == first { return true }
             return false
         }
 
         func secondPartMatches(_ rawRight: String) -> Bool {
-            if second.hasPrefix(rawRight) { return true }
-            let rightStripped = rawRight.replacingOccurrences(of: "'", with: "")
-            if secondStripped.hasPrefix(rightStripped) { return true }
+            if matches(second, rawRight) { return true }
             if let sub = substitutionsMap[rawRight], sub.lowercased() == second { return true }
             if let contr = suggestedContractionsMap[rawRight], contr.lowercased() == second { return true }
             return false
@@ -1408,13 +1409,17 @@ final class Completions {
 
     // The same matcher is used to offer a completion and to revalidate it
     // when another tap lands during the strip's debounce interval.
-    private static func prefixTypoCost(_ typed: String, _ word: String) -> Double? {
+    private static func prefixTypoCost(_ typed: String, _ word: String, revalidating: Bool = false) -> Double? {
         let n = typed.count
-        guard n >= 4, word.count > n, typed.first == word.first, !word.hasPrefix(typed) else { return nil }
+        // A visible suggestion can still match after the last tap or one
+        // extra letter. Only offer new suggestions for unfinished words.
+        guard n >= 4, revalidating || word.count > n,
+              typed.first == word.first, !word.hasPrefix(typed) else { return nil }
         // A substitution or transposition consumes n letters, a missing tap
         // consumes n+1, and an extra tap consumes n-1.
         var best = Double.infinity
-        for length in (n - 1)...(n + 1) where length < word.count {
+        let longest = revalidating ? word.count : word.count - 1
+        for length in (n - 1)...(n + 1) where length <= longest {
             if let cost = typoCost(typed, String(word.prefix(length))) {
                 best = min(best, cost)
             }
@@ -1438,12 +1443,22 @@ final class Completions {
         if surrounding.hasNeighborWords && !surrounding.afterClauseBreak {
             let literal = contextModel.contextualFit(for: typed, in: surrounding)
             guard literal < 7 else { return }
-            for candidate in contextModel.nextWordPredictions(in: surrounding, limit: 20) {
+            func resemblesInput(_ lower: String) -> Bool {
+                guard !lower.hasPrefix(typed), lower.utf8.count >= 3 else { return false }
+                let bare = lower.utf8.contains(39) ? lower.replacingOccurrences(of: "'", with: "") : lower
+                if abs(typed.utf8.count - bare.utf8.count) <= 1,
+                   let cost = Self.typoCost(typed, bare), cost <= 1.15 { return true }
+                return bare.utf8.first == typed.utf8.first && Self.prefixTypoCost(typed, bare) != nil
+            }
+            // Before a common word, filter the large set of predecessors
+            // before running two-sided language-model lookups.
+            let editing = surrounding.next1 != nil && !surrounding.beforeClauseBreak
+            let candidates = contextModel.nextWordPredictions(in: surrounding, limit: 20) {
+                !editing || resemblesInput($0)
+            }
+            for candidate in candidates {
                 let lower = candidate.lowercased()
-                guard !lower.hasPrefix(typed), lower.count >= 3 else { continue }
-                let bare = lower.replacingOccurrences(of: "'", with: "")
-                guard (Self.typoCost(typed, bare) ?? .infinity) <= 1.15 ||
-                        Self.prefixTypoCost(typed, bare) != nil else { continue }
+                guard editing || resemblesInput(lower) else { continue }
                 let fit = contextModel.contextualFit(for: lower, in: surrounding)
                 if fit >= 6.5 && fit >= literal + 3 { add(candidate, 0.5) }
             }
@@ -1456,7 +1471,19 @@ final class Completions {
         let range = NSRange(typed.startIndex..., in: typed)
         guard checker.rangeOfMisspelledWord(in: typed, range: range, startingAt: 0, wrap: false,
                                              language: "en_US").location != NSNotFound else { return }
-        for match in lexicon.completions(forPrefix: String(typed.prefix(2)), limit: 96) {
+        // Include edits at the second key in the same budget. If that key
+        // differs, the rest must line up after one insertion, deletion, swap
+        // or substitution. The normal cost check still decides eligibility.
+        let exact = String(typed.prefix(2))
+        let tail = typed.utf8.dropFirst(2)
+        let swapped = String(typed.prefix(1)) + String(typed.dropFirst().prefix(2).reversed()) + typed.dropFirst(3)
+        let matches = lexicon.completions(forPrefix: String(typed.prefix(1)), limit: 96) { word in
+            if word.hasPrefix(exact) || word.hasPrefix(swapped) { return true }
+            let rest = word.utf8.dropFirst()
+            return rest.starts(with: tail) || rest.dropFirst().starts(with: typed.utf8.dropFirst()) ||
+                rest.dropFirst().starts(with: tail)
+        }
+        for match in matches {
             let lower = match.word.lowercased().replacingOccurrences(of: "'", with: "")
             if let cost = Self.prefixTypoCost(typed, lower) { add(match.word, cost) }
         }

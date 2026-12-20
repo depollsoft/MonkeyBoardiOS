@@ -814,7 +814,8 @@ struct ContextLanguageModel: Sendable {
     }
 
     /// Predicts likely next words given the surrounding context (used when prefix is empty).
-    func nextWordPredictions(in context: SurroundingContext, limit: Int = 6) -> [String] {
+    func nextWordPredictions(in context: SurroundingContext, limit: Int = 6,
+                             matching accepts: (String) -> Bool = { _ in true }) -> [String] {
         guard isLoaded, limit > 0 else { return [] }
         // Successor IDs are sorted in both tables. Merge the two ranges in
         // order and keep only the requested winners. This is also used on the
@@ -851,6 +852,7 @@ struct ContextLanguageModel: Sendable {
 
             let word = vocab[Int(id)]
             if !context.afterClauseBreak && word == context.previous1 { continue }
+            guard accepts(word) else { continue }
             let score: Double
             if next != nil {
                 score = contextualFit(for: word, in: context)

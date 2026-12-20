@@ -325,12 +325,13 @@ struct SwipeLexicon: Sendable {
         excludedCompletions.contains(word.lowercased())
     }
 
-    func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
+    func completions(forPrefix prefix: String, limit: Int = 5,
+                     matching accepts: (String) -> Bool = { _ in true }) -> [(word: String, rank: Int)] {
         guard limit > 0, let firstByte = prefix.utf8.first, (97...122).contains(firstByte) else { return [] }
         var result = [(word: String, rank: Int)]()
         result.reserveCapacity(limit)
         for item in completionsByFirstLetter[Int(firstByte - 97)] {
-            if item.lower.hasPrefix(prefix), item.lower != prefix {
+            if item.lower.hasPrefix(prefix), item.lower != prefix, accepts(item.lower) {
                 result.append((item.word, item.rank))
                 if result.count >= limit { break }
             }

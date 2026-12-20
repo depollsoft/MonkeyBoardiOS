@@ -4861,7 +4861,8 @@ final class ContextualPredictionTests: XCTestCase {
             ("see you tomro", "tomorrow"), ("I was thikn", "thinking"),
             ("Looking forwra", "forward"), ("happy brith", "birthday"),
             ("Tomro", "Tomorrow"), ("Becua", "Because"), ("Zorgblat recie", "receive"),
-            ("123 tomro", "tomorrow"), ("👍 tomro", "tomorrow")
+            ("123 tomro", "tomorrow"), ("👍 tomro", "tomorrow"),
+            ("123 tmor", "tomorrow"), ("👍 tmoor", "tomorrow")
         ] {
             let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
             for auto in [true, false] {
@@ -4902,6 +4903,11 @@ final class ContextualPredictionTests: XCTestCase {
         }
         XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorow", extending: "tomroro"))
         XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorox", extending: "tomroro"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "tomorrro", extending: "tomorrr"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("couldn't've", typed: "couldn'tv", extending: "couldn't"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("couldn't've", typed: "couldnt’v", extending: "couldnt"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("couldn't've", typed: "could'ntv", extending: "could"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("you don't", typed: "youdo'nt"))
         XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "don’t", extending: "don"))
         XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "dont", extending: "don"))
     }
@@ -4917,6 +4923,15 @@ final class ContextualPredictionTests: XCTestCase {
                 XCTAssertEqual(model.nextWordPredictions(in: context, limit: limit), Array(ranked.prefix(limit)))
             }
         }
+    }
+
+    func testSpellingFilterRunsBeforeTwoSidedRanking() {
+        let model = ContextLanguageModel.shared
+        let context = SurroundingContext.extract(before: "I ", after: " the")
+        let all = model.nextWordPredictions(in: context, limit: 20)
+        let filtered = model.nextWordPredictions(in: context, limit: 1) { $0 == "understand" }
+        XCTAssertEqual(filtered, ["understand"])
+        XCTAssertFalse(all.prefix(1).contains("understand"))
     }
 
     func testPredictionBackoffRespectsTheWholePhrase() throws {
