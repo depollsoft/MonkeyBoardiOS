@@ -232,8 +232,9 @@ import re, sys, time
 
 log_path, boot_path = sys.argv[1], sys.argv[2]
 milestone_re = re.compile(
-    r"Testing started|Test Suite \x27All tests\x27 started|DTServiceHubClient|Failing tests:|\*\* TEST EXECUTE|Testing failed:"
+    r"Testing started|Test Suite \x27(?:All|Selected) tests\x27 started|DTServiceHubClient|Failing tests:|\*\* TEST EXECUTE|Testing failed:"
 )
+boot_re = re.compile(r"Test Suite \x27(?:All|Selected) tests\x27 started")
 t0 = time.monotonic()
 boot_recorded = False
 
@@ -243,7 +244,7 @@ with open(log_path, "w", encoding="utf-8", errors="replace") as out:
         if milestone_re.search(line):
             elapsed = time.monotonic() - t0
             print(f"  [+{elapsed:5.1f}s] {line.rstrip()}", flush=True)
-            if not boot_recorded and "Test Suite \x27All tests\x27 started" in line:
+            if not boot_recorded and boot_re.search(line):
                 boot_recorded = True
                 with open(boot_path, "w", encoding="utf-8") as bf:
                     bf.write(f"{elapsed:.1f}\n")
