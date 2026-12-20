@@ -24,6 +24,7 @@ private enum SharedAppSession {
                 }
             }
             existing.terminate()
+            _ = existing.wait(for: .notRunning, timeout: 5)
             app = nil
         }
         let fresh = XCUIApplication()
@@ -42,7 +43,7 @@ private enum SharedAppSession {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> XCUIApplication {
-        invalidate()
+        app = nil
         let fresh = XCUIApplication()
         fresh.launchArguments = ["-uiTesting", "YES"] + arguments
         fresh.launchEnvironment = environment
@@ -50,11 +51,6 @@ private enum SharedAppSession {
         let editor = fresh.textViews["sample"]
         XCTAssertTrue(waitFor(editor, timeout: 15), file: file, line: line)
         return fresh
-    }
-
-    static func invalidate() {
-        app?.terminate()
-        app = nil
     }
 }
 
@@ -188,11 +184,6 @@ private final class KeyboardDriver {
         start.press(forDuration: holdDuration, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
     }
 
-    func clearEditorIfNeeded() {
-        let clear = app.buttons["Clear"]
-        if clear.exists { clear.tap() }
-    }
-
     func assertEditor(
         _ expected: String,
         timeout: TimeInterval = 4,
@@ -258,7 +249,6 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("M!?'1,. A~b")
         app.buttons["Copy"].tap()
         app.buttons["Clear"].tap()
-        kb.invalidateFrames()
         kb.tapKey("pasteText")
         XCTAssertTrue(waitFor(app.buttons["Clear"], timeout: 4))
         kb.assertEditor("M!?'1,. A~b")
@@ -520,27 +510,27 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let app = kb.app
 
         // Type an unknown word and explicitly select the quoted literal word in the suggestion bar.
-        kb.typeWord("zorgblat")
+        kb.typeWord("zqxk")
         let keepLiteral = app.buttons["completion.0"]
         XCTAssertTrue(waitFor(keepLiteral, timeout: 4))
-        XCTAssertEqual(keepLiteral.label, "Keep Zorgblat")
+        XCTAssertEqual(keepLiteral.label, "Keep Zqxk")
         keepLiteral.tap()
-        kb.assertEditor("Zorgblat ")
+        kb.assertEditor("Zqxk ")
 
         // Typing its prefix now autocompletes the learned word.
-        kb.typeWord("zorg")
+        kb.typeWord("zqx")
         let suggestion = app.buttons["completion.1"]
         XCTAssertTrue(waitFor(suggestion, timeout: 4))
-        XCTAssertEqual(suggestion.label, "Insert zorgblat")
+        XCTAssertEqual(suggestion.label, "Insert zqxk")
         suggestion.tap()
-        kb.assertEditor("Zorgblat zorgblat ")
+        kb.assertEditor("Zqxk zqxk ")
 
         // Open the Dictionary in the app, verify the learned word, add a word, edit one, and delete one.
         let openDictionary = app.buttons["openDictionary"]
         XCTAssertTrue(waitFor(openDictionary, timeout: 4))
         openDictionary.tap()
 
-        let learnedRow = app.buttons["dictionary.word.zorgblat"]
+        let learnedRow = app.buttons["dictionary.word.zqxk"]
         XCTAssertTrue(waitFor(learnedRow, timeout: 4))
 
         let addField = app.textFields["dictionary.addField"]
@@ -551,14 +541,14 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let addedRow = app.buttons["dictionary.word.quuxify"]
         XCTAssertTrue(waitFor(addedRow, timeout: 4))
 
-        // Edit "zorgblat" to "Zorgblat".
+        // Edit "zqxk" to "Zqxk".
         learnedRow.tap()
         let editAlert = app.alerts["Edit word"]
         XCTAssertTrue(waitFor(editAlert, timeout: 4))
         let alertField = editAlert.textFields.firstMatch
         alertField.tap()
-        let clearString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12)
-        alertField.typeText(clearString + "Zorgblat")
+        let clearString = String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6)
+        alertField.typeText(clearString + "Zqxk")
         let saveButton = editAlert.buttons["Save"]
         XCTAssertTrue(waitFor(saveButton, timeout: 4))
         if !(saveButton.isEnabled && saveButton.isHittable) {
@@ -569,7 +559,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 4), .completed)
         }
         saveButton.tap()
-        XCTAssertTrue(waitFor(app.buttons["dictionary.word.Zorgblat"], timeout: 4))
+        XCTAssertTrue(waitFor(app.buttons["dictionary.word.Zqxk"], timeout: 4))
 
         // Delete "quuxify" via swipe-to-delete.
         addedRow.swipeLeft()
@@ -581,11 +571,10 @@ final class KeyboardFeaturesUITests: XCTestCase {
         // Close Dictionary and verify the edited capitalization takes effect in the playground.
         app.buttons["dictionary.done"].tap()
         app.buttons["Clear"].tap()
-        kb.invalidateFrames()
-        kb.typeWord("hi ")
-        kb.typeWord("zorg")
+        kb.typeWord("a ")
+        kb.typeWord("zqx")
         XCTAssertTrue(waitFor(suggestion, timeout: 4))
-        XCTAssertEqual(suggestion.label, "Insert Zorgblat")
+        XCTAssertEqual(suggestion.label, "Insert Zqxk")
 
         // Verify Clear Dictionary flow and clean up state.
         openDictionary.tap()
@@ -613,7 +602,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
         // 2. Dictate responds to a tap at its upper-right edge without Dismiss stealing it.
         let mic = app.keys["key.dictate"]
         XCTAssertTrue(waitFor(mic, timeout: 4))
-        kb.invalidateFrames()
         kb.tapKey("dictate", offset: CGVector(dx: 0.90, dy: 0.02))
         let panel = app.otherElements["dictation.panel"]
         XCTAssertTrue(waitFor(panel, timeout: 4))
@@ -621,7 +609,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(mic, timeout: 4))
 
         // 3. Suggestion bar button responds to a tap at its very top seam.
-        kb.invalidateFrames()
         kb.typeKeys(["h", "e", "l"])
         let complete = app.buttons["Insert Hello"]
         XCTAssertTrue(waitFor(complete, timeout: 4))
@@ -634,7 +621,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
         app.buttons["Copy"].tap()
         clear.tap()
         kb.assertEditor("")
-        kb.invalidateFrames()
 
         let pasteCases: [(CGVector, String)] = [
             (CGVector(dx: 0.08, dy: 0.5), "Edge tap on Paste should paste"),
@@ -665,7 +651,6 @@ final class KeyboardLaunchUITests: XCTestCase {
 
     func testExplicitCorrectionOptOut() {
         let app = SharedAppSession.launchIsolated(arguments: ["-resetUITestState", "YES", "-autoCorrect", "NO"])
-        defer { app.terminate() }
         let kb = KeyboardDriver(app: app)
         kb.refreshFrames()
 
@@ -677,11 +662,7 @@ final class KeyboardLaunchUITests: XCTestCase {
         let app = SharedAppSession.launchIsolated(environment: SharedAppSession.defaultLaunchEnvironment)
         var handoffToShared = false
         defer {
-            if handoffToShared {
-                SharedAppSession.app = app
-            } else {
-                app.terminate()
-            }
+            SharedAppSession.app = handoffToShared ? app : nil
         }
         app.buttons["uiTest.reset"].tap()
         let kb = KeyboardDriver(app: app)
@@ -703,6 +684,7 @@ final class KeyboardLaunchUITests: XCTestCase {
         app.buttons["Short"].tap()
         app.buttons["Done"].tap()
         app.terminate()
+        _ = app.wait(for: .notRunning, timeout: 5)
         app.launch()
         XCTAssertTrue(waitFor(settings, timeout: 10))
         settings.tap()
@@ -715,6 +697,7 @@ final class KeyboardLaunchUITests: XCTestCase {
 
     func testTapsBetweenKeysAlwaysRegister() {
         let kb = makeDriver(waitForLexicon: true)
+        let clear = kb.app.buttons["Clear"]
 
         // 1. Tap in the outer left dead zone beside A -> must register 'A'.
         kb.tapKey("a", offset: CGVector(dx: -0.25, dy: 0.5))
@@ -724,14 +707,14 @@ final class KeyboardLaunchUITests: XCTestCase {
         kb.tapKey("l", offset: CGVector(dx: 1.25, dy: 0.5))
         kb.assertEditor("Al", "Outer right dead zone beside L dropped tap")
 
-        kb.clearEditorIfNeeded()
+        clear.tap()
 
         // 3. Disambiguated border tap: type "th", then tap right edge of W (routes to E).
         kb.typeKeys(["t", "h"])
         kb.tapKey("w", offset: CGVector(dx: 0.90, dy: 0.5))
         kb.assertEditor("The", "Disambiguated border tap between W and E dropped tap")
 
-        kb.clearEditorIfNeeded()
+        clear.tap()
 
         // 4. Breathing gap between Shift and Z (inside Shift's frame, closer to Z's cap -> routes to Z).
         kb.tapKey("shift", offset: CGVector(dx: 0.98, dy: 0.5))
@@ -741,14 +724,14 @@ final class KeyboardLaunchUITests: XCTestCase {
         kb.tapKey("delete", offset: CGVector(dx: 0.02, dy: 0.5))
         kb.assertEditor("Zm", "Gap between M and Delete dropped tap")
 
-        kb.clearEditorIfNeeded()
+        clear.tap()
 
         // 6. Disambiguated vertical border tap: type "forg", then tap lower edge of 8 (routes to I).
         kb.typeKeys(["f", "o", "r", "g"])
         kb.tapKey("8", offset: CGVector(dx: 0.5, dy: 0.90))
         kb.assertEditor("Forgi", "Lower edge of 8 mid-word dropped tap")
 
-        kb.clearEditorIfNeeded()
+        clear.tap()
 
         // 7. Every seam between adjacent keys (horizontal, vertical, diagonal) must insert a character.
         let seamPairs: [(String, CGVector)] = [
@@ -767,7 +750,7 @@ final class KeyboardLaunchUITests: XCTestCase {
         }
 
         // 8. A small rolled tap starting in an inter-key seam still registers a character.
-        kb.clearEditorIfNeeded()
+        clear.tap()
         let seamStart = kb.coordinate(for: "g", offset: CGVector(dx: 0.95, dy: 0.5))
         let seamRoll = kb.coordinate(for: "g", offset: CGVector(dx: 1.25, dy: 0.5))
         seamStart.press(forDuration: 0.02, thenDragTo: seamRoll, withVelocity: .fast, thenHoldForDuration: 0)
