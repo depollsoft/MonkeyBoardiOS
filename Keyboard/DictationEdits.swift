@@ -39,9 +39,8 @@ extension DictationRepairs {
         guard !isLiteralVerb(in: clause),
               last.paused || !["and", "but", "or", "then", "that", "if", "when", "also"].contains(last.key)
         else { return nil }
-        let command = firstPhrase(in: commandWords, limit: 10)
-        guard let end = command.last,
-              DictationSpacing.endsSentence(end.text) || command.endIndex == input.endIndex else { return nil }
+        let command = commandPhrase(in: commandWords)
+        guard let end = command.last else { return nil }
         if end.text.hasSuffix("?") {
             // Speech can put the question mark after a correction. Require
             // an existing question with an explicit target in that case.
@@ -55,10 +54,17 @@ extension DictationRepairs {
             guard let split = command.firstIndex(where: { $0.key == delimiter }) else { return nil }
             let old = command[(command.startIndex + 1)..<split]
             let new = command[(split + 1)...]
-            guard let target = uniqueMatch(old, in: clause), isShortReplacement(new),
-                  last.paused || target.upperBound == clause.endIndex ||
-                    (old.first?.isName == true && new.first?.isName == true)
-                    || (old.first?.value != nil && old.first?.value == new.first?.value) else { return nil }
+            guard let target = uniqueMatch(old, in: clause), isShortReplacement(new) else { return nil }
+            if !last.paused && target.upperBound < clause.endIndex {
+                // Without a pause, look for corroborating structure. A list,
+                // a date or a pair of names can locate the intended item.
+                let tail = clause[target.upperBound...]
+                let list = tail.count == 2 && tail.first?.key == "and"
+                let time = tail.count == 1 && (last.value == .day || ["tonight", "later"].contains(last.key))
+                let names = old.first?.isName == true && new.first?.isName == true
+                let sameKind = old.first?.value != nil && old.first?.value == new.first?.value
+                guard list || time || names || sameKind else { return nil }
+            }
             return Edit(target: target, replacement: new, next: command.endIndex)
         }
 
@@ -85,6 +91,27 @@ extension DictationRepairs {
         }
         guard count > 0, count <= clause.count, count < clause.count || canRemoveClause else { return nil }
         return Edit(target: clause.suffix(count).indices, replacement: [], next: command.endIndex)
+    }
+
+    /// Speech sometimes omits the pause in "change A to B replace B
+    /// with C". Split only when the second command names the first result.
+    private static func commandPhrase(in words: ArraySlice<Word>) -> ArraySlice<Word> {
+        let phrase = firstPhrase(in: words, limit: 10)
+        guard let last = phrase.last else { return phrase }
+        if let verb = phrase.first?.key, verb == "change" || verb == "replace",
+           let delimiter = phrase.firstIndex(where: { $0.key == (verb == "change" ? "to" : "with") }) {
+            let replacement = phrase[(delimiter + 1)...]
+            for i in replacement.indices.dropFirst() where ["change", "replace"].contains(words[i].key) {
+                let value = words[(delimiter + 1)..<i]
+                let next = words[(i + 1)...]
+                let connector = words[i].key == "change" ? "to" : "with"
+                if next.count > value.count + 1, next.dropFirst(value.count).first?.key == connector,
+                   next.prefix(value.count).elementsEqual(value, by: { $0.key == $1.key }) {
+                    return phrase[..<i]
+                }
+            }
+        }
+        return DictationSpacing.endsSentence(last.text) || phrase.endIndex == words.endIndex ? phrase : []
     }
 
     private static let cardinalWords = [
@@ -228,12 +255,14 @@ extension DictationRepairs {
         guard reference || ["the", "a", "an", "my", "our", "on", "in", "at", "to", "for", "with"].contains(first.key)
         else { return nil }
         return uniqueSpan(in: clause, count: phrase.count) { candidate in
-            guard candidate.first?.key == first.key else { return false }
+            let articles = ["a", "an", "the"]
+            let matchingArticle = articles.contains(first.key) && articles.contains(candidate.first?.key ?? "")
+            guard candidate.first?.key == first.key || matchingArticle else { return false }
             if reference && phrase.count == 2 {
                 return candidate.last?.value == .number && last.value == .number
             }
             guard phrase.count >= 3, candidate.last?.key == last.key else { return false }
-            return zip(candidate, phrase).filter { $0.key != $1.key }.count == 1
+            return zip(candidate.dropFirst(), phrase.dropFirst()).filter { $0.key != $1.key }.count == 1
         }
     }
 

@@ -466,7 +466,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     /// Removes comma-bracketed or clause-leading discourse fillers ("you know,", ", like,", "okay so").
     private static func removeDiscourseFillers(_ input: String) -> String {
         var text = input
-        text = replaceRegex(text, pattern: #"(?i)(^|[.!?] |\n)(?:okay|alright|all right) so (?=\S)"#, with: "$1")
+        text = replaceRegex(text, pattern: #"(?i)(^|[.!?] |\n)(?:ok|okay|alright|all right) so (?=\S)"#, with: "$1")
         text = replaceRegex(text, pattern: #"(?im)^(?:oh,? )?(?:well,? )?you know,? (?=(?:i (?:think|guess|was wondering)|let['’]s)\b)"#, with: "")
         // Remove comma-bracketed hesitations after processing corrections.
         text = replaceRegex(text, pattern: #"(?i)(?<=\b(?:think|guess|hope|wonder)),\h*i mean,\h*"#, with: " ")
@@ -483,7 +483,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         )
         // Require a comma at the end of a leading filler chain. In ordinary
         // speech, "you know I mean no harm" needs both "you know" and "I mean".
-        let filler = #"(?:okay|alright|all right|well|so|like|you know|i mean(?!, (?:every|it|this|that|no|what|well|business)\b)|basically|literally)"#
+        let filler = #"(?:ok|okay|alright|all right|well|so|like|you know|i mean(?!, (?:every|it|this|that|no|what|well|business)\b)|basically|literally)"#
         text = replaceRegex(
             text,
             pattern: #"(?im)(?:^|(?<=[.!?] ))(?:\#(filler)(?:\h+\#(filler))*,\h*)+"#,

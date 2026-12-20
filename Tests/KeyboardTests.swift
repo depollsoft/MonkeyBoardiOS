@@ -4188,6 +4188,29 @@ final class DictationTests: XCTestCase {
         }
     }
 
+    func testSequentialCommandsSurviveMissingSentenceBreaks() {
+        for (raw, expected) in [
+            ("Meet on Monday change Monday to Thursday change Thursday to Saturday", "Meet on Saturday."),
+            ("Call Lee after work replace Lee with Pat change Pat to Lee Ann", "Call Lee Ann after work."),
+            ("Save the draft for Friday change Friday to Monday replace Monday with Tuesday", "Save the draft for Tuesday."),
+            ("We need bread and cheese replace bread with milk", "We need milk and cheese."),
+            ("Visit the museum tomorrow change museum to library", "Visit the library tomorrow."),
+            ("I packed a blue jacket. Correction, the gray jacket.", "I packed the gray jacket."),
+            ("OK, so, I will call later", "I will call later.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+        for literal in [
+            "The word change means replace.", "Could you change blue to green?",
+            "We bought bread and need to replace bread with milk.", "I said green. Change green to yellow if necessary.",
+            "We have a meeting on Tuesday. If you can, please change Tuesday to Friday.",
+            "We picked blue. Replace blue with red or change it later.",
+            "They chose red and blue. Change red to blue and green."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(literal), literal)
+        }
+    }
+
     func testSpokenCorrectionsKeepUnchangedDetails() {
         for (spoken, expected) in [
             ("Tell Lisa the train leaves at 2, sorry I meant Mira", "Tell Mira the train leaves at 2."),
