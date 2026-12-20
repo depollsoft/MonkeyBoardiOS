@@ -3588,6 +3588,27 @@ final class DictationTests: XCTestCase {
     }
 
     @MainActor
+    func testKeyboardDoesNotDispatchURLToArbitraryResponder() throws {
+        // UIScene and UIApplication both respond to this selector, but only UIApplication takes a dictionary.
+        final class Container: UIView {
+            var receivedURL = false
+
+            @objc(openURL:options:completionHandler:)
+            func open(_ url: URL, options: AnyObject?, completionHandler: ((Bool) -> Void)?) {
+                receivedURL = true
+            }
+        }
+
+        let container = Container()
+        let controller = KeyboardViewController()
+        container.addSubview(controller.view)
+        // The Settings action shares the dictation launcher and is allowed without Full Access.
+        let settings = try XCTUnwrap(URL(string: UIApplication.openSettingsURLString))
+        XCTAssertFalse(controller.openURL(settings), "A detached keyboard has no scene to open the URL")
+        XCTAssertFalse(container.receivedURL)
+    }
+
+    @MainActor
     func testDictationControllerDirectAndExtensionFlows() async throws {
         final class MockEngine: SpeechCaptureEngine {
             var onUpdate: ((SpeechTranscriptUpdate) -> Void)?

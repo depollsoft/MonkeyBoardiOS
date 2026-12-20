@@ -50,6 +50,7 @@
 		D75A8447775B503F96A7E535 /* Completions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FE26E85B690EAF83E0F0281 /* Completions.swift */; };
 		D7FC3F38B85BE042D36C5E88 /* MonkeyBoardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90D5BA610510ADA399E49F5A /* MonkeyBoardApp.swift */; };
 		D89365D29D6D4CDD3E199CB9 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64024907F49BBE2F24331868 /* KeyboardViewController.swift */; };
+		370DB38600AE4075BA99C1DB /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64024907F49BBE2F24331868 /* KeyboardViewController.swift */; };
 		DA2E93840869165780153A02 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D377B68DC24BB871CFADFC07 /* Foundation.framework */; };
 		E84430D297CA43365D64C657 /* TypingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31206BC8659F1581951EF1E /* TypingState.swift */; };
 		F64BD89E281A25A2B5CDF646 /* KeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */; };
@@ -460,6 +461,7 @@
 				0FF0F4507B673EFC4A17382A /* KeyboardView.swift in Sources */,
 				E84430D297CA43365D64C657 /* TypingState.swift in Sources */,
 				6E43361759FAD7C989DD8D2A /* KeyboardTests.swift in Sources */,
+				370DB38600AE4075BA99C1DB /* KeyboardViewController.swift in Sources */,
 				7D332E9F673F8E3B53C8BBDA /* Completions.swift in Sources */,
 				8C6FC936AA66F10EF6BA68FE /* SwipeDecoder.swift in Sources */,
 				587510428E9FD2812B3D0051 /* SwipeInput.swift in Sources */,

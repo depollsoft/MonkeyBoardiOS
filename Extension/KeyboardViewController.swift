@@ -99,18 +99,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         if !hasFullAccess && url.absoluteString != UIApplication.openSettingsURLString {
             return false
         }
-        let selector = #selector(URLOpeningResponder.openURL(_:options:completionHandler:))
-        var responder: UIResponder? = self
-        while let current = responder {
-            if current.responds(to: selector) {
-                // Dispatch through objc_msgSend via an @objc protocol instead of casting an IMP,
-                // which would fail pointer authentication (PAC) on arm64e devices.
-                (current as AnyObject).openURL?(url, options: [:], completionHandler: nil)
-                return true
-            }
-            responder = current.next
-        }
-        return false
+        // UIScene and UIApplication share an Objective-C selector but take different options types.
+        guard let scene = viewIfLoaded?.window?.windowScene else { return false }
+        scene.open(url, options: nil, completionHandler: nil)
+        return true
     }
 
     let isPreview = false
@@ -118,13 +110,4 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     func configureGlobe(_ button: UIControl) {
         button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
     }
-}
-
-@objc private protocol URLOpeningResponder {
-    @objc(openURL:options:completionHandler:)
-    optional func openURL(
-        _ url: URL,
-        options: [UIApplication.OpenExternalURLOptionsKey: Any],
-        completionHandler: ((Bool) -> Void)?
-    )
 }
