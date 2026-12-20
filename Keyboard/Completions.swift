@@ -294,14 +294,20 @@ final class Completions {
         for i in 0..<bytes.count {
             var candidateBytes = bytes
             let typedChar = chars[i]
+            let typedTapD2: Double? = activeTaps.flatMap { taps in
+                keyMap?.normalizedDistanceSquared(from: taps[i], to: typedChar)
+            }
             for letter in UInt8(97)...122 where letter != bytes[i] {
                 let replacement = Character(UnicodeScalar(letter))
                 let d2: Double
+                let tapAmbiguous: Bool
                 if let activeTaps, let keyMap,
                    let tapD2 = keyMap.normalizedDistanceSquared(from: activeTaps[i], to: replacement) {
                     d2 = tapD2
+                    tapAmbiguous = typedTapD2.map { tapD2 - $0 <= 0.55 } ?? false
                 } else {
                     d2 = KeyboardKeyMap.qwertyDistanceSquared(typedChar, replacement)
+                    tapAmbiguous = false
                 }
                 guard d2 <= 2.1 else { continue }
                 candidateBytes[i] = letter
@@ -309,7 +315,15 @@ final class Completions {
                 guard let candRank = ranks[candidate], candRank < 450,
                       !SwipeLexicon.isExcludedCompletion(candidate) else { continue }
                 let candFit = contextModel.contextualFit(for: candidate, in: surrounding)
-                guard candFit >= 5.5, (candFit - typedFit) >= 5.0 else { continue }
+                // Require overwhelming contextual evidence when the typed key was tapped unambiguously
+                // (or without touch coordinates), so plausible rare phrases like "sane people" stay intact.
+                let minFit: Double
+                if activeTaps != nil {
+                    minFit = tapAmbiguous ? 7.5 : 9.5
+                } else {
+                    minFit = 8.5
+                }
+                guard candFit >= minFit, (candFit - typedFit) >= (minFit - 0.5) else { continue }
                 let composite = candFit - 0.6 * d2 - 0.15 * log(Double(candRank + 10))
                 if bestCandidate == nil || composite > bestCandidate!.score {
                     bestCandidate = (candidate, composite)

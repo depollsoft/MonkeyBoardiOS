@@ -3953,6 +3953,22 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertNil(fix("add fresh lime"))
         XCTAssertNil(fix("green lime", after: " juice"))
         XCTAssertNil(fix("Add lime juice. It feels lime"))
+        // Plausible valid words with moderate neighbor n-grams stay literal, including with exact center taps.
+        XCTAssertNil(fix("sane", after: " people"))
+        let layout = KeyboardLayout(size: CGSize(width: 390, height: 255), layer: .letters, showsGlobe: true)
+        let placements = layout.placements()
+        let centers: [(Character, CGPoint)] = placements.compactMap { placement in
+            guard case .text(let label) = placement.key,
+                  placement.key.isLetter || placement.key.isNumber,
+                  let ch = label.lowercased().first else { return nil }
+            return (ch, CGPoint(x: placement.frame.midX, y: placement.frame.midY))
+        }
+        let pitch = placements.first { $0.key == .text("q") }!.frame.width
+        let rowHeight = placements.first { $0.key == .text("q") }!.frame.height
+        let keyMap = KeyboardKeyMap(pitch: pitch, rowHeight: rowHeight, keys: centers)
+        let saneTaps: [CGPoint] = ["s", "a", "n", "e"].map { ch in centers.first { $0.0 == ch }!.1 }
+        let saneCtx = try XCTUnwrap(WordContext(before: "sane", after: " people", selected: false, shift: .off))
+        XCTAssertNil(engine.correction(for: saneCtx, tapPoints: saneTaps, keyMap: keyMap))
 
         // Ambiguous 3-letter transpositions resolve cleanly when surrounding words disambiguate.
         XCTAssertEqual(fix("hwo", after: " much"), "how")
