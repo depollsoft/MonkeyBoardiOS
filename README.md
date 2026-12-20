@@ -62,9 +62,9 @@ The clock shows the last 30 emoji you chose on this device. Tap the trash can in
 
 Tap the clock with the arrow in the toolbar and turn on **Clipboard history** to save up to 20 recently copied text clips automatically. The installed keyboard needs **Allow Full Access** for this. The practice keyboard has its own switch and history. Both start off.
 
-- Turning history on includes the current clipboard. iOS may ask for paste permission. When MonkeyBoard is active it checks for changed text. When you return, it can pick up only the latest copy. Copies overwritten in the meantime are unavailable.
+- Turning history on includes the current clipboard. iOS may ask for paste permission. When MonkeyBoard is active it checks for changed text. When you return, it can pick up only the latest copy. Copies overwritten in the meantime are unavailable. The practice keyboard ignores copies made while Set Up or Dictionary is open.
 - Tap a saved clip to insert it. Use the × beside a clip to remove it, or the trash can to clear history. Turning history off deletes all saved clips. These actions leave the system clipboard alone.
-- Clips stay in a protected local cache that iOS can purge. Duplicate clips move to the top. Blank text and clips larger than 4,096 UTF-8 bytes are skipped. The keyboard skips capture in recognized sensitive fields such as one-time codes. **Copied text can still contain secrets**, so leave history off when handling sensitive information.
+- Clips stay in a protected local cache that iOS can purge. Duplicate clips move to the top. Blank text and clips larger than 4,096 UTF-8 bytes are skipped. In recognized sensitive fields such as one-time codes, the keyboard hides saved clips and pauses capture. When you move to an eligible field, it checks the current clipboard again. **Copied text can still contain secrets**, so leave history off when handling sensitive information.
 
 ### Set up dictation in other apps
 

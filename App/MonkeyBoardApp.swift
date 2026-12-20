@@ -200,8 +200,10 @@ private struct Playground: View {
             sample.reloadPreferences()
             sample.focus()
         }
+        .onChange(of: scenePhase == .active && !showSetup && !showDictionary, initial: true) { _, active in
+            sample.keyboard.setClipboardActive(active, coveredBySheet: showSetup || showDictionary)
+        }
         .onChange(of: scenePhase) { _, phase in
-            sample.keyboard.setClipboardActive(phase == .active)
             if phase == .active { sample.reloadPreferences() }
             if phase == .inactive { sample.keyboard.cancelDictation(unlessRequestingPermission: true) }
             if phase == .background { sample.keyboard.cancelDictation() }

@@ -407,6 +407,24 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.assertEditor("😀🚀a")
     }
 
+    func testPracticeSheetsCloseHistoryAndResumeCaptureOnDismissal() {
+        let kb = makeDriver()
+        let app = kb.app
+        kb.tapKey("clipboard")
+        app.switches["Save copied text"].tap()
+        for (index, buttons) in [("Set Up", "Done"), ("openDictionary", "dictionary.done")].enumerated() {
+            app.buttons[buttons.0].tap()
+            app.buttons[buttons.1].tap()
+            XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
+            kb.tapKey("a")
+            app.buttons["Copy"].tap()
+            kb.tapKey("clipboard")
+            XCTAssertTrue(waitFor(app.cells["clipboard.item.\(index)"]))
+        }
+        app.switches["Save copied text"].tap()
+        app.buttons["Back to keyboard"].tap()
+    }
+
     func testClipboardCaptureReuseAndClear() {
         let kb = makeDriver()
         let app = kb.app
