@@ -21,6 +21,7 @@ jobs:
     name: CI
     needs: readiness
     if: >-
+      !cancelled() &&
       (needs.readiness.result == 'success' || needs.readiness.result == 'skipped') &&
       (github.event_name != 'workflow_dispatch' || inputs.target != 'firebase')
     uses: ./.github/workflows/ci.yml
