@@ -10,6 +10,69 @@ enum DictationCleanupMode: String, Codable, Equatable, Sendable {
     case smart
     /// Minimal cleanup: keeps spoken words verbatim with only light spacing/capitalization.
     case verbatim
+    /// Prompts the on-device language model to author text from spoken instructions.
+    case prompt
+}
+
+enum LocalLanguageModelAvailability: Equatable, Sendable {
+    case available
+    case requiresNewerOS
+    case deviceNotEligible
+    case appleIntelligenceDisabled
+    case modelNotReady
+    case unavailable
+
+    var title: String {
+        switch self {
+        case .available:
+            "Ready"
+        case .appleIntelligenceDisabled:
+            "Turn on Apple Intelligence"
+        case .modelNotReady:
+            "Model preparing"
+        case .requiresNewerOS, .deviceNotEligible, .unavailable:
+            "On-device model unavailable"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .available:
+            ""
+        case .appleIntelligenceDisabled:
+            "Turn on Apple Intelligence in Settings to write text from voice prompts on device."
+        case .modelNotReady:
+            "Apple Intelligence is still preparing the on-device model. Try again in a moment."
+        case .requiresNewerOS, .deviceNotEligible, .unavailable:
+            "Prompt mode requires Apple Intelligence on a supported device with iOS 26 or later."
+        }
+    }
+}
+
+enum DictationPromptError: LocalizedError, Equatable, Sendable {
+    case modelUnavailable(LocalLanguageModelAvailability)
+    case refused(String?)
+    case contextTooLong
+    case timedOut
+    case emptyOutput
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .modelUnavailable(let availability):
+            availability.message
+        case .refused(let reason):
+            reason ?? "The on-device model declined this request. Try rephrasing your prompt."
+        case .contextTooLong:
+            "That request is too long for the on-device model. Try shortening it."
+        case .timedOut:
+            "The on-device model took too long to respond. Try again or shorten your request."
+        case .emptyOutput:
+            "The on-device model didn't return any text. Try again."
+        case .failed(let message):
+            message
+        }
+    }
 }
 
 struct DictationCleanupContext: Equatable, Sendable {
@@ -44,8 +107,29 @@ struct DictationCleanupResult: Equatable, Sendable {
 
 protocol DictationTextRefining: Sendable {
     var supportsLocalLLM: Bool { get }
-    func prewarm()
+    var promptModelAvailability: LocalLanguageModelAvailability { get }
+    func prewarm(for mode: DictationCleanupMode)
     func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult
+    func generate(
+        fromPrompt rawPrompt: String,
+        context: DictationCleanupContext,
+        variation: Bool,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> DictationCleanupResult
+}
+
+extension DictationTextRefining {
+    var promptModelAvailability: LocalLanguageModelAvailability { .unavailable }
+    func prewarm() { prewarm(for: .smart) }
+    func prewarm(for mode: DictationCleanupMode) {}
+    func generate(
+        fromPrompt rawPrompt: String,
+        context: DictationCleanupContext,
+        variation: Bool = false,
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> DictationCleanupResult {
+        throw DictationPromptError.modelUnavailable(promptModelAvailability)
+    }
 }
 
 /// Cleans spoken transcripts using Apple's on-device FoundationModels when available,
@@ -56,6 +140,7 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     #if canImport(FoundationModels)
     private let lock = NSLock()
     private var prewarmedSession: AnyObject?
+    private var prewarmedPromptSession: AnyObject?
     #endif
 
     var supportsLocalLLM: Bool {
@@ -68,18 +153,54 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         return false
     }
 
-    func prewarm() {
+    var promptModelAvailability: LocalLanguageModelAvailability {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            Task.detached(priority: .utility) { [weak self] in
-                guard let self else { return }
-                let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-                guard model.isAvailable else { return }
-                let session = LanguageModelSession(model: model, instructions: Self.llmInstructions)
-                session.prewarm()
-                self.lock.withLock {
-                    self.prewarmedSession = session
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return .available
+            case .unavailable(.deviceNotEligible):
+                return .deviceNotEligible
+            case .unavailable(.appleIntelligenceNotEnabled):
+                return .appleIntelligenceDisabled
+            case .unavailable(.modelNotReady):
+                return .modelNotReady
+            @unknown default:
+                return .unavailable
+            }
+        }
+        #endif
+        return .requiresNewerOS
+    }
+
+    func prewarm(for mode: DictationCleanupMode) {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            switch mode {
+            case .smart:
+                Task.detached(priority: .utility) { [weak self] in
+                    guard let self else { return }
+                    let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+                    guard model.isAvailable else { return }
+                    let session = LanguageModelSession(model: model, instructions: Self.llmInstructions)
+                    session.prewarm()
+                    self.lock.withLock {
+                        self.prewarmedSession = session
+                    }
                 }
+            case .prompt:
+                Task.detached(priority: .utility) { [weak self] in
+                    guard let self else { return }
+                    let model = SystemLanguageModel.default
+                    guard model.isAvailable else { return }
+                    let session = LanguageModelSession(model: model, instructions: Self.promptInstructions)
+                    session.prewarm()
+                    self.lock.withLock {
+                        self.prewarmedPromptSession = session
+                    }
+                }
+            case .verbatim:
+                break
             }
         }
         #endif
@@ -113,6 +234,121 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         }
         #endif
         return DictationCleanupResult(text: draft, raw: trimmed, usedLocalLLM: false)
+    }
+
+    func generate(
+        fromPrompt rawPrompt: String,
+        context: DictationCleanupContext = DictationCleanupContext(),
+        variation: Bool = false,
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> DictationCleanupResult {
+        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return DictationCleanupResult(text: "", raw: "", usedLocalLLM: false)
+        }
+        let availability = promptModelAvailability
+        guard availability == .available else {
+            throw DictationPromptError.modelUnavailable(availability)
+        }
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let prompt = Self.buildAuthoringPrompt(trimmed, context: context, variation: variation)
+            let generated = try await Self.runPromptGeneration(timeout: .seconds(25)) { [self] in
+                try await generateWithFoundationModels(prompt: prompt, variation: variation, onPartial: onPartial)
+            }
+            let formatted = PromptResponseFormatter.format(generated)
+            guard !formatted.isEmpty else {
+                throw DictationPromptError.emptyOutput
+            }
+            return DictationCleanupResult(text: formatted, raw: trimmed, usedLocalLLM: true)
+        }
+        #endif
+        throw DictationPromptError.modelUnavailable(.requiresNewerOS)
+    }
+
+    /// Cleans the spoken prompt with Rambler rules and wraps any existing cursor context
+    /// so the local model authors directly insertable text without repeating what is already typed.
+    static func buildAuthoringPrompt(
+        _ rawPrompt: String,
+        context: DictationCleanupContext = DictationCleanupContext(),
+        variation: Bool = false
+    ) -> String {
+        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = RuleBasedDictationCleaner.cleanSmart(trimmed, sentenceStart: true)
+        let request = cleaned.isEmpty ? trimmed : cleaned
+
+        var sections = [String]()
+        let before = String((context.beforeCursor ?? "").suffix(300))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let after = String((context.afterCursor ?? "").prefix(120))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !before.isEmpty {
+            sections.append("""
+                Existing text before the cursor:
+                <before_cursor>\(before)</before_cursor>
+                Continue naturally from the existing text without repeating it.
+                """)
+        }
+        if !after.isEmpty {
+            sections.append("""
+                Existing text after the cursor:
+                <after_cursor>\(after)</after_cursor>
+                """)
+        }
+        if variation {
+            sections.append("Write a fresh alternative version with different wording.")
+        }
+        sections.append("""
+            Write the text for this spoken request:
+            <request>\(request)</request>
+            """)
+        return sections.joined(separator: "\n\n")
+    }
+
+    /// Bounds on-device authoring latency so a stalled model session fails promptly
+    /// and never leaves the keyboard locked in a generating state.
+    static func runPromptGeneration(
+        timeout: Duration = .seconds(25),
+        using generate: @escaping @Sendable () async throws -> String
+    ) async throws -> String {
+        enum Outcome: Sendable {
+            case success(String)
+            case failure(Error)
+            case timedOut
+        }
+        let (outcomes, continuation) = AsyncStream<Outcome>.makeStream()
+        let work = Task {
+            defer { continuation.finish() }
+            do {
+                let text = try await generate()
+                continuation.yield(.success(text))
+            } catch {
+                continuation.yield(.failure(error))
+            }
+        }
+        let deadline = Task {
+            try await Task.sleep(for: timeout)
+            continuation.yield(.timedOut)
+            continuation.finish()
+        }
+        defer {
+            deadline.cancel()
+            work.cancel()
+        }
+        for await outcome in outcomes {
+            try Task.checkCancellation()
+            switch outcome {
+            case .success(let text):
+                return text
+            case .failure(let error):
+                throw error
+            case .timedOut:
+                throw DictationPromptError.timedOut
+            }
+        }
+        try Task.checkCancellation()
+        throw DictationPromptError.emptyOutput
     }
 
     /// Return the rule draft to the keyboard promptly even if a model request
@@ -153,6 +389,15 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         "There's a few things to do." → "There are a few things to do."
         """
 
+    private static let promptInstructions = """
+        You are a writing assistant inside an iOS keyboard.
+        The user speaks a request describing the message, letter, email, or note they want to write.
+        Return ONLY the finished text ready for direct insertion into their text field.
+        Never include preamble, commentary, labels, explanations, markdown code fences, or surrounding quotation marks.
+        Match the requested tone, format, and length, using natural paragraph breaks for letters or emails.
+        Do not invent specific names, dates, or facts the user did not mention; phrase naturally or use a short placeholder like [Name] only when clearly needed.
+        """
+
     #if canImport(FoundationModels)
     @available(iOS 26.0, *)
     private func cleanWithFoundationModels(_ raw: String, sentenceStart: Bool) async throws -> String? {
@@ -179,6 +424,82 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             options: options
         )
         return response.content.text
+    }
+
+    @available(iOS 26.0, *)
+    private func generateWithFoundationModels(
+        prompt: String,
+        variation: Bool,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> String {
+        let model = SystemLanguageModel.default
+        guard model.isAvailable else {
+            throw DictationPromptError.modelUnavailable(promptModelAvailability)
+        }
+
+        let cached: LanguageModelSession? = lock.withLock {
+            let existing = prewarmedPromptSession as? LanguageModelSession
+            prewarmedPromptSession = nil
+            return existing
+        }
+        let session = cached ?? LanguageModelSession(model: model, instructions: Self.promptInstructions)
+        let options = GenerationOptions(temperature: variation ? 0.8 : 0.5)
+
+        do {
+            var latest = ""
+            let stream = session.streamResponse(to: prompt, options: options)
+            for try await snapshot in stream {
+                try Task.checkCancellation()
+                latest = snapshot.content
+                let preview = PromptResponseFormatter.formatStreaming(latest)
+                if !preview.isEmpty {
+                    onPartial?(preview)
+                }
+            }
+            return latest
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Self.mapPromptError(error)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private static func mapPromptError(_ error: Error) -> DictationPromptError {
+        if let promptError = error as? DictationPromptError {
+            return promptError
+        }
+        if #available(iOS 27.0, *) {
+            if let modelError = error as? LanguageModelError {
+                switch modelError {
+                case .contextSizeExceeded:
+                    return .contextTooLong
+                case .guardrailViolation, .refusal:
+                    return .refused(nil)
+                case .timeout:
+                    return .timedOut
+                case .rateLimited:
+                    return .failed("The on-device model is busy right now. Try again in a moment.")
+                default:
+                    return .failed(modelError.localizedDescription)
+                }
+            }
+            if error is SystemLanguageModel.Error {
+                return .modelUnavailable(.modelNotReady)
+            }
+        }
+        let description = error.localizedDescription
+        let lowered = description.lowercased()
+        if lowered.contains("context") && (lowered.contains("window") || lowered.contains("length") || lowered.contains("size")) {
+            return .contextTooLong
+        }
+        if lowered.contains("guardrail") || lowered.contains("refus") || lowered.contains("safety") {
+            return .refused(nil)
+        }
+        if lowered.contains("asset") || lowered.contains("not ready") {
+            return .modelUnavailable(.modelNotReady)
+        }
+        return .failed(description.isEmpty ? "The on-device model couldn't finish writing." : description)
     }
     #endif
 
@@ -269,16 +590,95 @@ private struct CleanedDictationOutput {
 }
 #endif
 
+/// Normalizes model-authored text for direct insertion by removing accidental
+/// assistant preambles, wrapping code fences, outer quotes, and excess blank lines.
+enum PromptResponseFormatter {
+    private static let preamblePrefixes = [
+        "sure", "certainly", "of course", "absolutely", "here is", "here's", "here’s",
+        "here are", "below is"
+    ]
+
+    static func formatStreaming(_ input: String) -> String {
+        var text = normalizeLineEndings(input)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        text = stripLeadingFence(text)
+        text = stripLeadingPreamble(text)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func format(_ input: String) -> String {
+        var text = normalizeLineEndings(input)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        text = stripCodeFence(text)
+        text = stripLeadingPreamble(text)
+        text = stripWrappingQuotes(text)
+        text = collapseExcessBlankLines(text)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalizeLineEndings(_ input: String) -> String {
+        input
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    private static func stripLeadingFence(_ input: String) -> String {
+        guard input.hasPrefix("```"), let newline = input.firstIndex(of: "\n") else { return input }
+        return String(input[input.index(after: newline)...])
+    }
+
+    private static func stripCodeFence(_ input: String) -> String {
+        guard input.hasPrefix("```"), input.hasSuffix("```") else { return input }
+        guard let firstNewline = input.firstIndex(of: "\n") else { return input }
+        let bodyStart = input.index(after: firstNewline)
+        let bodyEnd = input.index(input.endIndex, offsetBy: -3)
+        guard bodyStart <= bodyEnd else { return input }
+        return String(input[bodyStart..<bodyEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripLeadingPreamble(_ input: String) -> String {
+        guard let newline = input.firstIndex(of: "\n") else { return input }
+        let firstLine = input[..<newline].trimmingCharacters(in: .whitespaces)
+        guard firstLine.hasSuffix(":") else { return input }
+        let lower = firstLine.lowercased()
+        guard preamblePrefixes.contains(where: { lower.hasPrefix($0) }) else { return input }
+        let remainder = input[input.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? input : remainder
+    }
+
+    private static func stripWrappingQuotes(_ input: String) -> String {
+        guard input.count >= 2 else { return input }
+        let pairs: [(Character, Character)] = [("\"", "\""), ("“", "”")]
+        for (open, close) in pairs where input.first == open && input.last == close {
+            let inner = input.dropFirst().dropLast()
+            // Avoid stripping quotes when the text contains two separate quoted passages.
+            if !inner.contains(close) {
+                return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return input
+    }
+
+    private static func collapseExcessBlankLines(_ input: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"\n{3,}"#) else { return input }
+        let range = NSRange(input.startIndex..., in: input)
+        return regex.stringByReplacingMatches(in: input, range: range, withTemplate: "\n\n")
+    }
+}
+
 /// Deterministic Rambler-style transcript cleaner: removes fillers, resolves common
 /// self-corrections, collapses stutters, and restores punctuation and capitalization.
 struct RuleBasedDictationCleaner: DictationTextRefining {
     var supportsLocalLLM: Bool { false }
-    func prewarm() {}
+    var promptModelAvailability: LocalLanguageModelAvailability { .unavailable }
+    func prewarm(for mode: DictationCleanupMode) {}
 
     func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
-        let text = mode == .smart
-            ? Self.cleanSmart(raw, sentenceStart: context.isSentenceStart)
-            : Self.cleanVerbatim(raw, sentenceStart: context.isSentenceStart)
+        let text = mode == .verbatim
+            ? Self.cleanVerbatim(raw, sentenceStart: context.isSentenceStart)
+            : Self.cleanSmart(raw, sentenceStart: context.isSentenceStart)
         return DictationCleanupResult(text: text, raw: raw, usedLocalLLM: false)
     }
 
@@ -740,7 +1140,11 @@ enum DictationInsertionFormatter {
         "August", "September", "October", "November", "December"
     ]
 
-    static func format(_ text: String, context: DictationCleanupContext) -> String {
+    static func format(
+        _ text: String,
+        context: DictationCleanupContext,
+        preserveLeadingCase: Bool = false
+    ) -> String {
         var value = text.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else { return "" }
 
@@ -749,7 +1153,7 @@ enum DictationInsertionFormatter {
         let continuingSentence = !context.isSentenceStart && !before.isEmpty
         let nextNonSpaceAfter = after.drop(while: { $0 == " " || $0 == "\t" }).first
 
-        if continuingSentence && !value.hasPrefix("\n") {
+        if continuingSentence && !value.hasPrefix("\n") && !preserveLeadingCase && !value.contains("\n") {
             value = adjustLeadingCaseForMidSentence(value)
         }
 
