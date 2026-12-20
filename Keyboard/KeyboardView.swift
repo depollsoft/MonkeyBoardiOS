@@ -12,6 +12,7 @@ protocol KeyboardHost: AnyObject {
     var returnType: UIReturnKeyType { get }
     var isPreview: Bool { get }
     var hasFullAccess: Bool { get }
+    var allowsClipboardHistory: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
     func openURL(_ url: URL) -> Bool
     func dismissKeyboard()
@@ -22,6 +23,7 @@ protocol KeyboardHost: AnyObject {
 
 extension KeyboardHost {
     var documentIdentifier: UUID? { nil }
+    var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
     func openURL(_ url: URL) -> Bool { false }
 }
 
@@ -65,6 +67,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
     private let suggestions: SuggestionBar
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
+    private let clipboardButton = ToolbarActionButton(systemImage: "clock.arrow.circlepath", label: "Clipboard history", identifier: "key.clipboard")
+    private let emojiButton = ToolbarActionButton(systemImage: "face.smiling", label: "Emoji", identifier: "key.emoji")
+    private let clipboard: ClipboardHistory
+    private let pasteboard: () -> UIPasteboard
+    private var clipboardActive = false
+    private var skipSheetCopy = false
+    private var clipboardContext: (documentID: UUID?, allowed: Bool)?
+    private var toolDocumentID: UUID?
+    private var toolbarButtons: [ToolbarActionButton] { [settingsButton, clipboardButton, emojiButton, dismissButton] }
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
     private var pinchStartDistance: CGFloat = 0
     private var pinchHandled = false
@@ -115,7 +126,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
+         clipboard: ClipboardHistory = ClipboardHistory(),
+         pasteboard: @escaping () -> UIPasteboard = { .general },
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
+        self.pasteboard = pasteboard
+        self.clipboard = clipboard
         self.dictation = dictation
         self.loadPreferences = loadPreferences
         self.preferences = loadPreferences()
@@ -125,16 +140,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         isMultipleTouchEnabled = true
         Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
         Task.detached(priority: .utility) { _ = ContextLanguageModel.shared }
-        settingsButton.onFeedback = { [weak self] in self?.keyFeedback() }
-        settingsButton.onTap = { [weak self] in
-            self?.showSettings()
+        for button in toolbarButtons {
+            button.onFeedback = { [weak self] in self?.keyFeedback() }
+            addSubview(button)
         }
-        addSubview(settingsButton)
-        dismissButton.onFeedback = { [weak self] in self?.keyFeedback() }
-        dismissButton.onTap = { [weak self] in
-            self?.host?.dismissKeyboard()
-        }
-        addSubview(dismissButton)
+        settingsButton.onTap = { [weak self] in self?.showSettings() }
+        clipboardButton.onTap = { [weak self] in self?.showClipboard() }
+        emojiButton.onTap = { [weak self] in self?.showEmoji() }
+        dismissButton.onTap = { [weak self] in self?.host?.dismissKeyboard() }
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesBegan = false
@@ -151,6 +164,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             selector: #selector(reduceTransparencyChanged),
             name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(refreshClipboard), name: UIPasteboard.changedNotification, object: nil
         )
         addSubview(suggestions)
         suggestions.onChoose = { [weak self] context, word, isLiteral in
@@ -211,8 +227,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         for button in buttons {
             button.applyTheme(preferences.theme)
         }
-        settingsButton.applyTheme(preferences.theme)
-        dismissButton.applyTheme(preferences.theme)
+        toolbarButtons.forEach { $0.applyTheme(preferences.theme) }
         suggestions.applyTheme(preferences.theme)
     }
 
@@ -233,9 +248,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                                     tools: preferences.tools, safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
                                     splitEnabled: preferences.split, numberRow: preferences.numbers,
                                     bottomPadding: bottomPadding)
-        settingsButton.isHidden = panel != nil
+        toolbarButtons.forEach { $0.isHidden = panel != nil }
+        clipboardButton.frame = layout.clipboardFrame
+        emojiButton.frame = layout.emojiFrame
         settingsButton.frame = layout.settingsFrame
-        dismissButton.isHidden = panel != nil
         dismissButton.frame = layout.dismissFrame
         suggestions.frame = layout.suggestionFrame
         let rebuild = lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
@@ -320,8 +336,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 button.onSettings = { [weak self] in self?.showSettings() }
                 button.onPaste = { [weak self] text in
                     guard let self else { return }
-                    self.host?.apply(.insert(text))
-                    self.sync(cursorMoved: true)
+                    self.recordClip(text)
+                    self.insertToolText(text)
                 }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
                 button.onMoveCursor = { [weak self] offset in
@@ -337,8 +353,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 buttons.forEach { $0.isHidden = true }
                 bringSubviewToFront(panel)
             } else {
-                bringSubviewToFront(settingsButton)
-                bringSubviewToFront(dismissButton)
+                toolbarButtons.forEach { bringSubviewToFront($0) }
             }
             refreshKeys()
         }
@@ -361,6 +376,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
+            setClipboardActive(false)
             cancelGapSwipe()
             cancelDictation()
         }
@@ -369,7 +385,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { prepareHaptics() }
+        if window != nil {
+            prepareHaptics()
+            // Attachment alone does not mean the practice keyboard is active.
+            if clipboardActive { refreshClipboard() }
+        }
     }
 
     private func rebuildHitTestGrid() {
@@ -610,11 +630,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func resolveToolbarHit(at point: CGPoint) -> UIView? {
         var targets = [(view: UIView, frame: CGRect)]()
-        if !settingsButton.isHidden {
-            targets.append((settingsButton, settingsButton.frame))
-        }
-        if !dismissButton.isHidden {
-            targets.append((dismissButton, dismissButton.frame))
+        for button in toolbarButtons where !button.isHidden {
+            targets.append((button, button.frame))
         }
         for button in buttons where !button.isHidden && button.frame.minY < 16 {
             targets.append((button.preferredToolbarHitTarget, button.frame))
@@ -908,6 +925,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if dictationPanel != nil, dictationDocumentID != host.documentIdentifier {
             cancelDictation()
         }
+        if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
+        syncClipboard()
         let previous = state.shift
         if cursorMoved {
             state.movedCursor()
@@ -1575,28 +1594,134 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 dictation.cancel()
             }
         }
+        toolDocumentID = nil
         suggestions.isHidden = false
+        toolbarButtons.forEach { $0.isHidden = false }
         setNeedsLayout()
         panel?.removeFromSuperview()
         panel = nil
         buttons.forEach { $0.isHidden = false }
     }
 
-    private func panelContent(_ title: String, message: String? = nil) -> UIStackView {
-        dismissPanel()
+    private func presentPanel(_ view: UIView) {
         cancelGapSwipe()
         buttons.forEach {
             $0.cancelAllTracking()
             $0.isHidden = true
         }
         suggestions.isHidden = true
-        settingsButton.isHidden = true
-        dismissButton.isHidden = true
+        toolbarButtons.forEach { $0.isHidden = true }
+        view.frame = panelFrame
+        view.accessibilityViewIsModal = true
+        addSubview(view)
+        panel = view
+    }
+
+    func setClipboardActive(_ active: Bool, coveredBySheet: Bool = false) {
+        if coveredBySheet { skipSheetCopy = true }
+        clipboardActive = active && !coveredBySheet
+        if clipboardActive {
+            refreshClipboard()
+        } else if panel is EmojiPanel || panel is ClipboardPanel {
+            dismissPanel()
+        }
+    }
+
+    @objc private func refreshClipboard() {
+        syncClipboard(forceRefresh: true)
+    }
+
+    private func syncClipboard(forceRefresh: Bool = false) {
+        guard let host, forceRefresh || clipboardActive || panel is ClipboardPanel else { return }
+        let documentID = host.documentIdentifier
+        let allowed = host.allowsClipboardHistory
+        // Field traits can change without the host assigning a new document ID.
+        if clipboardContext?.documentID != documentID || clipboardContext?.allowed != allowed {
+            clipboardContext = (documentID, allowed)
+            if panel is ClipboardPanel { dismissPanel() }
+        } else if !forceRefresh {
+            return
+        }
+
+        guard clipboardActive, window != nil, allowed else { return }
+        let skipCopy = skipSheetCopy
+        skipSheetCopy = false
+        guard clipboard.enabled else { return }
+        let board = pasteboard()
+        let changed = try? clipboard.capture(changeCount: board.changeCount) {
+            // Count copies made behind a sheet as seen without reading their contents.
+            guard !skipCopy, board.hasStrings, !board.types.contains("org.nspasteboard.ConcealedType") else { return nil }
+            return board.string
+        }
+        if changed == true { (panel as? ClipboardPanel)?.reload() }
+    }
+
+    private func closeTool(returningTo button: UIView) {
+        keyFeedback()
+        dismissPanel()
+        UIAccessibility.post(notification: .screenChanged, argument: button)
+    }
+
+    private func showEmoji() {
+        dismissPanel()
+        toolDocumentID = host?.documentIdentifier
+        let view = EmojiPanel(preferences: preferences)
+        view.onFeedback = { [weak self] in self?.keyFeedback() }
+        view.onInsert = { [weak self] glyph in self?.insertToolText(glyph) }
+        view.onDelete = { [weak self] in self?.press(.backspace) }
+        view.onClose = { [weak self] in
+            guard let self else { return }
+            self.closeTool(returningTo: self.emojiButton)
+        }
+        presentPanel(view)
+        UIAccessibility.post(notification: .screenChanged, argument: view)
+    }
+
+    private func showClipboard() {
+        guard let host else { return }
+        dismissPanel()
+        toolDocumentID = host.documentIdentifier
+        refreshClipboard()
+        let view = ClipboardPanel(history: clipboard, allowed: host.allowsClipboardHistory,
+                                  fullAccess: host.hasFullAccess, preview: host.isPreview)
+        view.onClose = { [weak self] in
+            guard let self else { return }
+            self.closeTool(returningTo: self.clipboardButton)
+        }
+        view.onEnable = { [weak self] in self?.refreshClipboard() }
+        view.onInsert = { [weak self] text in
+            guard let self, self.host?.allowsClipboardHistory == true,
+                  self.toolDocumentID == self.host?.documentIdentifier else { return }
+            self.closeTool(returningTo: self.clipboardButton)
+            self.insertToolText(text)
+        }
+        presentPanel(view)
+        UIAccessibility.post(notification: .screenChanged, argument: view)
+    }
+
+    private func recordClip(_ text: String) {
+        guard clipboardActive, host?.allowsClipboardHistory == true, clipboard.enabled,
+              !pasteboard().types.contains("org.nspasteboard.ConcealedType") else { return }
+        // A storage failure must never interrupt a regular paste.
+        try? clipboard.record(text)
+        (panel as? ClipboardPanel)?.reload()
+    }
+
+    private func insertToolText(_ text: String) {
+        guard let host else { return }
+        swipeInsertion = nil
+        dictationInsertion = nil
+        correction = nil
+        keepSpellingContext = nil
+        clearTapTrace()
+        host.apply(.insert(text))
+        sync(cursorMoved: true)
+    }
+
+    private func panelContent(_ title: String, message: String? = nil) -> UIStackView {
+        dismissPanel()
         let container = UIView()
-        container.frame = panelFrame
-        container.accessibilityViewIsModal = true
-        addSubview(container)
-        panel = container
+        presentPanel(container)
 
         let close = UIButton(type: .close)
         close.accessibilityLabel = "Back to keyboard"
@@ -1664,7 +1789,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         dismissPanel()
         let settings = KeyboardSettings(preferences: preferences, preview: host?.isPreview == true,
                                         fullAccess: host?.hasFullAccess ?? true)
-        settings.frame = panelFrame
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences
@@ -1691,16 +1815,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             self.sync(cursorMoved: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.settingsButton)
         }
-        cancelGapSwipe()
-        buttons.forEach {
-            $0.cancelAllTracking()
-            $0.isHidden = true
-        }
-        suggestions.isHidden = true
-        settingsButton.isHidden = true
-        dismissButton.isHidden = true
-        addSubview(settings)
-        panel = settings
+        presentPanel(settings)
         UIAccessibility.post(notification: .screenChanged, argument: settings)
     }
 
@@ -1736,7 +1851,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func presentDictationPanel() -> DictationPanel {
         dismissPanel()
         let view = DictationPanel(smartCleanup: preferences.smartDictation)
-        view.frame = panelFrame
         view.onCancel = { [weak self] in
             self?.keyFeedback()
             self?.dictation.cancel()
@@ -1766,16 +1880,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 self.dictation.cancel()
             }
         }
-        cancelGapSwipe()
-        buttons.forEach {
-            $0.cancelAllTracking()
-            $0.isHidden = true
-        }
-        suggestions.isHidden = true
-        settingsButton.isHidden = true
-        dismissButton.isHidden = true
-        addSubview(view)
-        panel = view
+        presentPanel(view)
         dictationPanel = view
         UIAccessibility.post(notification: .screenChanged, argument: view)
         return view

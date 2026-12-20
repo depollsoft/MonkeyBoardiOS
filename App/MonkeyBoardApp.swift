@@ -23,6 +23,8 @@ private enum UITestSupport {
             ?? KeyboardPreferences(defaults: defaults)
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
+        try? ClipboardHistory().setEnabled(false)
+        RecentEmoji().clear()
         UIPasteboard.general.items = []
         return clean
     }
@@ -197,6 +199,9 @@ private struct Playground: View {
         .onAppear {
             sample.reloadPreferences()
             sample.focus()
+        }
+        .onChange(of: scenePhase == .active && !showSetup && !showDictionary, initial: true) { _, active in
+            sample.keyboard.setClipboardActive(active, coveredBySheet: showSetup || showDictionary)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }

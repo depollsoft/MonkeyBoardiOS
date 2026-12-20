@@ -19,6 +19,16 @@ struct TypingState {
         .cellularEID, .cellularIMEI
     ]
 
+    static func allowsClipboardHistory(contentType: UITextContentType?, isSecure: Bool) -> Bool {
+        guard !isSecure else { return false }
+        switch contentType {
+        case .username, .password, .newPassword, .oneTimeCode, .creditCardNumber, .creditCardSecurityCode,
+             .creditCardExpiration, .creditCardExpirationMonth, .creditCardExpirationYear, .cellularEID, .cellularIMEI:
+            return false
+        default: return true
+        }
+    }
+
     static func allowsCorrection(
         autocorrectionType: UITextAutocorrectionType? = nil,
         keyboardType: UIKeyboardType? = nil,

@@ -365,6 +365,97 @@ final class KeyboardFeaturesUITests: XCTestCase {
         return driver
     }
 
+    private func capturePanel(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testEmojiSearchVariantsAndRecents() {
+        let kb = makeDriver()
+        let app = kb.app
+        func emoji(_ glyph: String) -> XCUIElement {
+            app.descendants(matching: .any)["emoji.\(glyph)"].firstMatch
+        }
+        capturePanel("toolbar")
+        kb.tapKey("emoji")
+        XCTAssertTrue(waitFor(emoji("😀")))
+        capturePanel("picker")
+        emoji("😀").tap()
+        kb.assertEditor("😀")
+        app.buttons["emoji.category.2"].tap()
+        emoji("👋").press(forDuration: 0.6)
+        XCTAssertTrue(waitFor(emoji("👋🏽")))
+        capturePanel("tones")
+        emoji("👋🏽").tap()
+        kb.assertEditor("😀👋🏽")
+        app.buttons["Delete"].tap()
+        kb.assertEditor("😀")
+        app.buttons["emoji.search"].tap()
+        for letter in "rocket" { app.buttons["emoji.search.\(letter)"].firstMatch.tap() }
+        kb.assertEditor("😀")
+        capturePanel("search")
+        emoji("🚀").tap()
+        kb.assertEditor("😀🚀")
+        app.buttons["Back to keyboard"].tap()
+        kb.tapKey("emoji")
+        XCTAssertTrue(waitFor(emoji("🚀")))
+        XCTAssertTrue(emoji("👋🏽").exists)
+        app.buttons["Back to keyboard"].tap()
+        kb.tapKey("a")
+        kb.assertEditor("😀🚀a")
+    }
+
+    func testPracticeSheetsCloseHistoryAndResumeCaptureOnDismissal() {
+        let kb = makeDriver()
+        let app = kb.app
+        kb.tapKey("clipboard")
+        app.switches["Save copied text"].tap()
+        for (index, buttons) in [("Set Up", "Done"), ("openDictionary", "dictionary.done")].enumerated() {
+            app.buttons[buttons.0].tap()
+            app.buttons[buttons.1].tap()
+            XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
+            kb.tapKey("a")
+            app.buttons["Copy"].tap()
+            kb.tapKey("clipboard")
+            XCTAssertTrue(waitFor(app.cells["clipboard.item.\(index)"]))
+        }
+        app.switches["Save copied text"].tap()
+        app.buttons["Back to keyboard"].tap()
+    }
+
+    func testClipboardCaptureReuseAndClear() {
+        let kb = makeDriver()
+        let app = kb.app
+        kb.tapKey("clipboard")
+        let toggle = app.switches["Save copied text"]
+        XCTAssertTrue(waitFor(toggle))
+        capturePanel("clipboard-off")
+        toggle.tap()
+        app.buttons["Back to keyboard"].tap()
+        for word in ["cat", "dog"] {
+            kb.typeKeys(word.map(String.init))
+            app.buttons["Copy"].tap()
+            app.buttons["Clear"].tap()
+        }
+        kb.tapKey("clipboard")
+        let older = app.cells["clipboard.item.1"]
+        XCTAssertTrue(waitFor(older))
+        capturePanel("history")
+        older.tap()
+        kb.assertEditor("Cat")
+        kb.tapKey("clipboard")
+        app.buttons["Remove clip"].firstMatch.tap()
+        XCTAssertFalse(older.exists)
+        app.buttons["Clear clipboard history"].tap()
+        XCTAssertFalse(app.cells["clipboard.item.0"].exists)
+        toggle.tap()
+        app.buttons["Back to keyboard"].tap()
+        kb.tapKey("pasteText")
+        kb.assertEditor("CatDog")
+    }
+
     func testOnDeviceDictationCleanupRawToggleAndUndo() {
         let kb = makeDriver()
         let app = kb.app
