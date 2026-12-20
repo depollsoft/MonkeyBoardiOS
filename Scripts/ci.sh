@@ -181,8 +181,9 @@ run_test_suite() {
   shift 5
   local extra_build_flags=("$@")
 
-  local t0 t1 status=0
+  local t_build0 t_build1 t_test0 t_test1 status=0
   local test_log="$work/${kind}-test.log"
+  local boot_file="$work/${kind}-boot.sec"
   local filter_args=()
   for spec in "${only_testing[@]+"${only_testing[@]}"}"; do
     filter_args+=("-only-testing:$spec")
@@ -196,10 +197,25 @@ run_test_suite() {
     retry_args=(-retry-tests-on-failure -test-iterations "$retry_ui")
   fi
 
-  rm -rf "$xcresult"
-  echo "==> Building and running $label (scheme $scheme) on $udid"
-  t0="$(now_sec)"
+  echo "==> Building $label (scheme $scheme)"
+  t_build0="$(now_sec)"
   xcodebuild \
+    -project MonkeyBoard.xcodeproj \
+    -scheme "$scheme" \
+    -derivedDataPath "$derived_data" \
+    -destination "platform=iOS Simulator,id=$udid" \
+    -enableCodeCoverage NO \
+    "${common_build_flags[@]}" \
+    "${extra_build_flags[@]+"${extra_build_flags[@]}"}" \
+    -quiet \
+    build-for-testing
+  t_build1="$(now_sec)"
+  echo "[timing] ${kind}_build=$(elapsed_sec "$t_build0" "$t_build1")s"
+
+  rm -rf "$xcresult" "$boot_file"
+  echo "==> Running $label on $udid"
+  t_test0="$(now_sec)"
+  if xcodebuild \
     -project MonkeyBoard.xcodeproj \
     -scheme "$scheme" \
     -derivedDataPath "$derived_data" \
@@ -208,13 +224,40 @@ run_test_suite() {
     -enableCodeCoverage NO \
     -resultBundlePath "$xcresult" \
     -collect-test-diagnostics never \
-    "${common_build_flags[@]}" \
-    "${extra_build_flags[@]+"${extra_build_flags[@]}"}" \
     "${retry_args[@]+"${retry_args[@]}"}" \
     "${filter_args[@]+"${filter_args[@]}"}" \
-    test >"$test_log" 2>&1 || status=$?
-  t1="$(now_sec)"
-  echo "[timing] ${kind}_test=$(elapsed_sec "$t0" "$t1")s"
+    test-without-building 2>&1 \
+    | python3 -u -c '
+import re, sys, time
+
+log_path, boot_path = sys.argv[1], sys.argv[2]
+milestone_re = re.compile(
+    r"Testing started|Test Suite \x27All tests\x27 started|DTServiceHubClient|Failing tests:|\*\* TEST EXECUTE|Testing failed:"
+)
+t0 = time.monotonic()
+boot_recorded = False
+
+with open(log_path, "w", encoding="utf-8", errors="replace") as out:
+    for line in sys.stdin:
+        out.write(line)
+        if milestone_re.search(line):
+            elapsed = time.monotonic() - t0
+            print(f"  [+{elapsed:5.1f}s] {line.rstrip()}", flush=True)
+            if not boot_recorded and "Test Suite \x27All tests\x27 started" in line:
+                boot_recorded = True
+                with open(boot_path, "w", encoding="utf-8") as bf:
+                    bf.write(f"{elapsed:.1f}\n")
+' "$test_log" "$boot_file"
+  then
+    status=0
+  else
+    status=${PIPESTATUS[0]}
+  fi
+  t_test1="$(now_sec)"
+  if [[ -f "$boot_file" ]]; then
+    echo "[timing] ${kind}_boot=$(cat "$boot_file")s"
+  fi
+  echo "[timing] ${kind}_test=$(elapsed_sec "$t_test0" "$t_test1")s"
 
   python3 Scripts/report-xcresult.py --log "$test_log" --status "$status" "$xcresult" "$label" || true
   if [[ $status -ne 0 ]]; then

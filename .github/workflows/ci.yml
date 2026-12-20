@@ -32,12 +32,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Xcode SDK precompiled modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/MonkeyBoardDerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKStatCaches.noindex
+          key: xcode-sdk-v1-${{ runner.os }}-xcode27.1-unit-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-sdk-v1-${{ runner.os }}-xcode27.1-unit-
+            xcode-sdk-v1-${{ runner.os }}-xcode27.1-
       - name: Validate delivery configuration
         run: Scripts/ci.sh --delivery
       - name: Build and run unit tests
         run: |
           Scripts/ci.sh --unit \
-            --derived-data "$RUNNER_TEMP/DerivedData-unit" \
+            --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData" \
             --result-bundle "$RUNNER_TEMP/UnitTests.xcresult"
 
   ui-tests:
@@ -63,6 +74,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Xcode SDK precompiled modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/MonkeyBoardDerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKStatCaches.noindex
+          key: xcode-sdk-v1-${{ runner.os }}-xcode27.1-ui-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-sdk-v1-${{ runner.os }}-xcode27.1-ui-
+            xcode-sdk-v1-${{ runner.os }}-xcode27.1-
       - name: Build and run UI tests (${{ matrix.shard }})
         env:
           ONLY_TESTING: ${{ matrix.only_testing }}
@@ -71,7 +93,7 @@ jobs:
           args=(
             --ui
             --retry-ui 2
-            --derived-data "$RUNNER_TEMP/DerivedData-ui"
+            --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData"
             --result-bundle "$RUNNER_TEMP/UITests-${{ matrix.shard }}.xcresult"
           )
           for spec in $ONLY_TESTING; do
@@ -93,8 +115,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Xcode SDK precompiled modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/MonkeyBoardDerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKStatCaches.noindex
+          key: xcode-sdk-v1-${{ runner.os }}-xcode27.1-archive-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-sdk-v1-${{ runner.os }}-xcode27.1-archive-
       - name: Build and verify unsigned device archive
         run: |
           Scripts/ci.sh --archive --ci-archive \
-            --derived-data "$RUNNER_TEMP/DerivedData-archive" \
+            --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData" \
             --archive-path "$RUNNER_TEMP/MonkeyBoard.xcarchive"
