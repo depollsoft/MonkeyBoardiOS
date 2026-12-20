@@ -282,6 +282,19 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("Let's go. Ill be ")
     }
 
+    func testCompleteAcrossATypoAndKeepARealWord() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeKeys(["s", "e", "e", "space", "y", "o", "u", "space", "t", "o", "m", "r", "o"])
+        let tomorrow = kb.app.buttons["Insert tomorrow"]
+        XCTAssertTrue(waitFor(tomorrow))
+        tomorrow.tap()
+        kb.assertEditor("See you tomorrow ")
+        kb.typeKeys([".", "space", "d", "i", "d", "space", "y", "o", "u", "space", "n", "o", "w"])
+        XCTAssertTrue(waitFor(kb.app.buttons["Insert know"]))
+        kb.tapKey("space")
+        kb.assertEditor("See you tomorrow. Did you now ")
+    }
+
     func testCompleteThenPunctuate() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app

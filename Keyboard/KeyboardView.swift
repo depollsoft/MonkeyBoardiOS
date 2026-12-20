@@ -1416,7 +1416,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
-                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix) {
+                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix,
+                                                    extending: liveContext.surrounding == context.surrounding ? context.prefix : nil) {
             effectiveContext = liveContext
         } else {
             return
@@ -1432,8 +1433,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
     }
 
-    static func completionMatchesTypedPrefix(_ completion: String, typed: String) -> Bool {
-        Completions.matchesTypedPrefix(completion, typed: typed)
+    static func completionMatchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
+        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous)
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {
