@@ -272,12 +272,17 @@ struct ContextLanguageModel: Sendable {
             active?.releaseCachedMemory()
         }
 
+        var isLoaded: Bool {
+            lock.withLock { loaded != nil }
+        }
+
         func clear() {
             lock.withLock { loaded = nil }
         }
     }
 
     private static let cache = Cache()
+    static var isSharedLoaded: Bool { cache.isLoaded }
     static var shared: ContextLanguageModel { cache.current }
     static func releaseSharedTransientMemory() { cache.releaseCachedMemoryIfLoaded() }
     static func clearCache() { cache.clear() }

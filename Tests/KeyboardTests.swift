@@ -6487,6 +6487,14 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     @MainActor
+    func testKeyboardViewControllerDidReceiveMemoryWarningBeforeLayout() {
+        let controller = KeyboardViewController()
+        controller.didReceiveMemoryWarning()
+        XCTAssertFalse(controller.isViewLoaded, "Memory warning before viewDidLoad should not force view creation")
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
     func testKeyboardViewControllerMemoryWarningShedsOffScreenKeysAndRecovers() throws {
         let controller = KeyboardViewController()
         controller.loadViewIfNeeded()
@@ -6515,7 +6523,6 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertGreaterThan(keyboard.subviews.compactMap { $0 as? KeyButton }.count, 35)
     }
 
-    #if !targetEnvironment(macCatalyst)
     @MainActor
     func testOnScreenMemoryWarningKeepsKeyboardVisible() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 466, height: 255))

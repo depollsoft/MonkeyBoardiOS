@@ -63,12 +63,17 @@ struct SwipeLexicon: Sendable {
             }
         }
 
+        var isLoaded: Bool {
+            lock.withLock { loaded != nil }
+        }
+
         func clear() {
             lock.withLock { loaded = nil }
         }
     }
 
     private static let cache = Cache()
+    static var isLoaded: Bool { cache.isLoaded }
     static var shared: SwipeLexicon { cache.current }
     static func clearCache() { cache.clear() }
 

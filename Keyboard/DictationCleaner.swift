@@ -61,6 +61,8 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     #if canImport(FoundationModels)
     private let lock = NSLock()
     private var prewarmedSession: AnyObject?
+    private var prewarmGeneration: UInt64 = 0
+    private var prewarmTask: Task<Void, Never>?
     #endif
 
     var supportsLocalLLM: Bool {
@@ -75,25 +77,46 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
 
     func releasePrewarmedSession() {
         #if canImport(FoundationModels)
-        lock.withLock {
+        let task: Task<Void, Never>? = lock.withLock {
+            prewarmGeneration &+= 1
             prewarmedSession = nil
+            let active = prewarmTask
+            prewarmTask = nil
+            return active
         }
+        task?.cancel()
         #endif
     }
 
     func prewarm() {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            Task.detached(priority: .utility) { [weak self] in
-                guard let self else { return }
+            let (generation, previousTask): (UInt64, Task<Void, Never>?) = lock.withLock {
+                prewarmGeneration &+= 1
+                let previous = prewarmTask
+                prewarmTask = nil
+                return (prewarmGeneration, previous)
+            }
+            previousTask?.cancel()
+            let task = Task.detached(priority: .utility) { [weak self] in
+                guard !Task.isCancelled, let self else { return }
                 let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-                guard model.isAvailable else { return }
+                guard !Task.isCancelled, model.isAvailable else { return }
                 let session = LanguageModelSession(model: model, instructions: Self.llmInstructions)
+                guard !Task.isCancelled else { return }
                 session.prewarm()
                 self.lock.withLock {
+                    guard !Task.isCancelled, self.prewarmGeneration == generation else { return }
                     self.prewarmedSession = session
+                    self.prewarmTask = nil
                 }
             }
+            let cancelled = lock.withLock { () -> Bool in
+                guard prewarmGeneration == generation else { return true }
+                prewarmTask = task
+                return false
+            }
+            if cancelled { task.cancel() }
         }
         #endif
     }

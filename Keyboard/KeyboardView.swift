@@ -478,11 +478,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func scheduleLanguageModelWarmup() {
         guard warmupTask == nil else { return }
+        guard !SwipeLexicon.isLoaded || !ContextLanguageModel.isSharedLoaded else { return }
         let needsModels = preferences.swipe || host?.allowsCorrection != false
         guard needsModels else { return }
         warmupTask = Task.detached(priority: .utility) { [weak self] in
-            // Let the first frame render before parsing the lexicon and context tables.
-            try? await Task.sleep(for: .milliseconds(150))
+            // Load sequentially off the main thread so launch memory peaks do not overlap.
             guard !Task.isCancelled else { return }
             _ = SwipeLexicon.shared
             guard !Task.isCancelled else { return }
@@ -2057,6 +2057,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     func releaseCachedMemory() {
         warmupTask?.cancel()
         warmupTask = nil
+        suggestions.cancelPendingUpdate()
         releaseTransientMemory()
         suggestions.completions.releaseMemory()
         if window == nil {
