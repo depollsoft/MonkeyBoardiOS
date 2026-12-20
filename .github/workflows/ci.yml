@@ -61,8 +61,10 @@ jobs:
         include:
           - shard: core
             only_testing: KeyboardUITests/KeyboardCoreUITests
+            simulator_runtime: '27.2'
           - shard: features
             only_testing: KeyboardUITests/KeyboardFeaturesUITests
+            simulator_runtime: '27.0'
     concurrency:
       group: keyboard-ci-ui-${{ matrix.shard }}-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -86,6 +88,7 @@ jobs:
       - name: Build and run UI tests (${{ matrix.shard }})
         env:
           ONLY_TESTING: ${{ matrix.only_testing }}
+          SIMULATOR_RUNTIME: ${{ matrix.simulator_runtime }}
         run: |
           set -euo pipefail
           args=(

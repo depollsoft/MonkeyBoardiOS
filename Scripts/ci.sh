@@ -141,10 +141,12 @@ select_simulator() {
     echo "$SIMULATOR_UDID"
     return
   fi
-  xcrun simctl list devices available -j | IS_CI="${CI:-false}" python3 -c '
+  xcrun simctl list devices available -j | IS_CI="${CI:-false}" PREFERRED_RUNTIME="${SIMULATOR_RUNTIME:-}" python3 -c '
 import json, os, re, sys
 
 is_ci = os.environ.get("IS_CI", "").lower() == "true"
+preferred_raw = os.environ.get("PREFERRED_RUNTIME", "").strip()
+preferred_ver = tuple(map(int, re.findall(r"\d+", preferred_raw))) if preferred_raw else ()
 
 choices = []
 for runtime, devices in json.load(sys.stdin)["devices"].items():
@@ -153,11 +155,13 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
     version = tuple(map(int, re.findall(r"\d+", runtime)))
     if version < (18,):
         continue
+    runtime_match = (not preferred_ver) or (version == preferred_ver)
     for device in devices:
         model = device["deviceTypeIdentifier"].split(".")[-1]
         if model.startswith("iPhone-"):
             prefer_booted = (not is_ci) and (device.get("state") == "Booted")
             choices.append((
+                runtime_match,
                 "Duo" not in model,
                 version,
                 prefer_booted,
@@ -171,8 +175,39 @@ for runtime, devices in json.load(sys.stdin)["devices"].items():
 if not choices:
     sys.exit("No compatible iPhone simulator found")
 best = max(choices)
-print(f"{best[5]}|{best[6]}|iOS {best[7]}")
+print(f"{best[6]}|{best[7]}|iOS {best[8]}")
 '
+}
+
+shutdown_simulator() {
+  local udid="$1"
+  if [[ -z "$udid" ]]; then
+    return
+  fi
+  python3 - "$udid" <<'PY' >/dev/null 2>&1 || true
+import subprocess, sys
+try:
+    subprocess.run(["xcrun", "simctl", "shutdown", sys.argv[1]], timeout=15, check=False)
+except subprocess.TimeoutExpired:
+    pass
+PY
+}
+
+is_runner_init_infra_failure() {
+  local log_path="$1"
+  python3 - "$log_path" <<'PY'
+import re, sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace") if Path(sys.argv[1]).is_file() else ""
+case_re = re.compile(r"Test [Cc]ase '[^']+' (?:passed|failed|skipped)")
+infra_re = re.compile(
+    r"failed to initialize for UI testing|Timed out waiting for AX|DTServiceHubClient|The test runner hung"
+)
+if not case_re.search(text) and infra_re.search(text):
+    sys.exit(0)
+sys.exit(1)
+PY
 }
 
 run_test_suite() {
@@ -221,22 +256,28 @@ run_test_suite() {
   t_build1="$(now_sec)"
   echo "[timing] ${kind}_build=$(elapsed_sec "$t_build0" "$t_build1")s"
 
-  rm -rf "$xcresult" "$boot_file"
-  echo "==> Running $label ($destination)"
-  t_test0="$(now_sec)"
-  if xcodebuild \
-    -project MonkeyBoard.xcodeproj \
-    -scheme "$scheme" \
-    -derivedDataPath "$derived_data" \
-    -destination "$destination" \
-    "${parallel_args[@]}" \
-    -enableCodeCoverage NO \
-    -resultBundlePath "$xcresult" \
-    -collect-test-diagnostics never \
-    "${retry_args[@]+"${retry_args[@]}"}" \
-    "${filter_args[@]+"${filter_args[@]}"}" \
-    test-without-building 2>&1 \
-    | python3 -u -c '
+  local attempt
+  for attempt in 1 2; do
+    rm -rf "$xcresult" "$boot_file"
+    if [[ "$attempt" -eq 1 ]]; then
+      echo "==> Running $label ($destination)"
+    else
+      echo "==> Retrying $label ($destination) after simulator runner init failure (attempt 2/2)"
+    fi
+    t_test0="$(now_sec)"
+    if xcodebuild \
+      -project MonkeyBoard.xcodeproj \
+      -scheme "$scheme" \
+      -derivedDataPath "$derived_data" \
+      -destination "$destination" \
+      "${parallel_args[@]}" \
+      -enableCodeCoverage NO \
+      -resultBundlePath "$xcresult" \
+      -collect-test-diagnostics never \
+      "${retry_args[@]+"${retry_args[@]}"}" \
+      "${filter_args[@]+"${filter_args[@]}"}" \
+      test-without-building 2>&1 \
+      | python3 -u -c '
 import re, sys, time
 
 log_path, boot_path = sys.argv[1], sys.argv[2]
@@ -258,16 +299,29 @@ with open(log_path, "w", encoding="utf-8", errors="replace") as out:
                 with open(boot_path, "w", encoding="utf-8") as bf:
                     bf.write(f"{elapsed:.1f}\n")
 ' "$test_log" "$boot_file"
-  then
-    status=0
-  else
-    status=${PIPESTATUS[0]}
-  fi
-  t_test1="$(now_sec)"
-  if [[ -f "$boot_file" ]]; then
-    echo "[timing] ${kind}_boot=$(cat "$boot_file")s"
-  fi
-  echo "[timing] ${kind}_test=$(elapsed_sec "$t_test0" "$t_test1")s"
+    then
+      status=0
+    else
+      status=${PIPESTATUS[0]}
+    fi
+    t_test1="$(now_sec)"
+    if [[ -f "$boot_file" ]]; then
+      echo "[timing] ${kind}_boot=$(cat "$boot_file")s"
+    fi
+    echo "[timing] ${kind}_test=$(elapsed_sec "$t_test0" "$t_test1")s"
+
+    if [[ $status -eq 0 ]]; then
+      break
+    fi
+    if [[ "$attempt" -eq 1 && "$parallel_mode" != "catalyst" && -n "$simulator" ]] \
+      && is_runner_init_infra_failure "$test_log"; then
+      echo "::warning::Simulator/test-runner initialization failed with 0 executed tests; shutting down simulator and retrying once."
+      shutdown_simulator "$simulator"
+      sleep 2
+      continue
+    fi
+    break
+  done
 
   python3 Scripts/report-xcresult.py --log "$test_log" --status "$status" "$xcresult" "$label" || true
   if [[ $status -ne 0 ]]; then
