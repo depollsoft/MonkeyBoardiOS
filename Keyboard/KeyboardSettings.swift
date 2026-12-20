@@ -49,9 +49,25 @@ struct KeyboardPreferences: Equatable, Codable {
         }
     }
 
+    enum OneHanded: String, CaseIterable, Codable {
+        case left = "Left", off = "Off", right = "Right"
+
+        /// Moves one notch along the left <-> off <-> right rail (-1 = left, +1 = right).
+        func shifted(by direction: Int) -> OneHanded {
+            switch (self, direction) {
+            case (.off, ..<0): .left
+            case (.right, ..<0): .off
+            case (.off, 1...): .right
+            case (.left, 1...): .off
+            default: self
+            }
+        }
+    }
+
     var height: Height
     var tools: ToolPlacement
     var theme: Theme
+    var oneHanded: OneHanded
     var swipe: Bool
     var smartDictation: Bool
     var autoCorrect: Bool
@@ -72,6 +88,7 @@ struct KeyboardPreferences: Equatable, Codable {
         height = Height(rawValue: defaults.string(forKey: "keyboardHeight") ?? "") ?? .standard
         tools = ToolPlacement(rawValue: defaults.string(forKey: "toolPlacement") ?? "") ?? .toolbar
         theme = Theme(rawValue: defaults.string(forKey: "keyboardTheme") ?? "") ?? .adaptive
+        oneHanded = OneHanded(rawValue: defaults.string(forKey: "oneHandedMode") ?? "") ?? .off
         swipe = enabled("swipeTyping")
         smartDictation = enabled("smartDictation")
         autoCorrect = enabled("autoCorrect")
@@ -91,6 +108,7 @@ struct KeyboardPreferences: Equatable, Codable {
         height = try container.decodeIfPresent(Height.self, forKey: .height) ?? .standard
         tools = try container.decodeIfPresent(ToolPlacement.self, forKey: .tools) ?? .toolbar
         theme = try container.decodeIfPresent(Theme.self, forKey: .theme) ?? .adaptive
+        oneHanded = try container.decodeIfPresent(OneHanded.self, forKey: .oneHanded) ?? .off
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
         smartDictation = try container.decodeIfPresent(Bool.self, forKey: .smartDictation) ?? true
         autoCorrect = try container.decodeIfPresent(Bool.self, forKey: .autoCorrect) ?? true
@@ -111,6 +129,7 @@ struct KeyboardPreferences: Equatable, Codable {
         defaults.set(height.rawValue, forKey: "keyboardHeight")
         defaults.set(tools.rawValue, forKey: "toolPlacement")
         defaults.set(theme.rawValue, forKey: "keyboardTheme")
+        defaults.set(oneHanded.rawValue, forKey: "oneHandedMode")
         defaults.set(swipe, forKey: "swipeTyping")
         defaults.set(smartDictation, forKey: "smartDictation")
         defaults.set(autoCorrect, forKey: "autoCorrect")
@@ -165,6 +184,7 @@ struct KeyboardPreferences: Equatable, Codable {
         if let v = stringArg("keyboardHeight").flatMap(Height.init(rawValue:)) { height = v }
         if let v = stringArg("toolPlacement").flatMap(ToolPlacement.init(rawValue:)) { tools = v }
         if let v = stringArg("keyboardTheme").flatMap(Theme.init(rawValue:)) { theme = v }
+        if let v = stringArg("oneHandedMode").flatMap(OneHanded.init(rawValue:)) { oneHanded = v }
         if let v = boolArg("swipeTyping") { swipe = v }
         if let v = boolArg("smartDictation") { smartDictation = v }
         if let v = boolArg("autoCorrect") { autoCorrect = v }
@@ -412,6 +432,7 @@ final class KeyboardSettings: UIView {
         case 0:
             select(first, "Keyboard height", KeyboardPreferences.Height.allCases, \.height)
             select(first, "Tool placement", ToolPlacement.allCases, \.tools)
+            inlineSelect(first, "One-handed", KeyboardPreferences.OneHanded.allCases, \.oneHanded)
             toggle(second, "Number row", \.numbers)
             toggle(second, "Symbol hints", \.hints)
             toggle(second, "Split on wide screens", \.split)

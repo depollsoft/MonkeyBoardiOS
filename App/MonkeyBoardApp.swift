@@ -9,7 +9,7 @@ private enum UITestSupport {
     static func resetPersistedState() -> KeyboardPreferences {
         let defaults = UserDefaults.standard
         for key in [
-            "keyboardHeight", "toolPlacement", "keyboardTheme",
+            "keyboardHeight", "toolPlacement", "keyboardTheme", "oneHandedMode",
             "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
             "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",
             "keyHaptics", "keyClicks", "keyPreview", "symbolHold",
@@ -439,6 +439,7 @@ private struct SetupGuide: View {
                     Label("Tap the microphone for on-device dictation with automatic filler removal and punctuation.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
+                    Label("Swipe left or right across the toolbar for one-handed mode.", systemImage: "keyboard.onehanded.right")
                     Label("Double-tap Shift for Caps Lock.", systemImage: "capslock")
                 }
                 Section("English swipe vocabulary") {

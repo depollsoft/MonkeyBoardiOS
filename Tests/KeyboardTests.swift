@@ -6094,4 +6094,215 @@ final class KeyboardToolsTests: XCTestCase {
         }
         XCTAssertTrue(TypingState.allowsClipboardHistory(contentType: nil, isSecure: false))
     }
+
+    func testOneHandedPreferencePersistenceAndLegacyDecode() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.oneHanded, .off)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.off.shifted(by: -1), .left)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.left.shifted(by: -1), .left)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.left.shifted(by: 1), .off)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.off.shifted(by: 1), .right)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.right.shifted(by: 1), .right)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.right.shifted(by: -1), .off)
+
+        prefs.oneHanded = .right
+        prefs.save(to: defaults)
+        XCTAssertEqual(KeyboardPreferences(defaults: defaults).oneHanded, .right)
+
+        prefs.oneHanded = .left
+        prefs.save(to: defaults)
+        XCTAssertEqual(KeyboardPreferences(defaults: defaults).oneHanded, .left)
+
+        let legacyJSON = """
+        {"height":"Standard","tools":"Toolbar","theme":"Adaptive","swipe":true,"autoCorrect":true,
+         "autoCapitalize":true,"doubleSpace":true,"numbers":true,"hints":true,"split":true,
+         "haptics":"Light","clicks":true,"keyPreview":true,"hold":"Normal"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertEqual(decoded.oneHanded, .off)
+    }
+
+    func testOneHandedLayoutGeometryAcrossWidthsAndTools() throws {
+        for width in [320.0, 375, 390, 402, 430, 466, 640, 669, 801, 951, 1024] {
+            let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
+            for tools in ToolPlacement.allCases {
+                for layer in [Layer.letters, .symbols, .more] {
+                    for mode in [KeyboardPreferences.OneHanded.left, .right] {
+                        let layout = KeyboardLayout(
+                            size: CGSize(width: width, height: height),
+                            layer: layer,
+                            showsGlobe: true,
+                            tools: tools,
+                            splitEnabled: true,
+                            oneHanded: mode
+                        )
+                        XCTAssertEqual(layout.activeOneHanded, mode)
+                        XCTAssertFalse(layout.split, "One-handed mode must not split at width \(width)")
+                        XCTAssertFalse(layout.atEdges, "One-handed mode must not place outer-edge tools at width \(width)")
+                        let content = layout.contentFrame
+                        XCTAssertLessThan(content.width, width)
+                        XCTAssertGreaterThanOrEqual(content.width, 264)
+                        if mode == .left {
+                            XCTAssertLessThanOrEqual(content.minX, 5.01)
+                        } else {
+                            XCTAssertGreaterThanOrEqual(content.maxX, width - 5.01)
+                        }
+
+                        let placements = layout.placements()
+                        XCTAssertEqual(placements.filter { $0.key == .space }.count, 1)
+                        for item in placements {
+                            XCTAssertGreaterThanOrEqual(item.frame.minX, content.minX - 0.01)
+                            XCTAssertLessThanOrEqual(item.frame.maxX, content.maxX + 0.01)
+                            XCTAssertFalse(item.frame.intersects(layout.suggestionFrame))
+                        }
+
+                        let toolbarFrames = [
+                            layout.settingsFrame,
+                            layout.clipboardFrame,
+                            layout.emojiFrame,
+                            layout.suggestionFrame,
+                            layout.dismissFrame
+                        ]
+                        for frame in toolbarFrames {
+                            XCTAssertGreaterThanOrEqual(frame.minX, content.minX - 0.01)
+                            XCTAssertLessThanOrEqual(frame.maxX, content.maxX + 0.01)
+                        }
+                        for i in 0..<toolbarFrames.count {
+                            for j in (i + 1)..<toolbarFrames.count {
+                                XCTAssertFalse(toolbarFrames[i].intersects(toolbarFrames[j]),
+                                               "Toolbar overlap at width \(width), tools \(tools), mode \(mode)")
+                            }
+                        }
+
+                        let rail = try XCTUnwrap(layout.oneHandedRailFrames, "Missing side rail at width \(width)")
+                        let gutter = layout.oneHandedGutterFrame
+                        XCTAssertTrue(gutter.contains(rail.expand))
+                        XCTAssertTrue(gutter.contains(rail.switchSide))
+                        XCTAssertFalse(rail.expand.intersects(rail.switchSide))
+                        XCTAssertFalse(rail.expand.intersects(content))
+                        XCTAssertFalse(rail.switchSide.intersects(content))
+                        XCTAssertGreaterThanOrEqual(rail.expand.width, 44)
+                        XCTAssertGreaterThanOrEqual(rail.expand.height, 44)
+                        XCTAssertGreaterThanOrEqual(rail.switchSide.width, 44)
+                        XCTAssertGreaterThanOrEqual(rail.switchSide.height, 44)
+
+                        // On the unfolded iPhone Duo (801pt), both keyboard and side rail stay clear of the center fold.
+                        if width == 801 {
+                            let foldX = width / 2
+                            if mode == .left {
+                                XCTAssertLessThan(content.maxX, foldX)
+                                XCTAssertLessThan(rail.expand.maxX, foldX)
+                            } else {
+                                XCTAssertGreaterThan(content.minX, foldX)
+                                XCTAssertGreaterThan(rail.expand.minX, foldX)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testToolbarSwipeShiftsOneHandedOneNotchAtATime() {
+        for width in [390.0, 801.0] {
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.persistsPreferences = false
+            keyboard.applyTheme(.classic)
+            keyboard.layoutIfNeeded()
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Short drag or vertical-leaning drag does not trigger.
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 18, y: 0), velocity: .zero))
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 18, y: 0), velocity: CGPoint(x: 50, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 42, y: 40), velocity: CGPoint(x: 300, y: 300)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Swipe right from center -> right-handed, and continuing the same gesture stays one notch.
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
+            XCTAssertTrue(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 48, y: 2), velocity: CGPoint(x: 200, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 120, y: 0), velocity: CGPoint(x: 200, y: 0)))
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 120, y: 0), velocity: CGPoint(x: 200, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+
+            // Swiping right again at the right edge does nothing.
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 50, y: 0), velocity: CGPoint(x: 200, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+
+            // Swipe left from right-handed -> back to center (one notch, never skipping to left).
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
+            XCTAssertTrue(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: -50, y: 0), velocity: CGPoint(x: -200, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: -140, y: 0), velocity: CGPoint(x: -200, y: 0)))
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: -140, y: 0), velocity: CGPoint(x: -200, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Quick flick left from center -> left-handed on release.
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
+            XCTAssertTrue(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: -26, y: 2), velocity: CGPoint(x: -280, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .left)
+
+            // While a modal panel (Settings) is open, toolbar swipes are ignored.
+            keyboard.showSettings()
+            let modeWhenSettingsOpened = keyboard.preferences.oneHanded
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
+            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 60, y: 0), velocity: CGPoint(x: 300, y: 0)))
+            XCTAssertEqual(keyboard.preferences.oneHanded, modeWhenSettingsOpened)
+        }
+    }
+
+    @MainActor
+    func testOneHandedSideRailControlsHitTestingAndPinchExit() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
+        keyboard.layoutIfNeeded()
+
+        let expandButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.expand" })
+        let switchButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.switch" })
+        XCTAssertTrue(expandButton.isHidden)
+        XCTAssertTrue(switchButton.isHidden)
+
+        // Dock to the right side.
+        keyboard.setOneHanded(.right)
+        keyboard.layoutIfNeeded()
+        XCTAssertFalse(expandButton.isHidden)
+        XCTAssertFalse(switchButton.isHidden)
+        XCTAssertEqual(switchButton.accessibilityLabel, "Move keyboard to left")
+
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let qButton = try XCTUnwrap(buttons.first { $0.key == .text("q") })
+        let pButton = try XCTUnwrap(buttons.first { $0.key == .text("p") })
+        XCTAssertGreaterThan(qButton.frame.minX, 400)
+
+        // Empty gutter taps at toolbar height, key-grid height, and bottom padding stay inert on keyboard.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: 18), with: nil) === keyboard)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: qButton.frame.midY), with: nil) === keyboard)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: keyboard.bounds.maxY - 2), with: nil) === keyboard)
+
+        // Side-rail buttons receive direct hits cleanly.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: expandButton.frame.midX, y: expandButton.frame.midY), with: nil) === expandButton)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: switchButton.frame.midX, y: switchButton.frame.midY), with: nil) === switchButton)
+
+        // Outer docked bezel beside P still rescues to P.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: pButton.frame.maxX + 3, y: pButton.frame.midY), with: nil) === pButton)
+
+        // Two-finger spread on wide screen exits one-handed mode back to split mode.
+        XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+        XCTAssertTrue(keyboard.preferences.split)
+        XCTAssertTrue(expandButton.isHidden)
+        XCTAssertTrue(switchButton.isHidden)
+    }
 }
