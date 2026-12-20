@@ -11,6 +11,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
             self, selector: #selector(hostWillResignActive),
             name: .NSExtensionHostWillResignActive, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(hostDidBecomeActive),
+            name: .NSExtensionHostDidBecomeActive, object: nil
+        )
         // Keep the system material continuous beyond the extension's bounds.
         keyboard.backgroundColor = .clear
         hasDictationKey = false
@@ -34,11 +38,22 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         updateAppearance()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        keyboard.setClipboardActive(true)
+    }
+
+    @objc private func hostDidBecomeActive() {
+        if viewIfLoaded?.window != nil { keyboard.setClipboardActive(true) }
+    }
+
     @objc private func hostWillResignActive() {
+        keyboard.setClipboardActive(false)
         keyboard.cancelDictation()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        keyboard.setClipboardActive(false)
         keyboard.cancelDictation()
         super.viewWillDisappear(animated)
     }
@@ -89,6 +104,11 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
             contentType: textDocumentProxy.textContentType,
             isSecureTextEntry: textDocumentProxy.isSecureTextEntry == true
         )
+    }
+
+    var allowsClipboardHistory: Bool {
+        hasFullAccess && TypingState.allowsClipboardHistory(contentType: textDocumentProxy.textContentType,
+                                                            isSecure: textDocumentProxy.isSecureTextEntry == true)
     }
 
     var smartPeriod: Bool { allowsCorrection && !hasSelection }

@@ -3119,6 +3119,8 @@ final class TouchDisambiguationTests: XCTestCase {
             let suggestions = bar.visibleButtons
             XCTAssertEqual(suggestions.count, 3, "width=\(width)")
 
+            let emoji = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+            let clipboard = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
             // Paste control fills its toolbar button bounds so outer 2pt edges never fall through to Paste help.
             XCTAssertEqual(pasteControl.frame.width, paste.bounds.width, accuracy: 0.01, "width=\(width)")
             XCTAssertEqual(pasteControl.frame.height, paste.bounds.height, accuracy: 0.01, "width=\(width)")
@@ -3135,6 +3137,8 @@ final class TouchDisambiguationTests: XCTestCase {
                 ("paste", paste, paste.frame),
                 ("voice", voice, voice.frame),
                 ("settings", settings, settings.frame),
+                ("emoji", emoji, emoji.frame),
+                ("clipboard", clipboard, clipboard.frame),
                 ("dismiss", dismiss, dismiss.frame),
             ] + suggestions.enumerated().map { idx, btn in
                 ("completion.\(idx)", btn, keyboard.convert(btn.bounds, from: btn))
@@ -4906,5 +4910,133 @@ final class ContextualPredictionTests: XCTestCase {
         for ch in "sobmuch" { press(.text(String(ch))) }
         press(.space)
         XCTAssertEqual(host.beforeCursor, "Sobmuch sobmuch ")
+    }
+}
+
+final class KeyboardToolsTests: XCTestCase {
+    func testEmojiAndClipboardLeaveRoomForTyping() {
+        for width in [320.0, 375, 390, 466, 640, 669, 801, 951, 1024] {
+            for tools in ToolPlacement.allCases {
+                for layer in [Layer.letters, .symbols, .more] {
+                    let layout = KeyboardLayout(size: CGSize(width: width, height: 192), layer: layer,
+                                                showsGlobe: true, tools: tools, numberRow: false)
+                    XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 108)
+                    for frame in [layout.emojiFrame, layout.clipboardFrame] {
+                        XCTAssertGreaterThanOrEqual(frame.width, width >= 375 ? 44 : 32)
+                        XCTAssertFalse(frame.intersects(layout.settingsFrame))
+                        XCTAssertFalse(frame.intersects(layout.dismissFrame))
+                        XCTAssertFalse(frame.intersects(layout.suggestionFrame))
+                        for placement in layout.placements() {
+                            XCTAssertFalse(frame.intersects(placement.frame))
+                        }
+                    }
+                    XCTAssertFalse(layout.emojiFrame.intersects(layout.clipboardFrame))
+                }
+            }
+        }
+    }
+
+    func testEmojiNamesKeywordsAndSequences() throws {
+        let catalog = EmojiCatalog.shared
+        XCTAssertGreaterThan(catalog.entries.count, 1800)
+        XCTAssertEqual(Set(catalog.entries.map(\.category)).count, 9)
+        XCTAssertEqual(catalog.search(" Rocket ").first, "🚀")
+        XCTAssertEqual(catalog.search("red heart").first, "❤️")
+        XCTAssertTrue(catalog.search("hello").contains("👋"))
+        XCTAssertTrue(catalog.search("united states").contains("🇺🇸"))
+        XCTAssertTrue(catalog.search("xyzzy").isEmpty)
+        let scientist = try XCTUnwrap(catalog["👩🏽‍🔬"])
+        XCTAssertEqual(scientist.glyphs.first, "👩‍🔬")
+        XCTAssertEqual(scientist.glyphs.count, 6)
+        XCTAssertEqual(catalog["🤝"]?.glyphs.count, 26)
+        XCTAssertTrue(catalog.entries.flatMap(\.glyphs).allSatisfy { $0.count == 1 })
+    }
+
+    func testRecentEmojiPreserveExactVariantAndBoundStorage() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recent = RecentEmoji(defaults: defaults)
+        for entry in EmojiCatalog.shared.entries.prefix(35) { recent.record(entry.glyphs[0]) }
+        recent.record("👩🏽‍🔬")
+        recent.record("🇺🇸")
+        recent.record("👩🏽‍🔬")
+        recent.record("plain text")
+        XCTAssertEqual(recent.glyphs.count, 30)
+        XCTAssertEqual(RecentEmoji(defaults: defaults).glyphs.prefix(2), ["👩🏽‍🔬", "🇺🇸"])
+        recent.clear()
+        XCTAssertTrue(recent.glyphs.isEmpty)
+    }
+
+    @MainActor
+    func testHistoryIsHiddenWithoutFullAccessAndClosesOnDocumentChange() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let history = ClipboardHistory(url: url)
+        try history.setEnabled(true)
+        try history.record("private clip")
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.isPreview = false
+        host.hasFullAccess = false
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, clipboard: history)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        let button = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
+        XCTAssertTrue(button.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? ClipboardPanel }.first)
+        let table = try XCTUnwrap(panel.subviews.compactMap { $0 as? UITableView }.first)
+        XCTAssertTrue(table.isHidden)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        host.documentIdentifier = UUID()
+        keyboard.sync()
+        XCTAssertNil(panel.superview)
+        XCTAssertFalse(button.isHidden)
+        XCTAssertEqual(host.beforeCursor, "")
+    }
+
+    func testAutomaticHistoryReadsOncePerCopyAndHonorsClearAndOptOut() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let history = ClipboardHistory(url: url)
+        XCTAssertFalse(try history.capture(changeCount: 1) { XCTFail("Read before opt-in"); return nil })
+        try history.setEnabled(true)
+        XCTAssertTrue(try history.capture(changeCount: 1) { "first" })
+        XCTAssertTrue(try history.capture(changeCount: 2) { "second" })
+        XCTAssertFalse(try history.capture(changeCount: 2) { XCTFail("Duplicate read"); return nil })
+        XCTAssertEqual(try history.clips(), ["second", "first"])
+        try history.remove("second")
+        XCTAssertEqual(try history.clips(), ["first"])
+        try history.clear()
+        let reopened = ClipboardHistory(url: url)
+        XCTAssertFalse(try reopened.capture(changeCount: 2) { XCTFail("Resurrected cleared text"); return nil })
+        XCTAssertTrue(try reopened.clips().isEmpty)
+        try reopened.record("third")
+        try reopened.setEnabled(false)
+        try reopened.record("fourth")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(try reopened.clips().isEmpty)
+    }
+
+    func testClipboardLimitAndSensitiveFields() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let history = ClipboardHistory(url: url)
+        try history.setEnabled(true)
+        for index in 0..<25 { try history.record("text \(index)") }
+        try history.record("text 7")
+        try history.record("  \n")
+        try history.record(String(repeating: "😊", count: 1025))
+        let items = try history.clips()
+        XCTAssertEqual(items.count, 20)
+        XCTAssertEqual(items.first, "text 7")
+        XCTAssertEqual(items.last, "text 5")
+        XCTAssertEqual(Set(items).count, 20)
+        XCTAssertFalse(TypingState.allowsClipboardHistory(contentType: nil, isSecure: true))
+        for type in [UITextContentType.password, .oneTimeCode, .creditCardNumber, .creditCardSecurityCode] {
+            XCTAssertFalse(TypingState.allowsClipboardHistory(contentType: type, isSecure: false))
+        }
+        XCTAssertTrue(TypingState.allowsClipboardHistory(contentType: nil, isSecure: false))
     }
 }

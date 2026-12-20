@@ -43,7 +43,7 @@ final class KeyButton: UIControl {
     private let inToolbar: Bool
     var onMoveCursor: ((Int) -> Void)?
 
-    private static let classicCapColor = UIColor { traits in
+    static let classicCapColor = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.33, alpha: 1) : .white
     }
     private static let adaptivePasteColor = UIColor { traits in

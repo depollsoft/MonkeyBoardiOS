@@ -109,13 +109,24 @@ struct KeyboardLayout {
     private var toolbarTop: CGFloat { 2 }
     private var toolbarHeight: CGFloat { 34 }
     private var toolbarButtonWidth: CGFloat {
-        wide ? 44 : 40
+        wide ? 44 : min(40, max(32, floor((size.width - 210) / 5)))
     }
     private var toolbarSpacing: CGFloat { wide ? 4 : 0 }
+    private var pasteWidth: CGFloat { max(40, toolbarButtonWidth) }
     var settingsFrame: CGRect {
         let width = toolbarButtonWidth
-        let offset: CGFloat = tools == .toolbar ? (wide ? (width + toolbarSpacing) * 2 : width) : 0
+        let offset: CGFloat = tools == .toolbar ? (wide ? (width + toolbarSpacing) * 2 : pasteWidth) : 0
         return CGRect(x: toolbarInset + offset, y: toolbarTop, width: width, height: toolbarHeight)
+    }
+    var clipboardFrame: CGRect {
+        // Give both new tools 44 points unless a very narrow screen needs
+        // that space for three suggestions and the system Paste control.
+        let available = dismissFrame.minX - settingsFrame.maxX - (tools == .toolbar && !wide ? toolbarButtonWidth : 0)
+        let width = min(44, max(32, floor((available - 108) / 2)))
+        return CGRect(x: settingsFrame.maxX + toolbarSpacing, y: toolbarTop, width: width, height: toolbarHeight)
+    }
+    var emojiFrame: CGRect {
+        clipboardFrame.offsetBy(dx: clipboardFrame.width + toolbarSpacing, dy: 0)
     }
     var dismissFrame: CGRect {
         let width = toolbarButtonWidth
@@ -125,11 +136,11 @@ struct KeyboardLayout {
         if wide {
             let rightEdge = dismissFrame.minX - 4
             let target = split ? max(240, 5 * pitch - 48) : size.width / 2 - toolbarInset - 66
-            let width = min(340, target, rightEdge - settingsFrame.maxX - 4)
+            let width = min(340, target, rightEdge - emojiFrame.maxX - 4)
             return CGRect(x: rightEdge - width, y: toolbarTop, width: max(0, width), height: toolbarHeight)
         }
         let rightEdge = tools == .toolbar ? dismissFrame.minX - toolbarButtonWidth : dismissFrame.minX - 2
-        return CGRect(x: settingsFrame.maxX, y: toolbarTop, width: max(0, rightEdge - settingsFrame.maxX), height: toolbarHeight)
+        return CGRect(x: emojiFrame.maxX, y: toolbarTop, width: max(0, rightEdge - emojiFrame.maxX), height: toolbarHeight)
     }
 
     // Hit areas tile each row. KeyButton draws the cap inside the hit area.
@@ -178,7 +189,7 @@ struct KeyboardLayout {
         } else if tools == .toolbar {
             let toolWidth = toolbarButtonWidth
             let inset = toolbarInset
-            result.append(Placement(key: .paste, frame: CGRect(x: inset, y: toolbarTop, width: toolWidth, height: toolbarHeight)))
+            result.append(Placement(key: .paste, frame: CGRect(x: inset, y: toolbarTop, width: pasteWidth, height: toolbarHeight)))
             let voiceX = wide ? inset + toolWidth + toolbarSpacing : dismissFrame.minX - toolWidth
             result.append(Placement(key: .voice, frame: CGRect(x: voiceX, y: toolbarTop, width: toolWidth, height: toolbarHeight)))
         }

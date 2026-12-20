@@ -49,8 +49,22 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
 - Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
-- Tap **Paste** to insert plain text. The app also lets you copy your practice text. The keyboard has no clipboard history.
+- Tap **Paste** to insert plain text. The app also lets you copy your practice text.
 - Tap the microphone for on-device dictation. Speak naturally, pause or self-correct, then tap **Insert**. Smart cleanup (on by default) removes verbal fillers, resolves self-corrections and adds punctuation using Apple’s on-device Foundation Models on iOS 26+ with a local rule-based fallback on all supported devices. Switch between **Clean** and **Raw** inside the dictation panel, or tap **Use raw** / **Undo** right after insertion.
+
+### Emoji
+
+Tap the smiley in the toolbar. Choose a category or tap **Search emoji** to type an English name or keyword. Search stays inside the picker. Hold a supported emoji to choose a skin tone, or use the VoiceOver action. Tap as many emoji as you like, use Delete to edit, then tap **ABC** to return to the keys.
+
+The clock shows the last 30 emoji you chose on this device. Tap the trash can in Recents to clear them. Emoji work with Full Access off.
+
+### Clipboard history
+
+Tap the clock with the arrow in the toolbar and turn on **Clipboard history** to save up to 20 recently copied text clips automatically. The installed keyboard needs **Allow Full Access** for this. The practice keyboard has its own switch and history. Both start off.
+
+- Turning history on includes the current clipboard. iOS may ask for paste permission. When MonkeyBoard is active it checks for changed text. When you return, it can pick up only the latest copy. Copies overwritten in the meantime are unavailable.
+- Tap a saved clip to insert it. Use the × beside a clip to remove it, or the trash can to clear history. Turning history off deletes all saved clips. These actions leave the system clipboard alone.
+- Clips stay in a protected local cache that iOS can purge. Duplicate clips move to the top. Blank text and clips larger than 4,096 UTF-8 bytes are skipped. The keyboard skips capture in recognized sensitive fields such as one-time codes. **Copied text can still contain secrets**, so leave history off when handling sensitive information.
 
 ### Set up dictation in other apps
 
@@ -62,7 +76,7 @@ If setup is incomplete, the keyboard shows instructions in place. If the mic is 
 
 ## Privacy and iOS constraints
 
-Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The keyboard uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). It stores keyboard preferences locally, processes dictation on device and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
+Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. It stores keyboard preferences locally, processes dictation on device and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
 
 The keyboard uses WebKit for microphone input during dictation. A bundled, local document renders the mic icon and passes mono audio buffers to the on-device speech recognizer. The document cannot load remote resources. This approach is experimental and may stop working in future iOS versions. The companion app’s practice keyboard uses native audio capture. Neither path keeps a background recording session or saves transcripts to the shared keychain. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 
@@ -78,7 +92,7 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 
 - `Keyboard/` contains the shared layout, typing state, gesture handling and key views.
 - `Extension/` hosts the keyboard in a UIInputViewController. `App/` contains the SwiftUI playground and setup guide.
-- Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, paste, layout selection and dictation cleanup in the playground.
+- Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, emoji search and skin tones, clipboard history, paste, layout selection and dictation cleanup in the playground.
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and inline dictation. After setup, quit MonkeyBoard. In another app, dictate twice, cancel once, and hide the keyboard mid-sentence. Check that the host stays in front and the microphone indicator clears between recordings.
 
@@ -87,3 +101,5 @@ For the final hardware check, type two-handed in a regular text field and a term
 This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. The bundled context model in `Keyboard/ContextModel.bin` combines Google Books Ngram data (CC BY 3.0) and SymSpell's bigram dictionary (MIT). See [Keyboard/Words.md](Keyboard/Words.md) for sources and rebuild scripts.
+
+The offline picker uses [Unicode Emoji 17.0](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt) and [CLDR 48 English annotations](https://raw.githubusercontent.com/unicode-org/cldr-json/48.0.0/cldr-json/cldr-annotations-full/annotations/en/annotations.json). To rebuild `Keyboard/Emoji.txt`, download those files and the [Unicode license](https://www.unicode.org/license.txt) as `emoji-test.txt`, `annotations.json` and `license.txt` in one folder. Run `python3 Scripts/prepare-emoji.py path/to/folder`. The generated resource includes the license.

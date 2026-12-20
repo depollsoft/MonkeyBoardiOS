@@ -23,6 +23,8 @@ private enum UITestSupport {
             ?? KeyboardPreferences(defaults: defaults)
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
+        try? ClipboardHistory().setEnabled(false)
+        RecentEmoji().clear()
         UIPasteboard.general.items = []
         return clean
     }
@@ -199,6 +201,7 @@ private struct Playground: View {
             sample.focus()
         }
         .onChange(of: scenePhase) { _, phase in
+            sample.keyboard.setClipboardActive(phase == .active)
             if phase == .active { sample.reloadPreferences() }
             if phase == .inactive { sample.keyboard.cancelDictation(unlessRequestingPermission: true) }
             if phase == .background { sample.keyboard.cancelDictation() }
