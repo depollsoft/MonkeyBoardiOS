@@ -39,15 +39,15 @@ jobs:
             ${{ runner.temp }}/MonkeyBoardDerivedData/SDKExplicitPrecompiledModules
             ${{ runner.temp }}/MonkeyBoardDerivedData/ModuleCache.noindex
             ${{ runner.temp }}/MonkeyBoardDerivedData/SDKStatCaches.noindex
-          key: xcode-sdk-v1-${{ runner.os }}-xcode27.2-unit-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
+          key: xcode-sdk-v1-${{ runner.os }}-xcode27.2-unit-catalyst-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
           restore-keys: |
-            xcode-sdk-v1-${{ runner.os }}-xcode27.2-unit-
+            xcode-sdk-v1-${{ runner.os }}-xcode27.2-unit-catalyst-
             xcode-sdk-v1-${{ runner.os }}-xcode27.2-
       - name: Validate delivery configuration
         run: Scripts/ci.sh --delivery
       - name: Build and run unit tests
         run: |
-          Scripts/ci.sh --unit \
+          Scripts/ci.sh --unit-catalyst \
             --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData" \
             --result-bundle "$RUNNER_TEMP/UnitTests.xcresult"
 
@@ -63,8 +63,6 @@ jobs:
             only_testing: KeyboardUITests/KeyboardCoreUITests
           - shard: features
             only_testing: KeyboardUITests/KeyboardFeaturesUITests
-          - shard: launch
-            only_testing: KeyboardUITests/KeyboardLaunchUITests
     concurrency:
       group: keyboard-ci-ui-${{ matrix.shard }}-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

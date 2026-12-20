@@ -9,6 +9,7 @@ Usage: Scripts/ci.sh [options]
 Modes (combine any; default with no mode flags runs --unit --ui --archive):
   --delivery               Validate fastlane Ruby files, scripts, and plists
   --unit                   Build and run KeyboardTests on an iPhone simulator
+  --unit-catalyst          Build and run KeyboardTests natively on Mac Catalyst (parallel, no simulator)
   --ui                     Build and run KeyboardUITests on an iPhone simulator
   --archive                Build and verify an unsigned Release iOS archive
 
@@ -28,6 +29,7 @@ EOF
 
 run_delivery=0
 run_unit=0
+run_unit_catalyst=0
 run_ui=0
 run_archive=0
 ci_archive="${MB_CI_FAST_ARCHIVE:-0}"
@@ -44,6 +46,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --delivery) run_delivery=1; shift ;;
     --unit) run_unit=1; shift ;;
+    --unit-catalyst) run_unit_catalyst=1; shift ;;
     --ui) run_ui=1; shift ;;
     --archive) run_archive=1; shift ;;
     --only-testing) only_testing+=("$2"); shift 2 ;;
@@ -60,7 +63,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ $run_delivery -eq 0 && $run_unit -eq 0 && $run_ui -eq 0 && $run_archive -eq 0 ]]; then
+if [[ $run_delivery -eq 0 && $run_unit -eq 0 && $run_unit_catalyst -eq 0 && $run_ui -eq 0 && $run_archive -eq 0 ]]; then
   run_unit=1
   run_ui=1
   run_archive=1
@@ -176,9 +179,10 @@ run_test_suite() {
   local kind="$1"
   local scheme="$2"
   local label="$3"
-  local udid="$4"
+  local destination="$4"
   local xcresult="$5"
-  shift 5
+  local parallel_mode="$6"
+  shift 6
   local extra_build_flags=("$@")
 
   local t_build0 t_build1 t_test0 t_test1 status=0
@@ -192,6 +196,11 @@ run_test_suite() {
     filter_args+=("-skip-testing:$spec")
   done
 
+  local parallel_args=(-parallel-testing-enabled NO)
+  if [[ "$parallel_mode" == "catalyst" ]]; then
+    parallel_args=(-parallel-testing-enabled YES -parallel-testing-worker-count 4)
+  fi
+
   local retry_args=()
   if [[ "$kind" == "ui" && "$retry_ui" -gt 1 ]]; then
     retry_args=(-retry-tests-on-failure -test-iterations "$retry_ui")
@@ -203,7 +212,7 @@ run_test_suite() {
     -project MonkeyBoard.xcodeproj \
     -scheme "$scheme" \
     -derivedDataPath "$derived_data" \
-    -destination "platform=iOS Simulator,id=$udid" \
+    -destination "$destination" \
     -enableCodeCoverage NO \
     "${common_build_flags[@]}" \
     "${extra_build_flags[@]+"${extra_build_flags[@]}"}" \
@@ -213,14 +222,14 @@ run_test_suite() {
   echo "[timing] ${kind}_build=$(elapsed_sec "$t_build0" "$t_build1")s"
 
   rm -rf "$xcresult" "$boot_file"
-  echo "==> Running $label on $udid"
+  echo "==> Running $label ($destination)"
   t_test0="$(now_sec)"
   if xcodebuild \
     -project MonkeyBoard.xcodeproj \
     -scheme "$scheme" \
     -derivedDataPath "$derived_data" \
-    -destination "platform=iOS Simulator,id=$udid" \
-    -parallel-testing-enabled NO \
+    -destination "$destination" \
+    "${parallel_args[@]}" \
     -enableCodeCoverage NO \
     -resultBundlePath "$xcresult" \
     -collect-test-diagnostics never \
@@ -232,7 +241,7 @@ import re, sys, time
 
 log_path, boot_path = sys.argv[1], sys.argv[2]
 milestone_re = re.compile(
-    r"Testing started|Test Suite \x27(?:All|Selected) tests\x27 started|DTServiceHubClient|Failing tests:|\*\* TEST EXECUTE|Testing failed:"
+    r"Testing started|Test Suite \x27(?:All|Selected) tests\x27 started|DTServiceHubClient|: error: |failed \(|failed on |Failing tests:|\*\* TEST EXECUTE|Testing failed:"
 )
 boot_re = re.compile(r"Test Suite \x27(?:All|Selected) tests\x27 started")
 t0 = time.monotonic()
@@ -304,7 +313,7 @@ if [[ $run_delivery -eq 1 ]]; then
   run_delivery_checks
 fi
 
-if [[ $run_unit -eq 1 || $run_ui -eq 1 || $run_archive -eq 1 ]]; then
+if [[ $run_unit -eq 1 || $run_unit_catalyst -eq 1 || $run_ui -eq 1 || $run_archive -eq 1 ]]; then
   xcodebuild -version
 fi
 
@@ -318,22 +327,36 @@ if [[ $run_unit -eq 1 || $run_ui -eq 1 ]]; then
   echo "[timing] sim_select=$(elapsed_sec "$sim_t0" "$sim_t1")s"
 fi
 
+if [[ $run_unit_catalyst -eq 1 ]]; then
+  unit_xcresult="${result_bundle:-$work/UnitTests-Catalyst.xcresult}"
+  unit_flags=(CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO)
+  if [[ -n "$unit_opt" ]]; then
+    unit_flags+=("SWIFT_OPTIMIZATION_LEVEL=$unit_opt")
+  fi
+  catalyst_dest="platform=macOS,arch=$(uname -m),variant=Mac Catalyst"
+  run_test_suite "unit" "KeyboardTests" "Unit Tests (Mac Catalyst)" "$catalyst_dest" "$unit_xcresult" "catalyst" "${unit_flags[@]}"
+fi
+
 if [[ $run_unit -eq 1 ]]; then
-  unit_xcresult="${result_bundle:-$work/UnitTests.xcresult}"
+  if [[ -n "$result_bundle" && $run_unit_catalyst -eq 0 ]]; then
+    unit_xcresult="$result_bundle"
+  else
+    unit_xcresult="$work/UnitTests.xcresult"
+  fi
   unit_flags=()
   if [[ -n "$unit_opt" ]]; then
     unit_flags+=("SWIFT_OPTIMIZATION_LEVEL=$unit_opt")
   fi
-  run_test_suite "unit" "KeyboardTests" "Unit Tests" "$simulator" "$unit_xcresult" "${unit_flags[@]+"${unit_flags[@]}"}"
+  run_test_suite "unit" "KeyboardTests" "Unit Tests" "platform=iOS Simulator,id=$simulator" "$unit_xcresult" "serial" "${unit_flags[@]+"${unit_flags[@]}"}"
 fi
 
 if [[ $run_ui -eq 1 ]]; then
-  if [[ -n "$result_bundle" && $run_unit -eq 0 ]]; then
+  if [[ -n "$result_bundle" && $run_unit -eq 0 && $run_unit_catalyst -eq 0 ]]; then
     ui_xcresult="$result_bundle"
   else
     ui_xcresult="$work/UITests.xcresult"
   fi
-  run_test_suite "ui" "KeyboardUITests" "UI Tests" "$simulator" "$ui_xcresult"
+  run_test_suite "ui" "KeyboardUITests" "UI Tests" "platform=iOS Simulator,id=$simulator" "$ui_xcresult" "serial"
 fi
 
 if [[ $run_archive -eq 1 ]]; then

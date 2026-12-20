@@ -112,6 +112,29 @@ class ReportXCResultTests(unittest.TestCase):
             self.assertIn("2.50s [Passed] KeyboardTests.SwipeTests/testFlaky (2 attempts)", console)
             self.assertIn("### Unit Tests: Passed", markdown)
 
+    def test_parallel_catalyst_log_lines_parse_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "parallel.log"
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "Test case 'SwipeTests.testFast()' passed on 'My Mac (Mac Catalyst)' (0.250 seconds)",
+                        "Test case 'CompletionTests.testSlow()' passed on 'My Mac (Mac Catalyst)' (4.100 seconds)",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            result = MODULE.summarize(
+                Path(tmp) / "Missing.xcresult",
+                label="Unit Tests (Mac Catalyst)",
+                log_path=log_path,
+                exit_status=0,
+            )
+            self.assertIsNotNone(result)
+            console, _ = result
+            self.assertIn("Unit Tests (Mac Catalyst): Passed (2/2 passed, 0 failed, 0 skipped in 4.3s)", console)
+            self.assertIn("4.10s [Passed] CompletionTests.testSlow()", console)
+
     def test_failure_without_xcresult_surfaces_build_errors_from_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "fail.log"

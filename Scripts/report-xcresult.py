@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 TEST_CASE_RE = re.compile(
-    r"Test Case '-\[([^\]]+)\]' (passed|failed|skipped) \(([0-9.]+) seconds\)\."
-    r"|Test Case '([^']+)' (passed|failed|skipped) \(([0-9.]+) seconds\)\."
+    r"Test [Cc]ase '-\[([^\]]+)\]' (passed|failed|skipped)(?: on '[^']*')? \(([0-9.]+) seconds\)\.?"
+    r"|Test [Cc]ase '([^']+)' (passed|failed|skipped)(?: on '[^']*')? \(([0-9.]+) seconds\)\.?"
 )
 ERROR_LINE_RE = re.compile(
     r"(?:: error: |xcodebuild: error:|Testing failed:|\*\* TEST .*FAILED \*\*|\*\* BUILD FAILED \*\*)"
