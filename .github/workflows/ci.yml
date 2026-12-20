@@ -7,18 +7,85 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_call:
+    inputs:
+      skip-archive:
+        description: 'Skip unsigned Release archive verification when the caller builds its own archive'
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  check:
-    name: CI
+  unit-tests:
+    name: Unit tests
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 10
     concurrency:
-      group: keyboard-ci-${{ github.ref }}
+      group: keyboard-ci-unit-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate delivery configuration
+        run: Scripts/ci.sh --delivery
+      - name: Build and run unit tests
+        run: |
+          Scripts/ci.sh --unit \
+            --derived-data "$RUNNER_TEMP/DerivedData-unit" \
+            --result-bundle "$RUNNER_TEMP/UnitTests.xcresult"
+
+  ui-tests:
+    name: UI tests (${{ matrix.shard }})
+    runs-on: xcode-27
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            only_testing: KeyboardUITests/KeyboardCoreUITests
+          - shard: features
+            only_testing: KeyboardUITests/KeyboardFeaturesUITests
+          - shard: launch
+            only_testing: KeyboardUITests/KeyboardLaunchUITests
+    concurrency:
+      group: keyboard-ci-ui-${{ matrix.shard }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and run UI tests (${{ matrix.shard }})
+        env:
+          ONLY_TESTING: ${{ matrix.only_testing }}
+        run: |
+          set -euo pipefail
+          args=(
+            --ui
+            --retry-ui 2
+            --derived-data "$RUNNER_TEMP/DerivedData-ui"
+            --result-bundle "$RUNNER_TEMP/UITests-${{ matrix.shard }}.xcresult"
+          )
+          for spec in $ONLY_TESTING; do
+            args+=(--only-testing "$spec")
+          done
+          Scripts/ci.sh "${args[@]}"
+
+  archive:
+    name: Verify unsigned iOS archive
+    if: ${{ !inputs.skip-archive }}
+    runs-on: xcode-27
+    timeout-minutes: 15
+    concurrency:
+      group: keyboard-ci-archive-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -26,13 +93,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Validate delivery configuration
+      - name: Build and verify unsigned device archive
         run: |
-          ruby -c fastlane/Fastfile
-          ruby -c fastlane/delivery.rb
-          ruby -c fastlane/release_notes.rb
-          ruby Scripts/test-delivery.rb
-          python3 -m unittest Scripts/test-fetch-pr-commits.py
-          plutil -lint App/Info.plist Extension/Info.plist Keyboard/PrivacyInfo.xcprivacy fastlane/CloudExport.plist fastlane/CloudAdHocExport.plist
-      - name: Test on iPhone and verify the unsigned device archive
-        run: Scripts/ci.sh
+          Scripts/ci.sh --archive --ci-archive \
+            --derived-data "$RUNNER_TEMP/DerivedData-archive" \
+            --archive-path "$RUNNER_TEMP/MonkeyBoard.xcarchive"

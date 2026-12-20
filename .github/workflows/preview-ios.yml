@@ -121,6 +121,7 @@ jobs:
             "CURRENT_PROJECT_VERSION=$BUILD_NUMBER" \
             DEVELOPMENT_TEAM=43AWMS3YJX \
             CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             -quiet \
             archive
           python3 Scripts/verify-archive.py "$ARCHIVE_PATH"

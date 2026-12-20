@@ -210,14 +210,82 @@ assert(
   deploy_jobs.dig('ci', 'if').to_s.include?("inputs.target != 'firebase'"),
   'CI job should be skipped on manual firebase-only dispatches'
 )
+assert(
+  deploy_jobs.dig('ci', 'with', 'skip-archive') == true,
+  'Deploy workflow should skip duplicate archive verification inside CI since build-archive runs it'
+)
 
 ci_workflow = YAML.safe_load(File.read(File.join(Delivery::ROOT, '.github/workflows/ci.yml')))
 assert(!ci_workflow.key?('concurrency'), 'CI concurrency must be job-scoped so workflow_call serializes main CI')
+ci_jobs = ci_workflow.fetch('jobs')
+assert(ci_jobs.keys.sort == %w[archive ui-tests unit-tests], 'CI must parallelize unit-tests, ui-tests, and archive jobs')
+ci_groups = ci_jobs.map do |job_id, job|
+  group = job.dig('concurrency', 'group').to_s
+  assert(
+    group.start_with?('keyboard-ci-') && group.end_with?('-${{ github.ref }}'),
+    "CI job #{job_id} must define a job-scoped keyboard-ci-*-${{ github.ref }} concurrency group"
+  )
+  assert(
+    job.dig('concurrency', 'cancel-in-progress') == "${{ github.event_name == 'pull_request' }}",
+    "CI job #{job_id} must cancel in-progress runs only on pull_request"
+  )
+  group
+end
+assert(ci_groups.uniq.length == ci_groups.length, 'Parallel CI jobs must not share the same concurrency group')
 assert(
-  ci_workflow.dig('jobs', 'check', 'concurrency', 'group') == 'keyboard-ci-${{ github.ref }}',
-  'CI check job must define the keyboard-ci concurrency group'
+  ci_jobs.dig('archive', 'if').to_s.include?('!inputs.skip-archive'),
+  'CI archive job must respect the skip-archive workflow_call input'
 )
-puts 'Verified delivery workflow concurrency and job dependencies.'
+
+ui_matrix = Array(ci_jobs.dig('ui-tests', 'strategy', 'matrix', 'include'))
+assert(!ui_matrix.empty?, 'CI ui-tests job must define a shard matrix')
+matrix_specs = ui_matrix.flat_map { |entry| entry['only_testing'].to_s.split }
+assert(matrix_specs.uniq.length == matrix_specs.length, 'CI ui-tests matrix must not duplicate test specs across shards')
+
+ui_test_classes = []
+Dir.glob(File.join(Delivery::ROOT, 'UITests/*.swift')).sort.each do |path|
+  current_class = nil
+  brace_depth = 0
+  class_has_tests = Hash.new(false)
+  class_parents = {}
+  File.readlines(path).each do |line|
+    stripped = line.sub(%r{//.*}, '')
+    if current_class.nil? && (match = stripped.match(/\bclass\s+([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)/))
+      current_class = match[1]
+      class_parents[current_class] = match[2]
+      brace_depth = stripped.count('{') - stripped.count('}')
+      current_class = nil if brace_depth <= 0
+      next
+    end
+    next if current_class.nil?
+
+    class_has_tests[current_class] = true if stripped.match?(/\bfunc\s+test[A-Za-z0-9_]*\s*\(/)
+    brace_depth += stripped.count('{') - stripped.count('}')
+    current_class = nil if brace_depth <= 0
+  end
+  class_parents.each_key do |klass|
+    next unless class_has_tests[klass]
+
+    ancestor = class_parents[klass]
+    seen = {}
+    while ancestor && !seen[ancestor]
+      seen[ancestor] = true
+      if ancestor == 'XCTestCase'
+        ui_test_classes << klass
+        break
+      end
+      ancestor = class_parents[ancestor]
+    end
+  end
+end
+
+expected_specs = ui_test_classes.sort.map { |klass| "KeyboardUITests/#{klass}" }
+assert(!expected_specs.empty?, 'Expected at least one XCTestCase subclass with test methods in UITests/')
+assert(
+  matrix_specs.sort == expected_specs,
+  "CI ui-tests shards (#{matrix_specs.sort.join(', ')}) must match all UITests classes (#{expected_specs.join(', ')})"
+)
+puts 'Verified delivery workflow concurrency, job dependencies, and UI test shard coverage.'
 
 Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
   %w[MonkeyBoard MonkeyKeyboard].each do |app_name|
