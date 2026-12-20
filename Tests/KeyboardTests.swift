@@ -1096,25 +1096,92 @@ final class KeyboardTests: XCTestCase {
 
     @MainActor
     func testKeyboardHeightPreferenceResizesKeyFrames() throws {
-        let containerHeight: CGFloat = 844
-        let width: CGFloat = 390
+        final class ResizingHost: KeyboardHost {
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            var returnType: UIReturnKeyType = .default
+            let isPreview = true
+            let hasFullAccess = true
+            let containerHeight: CGFloat = 844
+            let width: CGFloat = 390
+            weak var keyboard: KeyboardView?
+            var appliedHeights = [KeyboardPreferences.Height]()
+
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+                appliedHeights.append(preferences.height)
+                let preferredHeight = KeyboardLayout.preferredHeight(
+                    width: width, compactHeight: false, height: preferences.height, numberRow: preferences.numbers
+                )
+                keyboard?.frame = CGRect(x: 0, y: containerHeight - preferredHeight, width: width, height: preferredHeight)
+            }
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews {
+                matches.append(contentsOf: findViews(of: type, in: subview))
+            }
+            return matches
+        }
+
+        let suite = "HeightResizeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let host = ResizingHost()
+        let initialHeight = KeyboardLayout.preferredHeight(width: host.width, compactHeight: false, height: .standard, numberRow: true)
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: host.containerHeight - initialHeight, width: host.width, height: initialHeight),
+            userDictionary: .shared,
+            loadPreferences: { KeyboardPreferences(defaults: defaults) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
+        host.keyboard = keyboard
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
         var tops = [CGFloat]()
         var heights = [CGFloat]()
 
-        for choice in [KeyboardPreferences.Height.short, .standard, .tall] {
-            let preferredHeight = KeyboardLayout.preferredHeight(
-                width: width, compactHeight: false, height: choice, numberRow: true
-            )
-            let keyboard = KeyboardView(
-                frame: CGRect(x: 0, y: containerHeight - preferredHeight, width: width, height: preferredHeight)
-            )
-            keyboard.applyTheme(.classic)
+        for choice in ["Short", "Standard", "Tall"] {
+            keyboard.showSettings()
             keyboard.layoutIfNeeded()
-            let keyQ = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.accessibilityIdentifier == "key.q" })
+            let settings = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+            let heightControl = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+                $0.accessibilityLabel == "Keyboard height"
+            })
+            let segmentIndex = try XCTUnwrap((0..<heightControl.numberOfSegments).first {
+                heightControl.titleForSegment(at: $0) == choice
+            })
+            heightControl.selectedSegmentIndex = segmentIndex
+            heightControl.sendActions(for: .valueChanged)
+
+            let doneButton = try XCTUnwrap(findViews(of: UIButton.self, in: settings).first {
+                $0.title(for: .normal) == "Done"
+            })
+            doneButton.sendActions(for: .touchUpInside)
+            keyboard.layoutIfNeeded()
+
+            let keyQ = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first {
+                $0.accessibilityIdentifier == "key.q"
+            })
             tops.append(keyboard.frame.minY + keyQ.frame.minY)
             heights.append(keyQ.frame.height)
         }
 
+        XCTAssertTrue(host.appliedHeights.contains(.short))
+        XCTAssertTrue(host.appliedHeights.contains(.standard))
+        XCTAssertTrue(host.appliedHeights.contains(.tall))
         XCTAssertEqual(tops, tops.sorted(by: >), "A taller keyboard starts higher on screen")
         XCTAssertEqual(Set(tops).count, 3)
         XCTAssertEqual(heights, heights.sorted(), "A taller keyboard has taller keys")
@@ -3838,6 +3905,9 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(DictationInsertionFormatter.format("iPhone is great.", context: midProper), " iPhone is great.")
         XCTAssertEqual(DictationInsertionFormatter.format("Sarah.", context: DictationCleanupContext(beforeCursor: "Send it to ", afterCursor: "", capitalization: .sentences)), "Sarah.")
         XCTAssertEqual(DictationInsertionFormatter.format("London.", context: DictationCleanupContext(beforeCursor: "Fly to ", afterCursor: "", capitalization: .sentences)), "London.")
+        XCTAssertEqual(DictationInsertionFormatter.format("Let's meet at 4.", context: DictationCleanupContext(beforeCursor: "Hello", afterCursor: "", capitalization: .sentences)), " let's meet at 4.")
+        XCTAssertEqual(DictationInsertionFormatter.format("Mark's car is here.", context: DictationCleanupContext(beforeCursor: "I saw", afterCursor: "", capitalization: .sentences)), " Mark's car is here.")
+        XCTAssertEqual(DictationInsertionFormatter.format("Bill's idea worked.", context: DictationCleanupContext(beforeCursor: "Honestly", afterCursor: "", capitalization: .sentences)), " Bill's idea worked.")
 
         let beforeWord = DictationCleanupContext(beforeCursor: "Meet ", afterCursor: "tomorrow", capitalization: .sentences)
         XCTAssertEqual(DictationInsertionFormatter.format("At noon.", context: beforeWord), "at noon ")
@@ -4204,6 +4274,47 @@ final class ContextualPredictionTests: XCTestCase {
             XCTAssertEqual(decoder.candidates(for: [b, y], context: SurroundingContext.extract(before: "To", after: "")).first, "by")
             XCTAssertEqual(decoder.candidates(for: [m, y], context: SurroundingContext.extract(before: "My", after: "")).first, "my")
         }
+    }
+
+    func testContextualSwipeDecodingIsOrderIndependent() {
+        let keys = geometry(390)
+        let decoder = SwipeDecoder(keys: keys)
+        let l = center("l", in: keys)
+        let i = center("i", in: keys)
+        let k = center("k", in: keys)
+        let m = center("m", in: keys)
+        let e = center("e", in: keys)
+        let driftedTowardM = CGPoint(x: k.x + (m.x - k.x) * 0.62, y: k.y + (m.y - k.y) * 0.62)
+        let feelsCtx = SurroundingContext.extract(before: "It still feels ", after: "")
+
+        // Build >14 competing l..e entries with identical priors in forward vs reversed traversal order
+        // and verify contextual swipe pruning returns identical top-3 results regardless of bucket order.
+        let competingWords = [
+            "like", "lime", "line", "live", "life", "lice", "lure", "lube",
+            "lute", "lobe", "lone", "lode", "lore", "lose", "love", "lame",
+            "lane", "late", "lake", "laze", "lite", "lyre"
+        ]
+        let entries: [SwipeLexicon.Entry] = competingWords.enumerated().map { index, word in
+            let keyCodes = word.utf8.map { ($0 | 32) - 97 }
+            return SwipeLexicon.Entry(word: word, keys: keyCodes, prior: 0.02 * Double(index))
+        }
+        let bucketIndex = Int(Character("l").asciiValue! - 97) * 26 + Int(Character("e").asciiValue! - 97)
+        let emptyLexicon = SwipeLexicon("")
+
+        let forward = decoder.candidates(
+            for: [l, i, driftedTowardM, e],
+            lexicon: emptyLexicon,
+            extraBuckets: [bucketIndex: entries],
+            context: feelsCtx
+        )
+        let reversed = decoder.candidates(
+            for: [l, i, driftedTowardM, e],
+            lexicon: emptyLexicon,
+            extraBuckets: [bucketIndex: Array(entries.reversed())],
+            context: feelsCtx
+        )
+        XCTAssertEqual(forward.first, "like")
+        XCTAssertEqual(forward, reversed, "Contextual swipe pruning must be independent of lexicon traversal order")
     }
 
     @MainActor

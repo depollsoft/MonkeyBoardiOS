@@ -1668,7 +1668,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             let old = self.preferences
             self.preferences = newValue
-            newValue.save(syncShared: true)
+            if self.persistsPreferences {
+                newValue.save(syncShared: true)
+            }
             if old.height != newValue.height || old.numbers != newValue.numbers {
                 self.host?.applyKeyboardSize(newValue)
             }

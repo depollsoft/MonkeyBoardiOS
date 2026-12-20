@@ -783,6 +783,21 @@ enum DictationInsertionFormatter {
         return firstChar.lowercased() + text.dropFirst()
     }
 
+    private static let englishSContractions: Set<String> = [
+        "let's", "he's", "she's", "it's", "that's", "there's", "here's",
+        "what's", "who's", "where's", "when's", "why's", "how's",
+        "everyone's", "everything's", "somebody's", "someone's", "nobody's", "nothing's"
+    ]
+
+    private static func isEnglishContraction(_ lower: String) -> Bool {
+        let normalized = lower.replacingOccurrences(of: "’", with: "'")
+        guard normalized.contains("'") else { return false }
+        if englishSContractions.contains(normalized) { return true }
+        return normalized.hasSuffix("'t") || normalized.hasSuffix("'re")
+            || normalized.hasSuffix("'ve") || normalized.hasSuffix("'ll")
+            || normalized.hasSuffix("'d") || normalized.hasSuffix("'m")
+    }
+
     private static func isProperName(_ firstWord: String, in text: String) -> Bool {
         // 1. Check UITextChecker: words that are only valid when capitalized (e.g. Sarah, London, Paris)
         // are proper nouns on every iOS device and simulator without needing NER asset downloads.
@@ -801,10 +816,12 @@ enum DictationInsertionFormatter {
                 return true
             }
         }
-        // Valid lowercase contractions (e.g. "let's", "we're", "don't") are not proper nouns;
+        // Recognized English contractions (e.g. "let's", "we're", "don't") are not proper nouns;
         // feeding them into NLTagger's "In <X> yesterday." probe splits on the apostrophe and
         // can false-positive ("Let" -> PlaceName) on iOS 27.0/27.1 and macOS 27.
-        if lower.contains("'") || lower.contains("’") {
+        // Possessive proper names whose base passes lowercase spellcheck (e.g. "Mark's", "Bill's",
+        // "Grant's") are NOT contractions and continue to NLTagger below.
+        if isEnglishContraction(lower) {
             return false
         }
 
