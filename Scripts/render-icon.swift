@@ -15,13 +15,26 @@ struct Icon: Decodable {
         }
         let layers: [Layer]
     }
-    struct Fill: Decodable { let solid: String }
+    struct FillSpecialization: Decodable {
+        struct Fill: Decodable { let solid: String? }
+        let appearance: String?
+        let value: Fill
+    }
     let groups: [Group]
-    let fill: Fill
+    let fillSpecializations: [FillSpecialization]
+    enum CodingKeys: String, CodingKey {
+        case groups
+        case fillSpecializations = "fill-specializations"
+    }
 }
 
 let icon = try JSONDecoder().decode(Icon.self, from: input)
-let components = icon.fill.solid.dropFirst("srgb:".count).split(separator: ",").compactMap { Double($0) }
+guard let solid = icon.fillSpecializations.first(where: { $0.appearance == nil })?.value.solid,
+      solid.hasPrefix("srgb:") else {
+    fatalError("The legacy icon requires a solid sRGB default fill")
+}
+let components = solid.dropFirst("srgb:".count).split(separator: ",").compactMap { Double($0) }
+guard components.count == 4 else { fatalError("Invalid sRGB fill: \(solid)") }
 let color = NSColor(srgbRed: components[0], green: components[1], blue: components[2], alpha: 1)
 let layers = try icon.groups.reversed().flatMap(\.layers).map { layer in
     let url = document.appendingPathComponent("Assets").appendingPathComponent(layer.imageName)
