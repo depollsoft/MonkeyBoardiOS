@@ -10,7 +10,7 @@ private enum SharedAppSession {
     static var app: XCUIApplication?
     static let defaultLaunchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES"]
     static let defaultLaunchEnvironment = [
-        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ?"
+        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ? Replace Thursday with Monday."
     ]
 
     static func launchOrReset(file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
@@ -479,7 +479,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let panel = app.otherElements["dictation.panel"]
         XCTAssertTrue(waitFor(panel, timeout: 4))
         let preview = app.textViews["dictation.transcript"]
-        XCTAssertEqual(preview.value as? String, "um, can we meet on Friday, I mean, Thursday at 4?")
+        XCTAssertEqual(preview.value as? String, "um, can we meet on Friday, I mean, Thursday at 4? Replace Thursday with Monday.")
         XCTAssertFalse(app.buttons["Back to Monkey"].exists)
         app.buttons["Cancel dictation"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 4))
@@ -490,13 +490,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dictation.mode"].exists)
         app.buttons["dictation.action"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 20))
-        let cleanedValue = "Can we meet on Thursday at 4?"
+        let cleanedValue = "Can we meet on Monday at 4?"
         kb.assertEditor(cleanedValue)
 
         let useRaw = app.buttons["Use raw transcript"]
         XCTAssertTrue(waitFor(useRaw, timeout: 4))
         useRaw.tap()
-        kb.assertEditor("Um, can we meet on Friday, I mean, Thursday at 4?")
+        kb.assertEditor("Um, can we meet on Friday, I mean, Thursday at 4? Replace Thursday with Monday.")
 
         let useCleaned = app.buttons["Use cleaned transcript"]
         XCTAssertTrue(waitFor(useCleaned, timeout: 4))
