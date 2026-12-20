@@ -2,6 +2,7 @@ import UIKit
 
 @MainActor
 protocol KeyboardHost: AnyObject {
+    var documentIdentifier: UUID? { get }
     var beforeCursor: String? { get }
     var afterCursor: String? { get }
     var hasSelection: Bool { get }
@@ -20,6 +21,7 @@ protocol KeyboardHost: AnyObject {
 }
 
 extension KeyboardHost {
+    var documentIdentifier: UUID? { nil }
     func openURL(_ url: URL) -> Bool { false }
 }
 
@@ -52,7 +54,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var swipeInsertion: SwipeInsertion?
     private var dictationInsertion: (inserted: String, alternate: String?, showingCleaned: Bool, context: String, following: String)?
     private var correction: (original: String, replacement: String, context: String, following: String)?
-    private let dictation = DictationController()
+    private let dictation: DictationController
+    private var dictationDocumentID: UUID?
     private weak var dictationPanel: DictationPanel?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
@@ -111,8 +114,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
-    init(frame: CGRect, userDictionary: UserDictionary,
+    init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
+        self.dictation = dictation
         self.loadPreferences = loadPreferences
         self.preferences = loadPreferences()
         self.userDictionary = userDictionary
@@ -356,7 +360,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
-        if newWindow == nil { cancelGapSwipe() }
+        if newWindow == nil {
+            cancelGapSwipe()
+            cancelDictation()
+        }
         super.willMove(toWindow: newWindow)
     }
 
@@ -874,8 +881,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func startEditing() {
-        let keepRelayPanel = host?.isPreview == false && dictation.hasActiveRelaySession
-        dismissPanel(cancelActiveDictation: !keepRelayPanel)
+        dismissPanel()
         reloadPreferences()
         prepareHaptics()
         cancelGapSwipe()
@@ -895,18 +901,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         setNeedsLayout()
         sync(cursorMoved: true)
         refreshKeys()
-        if let host, !host.isPreview, host.hasFullAccess {
-            let context = dictationContext(for: host)
-            _ = dictation.syncWithRelay(context: context, smartCleanup: preferences.smartDictation)
-            if dictation.hasActiveRelaySession && dictationPanel == nil {
-                presentDictationPanel(cancelExisting: false)
-                dictationPanel?.apply(state: dictation.state)
-            }
-        }
     }
 
     func sync(cursorMoved: Bool = false) {
         guard let host else { return }
+        if dictationPanel != nil, dictationDocumentID != host.documentIdentifier {
+            cancelDictation()
+        }
         let previous = state.shift
         if cursorMoved {
             state.movedCursor()
@@ -1567,10 +1568,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    private func dismissPanel(cancelActiveDictation: Bool = true) {
+    private func dismissPanel() {
         if dictationPanel != nil {
             dictationPanel = nil
-            if cancelActiveDictation && dictation.state != .idle {
+            if dictation.state != .idle {
                 dictation.cancel()
             }
         }
@@ -1703,19 +1704,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         UIAccessibility.post(notification: .screenChanged, argument: settings)
     }
 
+    func cancelDictation() {
+        if dictation.state != .idle { dictation.cancel() }
+    }
+
     func startDictation() {
         guard let host else { return }
         reloadPreferences()
-        presentDictationPanel()
-        let context = dictationContext(for: host)
+        let view = presentDictationPanel()
+        dictationDocumentID = host.documentIdentifier
+        view.microphoneView.isHidden = host.isPreview
         dictation.start(
-            isPreview: host.isPreview,
-            hasFullAccess: host.hasFullAccess,
+            input: host.isPreview ? .app : .keyboard(microphoneView: view.microphoneView, hasFullAccess: host.hasFullAccess),
             smartCleanup: preferences.smartDictation,
-            context: context,
-            openCompanionApp: { [weak host] url in
-                host?.openURL(url) ?? false
-            }
+            context: dictationContext(for: host)
         )
     }
 
@@ -1727,14 +1729,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         )
     }
 
-    private func presentDictationPanel(cancelExisting: Bool = true) {
-        dismissPanel(cancelActiveDictation: cancelExisting)
+    private func presentDictationPanel() -> DictationPanel {
+        dismissPanel()
         let view = DictationPanel(smartCleanup: preferences.smartDictation)
         view.frame = panelFrame
         view.onCancel = { [weak self] in
             self?.keyFeedback()
             self?.dictation.cancel()
-            self?.dismissPanel()
         }
         view.onInsert = { [weak self] in
             self?.keyFeedback()
@@ -1757,8 +1758,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     _ = host.openURL(url)
                 }
-            case .launchCompanionApp:
-                self.startDictation()
+            case .dismiss:
+                self.dictation.cancel()
             }
         }
         cancelGapSwipe()
@@ -1773,37 +1774,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         panel = view
         dictationPanel = view
         UIAccessibility.post(notification: .screenChanged, argument: view)
+        return view
     }
 
     private func handleDictationState(_ state: DictationController.State) {
-        switch state {
-        case .idle:
-            if dictationPanel != nil {
-                dictationPanel = nil
-                suggestions.isHidden = false
-                setNeedsLayout()
-                panel?.removeFromSuperview()
-                panel = nil
-                buttons.forEach { $0.isHidden = false }
-            }
-        default:
-            if dictationPanel == nil {
-                presentDictationPanel(cancelExisting: false)
-            }
+        if state == .idle {
+            if dictationPanel != nil { dismissPanel() }
+        } else {
             dictationPanel?.apply(state: state)
         }
     }
 
     private func insertDictation(_ delivery: DictationController.Delivery) {
-        guard let host else { return }
-        if dictationPanel != nil {
-            dictationPanel = nil
-            suggestions.isHidden = false
-            setNeedsLayout()
-            panel?.removeFromSuperview()
-            panel = nil
-            buttons.forEach { $0.isHidden = false }
-        }
+        guard let host, dictationDocumentID == host.documentIdentifier else { return }
         // Format against the live cursor context right at insertion time in case the cursor moved while recording.
         let liveContext = dictationContext(for: host)
         let formatted = delivery.formatted(for: liveContext)

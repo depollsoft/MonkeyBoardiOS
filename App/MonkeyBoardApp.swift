@@ -52,12 +52,11 @@ struct MonkeyBoardApp: App {
 // document the body never read. Building it from onAppear runs once per window.
 private struct PlaygroundScene: View {
     @State private var sample: SampleDocument?
-    private let relay = CompanionDictationRelay.shared
 
     var body: some View {
         Group {
             if let sample {
-                Playground(sample: sample, relay: relay)
+                Playground(sample: sample)
             } else {
                 Color(uiColor: .systemGroupedBackground)
                     .ignoresSafeArea()
@@ -69,11 +68,6 @@ private struct PlaygroundScene: View {
                     }
             }
         }
-        .onOpenURL { url in
-            if DictationURL.isDictationLaunch(url) {
-                relay.launchFromKeyboardURL(url)
-            }
-        }
     }
 }
 
@@ -83,7 +77,6 @@ private extension Color {
 
 private struct Playground: View {
     let sample: SampleDocument
-    let relay: CompanionDictationRelay
     @State private var showSetup = false
     @State private var showDictionary = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -110,7 +103,6 @@ private struct Playground: View {
                                 Button {
                                     showSetup = false
                                     showDictionary = false
-                                    relay.showOverlay = false
                                     sample.resetForUITest()
                                 } label: {
                                     Color.black.opacity(0.001)
@@ -130,19 +122,9 @@ private struct Playground: View {
                             .accessibilityAddTraits(.isHeader)
                             .layoutPriority(1)
                         Spacer(minLength: 0)
-                        if relay.status != .inactive {
-                            Button {
-                                relay.showOverlay = true
-                            } label: {
-                                Label("Voice Relay", systemImage: "waveform")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .accessibilityLabel("Voice relay active")
-                        }
                         HStack(spacing: 4) {
                             Button("Dictionary", systemImage: "text.book.closed") {
+                                sample.keyboard.cancelDictation()
                                 sample.editor.resignFirstResponder()
                                 showDictionary = true
                             }
@@ -156,6 +138,7 @@ private struct Playground: View {
                             .frame(width: 44, height: 44)
                         }
                         Button("Set Up") {
+                            sample.keyboard.cancelDictation()
                             sample.editor.resignFirstResponder()
                             showSetup = true
                         }
@@ -216,6 +199,7 @@ private struct Playground: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }
+            if phase == .background { sample.keyboard.cancelDictation() }
         }
         .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
             SetupGuide()
@@ -225,12 +209,6 @@ private struct Playground: View {
             sample.focus()
         }) {
             UserDictionaryView(dictionary: UserDictionary.shared)
-        }
-        .sheet(isPresented: Binding(
-            get: { relay.showOverlay },
-            set: { relay.showOverlay = $0 }
-        ), onDismiss: sample.focus) {
-            VoiceRelaySheet(relay: relay)
         }
     }
 }
@@ -389,125 +367,10 @@ private struct UserDictionaryView: View {
     }
 }
 
-private struct VoiceRelaySheet: View {
-    let relay: CompanionDictationRelay
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 18) {
-                VStack(spacing: 6) {
-                    Image(systemName: relay.status == .listening ? "waveform" : "mic.fill")
-                        .font(.system(size: 32, weight: .semibold))
-                        .foregroundStyle(Color.tealInk)
-                        .symbolEffect(.variableColor.iterative, isActive: relay.status == .listening)
-                    Text(statusTitle)
-                        .font(.headline)
-                    Text("Switch back to your previous app from the top-left corner to dictate directly inside MonkeyBoard, or finish speaking here.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(.top, 8)
-
-                Toggle(isOn: Binding(
-                    get: { relay.smartCleanup },
-                    set: { enabled in
-                        relay.smartCleanup = enabled
-                        var prefs = KeyboardPreferences.load()
-                        prefs.smartDictation = enabled
-                        prefs.save(syncShared: true)
-                    }
-                )) {
-                    Label("Smart cleanup (remove fillers and punctuate)", systemImage: "sparkles")
-                        .font(.subheadline)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
-
-                ScrollView {
-                    let live = SpeechTranscriptUpdate(
-                        finalizedText: relay.finalizedText,
-                        volatileText: relay.volatileText,
-                        audioLevel: relay.audioLevel
-                    ).fullText
-                    if live.isEmpty {
-                        Text("Speak naturally. Pause, ramble, or self-correct.")
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Text(live)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 110)
-                .padding(14)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
-
-                HStack(spacing: 12) {
-                    if case .listening = relay.status {
-                        Button("Finish & Clean", systemImage: "checkmark.circle.fill") {
-                            relay.finishRecording()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                    } else if case .cleaning = relay.status {
-                        ProgressView("Cleaning up…")
-                    } else {
-                        Button("Speak Again", systemImage: "mic.fill") {
-                            relay.launchFromKeyboardURL()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                    }
-
-                    if case let .ready(cleaned, _, _) = relay.status, !cleaned.isEmpty {
-                        Button("Copy", systemImage: "doc.on.doc") {
-                            UIPasteboard.general.string = cleaned
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                Button("End Voice Relay", role: .destructive) {
-                    relay.shutdownRelay()
-                    dismiss()
-                }
-                .font(.subheadline)
-            }
-            .padding(20)
-            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("On-Device Dictation")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Hide") {
-                        relay.showOverlay = false
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    private var statusTitle: String {
-        switch relay.status {
-        case .inactive: "Voice relay off"
-        case .listening: "Listening on device"
-        case .cleaning: "Cleaning up transcript…"
-        case .ready(_, _, let usedLLM):
-            usedLLM ? "Ready to insert (cleaned on device)" : "Ready to insert"
-        case .error(let message): message
-        }
-    }
-}
-
 private struct SetupGuide: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var permissionIssue = DictationPermissions.issue
+    @State private var requesting = false
     private let appVersion = AppVersion.current
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -528,6 +391,38 @@ private struct SetupGuide: View {
                     Text("Use MonkeyBoard in other apps")
                 } footer: {
                     Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Everything stays on your device.")
+                }
+                Section {
+                    if permissionIssue == .setupRequired {
+                        Button {
+                            requesting = true
+                            Task {
+                                try? await DictationPermissions.request()
+                                permissionIssue = DictationPermissions.issue
+                                requesting = false
+                            }
+                        } label: {
+                            Label("Enable Dictation", systemImage: "mic")
+                        }
+                        .disabled(requesting)
+                    } else if let permissionIssue {
+                        Text(permissionIssue.localizedDescription)
+                        Button("Dictation Settings", systemImage: "gear") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                openURL(url)
+                            }
+                        }
+                    } else {
+                        Label("Microphone and speech recognition allowed", systemImage: "checkmark.circle")
+                    }
+                } header: {
+                    Text("On-device dictation")
+                        .accessibilityIdentifier("setup.dictation")
+                } footer: {
+                    Text("Allow Microphone and Speech Recognition once. Tap the mic on the keyboard to speak. Insert or Cancel turns it off.")
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { permissionIssue = DictationPermissions.issue }
                 }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")

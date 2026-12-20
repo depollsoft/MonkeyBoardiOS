@@ -30,6 +30,7 @@ final class DictationPanel: UIView {
     private let placeholderLabel = UILabel()
 
     private let bottomRow = UIStackView()
+    let microphoneView = UIView()
     private let waveform = AudioWaveformView()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let primaryButton = UIButton(type: .system)
@@ -125,7 +126,7 @@ final class DictationPanel: UIView {
         placeholderLabel.font = .preferredFont(forTextStyle: .subheadline)
         placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.textColor = .secondaryLabel
-        placeholderLabel.numberOfLines = 2
+        placeholderLabel.numberOfLines = 0
         placeholderLabel.textAlignment = .center
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -154,6 +155,13 @@ final class DictationPanel: UIView {
             }
         }, for: .touchUpInside)
 
+        microphoneView.isHidden = true
+        microphoneView.translatesAutoresizingMaskIntoConstraints = false
+        let micWidth = microphoneView.widthAnchor.constraint(equalToConstant: 24)
+        micWidth.priority = .defaultHigh
+        micWidth.isActive = true
+        microphoneView.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        bottomRow.addArrangedSubview(microphoneView)
         bottomRow.addArrangedSubview(waveform)
         bottomRow.addArrangedSubview(spinner)
         bottomRow.addArrangedSubview(primaryButton)
@@ -225,6 +233,10 @@ final class DictationPanel: UIView {
     }
 
     func apply(state: DictationController.State) {
+        switch state {
+        case .starting, .listening: break
+        default: microphoneView.isHidden = true
+        }
         currentErrorAction = nil
         switch state {
         case .idle:
@@ -245,8 +257,8 @@ final class DictationPanel: UIView {
             spinner.startAnimating()
             configurePrimaryButton(title: "Insert", symbol: "checkmark", enabled: false, prominent: true)
 
-        case let .listening(finalized, volatile, level, viaRelay):
-            statusLabel.text = viaRelay ? "Listening (on-device)" : "Listening"
+        case let .listening(finalized, volatile, level):
+            statusLabel.text = "Listening on device"
             statusDot.backgroundColor = Self.tealAccent
             statusDot.isHidden = false
             startPulse()
@@ -270,19 +282,6 @@ final class DictationPanel: UIView {
                 prominent: true
             )
 
-        case .waitingForCompanionApp:
-            statusLabel.text = "Connecting voice relay…"
-            statusDot.backgroundColor = Self.tealAccent
-            statusDot.isHidden = false
-            startPulse()
-            transcriptView.attributedText = nil
-            placeholderLabel.text = "MonkeyBoard is starting the private on-device microphone. Switch back here to dictate inline."
-            placeholderLabel.isHidden = false
-            waveform.isHidden = true
-            spinner.startAnimating()
-            currentErrorAction = .launchCompanionApp
-            configurePrimaryButton(title: "Open App", symbol: "mic.fill", enabled: true, prominent: true)
-
         case let .cleaning(raw):
             statusLabel.text = smartCleanup ? "Cleaning up…" : "Finishing…"
             statusDot.backgroundColor = Self.tealAccent
@@ -290,6 +289,7 @@ final class DictationPanel: UIView {
             stopPulse()
             waveform.isHidden = true
             spinner.startAnimating()
+            placeholderLabel.text = "Finishing dictation…"
             placeholderLabel.isHidden = !raw.isEmpty
             if !raw.isEmpty {
                 transcriptView.attributedText = formattedTranscript(finalized: raw, volatile: "")
@@ -310,8 +310,8 @@ final class DictationPanel: UIView {
             switch action {
             case .openSettings:
                 configurePrimaryButton(title: "Settings", symbol: "gear", enabled: true, prominent: true)
-            case .launchCompanionApp:
-                configurePrimaryButton(title: "Open App", symbol: "mic.fill", enabled: true, prominent: true)
+            case .dismiss:
+                configurePrimaryButton(title: "Done", symbol: "checkmark", enabled: true, prominent: true)
             case .retry:
                 configurePrimaryButton(title: "Try Again", symbol: "arrow.clockwise", enabled: true, prominent: true)
             }

@@ -50,13 +50,21 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
 - Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
 - Tap **Paste** to insert plain text. The app also lets you copy your practice text. The keyboard has no clipboard history.
-- Tap the microphone for on-device dictation. Speak naturally, pause or self-correct, then tap **Insert**. Smart cleanup (on by default) removes verbal fillers, resolves self-corrections and adds punctuation using Apple’s on-device Foundation Models on iOS 26+ with a local rule-based fallback on all supported devices. Switch between **Clean** and **Raw** inside the dictation panel, or tap **Use raw** / **Undo** right after insertion. In third-party apps, turn on **Allow Full Access** so MonkeyBoard can run its private background voice relay through the companion app.
+- Tap the microphone for on-device dictation. Speak naturally, pause or self-correct, then tap **Insert**. Smart cleanup (on by default) removes verbal fillers, resolves self-corrections and adds punctuation using Apple’s on-device Foundation Models on iOS 26+ with a local rule-based fallback on all supported devices. Switch between **Clean** and **Raw** inside the dictation panel, or tap **Use raw** / **Undo** right after insertion.
+
+### Set up dictation in other apps
+
+1. Open **MonkeyBoard → Set Up → Enable Dictation**. Allow Microphone and Speech Recognition. Setup requests permission without recording.
+2. Turn on **Allow Full Access** for MonkeyBoard under **Settings → General → Keyboard → Keyboards**.
+3. In a text field, tap the MonkeyBoard mic. Wait for **Listening on device**, speak, then tap **Insert** or **Cancel**. You stay in the same app. The mic stops on either action, when you leave the keyboard, or when the host app becomes inactive.
+
+If setup is incomplete, the keyboard shows instructions in place. If the mic is unavailable, check permissions and try again. You can also use the globe key to switch to Apple’s keyboard.
 
 ## Privacy and iOS constraints
 
-Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and on-device dictation via the companion app’s private voice relay. Leave it off if you prefer to paste from the text field’s edit menu. The keyboard uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). It stores keyboard preferences locally, processes dictation on device and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
+Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The keyboard uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). It stores keyboard preferences locally, processes dictation on device and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
 
-iOS restricts custom keyboard extensions from opening the microphone directly, so tapping the microphone in another app starts MonkeyBoard’s private on-device voice relay in the companion app, streams live transcription back into the keyboard while recording, and stops the microphone cleanly once you insert or cancel. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
+The keyboard uses WebKit for microphone input during dictation. A bundled, local document renders the mic icon and passes mono audio buffers to the on-device speech recognizer. The document cannot load remote resources. This approach is experimental and may stop working in future iOS versions. The companion app’s practice keyboard uses native audio capture. Neither path keeps a background recording session or saves transcripts to the shared keychain. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 
 iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to MonkeyBoard afterward. On standalone email fields and one-time code fields where MonkeyBoard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. MonkeyBoard turns off auto-correction, double-space period and word suggestions on those literal fields.
 
@@ -70,9 +78,9 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 
 - `Keyboard/` contains the shared layout, typing state, gesture handling and key views.
 - `Extension/` hosts the keyboard in a UIInputViewController. `App/` contains the SwiftUI playground and setup guide.
-- Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, paste, layout selection and the system keyboard handoff in the playground.
+- Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, paste, layout selection and dictation cleanup in the playground.
 
-For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and the Apple Dictation handoff.
+For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and inline dictation. After setup, quit MonkeyBoard. In another app, dictate twice, cancel once, and hide the keyboard mid-sentence. Check that the host stays in front and the microphone indicator clears between recordings.
 
 ## License
 

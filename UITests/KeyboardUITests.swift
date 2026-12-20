@@ -554,6 +554,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
 
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(waitFor(list, timeout: 4))
+        XCTAssertTrue(waitFor(list.descendants(matching: .any)["setup.dictation"].firstMatch, timeout: 4))
         let versionRow = list.descendants(matching: .any)["about.version"].firstMatch
         let buildRow = list.descendants(matching: .any)["about.build"].firstMatch
         let dragStart = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.90))
