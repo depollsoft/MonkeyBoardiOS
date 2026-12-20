@@ -97,6 +97,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var pinchBlockedByActiveSwipe = false
     private var autoSpaceContext: String?
     private var panel: UIView?
+    private var emojiSearch: EmojiPanel? {
+        guard let picker = panel as? EmojiPanel, picker.searching else { return nil }
+        return picker
+    }
+    private var gridVisible: Bool { panel == nil || emojiSearch != nil }
+    private var gridState: TypingState { emojiSearch?.typingState ?? state }
     private var state = TypingState()
     private var buttons = [KeyButton]()
     private struct HitTestGrid {
@@ -257,12 +263,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView?.frame = bounds
-        panel?.frame = panelFrame
         guard bounds.width > 0, bounds.height > 10 else { return }
-        let layout = KeyboardLayout(size: bounds.size, layer: state.layer, showsGlobe: showsGlobe,
+        let layout = KeyboardLayout(size: bounds.size, layer: gridState.layer, showsGlobe: showsGlobe,
                                     tools: preferences.tools, safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
                                     splitEnabled: preferences.split, numberRow: preferences.numbers,
-                                    bottomPadding: bottomPadding)
+                                    bottomPadding: bottomPadding, emojiSearch: emojiSearch != nil)
+        panel?.frame = layout.emojiSearch
+            ? CGRect(x: 0, y: 0, width: bounds.width, height: layout.keyGridTop)
+            : panelFrame
         toolbarButtons.forEach { $0.isHidden = panel != nil }
         clipboardButton.frame = layout.clipboardFrame
         emojiButton.frame = layout.emojiFrame
@@ -273,6 +281,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             || preferences.tools != lastLayout?.tools || layout.split != lastLayout?.split
             || layout.numberRow != lastLayout?.numberRow
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
+            || layout.emojiSearch != lastLayout?.emojiSearch
         guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding else { return }
         lastLayout = layout
         let placements = layout.placements()
@@ -287,11 +296,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         letterTop = letterPlacements.map(\.frame.minY).min() ?? toolbarBottom
         keyPitch = standardRowTextPlacements.first?.frame.width ?? max(32, bounds.width / 10)
         keyRowHeight = standardRowTextPlacements.map(\.frame.height).max() ?? 44
-        cancelGapSwipe()
-        strokeStartSequences.removeAll()
-        activeSwipeStrokes.removeAll()
-        pendingSwipeEndings.removeAll()
-        trail.clear(animated: false)
+        resetStrokes()
         clearTapTrace()
         if layout.layer == .letters {
             let letterPlacements: [(String, CGRect)] = placements.compactMap { placement in
@@ -354,6 +359,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 button.onPaste = { [weak self] text in self?.insertToolText(text) }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
                 button.onMoveCursor = { [weak self] offset in
+                    if let search = self?.emojiSearch {
+                        search.moveCursor(by: offset)
+                        return
+                    }
                     self?.clearTapTrace()
                     self?.host?.moveCursor(by: offset)
                     self?.sync(cursorMoved: true)
@@ -363,7 +372,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 return button
             }
             if let panel {
-                buttons.forEach { $0.isHidden = true }
+                buttons.forEach { $0.isHidden = !layout.emojiSearch }
                 bringSubviewToFront(panel)
             } else {
                 toolbarButtons.forEach { bringSubviewToFront($0) }
@@ -465,7 +474,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             return nil
         }
         let direct = super.hitTest(point, with: event)
-        guard panel == nil else { return direct }
+        guard gridVisible else { return direct }
         if let direct, direct !== self, !(direct is KeyButton) {
             return direct
         }
@@ -606,8 +615,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             let cap = button.capFrameInSuperview
             if button.key == .space {
                 if cap.insetBy(dx: 6, dy: 5).contains(point) { return button }
-            } else if button.key.isNumber && state.layer == .letters {
-                let context = wordContext
+            } else if button.key.isNumber && gridState.layer == .letters {
+                let context = emojiSearch == nil ? wordContext : nil
                 cachedContext = .some(context)
                 let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
                 let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
@@ -694,8 +703,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                                  pitch: CGFloat, rowHeight: CGFloat,
                                  cachedContext: WordContext?? = nil) -> KeyButton? {
         guard !candidates.isEmpty else { return nil }
-        let context = cachedContext ?? wordContext
-        let allowLanguageBias = state.layer == .letters
+        let context = emojiSearch == nil ? (cachedContext ?? wordContext) : nil
+        let allowLanguageBias = gridState.layer == .letters
             && preferences.autoCorrect
             && host?.allowsCorrection != false
             && (host == nil || context != nil)
@@ -914,10 +923,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         dismissPanel()
         reloadPreferences()
         prepareHaptics()
-        cancelGapSwipe()
-        strokeStartSequences.removeAll()
-        activeSwipeStrokes.removeAll()
-        pendingSwipeEndings.removeAll()
+        resetStrokes()
         lastSwipeCommittedAt = -.infinity
         tapsSinceLastSwipe = 0
         lastLayout = nil
@@ -1023,7 +1029,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func canBeginRescueStroke(on button: KeyButton, at origin: CGPoint) -> Bool {
-        guard state.layer == .letters, preferences.swipe, panel == nil else { return false }
+        guard gridState.layer == .letters, preferences.swipe, gridVisible else { return false }
         let cap = button.capFrameInSuperview
         switch button.key {
         case .backspace:
@@ -1110,6 +1116,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         return seq
     }
 
+    private func resetStrokes() {
+        activeGapStrokes.removeAll()
+        strokeStartSequences.removeAll()
+        activeSwipeStrokes.removeAll()
+        pendingSwipeEndings.removeAll()
+        trail.clear(animated: false)
+    }
+
     private func cancelGapSwipe() {
         let active = activeGapStrokes
         activeGapStrokes.removeAll()
@@ -1160,7 +1174,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        guard state.layer == .letters, preferences.swipe, panel == nil else { return }
+        guard gridState.layer == .letters, preferences.swipe, gridVisible else { return }
         let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
         guard let minY = gridButtons.map(\.frame.minY).min(),
               let maxY = gridButtons.map(\.frame.maxY).max() else { return }
@@ -1311,7 +1325,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if commitSwipe(points) { return }
         // Fall back to a tap on the starting key when a short near-key drift fails to decode,
         // unless the gesture ended in a cancel zone (toolbar/off-keyboard) or outside letters.
-        guard state.layer == .letters, panel == nil,
+        guard gridState.layer == .letters, gridVisible,
               let fallbackKey, let first = points.first, let last = points.last,
               bounds.insetBy(dx: -36, dy: -24).contains(last),
               last.y >= toolbarBottom - 12 else { return }
@@ -1326,17 +1340,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     @discardableResult
     func commitSwipe(_ points: [CGPoint]) -> Bool {
-        guard let host, let decoder, state.layer == .letters, panel == nil else { return false }
+        guard let host, let decoder, gridState.layer == .letters, gridVisible else { return false }
         guard let last = points.last,
               bounds.insetBy(dx: -36, dy: -24).contains(last),
               last.y >= toolbarBottom - 12,
               isSwipeEligible(points) else { return false }
+        let decodePoints = trimmedLeadingOffLetterPrefix(points)
+        if let search = emojiSearch {
+            let words = decoder.candidates(for: decodePoints, extraBuckets: userDictionary.swipeBuckets)
+            guard search.insertSwipe(words) else { return false }
+            refreshKeys()
+            return true
+        }
         let before = host.beforeCursor
         let after = host.afterCursor
         let surrounding = host.allowsCorrection
             ? SurroundingContext.extract(before: before, after: after)
             : nil
-        let decodePoints = trimmedLeadingOffLetterPrefix(points)
         let words = decoder.candidates(for: decodePoints, extraBuckets: userDictionary.swipeBuckets,
                                        context: surrounding).map { word in
             if let saved = userDictionary.canonicalWord(for: word) {
@@ -1460,6 +1480,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func press(_ key: Key, at point: CGPoint? = nil) {
+        if let search = emojiSearch {
+            let previous = search.typingState
+            search.press(key)
+            if previous.layer != search.typingState.layer { setNeedsLayout() }
+            else if previous.shift != search.typingState.shift { refreshKeys() }
+            return
+        }
         guard let host else { return }
         if key == .voice {
             startDictation()
@@ -1644,13 +1671,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func refreshKeys() {
         lastReturnType = host?.returnType ?? .default
+        let displayed = gridState
+        let returnType: UIReturnKeyType = emojiSearch == nil ? lastReturnType : .search
         for button in buttons {
             button.showsPressPopup = preferences.keyPreview
-            button.configure(shift: state.shift, layer: state.layer, returnType: lastReturnType, showHints: preferences.hints)
+            button.configure(shift: displayed.shift, layer: displayed.layer, returnType: returnType, showHints: preferences.hints)
         }
     }
 
     private func dismissPanel() {
+        if emojiSearch != nil {
+            resetStrokes()
+            buttons.forEach { $0.cancelAllTracking() }
+        }
         if dictationPanel != nil {
             dictationPanel = nil
             if dictation.state != .idle {
@@ -1667,7 +1700,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func presentPanel(_ view: UIView) {
-        cancelGapSwipe()
+        resetStrokes()
         buttons.forEach {
             $0.cancelAllTracking()
             $0.isHidden = true
@@ -1732,6 +1765,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         toolDocumentID = host?.documentIdentifier
         let view = EmojiPanel(preferences: preferences)
         view.onFeedback = { [weak self] in self?.keyFeedback() }
+        view.onSearchModeChange = { [weak self, weak view] in
+            guard let self, let view, self.panel === view else { return }
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+            UIAccessibility.post(notification: .layoutChanged, argument: view)
+        }
         view.onInsert = { [weak self] glyph in self?.insertToolText(glyph) }
         view.onDelete = { [weak self] in self?.press(.backspace) }
         view.onClose = { [weak self] in

@@ -62,7 +62,9 @@ Choose **Raw** to keep the recognized words with light spacing and capitalizatio
 
 ### Emoji
 
-Tap the smiley in the toolbar. Choose a category or tap **Search emoji** to type an English name or keyword. Search stays inside the picker. Hold a supported emoji to choose a skin tone, or use the VoiceOver action. Tap as many emoji as you like, use Delete to edit, then tap **ABC** to return to the keys.
+Tap the smiley in the toolbar. Choose a category or tap **Search emoji** and type or swipe an English name or keyword on your regular keys. The query and matches share the toolbar. Tap a match to insert it, or press **Search** to expand the results. Tap the query to edit it again.
+
+While searching, Delete and space-bar cursor gestures edit only the query. When Paste and Dictate normally sit beside the keys, hyphen and apostrophe take their places during search. Hold a supported emoji to choose a skin tone, or use the VoiceOver action. Tap **ABC** in the toolbar to return to your message.
 
 The clock shows the last 30 emoji you chose on this device. Tap the trash can in Recents to clear them. Emoji work with Full Access off.
 
