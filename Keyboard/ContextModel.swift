@@ -243,16 +243,44 @@ struct SurroundingContext: Equatable, Sendable {
 }
 
 /// Compact on-device n-gram and POS language model loaded from ContextModel.bin.
-/// Flat sorted arrays support binary search without building per-phrase objects.
+/// Reads sorted n-gram tables directly from the memory-mapped file so the keyboard
+/// extension keeps clean page-backed storage instead of duplicating tables in heap RAM.
 struct ContextLanguageModel: Sendable {
-    static let shared: ContextLanguageModel = {
-        let url = Bundle(for: ContextModelResources.self).url(forResource: "ContextModel", withExtension: "bin")
-        guard let url, let data = try? Data(contentsOf: url), let model = ContextLanguageModel(data: data) else {
-            assertionFailure("Missing or unreadable ContextModel.bin")
-            return ContextLanguageModel()
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var loaded: ContextLanguageModel?
+
+        var current: ContextLanguageModel {
+            lock.withLock {
+                if let loaded { return loaded }
+                let url = Bundle(for: ContextModelResources.self).url(forResource: "ContextModel", withExtension: "bin")
+                let model: ContextLanguageModel
+                if let url, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                   let parsed = ContextLanguageModel(data: data) {
+                    model = parsed
+                } else {
+                    assertionFailure("Missing or unreadable ContextModel.bin")
+                    model = ContextLanguageModel()
+                }
+                loaded = model
+                return model
+            }
         }
-        return model
-    }()
+
+        func releaseCachedMemoryIfLoaded() {
+            let active = lock.withLock { loaded }
+            active?.releaseCachedMemory()
+        }
+
+        func clear() {
+            lock.withLock { loaded = nil }
+        }
+    }
+
+    private static let cache = Cache()
+    static var shared: ContextLanguageModel { cache.current }
+    static func releaseSharedTransientMemory() { cache.releaseCachedMemoryIfLoaded() }
+    static func clearCache() { cache.clear() }
 
     private static let bosID: UInt16 = 0
     private static let eosID: UInt16 = 1
@@ -261,31 +289,54 @@ struct ContextLanguageModel: Sendable {
         "that", "had", "is", "very", "so", "really", "too", "much", "more", "ha"
     ]
 
+    private final class PredecessorCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var table: (offsets: [UInt32], heads: [UInt16])?
+
+        func heads(for id: UInt16, build: () -> (offsets: [UInt32], heads: [UInt16])) -> [UInt16] {
+            let active: (offsets: [UInt32], heads: [UInt16]) = lock.withLock {
+                if let table { return table }
+                let built = build()
+                table = built
+                return built
+            }
+            let idx = Int(id)
+            guard idx + 1 < active.offsets.count else { return [] }
+            let start = Int(active.offsets[idx])
+            let end = Int(active.offsets[idx + 1])
+            guard start < end else { return [] }
+            return Array(active.heads[start..<end])
+        }
+
+        func clear() {
+            lock.withLock { table = nil }
+        }
+    }
+
+    private let storage: Data
     private let vocab: [String]
     private let wordToID: [String: UInt16]
-    private let posMasks: [UInt8]
+    private let posMasksOffset: Int
     private let posMatrix: [Double] // 8x8 flattened row-major
-    private let bigramKeys: [UInt32]
-    private let bigramScores: [UInt8]
-    private let predecessorOffsets: [Int]
-    private let predecessors: [UInt16]
-    private let trigramKeys: [UInt64]
-    private let trigramScores: [UInt8]
+    private let bigramsOffset: Int
+    private let bigramCount: Int
+    private let trigramsOffset: Int
+    private let trigramCount: Int
+    private let predecessorCache = PredecessorCache()
     private var backoffByHistory = [UInt32: Double]()
     private let logMin: Double
     private let logMax: Double
 
     init() {
+        storage = Data()
         vocab = []
         wordToID = [:]
-        posMasks = []
+        posMasksOffset = 0
         posMatrix = Array(repeating: 0, count: 64)
-        bigramKeys = []
-        bigramScores = []
-        predecessorOffsets = []
-        predecessors = []
-        trigramKeys = []
-        trigramScores = []
+        bigramsOffset = 0
+        bigramCount = 0
+        trigramsOffset = 0
+        trigramCount = 0
         logMin = -11.5
         logMax = 0.0
     }
@@ -297,12 +348,12 @@ struct ContextLanguageModel: Sendable {
         let parsed: (
             vocab: [String],
             wordToID: [String: UInt16],
-            posMasks: [UInt8],
+            posMasksOffset: Int,
             posMatrix: [Double],
-            bigramKeys: [UInt32],
-            bigramScores: [UInt8],
-            trigramKeys: [UInt64],
-            trigramScores: [UInt8],
+            bigramsOffset: Int,
+            bigramCount: Int,
+            trigramsOffset: Int,
+            trigramCount: Int,
             logMin: Double,
             logMax: Double
         )? = data.withUnsafeBytes { rawBuffer in
@@ -344,8 +395,8 @@ struct ContextLanguageModel: Sendable {
             }
             offset += 64
 
+            let masksOffset = offset
             guard offset + vocabCount <= count else { return nil }
-            let masks = Array(UnsafeBufferPointer(start: base.advanced(by: offset), count: vocabCount))
             offset += vocabCount
 
             var words = [String]()
@@ -363,57 +414,37 @@ struct ContextLanguageModel: Sendable {
                 map[word] = UInt16(i)
             }
 
+            let bOffset = offset
             guard offset + bigramCount * 5 + trigramCount * 7 <= count else { return nil }
-            var bKeys = [UInt32](repeating: 0, count: bigramCount)
-            var bScores = [UInt8](repeating: 0, count: bigramCount)
-            for i in 0..<bigramCount {
+            for _ in 0..<bigramCount {
                 let w1 = readUInt16(offset)
                 let w2 = readUInt16(offset + 2)
                 guard w1 < vocabCount, w2 < vocabCount, base[offset + 4] > 0 else { return nil }
-                bKeys[i] = (UInt32(w1) << 16) | UInt32(w2)
-                bScores[i] = base[offset + 4]
                 offset += 5
             }
 
-            var tKeys = [UInt64](repeating: 0, count: trigramCount)
-            var tScores = [UInt8](repeating: 0, count: trigramCount)
-            for i in 0..<trigramCount {
+            let tOffset = offset
+            for _ in 0..<trigramCount {
                 let w1 = readUInt16(offset)
                 let w2 = readUInt16(offset + 2)
                 let w3 = readUInt16(offset + 4)
                 guard w1 < vocabCount, w2 < vocabCount, w3 < vocabCount, base[offset + 6] > 0 else { return nil }
-                tKeys[i] = (UInt64(w1) << 32) | (UInt64(w2) << 16) | UInt64(w3)
-                tScores[i] = base[offset + 6]
                 offset += 7
             }
 
-            return (words, map, masks, matrix, bKeys, bScores, tKeys, tScores, lmin, lmax)
+            return (words, map, masksOffset, matrix, bOffset, bigramCount, tOffset, trigramCount, lmin, lmax)
         }
 
         guard let parsed else { return nil }
+        self.storage = data
         self.vocab = parsed.vocab
         self.wordToID = parsed.wordToID
-        self.posMasks = parsed.posMasks
+        self.posMasksOffset = parsed.posMasksOffset
         self.posMatrix = parsed.posMatrix
-        self.bigramKeys = parsed.bigramKeys
-        self.bigramScores = parsed.bigramScores
-
-        // Invert the pairs once. Editing before a word can then consider candidates
-        // from either side without scanning the entire model on each keystroke.
-        var offsets = Array(repeating: 0, count: parsed.vocab.count + 1)
-        for key in parsed.bigramKeys { offsets[Int(key & 0xffff) + 1] += 1 }
-        for i in 1..<offsets.count { offsets[i] += offsets[i - 1] }
-        self.predecessorOffsets = offsets
-        var heads = Array(repeating: UInt16(0), count: parsed.bigramKeys.count)
-        for key in parsed.bigramKeys {
-            let tail = Int(key & 0xffff)
-            heads[offsets[tail]] = UInt16(key >> 16)
-            offsets[tail] += 1
-        }
-        self.predecessors = heads
-
-        self.trigramKeys = parsed.trigramKeys
-        self.trigramScores = parsed.trigramScores
+        self.bigramsOffset = parsed.bigramsOffset
+        self.bigramCount = parsed.bigramCount
+        self.trigramsOffset = parsed.trigramsOffset
+        self.trigramCount = parsed.trigramCount
         self.logMin = parsed.logMin
         self.logMax = parsed.logMax
         indexBackoffWeights()
@@ -423,20 +454,25 @@ struct ContextLanguageModel: Sendable {
     // already assigns nearly all its probability to "you" and "they", don't
     // give "not" the full probability it gets after "are" alone.
     private mutating func indexBackoffWeights() {
+        guard trigramCount > 0 else { return }
         // The keys are sorted by history. Accumulate just one group at a time.
         var index = 0
-        while index < trigramKeys.count {
-            let history = UInt32(trigramKeys[index] >> 16)
-            let last = UInt16(truncatingIfNeeded: history)
+        while index < trigramCount {
+            let firstEntry = trigramEntry(at: index)
+            let history = (UInt32(firstEntry.w1) << 16) | UInt32(firstEntry.w2)
+            let last = firstEntry.w2
             var pairMass = 0.0
             var tripleMass = 0.0
             repeat {
-                let word = UInt16(truncatingIfNeeded: trigramKeys[index])
-                let pair = bigramScore(w1: last, w2: word)
+                let entry = trigramEntry(at: index)
+                let pair = bigramScore(w1: last, w2: entry.w3)
                 if pair > 0 { pairMass += exp(dequantize(pair)) }
-                tripleMass += exp(dequantize(trigramScores[index]))
+                tripleMass += exp(dequantize(entry.score))
                 index += 1
-            } while index < trigramKeys.count && trigramKeys[index] >> 16 == history
+            } while index < trigramCount && {
+                let next = trigramEntry(at: index)
+                return ((UInt32(next.w1) << 16) | UInt32(next.w2)) == history
+            }()
 
             // Redistribute the remaining probability among unseen successors
             // in proportion to their bigram scores. Never boost a missing match.
@@ -452,51 +488,93 @@ struct ContextLanguageModel: Sendable {
 
     var isLoaded: Bool { !vocab.isEmpty }
 
+    func releaseCachedMemory() {
+        predecessorCache.clear()
+    }
+
     private func dequantize(_ q: UInt8) -> Double {
         logMin + (Double(q - 1) / 254.0) * (logMax - logMin)
     }
 
-    private func bigramScore(w1: UInt16, w2: UInt16) -> UInt8 {
-        let target = (UInt32(w1) << 16) | UInt32(w2)
-        var lo = 0
-        var hi = bigramKeys.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            let val = bigramKeys[mid]
-            if val < target {
-                lo = mid + 1
-            } else if val > target {
-                hi = mid
-            } else {
-                return bigramScores[mid]
-            }
+    private func bigramEntry(at index: Int) -> (w1: UInt16, w2: UInt16, score: UInt8) {
+        storage.withUnsafeBytes { raw in
+            let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            let o = bigramsOffset + index * 5
+            let w1 = UInt16(base[o]) | (UInt16(base[o + 1]) << 8)
+            let w2 = UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8)
+            return (w1, w2, base[o + 4])
         }
-        return 0
+    }
+
+    private func trigramEntry(at index: Int) -> (w1: UInt16, w2: UInt16, w3: UInt16, score: UInt8) {
+        storage.withUnsafeBytes { raw in
+            let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            let o = trigramsOffset + index * 7
+            let w1 = UInt16(base[o]) | (UInt16(base[o + 1]) << 8)
+            let w2 = UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8)
+            let w3 = UInt16(base[o + 4]) | (UInt16(base[o + 5]) << 8)
+            return (w1, w2, w3, base[o + 6])
+        }
+    }
+
+    private func bigramScore(w1: UInt16, w2: UInt16) -> UInt8 {
+        guard bigramCount > 0 else { return 0 }
+        let target = (UInt32(w1) << 16) | UInt32(w2)
+        return storage.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+            var lo = 0
+            var hi = bigramCount
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let o = bigramsOffset + mid * 5
+                let k1 = UInt32(UInt16(base[o]) | (UInt16(base[o + 1]) << 8))
+                let k2 = UInt32(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                let val = (k1 << 16) | k2
+                if val < target {
+                    lo = mid + 1
+                } else if val > target {
+                    hi = mid
+                } else {
+                    return base[o + 4]
+                }
+            }
+            return 0
+        }
     }
 
     private func trigramScore(w1: UInt16, w2: UInt16, w3: UInt16) -> UInt8 {
+        guard trigramCount > 0 else { return 0 }
         let target = (UInt64(w1) << 32) | (UInt64(w2) << 16) | UInt64(w3)
-        var lo = 0
-        var hi = trigramKeys.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            let val = trigramKeys[mid]
-            if val < target {
-                lo = mid + 1
-            } else if val > target {
-                hi = mid
-            } else {
-                return trigramScores[mid]
+        return storage.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+            var lo = 0
+            var hi = trigramCount
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let o = trigramsOffset + mid * 7
+                let k1 = UInt64(UInt16(base[o]) | (UInt16(base[o + 1]) << 8))
+                let k2 = UInt64(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                let k3 = UInt64(UInt16(base[o + 4]) | (UInt16(base[o + 5]) << 8))
+                let val = (k1 << 32) | (k2 << 16) | k3
+                if val < target {
+                    lo = mid + 1
+                } else if val > target {
+                    hi = mid
+                } else {
+                    return base[o + 6]
+                }
             }
+            return 0
         }
-        return 0
     }
 
     private func posTransitionBonus(from w1: UInt16, to w2: UInt16) -> Double {
         let idx1 = Int(w1), idx2 = Int(w2)
-        guard idx1 < posMasks.count, idx2 < posMasks.count else { return 0 }
-        let m1 = posMasks[idx1]
-        let m2 = posMasks[idx2]
+        guard idx1 < vocab.count, idx2 < vocab.count else { return 0 }
+        let (m1, m2): (UInt8, UInt8) = storage.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return (0, 0) }
+            return (base[posMasksOffset + idx1], base[posMasksOffset + idx2])
+        }
         guard m1 != 0, m2 != 0 else { return 0 }
         var best = -Double.infinity
         for b1 in 0..<8 where (m1 & (1 << b1)) != 0 {
@@ -635,12 +713,13 @@ struct ContextLanguageModel: Sendable {
 
         var scored = [(word: String, gain: Double)]()
         for idx in bigramRange(forFirst: id1) {
-            let w2ID = UInt16(bigramKeys[idx] & 0xFFFF)
+            let entry = bigramEntry(at: idx)
+            let w2ID = entry.w2
             guard w2ID >= 2 else { continue }
             let word = vocab[Int(w2ID)]
             guard word.hasPrefix(lowerPrefix), word != lowerPrefix,
                   !SwipeLexicon.isExcludedCompletion(word) else { continue }
-            var score = max(0, dequantize(bigramScores[idx]) - logMin)
+            var score = max(0, dequantize(entry.score) - logMin)
             if let prevID {
                 let triQ = trigramScore(w1: prevID, w2: id1, w3: w2ID)
                 if triQ > 0 { score += 0.45 * max(0, dequantize(triQ) - logMin) }
@@ -839,12 +918,14 @@ struct ContextLanguageModel: Sendable {
         var b = pairs.lowerBound, t = triples.lowerBound, r = right.startIndex
         var best = [(word: String, score: Double)]()
         while b < pairs.upperBound || t < triples.upperBound || r < right.endIndex {
-            let pairID = b < pairs.upperBound ? UInt16(truncatingIfNeeded: bigramKeys[b]) : UInt16.max
-            let tripleID = t < triples.upperBound ? UInt16(truncatingIfNeeded: trigramKeys[t]) : UInt16.max
+            let pairEntry = b < pairs.upperBound ? bigramEntry(at: b) : nil
+            let tripleEntry = t < triples.upperBound ? trigramEntry(at: t) : nil
+            let pairID = pairEntry?.w2 ?? UInt16.max
+            let tripleID = tripleEntry?.w3 ?? UInt16.max
             let rightID = r < right.endIndex ? right[r] : UInt16.max
             let id = min(pairID, tripleID, rightID)
-            let pair = id == pairID ? dequantize(bigramScores[b]) - logMin : 0
-            let triple = id == tripleID ? dequantize(trigramScores[t]) - logMin : 0
+            let pair = (id == pairID ? pairEntry.map { dequantize($0.score) - logMin } : nil) ?? 0
+            let triple = (id == tripleID ? tripleEntry.map { dequantize($0.score) - logMin } : nil) ?? 0
             if id == pairID { b += 1 }
             if id == tripleID { t += 1 }
             if id == rightID { r += 1 }
@@ -882,7 +963,7 @@ struct ContextLanguageModel: Sendable {
         func collectBigrams(of headID: UInt16) {
             let range = bigramRange(forFirst: headID)
             for idx in range {
-                let w2 = UInt16(bigramKeys[idx] & 0xFFFF)
+                let w2 = bigramEntry(at: idx).w2
                 guard w2 >= 2 else { continue }
                 let w = vocab[Int(w2)]
                 if w.hasPrefix(lowerPrefix) && w != lowerPrefix {
@@ -894,7 +975,7 @@ struct ContextLanguageModel: Sendable {
         func collectTrigrams(of firstID: UInt16, _ secondID: UInt16) {
             let range = trigramRange(forFirst: firstID, second: secondID)
             for idx in range {
-                let w3 = UInt16(trigramKeys[idx] & 0xFFFF)
+                let w3 = trigramEntry(at: idx).w3
                 guard w3 >= 2 else { continue }
                 let w = vocab[Int(w3)]
                 if w.hasPrefix(lowerPrefix) && w != lowerPrefix {
@@ -952,43 +1033,93 @@ struct ContextLanguageModel: Sendable {
         return lower
     }
 
-    private func predecessors(of id: UInt16) -> ArraySlice<UInt16> {
-        predecessors[predecessorOffsets[Int(id)]..<predecessorOffsets[Int(id) + 1]]
+    private func predecessors(of id: UInt16) -> [UInt16] {
+        guard bigramCount > 0 else { return [] }
+        return predecessorCache.heads(for: id) {
+            // Invert the pairs on first reverse lookup so editing before a word can
+            // consider right-side candidates without keeping the index resident on launch.
+            var offsets = Array(repeating: UInt32(0), count: vocab.count + 1)
+            storage.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                for i in 0..<bigramCount {
+                    let o = bigramsOffset + i * 5
+                    let tail = Int(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                    offsets[tail + 1] += 1
+                }
+            }
+            for i in 1..<offsets.count { offsets[i] += offsets[i - 1] }
+            let finalOffsets = offsets
+            var heads = Array(repeating: UInt16(0), count: bigramCount)
+            storage.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                for i in 0..<bigramCount {
+                    let o = bigramsOffset + i * 5
+                    let head = UInt16(base[o]) | (UInt16(base[o + 1]) << 8)
+                    let tail = Int(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                    let dst = Int(offsets[tail])
+                    heads[dst] = head
+                    offsets[tail] = UInt32(dst + 1)
+                }
+            }
+            return (finalOffsets, heads)
+        }
     }
 
     private func bigramRange(forFirst w1: UInt16) -> Range<Int> {
+        guard bigramCount > 0 else { return 0..<0 }
         let lowerBoundKey = UInt32(w1) << 16
         let upperBoundKey = (UInt32(w1) << 16) | 0xFFFF
-        var lo = 0
-        var hi = bigramKeys.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if bigramKeys[mid] < lowerBoundKey { lo = mid + 1 } else { hi = mid }
+        return storage.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0..<0 }
+            var lo = 0
+            var hi = bigramCount
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let o = bigramsOffset + mid * 5
+                let k1 = UInt32(UInt16(base[o]) | (UInt16(base[o + 1]) << 8))
+                let k2 = UInt32(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                if ((k1 << 16) | k2) < lowerBoundKey { lo = mid + 1 } else { hi = mid }
+            }
+            let start = lo
+            hi = bigramCount
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let o = bigramsOffset + mid * 5
+                let k1 = UInt32(UInt16(base[o]) | (UInt16(base[o + 1]) << 8))
+                let k2 = UInt32(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                if ((k1 << 16) | k2) <= upperBoundKey { lo = mid + 1 } else { hi = mid }
+            }
+            return start..<lo
         }
-        let start = lo
-        hi = bigramKeys.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if bigramKeys[mid] <= upperBoundKey { lo = mid + 1 } else { hi = mid }
-        }
-        return start..<lo
     }
 
     private func trigramRange(forFirst w1: UInt16, second w2: UInt16) -> Range<Int> {
+        guard trigramCount > 0 else { return 0..<0 }
         let prefix = (UInt64(w1) << 32) | (UInt64(w2) << 16)
         let upper = prefix | 0xFFFF
-        var lo = 0
-        var hi = trigramKeys.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if trigramKeys[mid] < prefix { lo = mid + 1 } else { hi = mid }
+        return storage.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0..<0 }
+            var lo = 0
+            var hi = trigramCount
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let o = trigramsOffset + mid * 7
+                let k1 = UInt64(UInt16(base[o]) | (UInt16(base[o + 1]) << 8))
+                let k2 = UInt64(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                let k3 = UInt64(UInt16(base[o + 4]) | (UInt16(base[o + 5]) << 8))
+                if ((k1 << 32) | (k2 << 16) | k3) < prefix { lo = mid + 1 } else { hi = mid }
+            }
+            let start = lo
+            hi = trigramCount
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let o = trigramsOffset + mid * 7
+                let k1 = UInt64(UInt16(base[o]) | (UInt16(base[o + 1]) << 8))
+                let k2 = UInt64(UInt16(base[o + 2]) | (UInt16(base[o + 3]) << 8))
+                let k3 = UInt64(UInt16(base[o + 4]) | (UInt16(base[o + 5]) << 8))
+                if ((k1 << 32) | (k2 << 16) | k3) <= upper { lo = mid + 1 } else { hi = mid }
+            }
+            return start..<lo
         }
-        let start = lo
-        hi = trigramKeys.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if trigramKeys[mid] <= upper { lo = mid + 1 } else { hi = mid }
-        }
-        return start..<lo
     }
 }

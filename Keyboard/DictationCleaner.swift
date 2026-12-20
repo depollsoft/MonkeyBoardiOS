@@ -45,7 +45,12 @@ struct DictationCleanupResult: Equatable, Sendable {
 protocol DictationTextRefining: Sendable {
     var supportsLocalLLM: Bool { get }
     func prewarm()
+    func releasePrewarmedSession()
     func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult
+}
+
+extension DictationTextRefining {
+    func releasePrewarmedSession() {}
 }
 
 /// Cleans spoken transcripts using Apple's on-device FoundationModels when available,
@@ -66,6 +71,14 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         }
         #endif
         return false
+    }
+
+    func releasePrewarmedSession() {
+        #if canImport(FoundationModels)
+        lock.withLock {
+            prewarmedSession = nil
+        }
+        #endif
     }
 
     func prewarm() {

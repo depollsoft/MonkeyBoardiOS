@@ -149,7 +149,17 @@ final class Completions {
     let userDictionary: UserDictionary
     private let injectedContextModel: ContextLanguageModel?
     var contextModel: ContextLanguageModel { injectedContextModel ?? .shared }
-    private lazy var checker = UITextChecker()
+    private var cachedChecker: UITextChecker?
+    private var checker: UITextChecker {
+        if let cachedChecker { return cachedChecker }
+        let created = UITextChecker()
+        cachedChecker = created
+        return created
+    }
+
+    func releaseMemory() {
+        cachedChecker = nil
+    }
 
     init(userDictionary: UserDictionary = .shared, contextModel: ContextLanguageModel? = nil) {
         self.userDictionary = userDictionary
