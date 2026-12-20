@@ -41,7 +41,7 @@ Toolbar is the default for new installs. Existing choices are preserved. Outer e
 
 Swipe typing runs locally and is enabled by default. It matches the path against a [frequency-ranked English word list](Keyboard/Words.md) and scores candidates against the surrounding words before and after the cursor using an on-device context model. Words with identical paths, such as “to” and “too”, use sentence context first and keep alternatives in the suggestion bar. Type unusual names, code and unlisted words with regular taps.
 
-Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
+Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. At the start of a sentence, typing “Lets” and pressing Space gives you “Let's”. In “she lets me”, the verb stays unchanged. For more ambiguous words, the keyboard can wait one word for context. Typing “Ill be” and pressing Space gives you “I'll be”, while “I feel ill” stays as typed. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
 
 ## Type and edit
 
@@ -100,6 +100,6 @@ For the final hardware check, type two-handed in a regular text field and a term
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
-The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. The bundled context model in `Keyboard/ContextModel.bin` combines Google Books Ngram data (CC BY 3.0) and SymSpell's bigram dictionary (MIT). See [Keyboard/Words.md](Keyboard/Words.md) for sources and rebuild scripts.
+The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. The bundled context model in `Keyboard/ContextModel.bin` combines Google Books Ngram data (CC BY 3.0), SymSpell's bigram dictionary (MIT) and frequency estimates from English conversations in Topical-Chat. See [Keyboard/Words.md](Keyboard/Words.md) for sources and rebuild scripts.
 
 The offline picker uses [Unicode Emoji 17.0](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt) and [CLDR 48 English annotations](https://raw.githubusercontent.com/unicode-org/cldr-json/48.0.0/cldr-json/cldr-annotations-full/annotations/en/annotations.json). To rebuild `Keyboard/Emoji.txt`, download those files and the [Unicode license](https://www.unicode.org/license.txt) as `emoji-test.txt`, `annotations.json` and `license.txt` in one folder. Run `python3 Scripts/prepare-emoji.py path/to/folder`. The generated resource includes the license.

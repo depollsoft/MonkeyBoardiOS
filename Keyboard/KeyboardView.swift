@@ -59,6 +59,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private let dictation: DictationController
     private var dictationDocumentID: UUID?
     private weak var dictationPanel: DictationPanel?
+    // Only a continuous run of our own letter/space taps can revise an
+    // earlier word. Never infer eligibility from text loaded from the host.
+    private struct TypedRun {
+        let text: String
+        let document: UUID?
+        // Compare the entire visible edit location without retaining host text.
+        // A host replacement can keep the same document ID and typed suffix.
+        let expectedBeforeHash: Int
+
+        func matches(before: String?, document: UUID?) -> Bool {
+            guard self.document == document, let before else { return false }
+            return before.hasSuffix(text) && before.hashValue == expectedBeforeHash
+        }
+    }
+    private var typedRun: TypedRun?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -911,6 +926,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         dictationInsertion = nil
         clearTapTrace()
         state = TypingState()
+        typedRun = nil
         correction = nil
         keepSpellingContext = nil
         setNeedsLayout()
@@ -925,6 +941,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
         syncClipboard()
+        validateTypedRun(in: host)
         let previous = state.shift
         if cursorMoved {
             state.movedCursor()
@@ -956,6 +973,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                                tapPoints: activeTapPoints(for: context), keyMap: keyMap)
         } else if !host.allowsCorrection && dictationInsertion == nil {
             suggestions.update(nil)
+        }
+    }
+
+    private func validateTypedRun(in host: KeyboardHost) {
+        guard let run = typedRun else { return }
+        if host.hasSelection || !host.allowsCorrection || host.afterCursor?.isEmpty == false ||
+            !run.matches(before: host.beforeCursor, document: host.documentIdentifier) {
+            typedRun = nil
         }
     }
 
@@ -1364,8 +1389,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     private var wordContext: WordContext? {
         guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
-        return WordContext(before: host.beforeCursor, after: host.afterCursor,
-                           selected: host.hasSelection, shift: state.shift)
+        return makeWordContext(before: host.beforeCursor, after: host.afterCursor, in: host)
+    }
+
+    // The strip, an explicit tap, and a delimiter must agree on both the
+    // proposed text and exactly how far back it is safe to replace.
+    private func makeWordContext(before: String?, after: String?, in host: KeyboardHost) -> WordContext? {
+        guard var context = WordContext(before: before, after: after, selected: host.hasSelection,
+                                        shift: state.shift) else { return nil }
+        if let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
+           run.matches(before: before, document: host.documentIdentifier),
+           let pair = suggestions.completions.precedingContraction(before: before, current: context),
+           run.text.hasSuffix(pair.original) {
+            context.phraseCorrection = pair
+        }
+        return context
     }
 
     private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
@@ -1373,7 +1411,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let effectiveContext: WordContext
         if liveContext == context {
             effectiveContext = liveContext
-        } else if !isLiteral,
+        } else if !isLiteral, word != context.phraseCorrection?.replacement,
                   liveContext.previous == context.previous,
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
@@ -1453,6 +1491,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let undo = correction
         if !isLayerSwitch { correction = nil }
         let skipCorrection = keepSpelling
+        if skipCorrection || !preferences.autoCorrect { typedRun = nil }
         if !isLayerSwitch { keepSpellingContext = nil }
         if key == .backspace, let undo, !host.hasSelection,
            (host.afterCursor ?? "").prefix(20) == undo.following,
@@ -1482,9 +1521,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             clearTapTrace()
         }
         let previous = state
-        let edit = state.press(key, before: host.beforeCursor, smartPeriod: preferences.doubleSpace && host.smartPeriod,
+        let before = host.beforeCursor
+        let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
+            var pendingRun: (text: String, document: UUID?, inserted: String)?
+            if case let .insert(value) = edit, key.isLetter || key == .space,
+               preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
+               host.afterCursor?.isEmpty != false {
+                let document = host.documentIdentifier
+                let previousRun = typedRun.flatMap { run in
+                    run.matches(before: before, document: document) ? run.text : nil
+                } ?? ""
+                pendingRun = (String((previousRun + value).suffix(20)), document, value)
+            }
+            typedRun = nil
             if case let .insert(value) = edit, [".", ",", "!", "?", ":", ";", "…"].contains(value),
                let suffix = autoSpaceContext, host.beforeCursor?.hasSuffix(suffix) == true,
                !host.hasSelection {
@@ -1492,8 +1543,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             }
             autoSpaceContext = nil
             host.apply(edit)
+            let updatedBefore = host.beforeCursor
+            // Hosts can slide their visible window on insertion. Accept only
+            // the expected edit, possibly clipped on the left, then validate
+            // future events against the whole window actually returned.
+            if let pendingRun, let updatedBefore, host.documentIdentifier == pendingRun.document,
+               updatedBefore.hasSuffix(pendingRun.text),
+               ((before ?? "") + pendingRun.inserted).hasSuffix(updatedBefore) {
+                typedRun = TypedRun(text: pendingRun.text, document: pendingRun.document,
+                                    expectedBeforeHash: updatedBefore.hashValue)
+            }
             recordTap(key: key, edit: edit, at: point)
-            state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
+            state.updateCapitalization(before: updatedBefore, style: preferences.autoCapitalize ? host.capitalization : .none)
         }
         let context = wordContext
         suggestions.update(context, autoCorrect: canAutoCorrect,
@@ -1545,10 +1606,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let spelling = suggestions.completions
         let original: String
         let replacement: String
-        if let context = WordContext(before: before, after: after, selected: false, shift: state.shift),
-           let word = spelling.correction(for: context, tapPoints: activeTapPoints(for: context), keyMap: keyMap) {
+        let context = makeWordContext(before: before, after: after, in: host)
+        if let context, let word = spelling.correction(for: context, tapPoints: activeTapPoints(for: context), keyMap: keyMap) {
             original = context.prefix
             replacement = word
+        } else if let pair = context?.phraseCorrection {
+            original = pair.original
+            replacement = pair.replacement
         } else if after.isEmpty, let pair = spelling.accidentalPeriod(in: before) {
             (original, replacement) = pair
         } else { return false }
@@ -1556,6 +1620,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         // Recheck the edit location after the spell checker returns.
         guard !host.hasSelection, host.beforeCursor == before, (host.afterCursor ?? "") == after else { return false }
         let leading = String(before.dropLast(original.count).suffix(20))
+        typedRun = nil
         let inserted = replacement + delimiter
         for _ in original { host.apply(.delete) }
         if delimiter == "\n" {

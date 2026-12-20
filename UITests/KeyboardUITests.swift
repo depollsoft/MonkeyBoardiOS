@@ -270,6 +270,18 @@ final class KeyboardCoreUITests: XCTestCase {
         app.buttons["Done"].tap()
     }
 
+    func testEnglishContractionsAndUndo() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeKeys(["l", "e", "t", "s", "space"])
+        kb.assertEditor("Let's ")
+        kb.typeKeys(["g", "o", ".", "space", "i", "l", "l", "space", "b", "e", "space"])
+        kb.assertEditor("Let's go. I'll be ")
+        kb.tapKey("delete")
+        kb.assertEditor("Let's go. Ill be")
+        kb.tapKey("space")
+        kb.assertEditor("Let's go. Ill be ")
+    }
+
     func testCompleteThenPunctuate() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app

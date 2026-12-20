@@ -2741,7 +2741,15 @@ private final class StubTouch: UITouch {
 @MainActor
 private final class MockKeyboardHost: KeyboardHost {
     var documentIdentifier: UUID?
-    var beforeCursor: String? = ""
+    var contextLimit: Int?
+    private var fullBefore: String? = ""
+    var beforeCursor: String? {
+        get {
+            guard let contextLimit, let fullBefore else { return fullBefore }
+            return String(fullBefore.suffix(contextLimit))
+        }
+        set { fullBefore = newValue }
+    }
     var afterCursor: String? = ""
     var hasSelection = false
     var capitalization: UITextAutocapitalizationType = .sentences
@@ -2758,7 +2766,7 @@ private final class MockKeyboardHost: KeyboardHost {
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
     func dismissKeyboard() {}
     func apply(_ edit: TypingState.Edit) {
-        var text = beforeCursor ?? ""
+        var text = fullBefore ?? ""
         switch edit {
         case .insert(let value): text.append(value)
         case .delete: if !text.isEmpty { text.removeLast() }
@@ -2766,7 +2774,7 @@ private final class MockKeyboardHost: KeyboardHost {
             if text.last == " " { text.removeLast() }
             text.append(". ")
         }
-        beforeCursor = text
+        fullBefore = text
     }
     var cursorMoves = [Int]()
     func moveCursor(by offset: Int) { cursorMoves.append(offset) }
@@ -3506,6 +3514,8 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertEqual(engine.suggestions(for: try context("monkeyssh"))[1], "MonkeySSH")
 
         // Adding a word that was previously in built-in substitutions stops autocorrecting it.
+        dictionary.add("lets")
+        XCTAssertNil(engine.correction(for: try context("Lets")))
         dictionary.add("teh")
         XCTAssertNil(engine.correction(for: try context("teh")))
         XCTAssertFalse(engine.isAssumedMisspelled(for: try context("teh")))
@@ -4381,6 +4391,18 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertNil(beforeCRLF.next1)
     }
 
+    func testMixedPredictionsStayOnTheBigramGainScale() throws {
+        let model = ContextLanguageModel.shared
+        let gain = model.bigramGain("want", "to")
+        let bigram = try XCTUnwrap(model.bigramLogProbability("want", "to"))
+        let trigram = try XCTUnwrap(model.trigramLogProbability("i", "want", "to"))
+        let mixed = SurroundingContext.extract(before: "I want ", after: "")
+        let backoff = SurroundingContext.extract(before: "Zorgblat want ", after: "")
+        XCTAssertEqual(model.contextualFit(for: "to", in: backoff), gain, accuracy: 1e-9)
+        let probability = (exp(bigram) + 4 * exp(trigram)) / 5
+        XCTAssertEqual(model.contextualFit(for: "to", in: mixed) - gain, log(probability) - bigram, accuracy: 1e-9)
+    }
+
     func testContextLanguageModelLoadsAndScoresSurroundings() {
         let model = ContextLanguageModel.shared
         XCTAssertTrue(model.isLoaded)
@@ -4603,6 +4625,222 @@ final class ContextualPredictionTests: XCTestCase {
         let limeAuto = engine.suggestions(for: limeCtx, autoCorrect: true)
         XCTAssertTrue(limeAuto.words.dropFirst().contains("like"), "Expected 'like' in \(limeAuto.words)")
         XCTAssertNotNil(limeAuto.autoCorrectIndex)
+    }
+
+    @MainActor
+    func testEnglishContractionsWhileTyping() throws {
+        let engine = Completions()
+        func context(_ before: String, after: String = "") throws -> WordContext {
+            try XCTUnwrap(WordContext(before: before, after: after, selected: false, shift: .off))
+        }
+        // Space is usually pressed before there is a following word to disambiguate.
+        for (before, expected) in [
+            ("lets", "let's"), ("Lets", "Let's"), ("Great! Lets", "Let's"),
+            ("He lets me go. Lets", "Let's"), ("Okay, lets", "let's"), ("so lets", "let's"), ("hey lets", "let's"),
+            ("I shoudlnt", "shouldn't"), ("we woudlnt", "wouldn't"),
+            ("I wouldve", "would've"), ("you shouldve", "should've"), ("we couldve", "could've")
+        ] {
+            let ctx = try context(before)
+            XCTAssertEqual(engine.correction(for: ctx), expected, before)
+            let auto = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(auto.autoCorrectIndex.map { auto.words[$0] }, expected, before)
+            let manual = engine.suggestions(for: ctx, autoCorrect: false)
+            XCTAssertTrue(manual.words.contains(expected), before)
+            XCTAssertNil(manual.autoCorrectIndex)
+        }
+        for before in ["she lets", "This app lets", "Alex lets", "the landlord lets", "LETS", "our ID",
+                       "well", "its", "I feel ill", "We were", "Lets'"] {
+            XCTAssertNil(engine.correction(for: try context(before)), before)
+        }
+        XCTAssertNil(engine.correction(for: try context("She lets", after: " go of it")))
+        XCTAssertNil(engine.correction(for: try context("The dog lets", after: " go of it")))
+        XCTAssertNil(engine.correction(for: try context("Lets", after: " you share files")))
+        XCTAssertNil(engine.correction(for: try context("Lets", after: ".")))
+        XCTAssertEqual(engine.correction(for: try context("Let'a")), "Let's")
+        XCTAssertEqual(engine.correction(for: try context("don'r")), "don't")
+        XCTAssertNil(engine.correction(for: try context("a dolphins fan")))
+        XCTAssertNil(engine.correction(for: try context("the cat's")))
+        XCTAssertNil(engine.correction(for: try context("She'd")))
+        XCTAssertNil(engine.correction(for: try context("it'd")))
+        for lead in ["sure", "well", "now", "then", "maybe", "so", "and"] {
+            XCTAssertNil(engine.correction(for: try context("This \(lead) lets")), lead)
+            XCTAssertEqual(engine.correction(for: try context("Great! \(lead) lets")), "let's", lead)
+        }
+        XCTAssertNil(engine.correction(for: try context("the app now lets")))
+        XCTAssertFalse(engine.isAssumedMisspelled(for: try context("Lets")))
+    }
+
+    @MainActor
+    func testLetsSpaceAndUndo() async throws {
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func press(_ key: Key) throws {
+            try XCTUnwrap(buttons.first { $0.key == key }).onPress?(key, nil)
+        }
+        for letter in "lets" { try press(.text(String(letter))) }
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        await bar.pendingUpdate()
+        let suggestion = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Let's" })
+        XCTAssertTrue(suggestion.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Let's ")
+        try press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Lets")
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Lets ")
+    }
+
+    @MainActor
+    func testDeferredContractionsOnlyRevisitUninterruptedTyping() async throws {
+        let host = MockKeyboardHost()
+        let suite = "DeferredContractions." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+        var preferences = KeyboardPreferences(defaults: defaults)
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
+                                    userDictionary: dictionary, loadPreferences: { preferences })
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        func begin(_ text: String = "") {
+            host.beforeCursor = text
+            keyboard.startEditing()
+        }
+        func press(_ key: Key) throws {
+            let button = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+            button.onPress?(key, nil)
+        }
+        func type(_ text: String) throws {
+            for ch in text { try press(ch == " " ? .space : .text(String(ch))) }
+        }
+
+        for (input, output) in [
+            ("ill be ", "I'll be "), ("id like ", "I'd like "), ("its a ", "It's a "),
+            ("were going ", "We're going "), ("well see.", "We'll see."), ("wed love ", "We'd love "),
+            ("its own ", "Its own "), ("well done ", "Well done "), ("were you ", "Were you "),
+            ("ill will ", "Ill will "), ("they were going ", "They were going "),
+            ("he never lets go ", "He never lets go "), ("she lets me ", "She lets me "),
+            ("this sure lets me ", "This sure lets me ")
+        ] {
+            begin()
+            try type(input)
+            XCTAssertEqual(host.beforeCursor, output, input)
+        }
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        begin()
+        try type("ill be")
+        await bar.pendingUpdate()
+        let phrase = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "I'll be" })
+        XCTAssertTrue(phrase.titleLabel?.font.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        phrase.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "I'll be ")
+
+        begin()
+        try type("ill be")
+        await bar.pendingUpdate()
+        try XCTUnwrap(bar.visibleButtons.first).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Ill be ")
+
+        begin()
+        try type("its going ")
+        XCTAssertEqual(host.beforeCursor, "It's going ")
+        try press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Its going")
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Its going ")
+
+        // The practice host exposes a sliding 100-character window.
+        let message = String(repeating: "Some earlier text. ", count: 8)
+        host.contextLimit = 100
+        begin(message)
+        try type("ill be")
+        keyboard.sync()
+        await bar.pendingUpdate()
+        XCTAssertTrue(bar.visibleButtons.contains { $0.title(for: .normal) == "I'll be" })
+        try press(.space)
+        host.contextLimit = nil
+        XCTAssertEqual(host.beforeCursor, message + "I'll be ")
+        try press(.backspace)
+        XCTAssertEqual(host.beforeCursor, message + "Ill be")
+
+        // A replacement in the same document can preserve every letter we typed.
+        begin()
+        try type("ill be")
+        host.beforeCursor = "Note. Ill be"
+        keyboard.sync()
+        await bar.pendingUpdate()
+        XCTAssertFalse(bar.visibleButtons.contains { $0.title(for: .normal) == "I'll be" })
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Note. Ill be ")
+
+        // Host callbacks can lag behind a tap or a delimiter.
+        begin("First. ")
+        try type("ill b")
+        host.beforeCursor = "Other. Ill b"
+        try type("e ")
+        XCTAssertEqual(host.beforeCursor, "Other. Ill be ")
+        begin()
+        try type("ill be")
+        host.beforeCursor = "Note. Ill be"
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Note. Ill be ")
+
+        // Never rewrite preexisting host text, even if the final spelling matches.
+        begin("Ill ")
+        try type("be ")
+        XCTAssertEqual(host.beforeCursor, "Ill be ")
+        begin()
+        try type("ill be")
+        host.beforeCursor = "Ill "
+        host.afterCursor = "be"
+        keyboard.sync(cursorMoved: true)
+        host.beforeCursor = "Ill be"
+        host.afterCursor = ""
+        keyboard.sync(cursorMoved: true)
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Ill be ")
+
+        begin()
+        try type("ill be")
+        host.documentIdentifier = UUID()
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Ill be ")
+        dictionary.add("ill")
+        begin()
+        try type("ill be ")
+        XCTAssertEqual(host.beforeCursor, "Ill be ")
+        preferences.autoCorrect = false
+        begin()
+        try type("lets go. its a ")
+        XCTAssertEqual(host.beforeCursor, "Lets go. Its a ")
+    }
+
+    @MainActor
+    func testConversationalCompletionsBeatWeakSpellingGuesses() throws {
+        let engine = Completions()
+        for (before, expected) in [
+            ("you shou", "should"), ("See you tomor", "tomorrow"), ("youv", "you've"),
+            ("Theyr", "They're"), ("couldv", "could've"), ("Let’s m", "meet"),
+            ("a cup of c", "coffee"), ("to be h", "honest"), ("I wonder w", "what")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(strip.words.dropFirst().first, expected, before)
+            XCTAssertNil(strip.autoCorrectIndex, before)
+        }
+        for (before, expected) in [
+            ("nice to ", "meet"), ("talk to ", "you"), ("I wonder ", "if"),
+            ("looking forward ", "to"), ("be right ", "back"), ("I'm running ", "late"),
+            ("I miss ", "you"), ("Can you ", "help"), ("I'll call ", "you")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let words = engine.suggestions(for: ctx)
+            XCTAssertTrue(words.contains(expected), "\(before) → \(words)")
+        }
     }
 
     @MainActor

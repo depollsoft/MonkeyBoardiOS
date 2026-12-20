@@ -76,6 +76,12 @@ struct WordContext: Equatable {
     let canCorrect: Bool
     let shift: TypingState.Shift
 
+    struct PhraseCorrection: Equatable {
+        let original: String
+        let replacement: String
+    }
+    var phraseCorrection: PhraseCorrection?
+
     init?(before: String?, after: String?, selected: Bool, shift: TypingState.Shift) {
         guard !selected, after?.first.map(Self.tokenCharacter) != true else { return nil }
         let fullBefore = before ?? ""
@@ -127,6 +133,9 @@ struct WordContext: Equatable {
     }
 
     func edit(for completion: String) -> (deletions: Int, text: String) {
+        if let phraseCorrection, completion == phraseCorrection.replacement {
+            return (phraseCorrection.original.count, completion + " ")
+        }
         let exactPrefix = completion.hasPrefix(prefix)
         let insertion = exactPrefix ? String(completion.dropFirst(prefix.count)) : completion
         return (exactPrefix ? 0 : prefix.count, insertion + (atEnd ? " " : ""))
@@ -152,8 +161,7 @@ final class Completions {
         "good": ["morning", "night", "luck"], "at": ["the", "home", "work"], "what": ["is", "do", "a"],
         "have": ["a", "to", "been"], "are": ["you", "we", "the"], "let's": ["meet", "go", "do"]
     ]
-    // Avoid turning real words (its, well, were, ill, lets, wed) into contractions.
-    // They remain available to choose explicitly in the suggestion strip.
+    // These are valid words. Offer both spellings and require context to change one.
     private static let suggestedContractionsMap = [
         "ill": "I'll", "id": "I'd", "lets": "let's", "its": "it's",
         "well": "we'll", "were": "we're", "wed": "we'd"
@@ -168,11 +176,32 @@ final class Completions {
         "theyre": "they're", "theyd": "they'd", "theyll": "they'll", "theyve": "they've",
         "weve": "we've", "hes": "he's", "shes": "she's", "thats": "that's", "thatll": "that'll",
         "theres": "there's", "whats": "what's", "heres": "here's", "whos": "who's", "hows": "how's",
-        "itll": "it'll", "aint": "ain't",
+        "itll": "it'll", "aint": "ain't", "wheres": "where's", "whens": "when's",
+        "wouldve": "would've", "couldve": "could've", "shouldve": "should've",
+        "mightve": "might've", "mustve": "must've", "neednt": "needn't",
+        "therell": "there'll", "whatll": "what'll", "wholl": "who'll", "yall": "y'all",
         "wouldnt": "wouldn't", "couldnt": "couldn't", "shouldnt": "shouldn't", "mustnt": "mustn't",
         "wasnt": "wasn't", "werent": "weren't", "hasnt": "hasn't", "havent": "haven't", "hadnt": "hadn't"
     ]
     private var substitutions: [String: String] { Self.substitutionsMap }
+
+    private static let contractionForms = (Array(substitutionsMap.values) + suggestedContractionsMap.values)
+        .filter { $0.contains("'") }.sorted()
+
+    // Index only prefixes which have already crossed an omitted apostrophe
+    // ("theyr" in "they're"). Ordinary stems like "they" still compete normally.
+    private static let contractionPrefixes: [String: String] = {
+        var result = [String: String]()
+        for display in contractionForms {
+            guard let mark = display.firstIndex(of: "'") else { continue }
+            let bare = display.lowercased().replacingOccurrences(of: "'", with: "")
+            let firstLength = display.distance(from: display.startIndex, to: mark) + 1
+            for length in firstLength..<bare.count {
+                result[String(bare.prefix(length))] = display
+            }
+        }
+        return result
+    }()
 
     private static func isExcludedPhrase(_ value: String) -> Bool {
         value.split(separator: " ").contains { SwipeLexicon.isExcludedCompletion(String($0)) }
@@ -301,6 +330,9 @@ final class Completions {
             let normalized = word.replacingOccurrences(of: "’", with: "'").lowercased()
             let ranks = SwipeLexicon.shared.commonWords
             guard ranks[normalized] == nil else { return nil }
+            if let fix = Self.correctContractionEnding(normalized) {
+                return context.styled(fix)
+            }
             let activeTaps = tapPoints?.count == word.count ? tapPoints : nil
             if let split = bestBigramSplit(for: normalized, ranks: ranks,
                                            tapPoints: activeTaps, keyMap: keyMap,
@@ -325,10 +357,11 @@ final class Completions {
             return nil
         }
         guard word.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
-        if let replacement = substitutions[lower] {
+        if let replacement = substitutions[lower] ?? contractionFix(for: lower, in: context) {
             let styled = context.styled(replacement)
             return styled == word ? nil : styled
         }
+        if Self.contractionPrefixes[lower] != nil { return nil }
         if let capitalized = capitalizationFix(for: word) {
             let styled = context.styled(capitalized)
             return styled == word ? nil : styled
@@ -350,8 +383,85 @@ final class Completions {
         return styled == word ? nil : styled
     }
 
-    /// Contextually resolves ambiguous contractions (e.g. "its going" -> "it's", "ill be" -> "I'll")
-    /// and obvious uncommon adjacent-key real-word slips (e.g. "feels lime" -> "like") when surrounding
+    // Once an apostrophe has been typed, only fix an adjacent-key slip in
+    // an unambiguous ending. Never interpret a possessive or plural as a typo.
+    private static func correctContractionEnding(_ word: String) -> String? {
+        guard let apostrophe = word.firstIndex(of: "'"),
+              word.distance(from: apostrophe, to: word.endIndex) == 2,
+              let last = word.last, last.isLetter, !"sdmt".contains(last) else { return nil }
+        let stem = word[...apostrophe]
+        let candidates = contractionForms.filter {
+            $0.lowercased().hasPrefix(stem) && $0.count == word.count
+        }
+        guard candidates.count == 1, let fixed = candidates.first, let expected = fixed.last,
+              KeyboardKeyMap.qwertyDistanceSquared(last, expected) <= 2.1 else { return nil }
+        return fixed
+    }
+
+    // A contraction can have the same letters as a real word. A clause opening
+    // supplies evidence for "let's" even before the user has typed the next word.
+    // In a subject + verb position ("Alex lets", "this app lets"), keep the verb.
+    private static let invitationLeads: Set<String> = [
+        "ok", "okay", "hey", "hi", "yes", "yeah", "sure", "great", "alright",
+        "so", "then", "now", "please", "maybe", "anyway", "and", "but", "cool", "well"
+    ]
+
+    // Wait for the next word when a literal reading is plausible. Only these
+    // clause-opening pairs can revise text already followed by a space. In
+    // particular, "Were you", "Well done" and "Its own" stay as typed.
+    private static let openingContractions: [String: Set<String>] = [
+        "ill": ["be", "see", "get", "take", "call", "send", "text", "try", "let", "do", "go", "check"],
+        "id": ["like", "love", "rather", "appreciate", "prefer"],
+        "its": ["a", "an", "the", "not", "been", "going", "raining", "snowing", "just", "too", "so"],
+        "well": ["be", "see", "have", "get", "meet", "find", "figure"],
+        "were": ["going", "almost", "ready", "trying", "getting", "looking", "working", "leaving"],
+        "wed": ["like", "love", "rather", "better"]
+    ]
+
+    func precedingContraction(before: String, current: WordContext) -> WordContext.PhraseCorrection? {
+        guard current.atEnd, let previous = current.surrounding.previous1,
+              Self.openingContractions[previous]?.contains(current.prefix) == true,
+              !userDictionary.contains(previous), !userDictionary.contains(current.prefix) else { return nil }
+        let left = before.dropLast(current.prefix.count)
+        guard left.last == " ",
+              let prior = WordContext(before: String(left.dropLast()), after: " " + current.prefix,
+                                      selected: false, shift: .off),
+              prior.prefix.lowercased() == previous, prior.prefix.dropFirst().allSatisfy(\.isLowercase),
+              prior.surrounding.atSentenceStart || prior.surrounding.afterClauseBreak,
+              let fixed = contractionFix(for: previous, in: prior) else { return nil }
+        let suffix = " " + current.prefix
+        return WordContext.PhraseCorrection(original: prior.prefix + suffix, replacement: prior.styled(fixed) + suffix)
+    }
+
+    private func contractionFix(for lower: String, in context: WordContext) -> String? {
+        guard let contraction = suggestedContractions[lower] else { return nil }
+        let surrounding = context.surrounding
+        let opening = surrounding.atSentenceStart || surrounding.afterClauseBreak
+        guard context.prefix == lower || opening else { return nil }
+        if lower == "lets" {
+            // An earlier verb doesn't veto an invitation in a fresh sentence.
+            if !context.atEnd && surrounding.recentWords.contains(lower) { return nil }
+            if let next = surrounding.next1, ["me", "him", "her", "us", "them", "you", "the"].contains(next) {
+                return nil
+            }
+            if opening { return contraction }
+            // "Sure lets" can open a request, but "this sure lets" needs the verb.
+            guard surrounding.previous2 == nil, let lead = surrounding.previous1,
+                  Self.invitationLeads.contains(lead) else { return nil }
+            return contraction
+        }
+        guard !surrounding.recentWords.contains(lower) else { return nil }
+        if opening, let next = surrounding.next1, Self.openingContractions[lower]?.contains(next) == true {
+            return contraction
+        }
+        guard contextModel.isLoaded, surrounding.hasNeighborWords else { return nil }
+        let literalFit = contextModel.contextualFit(for: lower, in: surrounding)
+        let contractionFit = contextModel.contextualFit(for: contraction, in: surrounding)
+        guard contractionFit >= 4.0, literalFit < 1.8, contractionFit - literalFit >= 3.2 else { return nil }
+        return contraction
+    }
+
+    /// Resolve uncommon adjacent-key real-word slips (e.g. "feels lime" -> "like") when surrounding
     /// words overwhelmingly favor a neighbor. Never alters standalone words, proper nouns, or saved terms.
     private func contextualRealWordFix(for context: WordContext, lower: String, ranks: [String: Int],
                                        tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
@@ -363,18 +473,9 @@ final class Completions {
         if word != lower && !surrounding.atSentenceStart { return nil }
         if surrounding.recentWords.contains(lower) { return nil }
 
-        // 1. Ambiguous contractions (its/it's, well/we'll, were/we're, ill/I'll, id/I'd, lets/let's, wed/we'd).
-        if let contraction = suggestedContractions[lower] {
-            let literalFit = contextModel.contextualFit(for: lower, in: surrounding)
-            let contractionFit = contextModel.contextualFit(for: contraction, in: surrounding)
-            if contractionFit >= 4.0 && literalFit < 1.8 && (contractionFit - literalFit) >= 3.2 {
-                return contraction
-            }
-            return nil
-        }
-
-        // 2. Uncommon real word typed with a single adjacent-key slip into a super-common contextual fit.
-        guard lower.count >= 3,
+        // Don't replace short valid words ("Dolphins fan" → "Dolphins can")
+        // or rely on a frequent sentence starter alone ("sane people").
+        guard surrounding.previous1 != nil, suggestedContractions[lower] == nil, lower.count >= 4,
               let typedRank = ranks[lower], typedRank >= 1_500,
               (!surrounding.afterClauseBreak || surrounding.next1 != nil) else { return nil }
         let typedFit = contextModel.contextualFit(for: lower, in: surrounding)
@@ -498,6 +599,8 @@ final class Completions {
         guard UserDictionary.normalize(word) != nil else { return false }
         let lower = word.replacingOccurrences(of: "’", with: "'").lowercased()
         if userDictionary.contains(lower) { return false }
+        // Keeping a real word once ("lets", "its") must not disable its contraction everywhere.
+        if suggestedContractions[lower] != nil { return false }
         if correction(for: context, tapPoints: tapPoints, keyMap: keyMap) != nil { return true }
         if substitutions[lower] != nil { return true }
         if SwipeLexicon.shared.commonWords[lower] != nil || Self.protectedTerms.contains(lower) {
@@ -523,6 +626,20 @@ final class Completions {
     private func bestSpellingFix(for lower: String, ranks: [String: Int],
                                  tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
                                  surrounding: SurroundingContext = .empty) -> String? {
+        guard let best = spellingCandidate(for: lower, ranks: ranks, tapPoints: tapPoints,
+                                           keyMap: keyMap, surrounding: surrounding) else { return nil }
+        // "you shou…" is probably still being typed. Don't advertise a weak
+        // correction to "shout" over a much more likely continuation "should".
+        if surrounding.hasNeighborWords, !userDictionary.contains(best),
+           let next = contextModel.prefixPredictions(for: lower, in: surrounding, limit: 1).first,
+           next.fit >= 5, next.fit > contextModel.contextualFit(for: best, in: surrounding) + 3 {
+            return nil
+        }
+        return best
+    }
+
+    private func spellingCandidate(for lower: String, ranks: [String: Int], tapPoints: [CGPoint]?,
+                                   keyMap: KeyboardKeyMap?, surrounding: SurroundingContext) -> String? {
         guard lower.count > 2, ranks[lower] == nil, !Self.protectedTerms.contains(lower),
               !userDictionary.contains(lower) else { return nil }
         let range = NSRange(location: 0, length: lower.utf16.count)
@@ -575,7 +692,14 @@ final class Completions {
             if singleRanked.count > 1, singleRanked[1].score - top.score < 0.34 { return nil }
             return resolvedCasing(top.word)
         }
-        let singleTop = singleRanked.first.flatMap { $0.score < 3.25 ? $0 : nil }
+        // Reject weak near-ties between spellings without vetoing an
+        // independently strong two-word split such as "to the".
+        let singleTop = singleRanked.first.flatMap { top -> (word: String, score: Double)? in
+            guard top.score < 3.25 else { return nil }
+            if top.score >= 1.8, singleRanked.count > 1, singleRanked[1].score - top.score < 0.12,
+               !userDictionary.contains(top.word) { return nil }
+            return top
+        }
         // Preserve strong single-word spelling fixes (e.g. "befor" -> "before", "intoo" -> "into")
         // rather than letting differently calibrated two-word splits override them.
         if let singleTop, singleTop.score < Self.strongSingleWordThreshold {
@@ -1131,8 +1255,14 @@ final class Completions {
         // 2. Local lexicon single-edit recovery (substitutions, transpositions, insertions, deletions).
         func considerLexicon(_ candidate: [UInt8], spatialCost: Double, maxRank: Int = maxLexiconRank) {
             let value = String(decoding: candidate, as: UTF8.self)
-            guard let rank = ranks[value], rank < maxRank else { return }
-            record(value, spatialCost: spatialCost)
+            if let rank = ranks[value], rank < maxRank {
+                record(value, spatialCost: spatialCost)
+            } else if candidate.count >= 5, bytes.count >= 4,
+                      let contracted = substitutionsMap[value], contracted.contains("'") {
+                // The user can miss the apostrophe AND a key ("shoudlnt").
+                // Score against the real contraction, including its language model evidence.
+                record(contracted.lowercased(), spatialCost: spatialCost + 0.22)
+            }
         }
 
         for i in 0..<bytes.count {
@@ -1240,6 +1370,13 @@ final class Completions {
         typoCost(word, suggestion) != nil
     }
 
+    // Word frequency is a backoff. A strong conditional probability already
+    // includes frequency, so don't charge the full rarity penalty twice.
+    private func completionScore(rank: Int, fit: Double) -> Double {
+        let weight = 0.28 - 0.26 * min(max(0, fit) / 8, 1)
+        return weight * log(Double(min(rank, 25_000) + 15)) - 0.36 * fit
+    }
+
     struct Suggestions: Equatable {
         let words: [String]
         let autoCorrectIndex: Int?
@@ -1273,7 +1410,9 @@ final class Completions {
 
         let prefix = raw.lowercased()
         let activeTaps = tapPoints?.count == prefix.count ? tapPoints : nil
-        let pending = autoCorrect ? correction(for: context, tapPoints: activeTaps, keyMap: keyMap) : nil
+        let pending = autoCorrect
+            ? correction(for: context, tapPoints: activeTaps, keyMap: keyMap) ?? context.phraseCorrection?.replacement
+            : nil
         var words = [raw]
         func append(_ value: String, allowExcluded: Bool = false) {
             let word = context.styled(value)
@@ -1308,7 +1447,9 @@ final class Completions {
             append(match, allowExcluded: true)
         }
         if !userDictionary.contains(prefix),
-           let value = substitutions[prefix] ?? suggestedContractions[prefix] { append(value) }
+           let value = substitutions[prefix] ?? suggestedContractions[prefix] ?? Self.contractionPrefixes[prefix] {
+            append(value)
+        }
         if prefix == "hel" { append("hello") }
 
         let lexicon = SwipeLexicon.shared
@@ -1343,21 +1484,19 @@ final class Completions {
             }
         }
 
-        let lexiconMatches = lexicon.completions(forPrefix: prefix, limit: 12)
-        if contextModel.isLoaded && context.surrounding.hasNeighborWords {
+        let normalizedPrefix = prefix.replacingOccurrences(of: "’", with: "'")
+        let lexiconMatches = lexicon.completions(forPrefix: normalizedPrefix, limit: 12)
+        if contextModel.isLoaded && (context.surrounding.hasNeighborWords || context.surrounding.atSentenceStart) {
             var pool = [String: (display: String, score: Double)]()
-            func addCompletion(_ display: String) {
+            func addCompletion(_ display: String, knownFit: Double? = nil) {
                 let lower = display.lowercased()
-                guard !SwipeLexicon.isExcludedCompletion(lower), lower != prefix else { return }
-                let rankPenalty = 0.28 * log(Double((lexicon.commonWords[lower] ?? 16_000) + 15))
-                let fit = contextModel.contextualFit(for: lower, in: context.surrounding)
-                let contextBonus = fit >= 0 ? 4.5 * tanh(fit / 16.0) : max(-0.2, 0.24 * fit)
-                let score = rankPenalty - contextBonus
-                if let existing = pool[lower], existing.score <= score { return }
+                guard !SwipeLexicon.isExcludedCompletion(lower), lower != normalizedPrefix, pool[lower] == nil else { return }
+                let fit = knownFit ?? contextModel.contextualFit(for: lower, in: context.surrounding)
+                let score = completionScore(rank: lexicon.commonWords[lower] ?? 16_000, fit: fit)
                 pool[lower] = (display, score)
             }
             for item in contextModel.prefixPredictions(for: prefix, in: context.surrounding, limit: 8) {
-                addCompletion(item.word)
+                addCompletion(item.word, knownFit: item.fit)
             }
             for word in following[context.previous] ?? [] where word.lowercased().hasPrefix(prefix) {
                 addCompletion(word)
@@ -1365,7 +1504,7 @@ final class Completions {
             for match in lexiconMatches {
                 addCompletion(match.word)
             }
-            for item in pool.values.sorted(by: { $0.score < $1.score }) {
+            for item in pool.values.sorted(by: { ($0.score, $0.display) < ($1.score, $1.display) }) {
                 append(item.display)
             }
         } else {
@@ -1409,8 +1548,8 @@ final class Completions {
                     if contextModel.isLoaded && context.surrounding.hasNeighborWords {
                         let fa = contextModel.contextualFit(for: a, in: context.surrounding)
                         let fb = contextModel.contextualFit(for: b, in: context.surrounding)
-                        let sa = 0.28 * log(Double(min(ra, 25_000) + 15)) - (fa >= 0 ? 4.0 * tanh(fa / 16.0) : 0)
-                        let sb = 0.28 * log(Double(min(rb, 25_000) + 15)) - (fb >= 0 ? 4.0 * tanh(fb / 16.0) : 0)
+                        let sa = completionScore(rank: ra, fit: fa)
+                        let sb = completionScore(rank: rb, fit: fb)
                         if abs(sa - sb) > 0.0001 { return sa < sb }
                     }
                     if ra != rb { return ra < rb }
