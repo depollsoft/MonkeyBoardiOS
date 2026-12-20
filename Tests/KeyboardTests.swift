@@ -4978,7 +4978,7 @@ final class KeyboardToolsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let history = ClipboardHistory(url: url)
         try history.setEnabled(true)
-        try history.record("private clip")
+        try history.capture(changeCount: 1) { "private clip" }
         let host = MockKeyboardHost()
         host.documentIdentifier = UUID()
         host.isPreview = false
@@ -5006,7 +5006,7 @@ final class KeyboardToolsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let history = ClipboardHistory(url: url)
         try history.setEnabled(true)
-        try history.record("private clip")
+        try history.capture(changeCount: 1) { "private clip" }
         let host = MockKeyboardHost()
         host.isPreview = false
         host.documentIdentifier = UUID()
@@ -5065,6 +5065,44 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     @MainActor
+    func testDelayedPasteCannotSaveAClearedConcealedCopy() async throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let history = ClipboardHistory(url: url)
+        try history.setEnabled(true)
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let text = "concealed test value"
+        board.items = [["public.utf8-plain-text": text, "org.nspasteboard.ConcealedType": Data()]]
+        XCTAssertTrue(board.hasStrings)
+        XCTAssertTrue(board.types.contains("org.nspasteboard.ConcealedType"))
+        let host = MockKeyboardHost()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        defer { window.isHidden = true }
+        let keyboard = KeyboardView(frame: window.bounds, userDictionary: .shared, clipboard: history,
+                                    pasteboard: { board })
+        keyboard.host = host
+        window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+        keyboard.setClipboardActive(true)
+        XCTAssertTrue(try history.clips().isEmpty)
+
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let deliver = try XCTUnwrap(paste.onPaste)
+        let delivered = expectation(description: "Paste delivered")
+        paste.onPaste = { value in
+            deliver(value)
+            delivered.fulfill()
+        }
+        paste.paste(itemProviders: [NSItemProvider(object: text as NSString)])
+        // The provider already has the text. Clear the board before its main-actor callback runs.
+        board.items = []
+        await fulfillment(of: [delivered], timeout: 3)
+        XCTAssertEqual(host.beforeCursor, text)
+        XCTAssertTrue(try history.clips().isEmpty)
+    }
+
+    @MainActor
     func testPracticeKeyboardIgnoresCopiesBehindSheets() throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -5109,9 +5147,9 @@ final class KeyboardToolsTests: XCTestCase {
         let reopened = ClipboardHistory(url: url)
         XCTAssertFalse(try reopened.capture(changeCount: 2) { XCTFail("Resurrected cleared text"); return nil })
         XCTAssertTrue(try reopened.clips().isEmpty)
-        try reopened.record("third")
+        try reopened.capture(changeCount: 3) { "third" }
         try reopened.setEnabled(false)
-        try reopened.record("fourth")
+        XCTAssertFalse(try reopened.capture(changeCount: 4) { XCTFail("Read after opt-out"); return nil })
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertTrue(try reopened.clips().isEmpty)
     }
@@ -5121,10 +5159,10 @@ final class KeyboardToolsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let history = ClipboardHistory(url: url)
         try history.setEnabled(true)
-        for index in 0..<25 { try history.record("text \(index)") }
-        try history.record("text 7")
-        try history.record("  \n")
-        try history.record(String(repeating: "😊", count: 1025))
+        for index in 0..<25 { try history.capture(changeCount: index) { "text \(index)" } }
+        try history.capture(changeCount: 25) { "text 7" }
+        try history.capture(changeCount: 26) { "  \n" }
+        try history.capture(changeCount: 27) { String(repeating: "😊", count: 1025) }
         let items = try history.clips()
         XCTAssertEqual(items.count, 20)
         XCTAssertEqual(items.first, "text 7")

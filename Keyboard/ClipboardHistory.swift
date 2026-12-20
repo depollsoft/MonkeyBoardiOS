@@ -50,12 +50,6 @@ struct ClipboardHistory {
         return true
     }
 
-    func record(_ text: String) throws {
-        guard var state = try read() else { return }
-        state.add(text)
-        try write(state)
-    }
-
     func remove(_ text: String) throws {
         guard var state = try read() else { return }
         state.items.removeAll { $0 == text }
