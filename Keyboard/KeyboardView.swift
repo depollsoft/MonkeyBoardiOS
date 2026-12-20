@@ -334,11 +334,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 button.showsPressPopup = preferences.keyPreview
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
-                button.onPaste = { [weak self] text in
-                    guard let self else { return }
-                    self.recordClip(text)
-                    self.insertToolText(text)
-                }
+                // An asynchronous paste may outlive the clipboard item and its
+                // concealment marker. Only capture history from the pasteboard itself.
+                button.onPaste = { [weak self] text in self?.insertToolText(text) }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
                 button.onMoveCursor = { [weak self] offset in
                     self?.clearTapTrace()
@@ -1648,10 +1646,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         skipSheetCopy = false
         guard clipboard.enabled else { return }
         let board = pasteboard()
-        let changed = try? clipboard.capture(changeCount: board.changeCount) {
+        let changeCount = board.changeCount
+        let changed = try? clipboard.capture(changeCount: changeCount) {
             // Count copies made behind a sheet as seen without reading their contents.
-            guard !skipCopy, board.hasStrings, !board.types.contains("org.nspasteboard.ConcealedType") else { return nil }
-            return board.string
+            guard !skipCopy, board.hasStrings, !board.types.contains("org.nspasteboard.ConcealedType"),
+                  let text = board.string, board.changeCount == changeCount else { return nil }
+            return text
         }
         if changed == true { (panel as? ClipboardPanel)?.reload() }
     }
@@ -1697,14 +1697,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         presentPanel(view)
         UIAccessibility.post(notification: .screenChanged, argument: view)
-    }
-
-    private func recordClip(_ text: String) {
-        guard clipboardActive, host?.allowsClipboardHistory == true, clipboard.enabled,
-              !pasteboard().types.contains("org.nspasteboard.ConcealedType") else { return }
-        // A storage failure must never interrupt a regular paste.
-        try? clipboard.record(text)
-        (panel as? ClipboardPanel)?.reload()
     }
 
     private func insertToolText(_ text: String) {
