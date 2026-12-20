@@ -5,6 +5,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     var onClose: (() -> Void)?
     var onDelete: (() -> Void)?
     var onInsert: ((String) -> Void)?
+    var onSearchModeChange: (() -> Void)?
 
     private static let categories = [
         ("Recently used", "clock"), ("Smileys & Emotion", "face.smiling"),
@@ -25,12 +26,15 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     private var categories = [UIButton]()
     private let grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     private let empty = UILabel()
-    private let keys = EmojiSearchKeys()
+    private let queryText = UILabel()
+    private let caret = UIView()
     private var category = 1
-    private var query: String?
+    private var query: EmojiQuery?
+    private var editing = false
     private var variants: [String]?
     private var glyphs = [String]()
-    private var searching: Bool { query != nil && variants == nil }
+    private(set) var searching = false
+    var typingState: TypingState { query?.state ?? TypingState() }
     private var layoutSize: CGSize = .zero
     private var previousOffset: CGPoint = .zero
 
@@ -39,17 +43,26 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         super.init(frame: .zero)
         back.setTitle("ABC", for: .normal)
         back.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        back.titleLabel?.adjustsFontSizeToFitWidth = true
+        back.titleLabel?.minimumScaleFactor = 0.5
         back.accessibilityLabel = "Back to keyboard"
         back.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         search.accessibilityIdentifier = "emoji.search"
         search.addAction(UIAction { [weak self] _ in
-            self?.query = ""
-            self?.refresh()
+            guard let self else { return }
+            self.onFeedback?()
+            if self.query == nil { self.query = EmojiQuery() }
+            self.editing = true
+            self.refresh()
         }, for: .touchUpInside)
         clear.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if self.searching { self.query = "" }
-            else { self.recent.clear() }
+            if self.query != nil {
+                self.query?.clear()
+                self.editing = true
+            } else {
+                self.recent.clear()
+            }
             self.refresh()
         }, for: .touchUpInside)
         trailing.addAction(UIAction { [weak self] _ in
@@ -58,7 +71,8 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             if self.variants != nil {
                 self.dismissVariants()
                 return
-            } else if self.searching {
+            } else if self.query != nil {
+                self.editing = false
                 self.query = nil
             } else {
                 self.onDelete?()
@@ -98,48 +112,76 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         empty.font = .preferredFont(forTextStyle: .subheadline)
         empty.adjustsFontSizeToFitWidth = true
         empty.textColor = .secondaryLabel
-        keys.onKey = { [weak self] key in
-            guard let self, var text = self.query else { return }
-            self.onFeedback?()
-            if key == .backspace {
-                if !text.isEmpty { text.removeLast() }
-            } else if case .text(let value) = key, text.count < 40 {
-                text += value
-            }
-            self.query = text
-            self.refresh()
-        }
-        for view in [back, search, clear, trailing, grid, empty, tabs, keys] { addSubview(view) }
+        queryText.font = .preferredFont(forTextStyle: .subheadline)
+        queryText.adjustsFontForContentSizeCategory = true
+        caret.backgroundColor = .monkeyTeal
+        caret.layer.cornerRadius = 1
+        search.clipsToBounds = true
+        search.addSubview(queryText)
+        search.addSubview(caret)
+        for view in [back, search, clear, trailing, grid, empty, tabs] { addSubview(view) }
         category = recent.glyphs.isEmpty ? 1 : 0
         refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func press(_ key: Key) {
+        guard searching else { return }
+        if key == .enter {
+            editing = false
+            if query?.text.isEmpty == true { query = nil }
+        } else {
+            query?.press(key)
+        }
+        refresh()
+    }
+
+    func moveCursor(by offset: Int) {
+        query?.moveCursor(by: offset)
+        setNeedsLayout()
+    }
+
+    func insertSwipe(_ words: [String]) -> Bool {
+        guard query?.insertSwipe(words) == true else { return false }
+        refresh()
+        return true
+    }
+
     private func refresh() {
-        let text = query ?? ""
+        let wasSearching = searching
+        let text = query?.text ?? ""
         let choosing = variants != nil
-        let canClear = !choosing && (searching ? !text.isEmpty : category == 0 && !recent.glyphs.isEmpty)
-        clear.isHidden = !canClear
-        clear.setImage(UIImage(systemName: searching ? "xmark.circle.fill" : "trash"), for: .normal)
-        clear.accessibilityLabel = searching ? "Clear search" : "Clear recent emoji"
-        trailing.setImage(UIImage(systemName: choosing || searching ? "xmark" : "delete.left"), for: .normal)
-        trailing.accessibilityLabel = choosing ? "Cancel skin tone" : searching ? "Cancel search" : "Delete"
+        searching = editing && !choosing
+        let hasQuery = query != nil
+        clear.isHidden = choosing || (hasQuery ? text.isEmpty : category != 0 || recent.glyphs.isEmpty)
+        clear.setImage(UIImage(systemName: hasQuery ? "xmark.circle.fill" : "trash"), for: .normal)
+        clear.accessibilityLabel = hasQuery ? "Clear search" : "Clear recent emoji"
+        trailing.setImage(UIImage(systemName: choosing || hasQuery ? "xmark" : "delete.left"), for: .normal)
+        trailing.accessibilityLabel = choosing ? "Cancel skin tone" : hasQuery ? "Cancel search" : "Delete"
         var config = UIButton.Configuration.plain()
-        config.image = choosing ? nil : UIImage(systemName: "magnifyingglass")
+        config.image = choosing || searching ? nil : UIImage(systemName: "magnifyingglass")
         config.imagePadding = 7
-        config.title = choosing ? "Choose skin tone" : text.isEmpty ? "Search emoji" : text
+        if !searching {
+            config.title = choosing ? "Choose skin tone" : text.isEmpty ? "Search emoji" : text
+        }
         config.titleLineBreakMode = .byTruncatingHead
         config.baseForegroundColor = searching || choosing ? .label : UIColor.label.withAlphaComponent(0.76)
         config.background.backgroundColor = choosing ? .clear : .tertiarySystemFill
         config.background.cornerRadius = 10
-        config.background.backgroundInsets = .init(top: 6, leading: 0, bottom: 6, trailing: 0)
+        let padding: CGFloat = searching ? 3 : 6
+        config.background.backgroundInsets = .init(top: padding, leading: 0, bottom: padding, trailing: 0)
         search.configuration = config
+        search.accessibilityLabel = searching ? "Search emoji" : config.title
+        search.accessibilityValue = searching ? text : nil
+        queryText.isHidden = !searching
+        queryText.text = text.isEmpty ? "Search" : text
+        queryText.textColor = text.isEmpty ? UIColor.label.withAlphaComponent(0.7) : .label
+        caret.isHidden = !searching
         search.isUserInteractionEnabled = !searching && !choosing
         search.accessibilityTraits = search.isUserInteractionEnabled ? .button : .staticText
-        keys.isHidden = !searching
-        tabs.isHidden = searching || choosing
-        for (index, button) in categories.enumerated() {
+        tabs.isHidden = hasQuery || choosing
+        for (index, button) in categories.enumerated() where !tabs.isHidden {
             let active = index == category
             button.tintColor = active ? .monkeyTeal : .secondaryLabel
             button.accessibilityTraits = active ? [.button, .selected] : .button
@@ -149,7 +191,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         }
         if let variants {
             glyphs = variants
-        } else if searching && !text.trimmingCharacters(in: .whitespaces).isEmpty {
+        } else if hasQuery && !text.trimmingCharacters(in: .whitespaces).isEmpty {
             glyphs = catalog.search(text)
         } else if category == 0 {
             glyphs = recent.glyphs
@@ -157,11 +199,17 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             let group = Self.categories[category].0
             glyphs = catalog.entries.filter { $0.category == group }.map { $0.glyphs[0] }
         }
-        empty.text = searching ? "No emoji found" : "Emoji you use will appear here."
+        empty.text = hasQuery ? "No matches" : "Emoji you use will appear here."
         empty.isHidden = !glyphs.isEmpty
         grid.reloadData()
         grid.contentOffset = .zero
         setNeedsLayout()
+        // During editing only the toolbar belongs to this panel. VoiceOver
+        // must be able to reach the keyboard's regular keys below it.
+        if searching != wasSearching {
+            accessibilityViewIsModal = !searching
+            onSearchModeChange?()
+        }
     }
 
     override func layoutSubviews() {
@@ -170,43 +218,41 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         let inset = bounds.width >= 640 ? max(8, safeAreaInsets.left, safeAreaInsets.right) : 8
         let width = max(0, bounds.width - 2 * inset)
         let split = preferences.split && bounds.width >= 640
-        back.frame = CGRect(x: inset, y: 0, width: 54, height: 44)
-        trailing.frame = CGRect(x: bounds.width - inset - 48, y: 0, width: 48, height: 44)
-        clear.frame = trailing.frame.offsetBy(dx: -44, dy: 0)
-        let right = clear.isHidden ? trailing.frame.minX : clear.frame.minX
-        let searchWidth = min(420, max(0, right - back.frame.maxX - 8))
-        search.frame = CGRect(x: (right + back.frame.maxX - searchWidth) / 2, y: 0, width: searchWidth, height: 44)
-        tabs.frame = CGRect(x: inset, y: bounds.height - 44, width: width, height: 44)
         let gap: CGFloat = split ? 52 : 0
-        let step = max(44, (width - gap) / CGFloat(categories.count))
-        tabs.contentSize = CGSize(width: step * CGFloat(categories.count) + gap, height: 44)
-        for (index, button) in categories.enumerated() {
-            let x = CGFloat(index) * step + (index >= categories.count / 2 ? gap : 0)
-            button.frame = CGRect(x: x, y: 0, width: step, height: 44)
-        }
         let singleRow = variants?.count == 6
-        let height: CGFloat
         if searching {
-            height = min(56, max(38, (bounds.height - 44) / 4))
-        } else if singleRow {
-            height = 64
+            layoutSearchBar(inset: inset, width: width, split: split)
         } else {
-            height = max(0, bounds.height - (tabs.isHidden ? 44 : 88))
+            back.frame = CGRect(x: inset, y: 0, width: 54, height: 44)
+            trailing.frame = CGRect(x: bounds.width - inset - 48, y: 0, width: 48, height: 44)
+            clear.frame = trailing.frame.offsetBy(dx: -44, dy: 0)
+            let right = clear.isHidden ? trailing.frame.minX : clear.frame.minX
+            let searchWidth = min(420, max(0, right - back.frame.maxX - 8))
+            search.frame = CGRect(x: (right + back.frame.maxX - searchWidth) / 2, y: 0, width: searchWidth, height: 44)
+            tabs.frame = CGRect(x: inset, y: bounds.height - 44, width: width, height: 44)
+            let step = max(44, (width - gap) / CGFloat(categories.count))
+            tabs.contentSize = CGSize(width: step * CGFloat(categories.count) + gap, height: 44)
+            for (index, button) in categories.enumerated() {
+                let x = CGFloat(index) * step + (index >= categories.count / 2 ? gap : 0)
+                button.frame = CGRect(x: x, y: 0, width: step, height: 44)
+            }
+            let height = singleRow ? 64 : max(0, bounds.height - (tabs.isHidden ? 44 : 88))
+            let gridWidth = singleRow ? min(width, 6 * 64 + gap) : width
+            let top = singleRow ? (bounds.height + 44 - height) / 2 : 44
+            grid.frame = CGRect(x: (bounds.width - gridWidth) / 2, y: top, width: gridWidth, height: height)
         }
-        let gridWidth = singleRow ? min(width, 6 * 64 + gap) : width
-        let top = singleRow ? (bounds.height + 44 - height) / 2 : 44
-        grid.frame = CGRect(x: (bounds.width - gridWidth) / 2, y: top, width: gridWidth, height: height)
+        let height = grid.bounds.height
+        let gridWidth = grid.bounds.width
         empty.frame = grid.frame
-        keys.frame = CGRect(x: 0, y: grid.frame.maxY, width: bounds.width, height: max(0, bounds.height - grid.frame.maxY))
-        keys.split = split
-        guard layoutSize != grid.bounds.size, width > 0, height > 0 else { return }
+        guard layoutSize != grid.bounds.size, gridWidth > 0, height > 0 else { return }
         layoutSize = grid.bounds.size
         if searching {
             let flow = UICollectionViewFlowLayout()
             flow.sectionInsetReference = .fromContentInset
             flow.scrollDirection = .horizontal
             flow.minimumLineSpacing = 0
-            flow.itemSize = CGSize(width: 48, height: height)
+            let slots = max(1, floor(gridWidth / 44))
+            flow.itemSize = CGSize(width: gridWidth / slots, height: height)
             grid.setCollectionViewLayout(flow, animated: false)
         } else {
             let sides = split ? 2 : 1
@@ -231,6 +277,29 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
                                          animated: false)
         }
         grid.contentOffset = .zero
+    }
+
+    private func layoutSearchBar(inset: CGFloat, width: CGFloat, split: Bool) {
+        let height = bounds.height
+        let backWidth = min(64, max(44, back.intrinsicContentSize.width + 4))
+        back.frame = CGRect(x: inset, y: 0, width: backWidth, height: height)
+        trailing.frame = CGRect(x: bounds.width - inset - 40, y: 0, width: 40, height: height)
+        let resultsX = split ? bounds.midX + 26 : back.frame.maxX + min(220, max(102, width * 0.30)) + 8
+        let fieldEnd = split ? bounds.midX - 26 : resultsX - 4
+        clear.frame = CGRect(x: fieldEnd - 34, y: 0, width: 34, height: height)
+        let start = back.frame.maxX + 4
+        search.frame = CGRect(x: start, y: 0, width: max(0, fieldEnd - start), height: height)
+        grid.frame = CGRect(x: resultsX, y: 0, width: max(0, trailing.frame.minX - resultsX), height: height)
+        // Keep the insertion point visible when dragging either space bar.
+        let leading = (query?.before ?? "") as NSString
+        let font: UIFont = queryText.font
+        let position = leading.size(withAttributes: [.font: font]).width
+        let right = search.bounds.width - (clear.isHidden ? 10 : 34)
+        let x = min(10, right - position)
+        queryText.frame = CGRect(x: x, y: 0, width: max(0, right - x), height: height)
+        queryText.lineBreakMode = .byClipping
+        let caretX = leading.length == 0 ? x - 3 : x + position
+        caret.frame = CGRect(x: caretX, y: 9, width: 2, height: max(0, height - 18))
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { glyphs.count }
@@ -310,46 +379,55 @@ private final class EmojiCell: UICollectionViewCell {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// Keep the host field focused. These keys edit only the picker's local query.
-private final class EmojiSearchKeys: UIView {
-    var onKey: ((Key) -> Void)?
-    var split = false { didSet { if split != oldValue { setNeedsLayout() } } }
-    private var buttons = [UIButton]()
+/// Text and typing modes for the picker never touch the host document.
+private struct EmojiQuery {
+    private(set) var state = TypingState()
+    private(set) var before = ""
+    private var after = ""
+    private var swipeLength = 0
+    var text: String { before + after }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let layout = KeyboardLayout(size: CGSize(width: bounds.width, height: 39 + bounds.height * 4 / 3),
-                                    layer: .letters, showsGlobe: false,
-                                    safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
-                                    splitEnabled: split, numberRow: false)
-        let placements = layout.placements().filter { $0.key.isLetter || $0.key == .shift || $0.key == .backspace }
-        if buttons.count != placements.count {
-            buttons.forEach { $0.removeFromSuperview() }
-            buttons = placements.map { placement in
-                let key = placement.key == .shift ? Key.text(" ") : placement.key
-                let button = UIButton(type: .system)
-                if case .text(let text) = key, text != " " {
-                    button.setTitle(text, for: .normal)
-                    button.titleLabel?.font = .preferredFont(forTextStyle: .title3)
-                    button.titleLabel?.adjustsFontSizeToFitWidth = true
-                    button.accessibilityIdentifier = "emoji.search.\(text)"
-                } else {
-                    let delete = key == .backspace
-                    button.setImage(UIImage(systemName: delete ? "delete.left" : "space"), for: .normal)
-                    button.accessibilityLabel = delete ? "Delete search character" : "Space"
-                }
-                button.tintColor = .label
-                button.backgroundColor = KeyButton.classicCapColor
-                button.layer.cornerRadius = 8
-                button.addAction(UIAction { [weak self] _ in self?.onKey?(key) }, for: .touchUpInside)
-                addSubview(button)
-                return button
-            }
+    mutating func clear() {
+        before = ""
+        after = ""
+        swipeLength = 0
+        state.movedCursor()
+    }
+
+    mutating func press(_ key: Key) {
+        let edit = state.press(key, before: before, smartPeriod: false, at: ProcessInfo.processInfo.systemUptime)
+        switch edit {
+        case .delete:
+            before = String(before.dropLast(max(1, swipeLength)))
+        case .insert(let value):
+            insert(swipeLength > 0 && key.isLetter ? " " + value : value)
+        default:
+            return
         }
-        let top = placements.first?.frame.minY ?? 0
-        for (button, placement) in zip(buttons, placements) {
-            button.frame = placement.frame.offsetBy(dx: 0, dy: -top).insetBy(dx: 2, dy: 2)
-        }
+        swipeLength = 0
+    }
+
+    mutating func insertSwipe(_ words: [String]) -> Bool {
+        guard let swipe = SwipeInsertion(words: words, before: before, after: after,
+                                         shift: state.shift, selected: false) else { return false }
+        let previous = before.count
+        insert(swipe.text)
+        swipeLength = before.count - previous
+        state.movedCursor()
+        state.updateCapitalization(before: before, style: .none)
+        return true
+    }
+
+    private mutating func insert(_ value: String) {
+        before += value.prefix(max(0, 40 - text.count))
+    }
+
+    mutating func moveCursor(by offset: Int) {
+        let value = text
+        let position = min(value.count, max(0, before.count + offset))
+        before = String(value.prefix(position))
+        after = String(value.dropFirst(position))
+        swipeLength = 0
+        state.movedCursor()
     }
 }

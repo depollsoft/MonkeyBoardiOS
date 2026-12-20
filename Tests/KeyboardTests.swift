@@ -4918,6 +4918,132 @@ final class ContextualPredictionTests: XCTestCase {
 }
 
 final class KeyboardToolsTests: XCTestCase {
+    func testEmojiSearchPreservesTypingKeyFrames() {
+        for width in [320.0, 390, 466, 669, 801, 951] {
+            for tools in ToolPlacement.allCases {
+                for layer in [Layer.letters, .symbols, .more] {
+                    for numbers in [true, false] {
+                        for split in [true, false] {
+                            let regular = KeyboardLayout(size: CGSize(width: width, height: 255),
+                                                         layer: layer, showsGlobe: true, tools: tools,
+                                                         splitEnabled: split, numberRow: numbers)
+                            var search = regular
+                            search.emojiSearch = true
+                            let keys = search.placements()
+                            XCTAssertFalse(keys.contains { $0.key == .paste || $0.key == .voice })
+                            XCTAssertTrue(keys.allSatisfy { $0.frame.minY >= search.keyGridTop })
+                            for item in regular.placements() where item.key != .paste && item.key != .voice {
+                                XCTAssertTrue(keys.contains { $0.key == item.key && $0.frame == item.frame })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testEmojiSearchUsesRegularKeysAndKeepsEditsLocal() throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Message"
+        host.afterCursor = " unchanged"
+        host.hasSelection = true
+        host.returnType = .send
+        var preferences = KeyboardPreferences()
+        preferences.tools = .inline
+        preferences.theme = .classic
+        preferences.hints = true
+        preferences.keyPreview = true
+        preferences.numbers = false
+        preferences.split = true
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 271),
+                                    userDictionary: .shared, loadPreferences: { preferences })
+        keyboard.host = host
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        func buttons(_ key: Key) -> [KeyButton] {
+            keyboard.subviews.compactMap { $0 as? KeyButton }.filter { !$0.isHidden && $0.key == key }
+        }
+        func tap(_ key: Key) throws {
+            let button = try XCTUnwrap(buttons(key).first)
+            XCTAssertTrue(button.accessibilityActivate())
+            keyboard.layoutIfNeeded()
+        }
+        let normalSpaces = buttons(.space).map(\.frame)
+        XCTAssertEqual(normalSpaces.count, 2)
+        let open = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(open.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        let field = try XCTUnwrap(panel.subviews.first { $0.accessibilityIdentifier == "emoji.search" } as? UIButton)
+        field.sendActions(for: .touchUpInside)
+        keyboard.layoutIfNeeded()
+        XCTAssertTrue(panel.searching)
+        XCTAssertFalse(panel.accessibilityViewIsModal)
+        XCTAssertEqual(buttons(.space).map(\.frame), normalSpaces)
+        XCTAssertEqual(buttons(.text("g")).count, 2)
+        XCTAssertTrue(buttons(.text("1")).isEmpty)
+        let key = try XCTUnwrap(buttons(.text("a")).first)
+        XCTAssertTrue(key.showsPressPopup)
+        XCTAssertEqual(key.theme, .classic)
+        XCTAssertEqual(buttons(.enter).first?.accessibilityLabel, "Search")
+        try tap(.shift)
+        try tap(.text("r"))
+        try tap(.text("d"))
+        buttons(.space).last?.onMoveCursor?(-1)
+        try tap(.text("e"))
+        XCTAssertEqual(field.accessibilityValue, "Red")
+        buttons(.space).first?.onMoveCursor?(1)
+        try tap(.space)
+        try tap(.symbols)
+        try tap(.text("1"))
+        try tap(.more)
+        try tap(.text("~"))
+        try tap(.letters)
+        XCTAssertEqual(field.accessibilityValue, "Red 1~")
+        try tap(.backspace)
+        XCTAssertEqual(field.accessibilityValue, "Red 1")
+        try tap(.enter)
+        XCTAssertFalse(panel.searching)
+        XCTAssertTrue(panel.accessibilityViewIsModal)
+        XCTAssertTrue(buttons(.space).isEmpty)
+        field.sendActions(for: .touchUpInside)
+        XCTAssertEqual(field.accessibilityValue, "Red 1")
+        let close = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Back to keyboard" } as? UIButton)
+        close.sendActions(for: .touchUpInside)
+        keyboard.layoutIfNeeded()
+        XCTAssertNil(panel.superview)
+        XCTAssertEqual(buttons(.enter).first?.accessibilityLabel, "Send")
+        XCTAssertEqual(buttons(.space).map(\.frame), normalSpaces)
+        XCTAssertTrue(host.cursorMoves.isEmpty)
+        XCTAssertEqual(host.beforeCursor, "Message")
+        XCTAssertEqual(host.afterCursor, " unchanged")
+    }
+
+    @MainActor
+    func testEmojiSearchSwipeAndUndoStayOutOfDocument() throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Keep me"
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 271))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        let open = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(open.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        let field = try XCTUnwrap(panel.subviews.first { $0.accessibilityIdentifier == "emoji.search" } as? UIButton)
+        field.sendActions(for: .touchUpInside)
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let points = try "cat".map { character -> CGPoint in
+            let key = try XCTUnwrap(buttons.first { $0.key == .text(String(character)) })
+            return CGPoint(x: key.frame.midX, y: key.frame.midY)
+        }
+        XCTAssertTrue(keyboard.commitSwipe(points))
+        XCTAssertFalse(try XCTUnwrap(field.accessibilityValue).isEmpty)
+        let delete = try XCTUnwrap(buttons.first { $0.key == .backspace })
+        XCTAssertTrue(delete.accessibilityActivate())
+        XCTAssertEqual(field.accessibilityValue, "")
+        XCTAssertEqual(host.beforeCursor, "Keep me")
+    }
+
     func testEmojiAndClipboardLeaveRoomForTyping() {
         for width in [320.0, 375, 390, 466, 640, 669, 801, 951, 1024] {
             for tools in ToolPlacement.allCases {
