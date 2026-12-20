@@ -254,9 +254,14 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         if #available(iOS 26.0, *) {
             let prompt = Self.buildAuthoringPrompt(trimmed, context: context, variation: variation)
             let generated = try await Self.runPromptGeneration(timeout: .seconds(25)) { [self] in
-                try await generateWithFoundationModels(prompt: prompt, variation: variation, onPartial: onPartial)
+                try await generateWithFoundationModels(
+                    prompt: prompt,
+                    beforeCursor: context.beforeCursor,
+                    variation: variation,
+                    onPartial: onPartial
+                )
             }
-            let formatted = PromptResponseFormatter.format(generated)
+            let formatted = PromptResponseFormatter.format(generated, beforeCursor: context.beforeCursor)
             guard !formatted.isEmpty else {
                 throw DictationPromptError.emptyOutput
             }
@@ -392,9 +397,11 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     private static let promptInstructions = """
         You are a writing assistant inside an iOS keyboard.
         The user speaks a request describing the message, letter, email, or note they want to write.
+        Write in the sender's own voice (for example, turn "thank them for lunch" into "Thanks for lunch", never echo imperative instructions).
         Return ONLY the finished text ready for direct insertion into their text field.
-        Never include preamble, commentary, labels, explanations, markdown code fences, or surrounding quotation marks.
-        Match the requested tone, format, and length, using natural paragraph breaks for letters or emails.
+        Never include preamble, commentary, labels, explanations, markdown formatting, code fences, or surrounding quotation marks.
+        If existing text before the cursor is provided, output ONLY the new text that comes next; never repeat the greeting or existing text.
+        Match the requested format, tone, and length: write a complete letter or email with greeting and paragraph breaks when asked for a letter or email, or a brief message when asked for a text or quick note.
         Do not invent specific names, dates, or facts the user did not mention; phrase naturally or use a short placeholder like [Name] only when clearly needed.
         """
 
@@ -429,6 +436,7 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     @available(iOS 26.0, *)
     private func generateWithFoundationModels(
         prompt: String,
+        beforeCursor: String?,
         variation: Bool,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> String {
@@ -451,7 +459,7 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             for try await snapshot in stream {
                 try Task.checkCancellation()
                 latest = snapshot.content
-                let preview = PromptResponseFormatter.formatStreaming(latest)
+                let preview = PromptResponseFormatter.formatStreaming(latest, beforeCursor: beforeCursor)
                 if !preview.isEmpty {
                     onPartial?(preview)
                 }
@@ -598,24 +606,56 @@ enum PromptResponseFormatter {
         "here are", "below is"
     ]
 
-    static func formatStreaming(_ input: String) -> String {
+    static func formatStreaming(_ input: String, beforeCursor: String? = nil) -> String {
         var text = normalizeLineEndings(input)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
         text = stripLeadingFence(text)
         text = stripLeadingPreamble(text)
+        text = stripRepeatedBeforeCursor(text, beforeCursor: beforeCursor)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func format(_ input: String) -> String {
+    static func format(_ input: String, beforeCursor: String? = nil) -> String {
         var text = normalizeLineEndings(input)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
         text = stripCodeFence(text)
         text = stripLeadingPreamble(text)
         text = stripWrappingQuotes(text)
+        text = stripRepeatedBeforeCursor(text, beforeCursor: beforeCursor)
+        text = trimTrailingSpacesPerLine(text)
         text = collapseExcessBlankLines(text)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripRepeatedBeforeCursor(_ input: String, beforeCursor: String?) -> String {
+        guard let before = beforeCursor?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !before.isEmpty else { return input }
+        let normalizedBefore = normalizeLineEndings(before)
+        if input.hasPrefix(normalizedBefore) {
+            let remainder = input.dropFirst(normalizedBefore.count)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remainder.isEmpty { return remainder }
+        }
+        // Also catch case-insensitive repeated greeting lines (e.g. "Hi Sarah," already before cursor).
+        if let lastLine = normalizedBefore.components(separatedBy: "\n").last?.trimmingCharacters(in: .whitespaces),
+           lastLine.count >= 3,
+           let firstNewline = input.firstIndex(of: "\n") {
+            let firstLine = input[..<firstNewline].trimmingCharacters(in: .whitespaces)
+            if firstLine.caseInsensitiveCompare(lastLine) == .orderedSame {
+                let remainder = input[input.index(after: firstNewline)...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !remainder.isEmpty { return remainder }
+            }
+        }
+        return input
+    }
+
+    private static func trimTrailingSpacesPerLine(_ input: String) -> String {
+        input.components(separatedBy: "\n")
+            .map { $0.replacingOccurrences(of: #"[ \t]+$"#, with: "", options: .regularExpression) }
+            .joined(separator: "\n")
     }
 
     private static func normalizeLineEndings(_ input: String) -> String {

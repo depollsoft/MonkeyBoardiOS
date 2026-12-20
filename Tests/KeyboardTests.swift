@@ -4899,6 +4899,20 @@ final class DictationTests: XCTestCase {
             PromptResponseFormatter.formatStreaming("Here is a draft:\nDear Coach,\n\nI'm sorry"),
             "Dear Coach,\n\nI'm sorry"
         )
+        XCTAssertEqual(
+            PromptResponseFormatter.format(
+                "Hi Sarah,\n\nI'm sorry I missed the first half.  \nAre there any action items?",
+                beforeCursor: "Hi Sarah,\n\n"
+            ),
+            "I'm sorry I missed the first half.\nAre there any action items?"
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.formatStreaming(
+                "Hi Sarah,\n\nI'm sorry I missed",
+                beforeCursor: "Hi Sarah,\n\n"
+            ),
+            "I'm sorry I missed"
+        )
     }
 
     func testPromptGenerationRunnerHandlesSuccessErrorAndTimeout() async throws {
