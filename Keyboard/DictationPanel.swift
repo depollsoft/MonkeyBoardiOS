@@ -27,6 +27,7 @@ final class DictationPanel: UIView {
 
     private let transcriptCard = UIView()
     private let transcriptView = UITextView()
+    private var displayedTranscript: SpeechTranscriptUpdate?
     private let placeholderLabel = UILabel()
 
     private let bottomRow = UIStackView()
@@ -234,12 +235,16 @@ final class DictationPanel: UIView {
 
     func apply(state: DictationController.State) {
         switch state {
-        case .starting, .listening: break
-        default: microphoneView.isHidden = true
+        case .starting, .listening:
+            modeButton.isEnabled = true
+        default:
+            modeButton.isEnabled = false
+            microphoneView.isHidden = true
         }
         currentErrorAction = nil
         switch state {
         case .idle:
+            displayedTranscript = nil
             stopPulse()
             spinner.stopAnimating()
             waveform.reset()
@@ -249,6 +254,7 @@ final class DictationPanel: UIView {
             statusDot.backgroundColor = Self.tealAccent
             statusDot.isHidden = false
             startPulse()
+            displayedTranscript = nil
             transcriptView.attributedText = nil
             placeholderLabel.text = "Preparing on-device speech recognition…"
             placeholderLabel.isHidden = false
@@ -257,24 +263,26 @@ final class DictationPanel: UIView {
             spinner.startAnimating()
             configurePrimaryButton(title: "Insert", symbol: "checkmark", enabled: false, prominent: true)
 
-        case let .listening(finalized, volatile, level):
+        case let .listening(update):
+            waveform.push(level: update.audioLevel)
+            // Avoid laying out text or rebuilding buttons on every audio buffer.
+            if let displayedTranscript, displayedTranscript.finalizedText == update.finalizedText,
+               displayedTranscript.volatileText == update.volatileText, displayedTranscript.source == update.source {
+                return
+            }
+            displayedTranscript = update
             statusLabel.text = "Listening on device"
             statusDot.backgroundColor = Self.tealAccent
             statusDot.isHidden = false
             startPulse()
             spinner.stopAnimating()
             waveform.isHidden = false
-            waveform.push(level: level)
 
-            let hasText = !finalized.isEmpty || !volatile.isEmpty
+            let text = update.fullText
+            let hasText = !text.isEmpty
             placeholderLabel.text = "Speak naturally. Pause, ramble, or self-correct."
             placeholderLabel.isHidden = hasText
-            if hasText {
-                transcriptView.attributedText = formattedTranscript(finalized: finalized, volatile: volatile)
-                scrollTranscriptToBottom()
-            } else {
-                transcriptView.attributedText = nil
-            }
+            displayTranscript(text, finalized: update.finalizedText)
             configurePrimaryButton(
                 title: hasText ? "Insert" : "Done",
                 symbol: hasText ? "arrow.up.circle.fill" : "stop.fill",
@@ -291,10 +299,9 @@ final class DictationPanel: UIView {
             spinner.startAnimating()
             placeholderLabel.text = "Finishing dictation…"
             placeholderLabel.isHidden = !raw.isEmpty
-            if !raw.isEmpty {
-                transcriptView.attributedText = formattedTranscript(finalized: raw, volatile: "")
-            }
-            configurePrimaryButton(title: "Polishing…", symbol: "sparkles", enabled: false, prominent: true)
+            displayTranscript(DictationSpacing.normalize(raw))
+            configurePrimaryButton(title: smartCleanup ? "Polishing…" : "Finishing…",
+                                   symbol: smartCleanup ? "sparkles" : "checkmark", enabled: false, prominent: true)
 
         case let .error(title, message, action):
             statusLabel.text = title
@@ -303,6 +310,7 @@ final class DictationPanel: UIView {
             stopPulse()
             spinner.stopAnimating()
             waveform.isHidden = true
+            displayedTranscript = nil
             transcriptView.attributedText = nil
             placeholderLabel.text = message
             placeholderLabel.isHidden = false
@@ -336,28 +344,20 @@ final class DictationPanel: UIView {
         primaryButton.accessibilityLabel = title
     }
 
-    private func formattedTranscript(finalized: String, volatile: String) -> NSAttributedString {
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        let result = NSMutableAttributedString()
-        if !finalized.isEmpty {
-            result.append(NSAttributedString(
-                string: finalized,
-                attributes: [.font: font, .foregroundColor: UIColor.label]
-            ))
+    private func displayTranscript(_ text: String, finalized: String? = nil) {
+        let result = NSMutableAttributedString(
+            string: text,
+            attributes: [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label]
+        )
+        if let finalized {
+            // Measure the stable prefix. Spacing inside a tentative suffix can
+            // depend on a URL or a quote that started in an earlier segment.
+            let start = min(result.length, DictationSpacing.normalize(finalized).utf16.count)
+            result.addAttribute(.foregroundColor, value: UIColor.secondaryLabel,
+                                range: NSRange(location: start, length: result.length - start))
         }
-        if !volatile.isEmpty {
-            if !finalized.isEmpty {
-                result.append(NSAttributedString(
-                    string: " ",
-                    attributes: [.font: font, .foregroundColor: UIColor.label]
-                ))
-            }
-            result.append(NSAttributedString(
-                string: volatile,
-                attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel]
-            ))
-        }
-        return result
+        transcriptView.attributedText = result
+        scrollTranscriptToBottom()
     }
 
     private func scrollTranscriptToBottom() {

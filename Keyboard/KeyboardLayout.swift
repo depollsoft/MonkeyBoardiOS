@@ -90,6 +90,7 @@ struct KeyboardLayout {
     var splitEnabled = true
     var numberRow = true
     var bottomPadding: CGFloat = 0
+    var emojiSearch = false
     var wide: Bool { size.width >= 640 }
     var split: Bool { wide && splitEnabled }
 
@@ -108,6 +109,7 @@ struct KeyboardLayout {
     var toolbarInset: CGFloat { wide ? left : (size.width >= 360 ? 8 : 4) }
     private var toolbarTop: CGFloat { 2 }
     private var toolbarHeight: CGFloat { 34 }
+    var keyGridTop: CGFloat { toolbarTop + toolbarHeight + 1 }
     private var toolbarButtonWidth: CGFloat {
         wide ? 44 : min(40, max(32, floor((size.width - 210) / 5)))
     }
@@ -150,14 +152,13 @@ struct KeyboardLayout {
         let right = width - left - 5 * pitch
         let rows = layer == .letters && !numberRow ? Array(layer.rows.dropFirst()) : layer.rows
         let bottom = rows.count
-        let toolbar = toolbarHeight
         let topAdjustment: CGFloat = rows.first == "1234567890" ? 0.30 : 0
-        let rowHeight = (size.height - bottomPadding - toolbarTop - toolbar - 3) / (CGFloat(bottom + 1) - topAdjustment)
+        let rowHeight = (size.height - bottomPadding - keyGridTop - 2) / (CGFloat(bottom + 1) - topAdjustment)
         var result: [Placement] = []
 
         func place(_ key: Key, _ row: Int, _ column: CGFloat, span: CGFloat = 1, onRight: Bool = false) {
             let x = (onRight ? right : left) + column * pitch
-            let y = toolbarTop + toolbar + 1 + max(0, CGFloat(row) - topAdjustment) * rowHeight
+            let y = keyGridTop + max(0, CGFloat(row) - topAdjustment) * rowHeight
             let frame = CGRect(x: x, y: y, width: pitch * span, height: rowHeight * (row == 0 ? 1 - topAdjustment : 1))
             result.append(Placement(key: key, frame: frame))
         }
@@ -183,10 +184,14 @@ struct KeyboardLayout {
         place(.backspace, bottom - 1, split ? 3.5 : 8.5, span: 1.5, onRight: split)
         // Beside the thumb groups when there is room, in the last row on a narrow display.
         let inline = tools != .toolbar && !atEdges
+        // Preserve the user's thumb positions. The search strip replaces the
+        // toolbar, and inline tools become punctuation used in emoji names.
+        let leftTool: Key = emojiSearch ? .text("-") : .paste
+        let rightTool: Key = emojiSearch ? .text("'") : .voice
         if atEdges {
-            place(.paste, bottom, -1)
-            place(.voice, bottom, 5, onRight: true)
-        } else if tools == .toolbar {
+            place(leftTool, bottom, -1)
+            place(rightTool, bottom, 5, onRight: true)
+        } else if tools == .toolbar && !emojiSearch {
             let toolWidth = toolbarButtonWidth
             let inset = toolbarInset
             result.append(Placement(key: .paste, frame: CGRect(x: inset, y: toolbarTop, width: pasteWidth, height: toolbarHeight)))
@@ -205,7 +210,7 @@ struct KeyboardLayout {
                 column += auxSpan
             }
             if inline {
-                place(.paste, bottom, column, span: auxSpan)
+                place(leftTool, bottom, column, span: auxSpan)
                 column += auxSpan
             }
             place(.text(layer == .more ? "<" : ","), bottom, column, span: auxSpan)
@@ -218,7 +223,7 @@ struct KeyboardLayout {
             let periodStart = 5 - returnSpan - voiceSpan - periodSpan
             place(.space, bottom, 0, span: periodStart, onRight: true)
             place(.text(layer == .more ? ">" : "."), bottom, periodStart, span: periodSpan, onRight: true)
-            if inline { place(.voice, bottom, 5 - returnSpan - voiceSpan, span: voiceSpan, onRight: true) }
+            if inline { place(rightTool, bottom, 5 - returnSpan - voiceSpan, span: voiceSpan, onRight: true) }
             place(.enter, bottom, 5 - returnSpan, span: returnSpan, onRight: true)
         } else {
             let modeWidth: CGFloat = 1.3
@@ -229,7 +234,7 @@ struct KeyboardLayout {
                 column += 1
             }
             if inline {
-                place(.paste, bottom, column)
+                place(leftTool, bottom, column)
                 column += 1
             }
             place(.text(layer == .more ? "<" : ","), bottom, column)
@@ -238,7 +243,7 @@ struct KeyboardLayout {
             let period = end - (inline ? 2 : 1)
             place(.space, bottom, start, span: period - start)
             place(.text(layer == .more ? ">" : "."), bottom, period)
-            if inline { place(.voice, bottom, end - 1) }
+            if inline { place(rightTool, bottom, end - 1) }
             place(.enter, bottom, end, span: 1.4)
         }
         return result

@@ -30,19 +30,33 @@ enum SpeechCaptureError: LocalizedError, Equatable, Sendable {
 }
 
 struct SpeechTranscriptUpdate: Equatable, Sendable {
-    let finalizedText: String
-    let volatileText: String
-    let audioLevel: Float
+    enum Source { case independentPhrases, continuous }
+    var finalizedText = ""
+    var volatileText = ""
+    var audioLevel: Float = 0
+    var source: Source = .independentPhrases
 
     var fullText: String {
-        switch (finalizedText.isEmpty, volatileText.isEmpty) {
-        case (true, true): return ""
-        case (false, true): return finalizedText
-        case (true, false): return volatileText
-        case (false, false):
-            let needsSpace = !finalizedText.hasSuffix(" ") && !finalizedText.hasSuffix("\n")
-                && !volatileText.hasPrefix(" ") && !volatileText.hasPrefix("\n")
-            return finalizedText + (needsSpace ? " " : "") + volatileText
+        DictationSpacing.normalize(combine(volatileText))
+    }
+
+    private func combine(_ suffix: String) -> String {
+        // DictationTranscriber supplies exact inter-piece whitespace and can
+        // split a word or decimal. Separate SFSpeech tasks have no such context.
+        switch source {
+        case .continuous: return finalizedText + suffix
+        case .independentPhrases: return DictationSpacing.join(finalizedText, suffix)
+        }
+    }
+
+    mutating func record(_ piece: String, isFinal: Bool) {
+        let emptyPhrase = source == .independentPhrases && piece.allSatisfy(\.isWhitespace)
+        if isFinal {
+            finalizedText = combine(emptyPhrase ? volatileText : piece)
+            volatileText = ""
+        } else if !emptyPhrase {
+            // An empty continuous result explicitly revokes the previous hypothesis.
+            volatileText = piece
         }
     }
 }
@@ -133,13 +147,12 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     private var sfRecognizer: SFSpeechRecognizer?
     private let sfRequestBox = LegacyRequestBox()
     private var sfTask: SFSpeechRecognitionTask?
-    private var committedText = ""
-    private var currentSegmentText = ""
+    private var legacySegment: UInt64 = 0
     private var finishContinuation: CheckedContinuation<String, Never>?
 
     // iOS 26+ SpeechAnalyzer state (stored type-erased for iOS 18 deployment target)
     private var modernSession: AnyObject?
-    private var latestLevel: Float = 0
+    private var transcript = SpeechTranscriptUpdate()
 
     init(locale: Locale = Locale(identifier: "en_US")) {
         self.locale = locale
@@ -181,12 +194,8 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             let level = Self.computeAudioLevel(from: buffer)
             Task { @MainActor [weak self] in
                 guard let self, self.isListening, self.captureGeneration == generation else { return }
-                self.latestLevel = self.latestLevel * 0.45 + level * 0.55
-                self.onUpdate?(SpeechTranscriptUpdate(
-                    finalizedText: self.committedText,
-                    volatileText: self.currentSegmentText,
-                    audioLevel: self.latestLevel
-                ))
+                self.transcript.audioLevel = self.transcript.audioLevel * 0.45 + level * 0.55
+                self.onUpdate?(self.transcript)
             }
         }
 
@@ -207,9 +216,9 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     func finish() async -> String {
         let activeGeneration = captureGeneration
         guard isListening else {
-            let transcript = combinedTranscript()
+            let result = transcript.fullText
             cancel()
-            return transcript
+            return result
         }
         isListening = false
         finishingGeneration = activeGeneration
@@ -218,17 +227,12 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
 
         if #available(iOS 26.0, *), let modern = modernSession as? ModernSpeechSession {
             modernSession = nil
-            let finalText = await modern.finish()
-            guard captureGeneration == activeGeneration else {
-                return finalText
-            }
+            await modern.finish()
+            guard captureGeneration == activeGeneration else { return "" }
             finishingGeneration = nil
             captureGeneration &+= 1
-            if !finalText.isEmpty {
-                committedText = finalText
-                currentSegmentText = ""
-            }
-            let result = combinedTranscript()
+            let result = transcript.fullText
+            transcript = SpeechTranscriptUpdate()
             deactivateAudioSessionIfNeeded()
             return result
         }
@@ -246,6 +250,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             finishingGeneration = nil
             captureGeneration &+= 1
             cleanupLegacyRecognizer()
+            transcript = SpeechTranscriptUpdate()
             deactivateAudioSessionIfNeeded()
         }
         return result
@@ -264,9 +269,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         }
         cleanupLegacyRecognizer()
         resolveFinishContinuation()
-        committedText = ""
-        currentSegmentText = ""
-        latestLevel = 0
+        transcript = SpeechTranscriptUpdate()
     }
 
     private func handleCaptureFailure(_ error: SpeechCaptureError, generation: UInt64) {
@@ -374,7 +377,9 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             locale: targetLocale,
             contentHints: [],
             transcriptionOptions: [.punctuation],
-            reportingOptions: [.volatileResults, .frequentFinalization],
+            // Keep the live hypotheses, but let Speech use later words to
+            // revise punctuation before it commits an utterance.
+            reportingOptions: [.volatileResults],
             attributeOptions: []
         )
         let status = await AssetInventory.status(forModules: [transcriber])
@@ -399,17 +404,11 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         let session = ModernSpeechSession(
             transcriber: transcriber,
             analyzerFormat: analyzerFormat,
-            onTranscript: { [weak self] finalized, volatile in
-                Task { @MainActor in
-                    guard let self, self.captureGeneration == generation else { return }
-                    self.committedText = finalized
-                    self.currentSegmentText = volatile
-                    self.onUpdate?(SpeechTranscriptUpdate(
-                        finalizedText: finalized,
-                        volatileText: volatile,
-                        audioLevel: self.latestLevel
-                    ))
-                }
+            onTranscript: { [weak self] piece, isFinal in
+                guard let self, self.captureGeneration == generation else { return }
+                self.transcript.source = .continuous
+                self.transcript.record(piece, isFinal: isFinal)
+                self.onUpdate?(self.transcript)
             },
             onFailure: { [weak self] message in
                 Task { @MainActor in
@@ -443,6 +442,9 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     private func beginLegacyRecognitionSegment(recognizer: SFSpeechRecognizer, generation: UInt64) {
+        // An earlier task can still call back after a pause starts a new one.
+        legacySegment &+= 1
+        let segment = legacySegment
         sfTask?.cancel()
         sfTask = nil
 
@@ -455,33 +457,22 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
 
         sfTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] transcript, isFinal, error in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.legacySegment == segment else { return }
                 // Only accept callbacks belonging to the active capture or the specific capture being finalized.
                 let isFinishingThis = self.finishingGeneration == generation
                 let isActive = self.captureGeneration == generation && !isFinishingThis
                 guard isActive || isFinishingThis else { return }
                 if let transcript {
+                    self.transcript.record(transcript, isFinal: isFinal)
+                    self.onUpdate?(self.transcript)
                     if isFinal {
-                        self.committedText = Self.joinSegments(self.committedText, transcript)
-                        self.currentSegmentText = ""
-                        self.onUpdate?(SpeechTranscriptUpdate(
-                            finalizedText: self.committedText,
-                            volatileText: "",
-                            audioLevel: self.latestLevel
-                        ))
                         if isActive {
-                            // Restart recognition seamlessly after an automatic finalization pause/limit.
+                            // Restart seamlessly after an automatic finalization pause or limit.
                             self.beginLegacyRecognitionSegment(recognizer: recognizer, generation: generation)
-                        } else if isFinishingThis {
+                        } else {
                             self.resolveFinishContinuation(for: generation)
                         }
-                    } else {
-                        self.currentSegmentText = transcript
-                        self.onUpdate?(SpeechTranscriptUpdate(
-                            finalizedText: self.committedText,
-                            volatileText: transcript,
-                            audioLevel: self.latestLevel
-                        ))
+                        return
                     }
                 }
                 if let error {
@@ -510,19 +501,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         }
         guard let continuation = finishContinuation else { return }
         finishContinuation = nil
-        continuation.resume(returning: combinedTranscript())
-    }
-
-    private func combinedTranscript() -> String {
-        Self.joinSegments(committedText, currentSegmentText)
-    }
-
-    private static func joinSegments(_ a: String, _ b: String) -> String {
-        let left = a.trimmingCharacters(in: .whitespacesAndNewlines)
-        let right = b.trimmingCharacters(in: .whitespacesAndNewlines)
-        if left.isEmpty { return right }
-        if right.isEmpty { return left }
-        return "\(left) \(right)"
+        continuation.resume(returning: transcript.fullText)
     }
 
     nonisolated private static func computeAudioLevel(from buffer: AVAudioPCMBuffer) -> Float {
@@ -580,18 +559,14 @@ private final class ModernSpeechSession: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private let inputContinuation: AsyncStream<AnalyzerInput>.Continuation
     private let inputStream: AsyncStream<AnalyzerInput>
-    private let onTranscript: @Sendable (String, String) -> Void
+    private let onTranscript: @MainActor @Sendable (String, Bool) -> Void
     private let onFailure: @Sendable (String) -> Void
     private var resultsTask: Task<Void, Never>?
-
-    private let stateLock = NSLock()
-    private var finalizedSegments = [String]()
-    private var latestVolatile = ""
 
     init(
         transcriber: DictationTranscriber,
         analyzerFormat: AVAudioFormat,
-        onTranscript: @escaping @Sendable (String, String) -> Void,
+        onTranscript: @escaping @MainActor @Sendable (String, Bool) -> Void,
         onFailure: @escaping @Sendable (String) -> Void
     ) {
         self.transcriber = transcriber
@@ -614,9 +589,8 @@ private final class ModernSpeechSession: @unchecked Sendable {
             do {
                 for try await result in transcriber.results {
                     guard let self else { break }
-                    let piece = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let (finalized, volatile) = self.record(piece: piece, isFinal: result.isFinal)
-                    self.onTranscript(finalized, volatile)
+                    // Await delivery so a slower partial can never overtake the final.
+                    await self.onTranscript(String(result.text.characters), result.isFinal)
                 }
             } catch is CancellationError {
                 return
@@ -631,7 +605,7 @@ private final class ModernSpeechSession: @unchecked Sendable {
         inputContinuation.yield(AnalyzerInput(buffer: converted))
     }
 
-    func finish() async -> String {
+    func finish() async {
         inputContinuation.finish()
         try? await analyzer.finalizeAndFinishThroughEndOfInput()
         if let task = resultsTask {
@@ -647,7 +621,6 @@ private final class ModernSpeechSession: @unchecked Sendable {
         }
         resultsTask?.cancel()
         resultsTask = nil
-        return fullText()
     }
 
     func cancel() async {
@@ -655,27 +628,6 @@ private final class ModernSpeechSession: @unchecked Sendable {
         resultsTask?.cancel()
         resultsTask = nil
         await analyzer.cancelAndFinishNow()
-    }
-
-    private func record(piece: String, isFinal: Bool) -> (String, String) {
-        stateLock.withLock {
-            if isFinal {
-                if !piece.isEmpty { finalizedSegments.append(piece) }
-                latestVolatile = ""
-            } else {
-                latestVolatile = piece
-            }
-            return (finalizedSegments.joined(separator: " "), latestVolatile)
-        }
-    }
-
-    private func fullText() -> String {
-        stateLock.withLock {
-            let finalized = finalizedSegments.joined(separator: " ")
-            if finalized.isEmpty { return latestVolatile }
-            if latestVolatile.isEmpty { return finalized }
-            return "\(finalized) \(latestVolatile)"
-        }
     }
 
     private func convertIfNeeded(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {

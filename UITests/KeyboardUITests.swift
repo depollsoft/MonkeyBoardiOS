@@ -10,7 +10,7 @@ private enum SharedAppSession {
     static var app: XCUIApplication?
     static let defaultLaunchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES"]
     static let defaultLaunchEnvironment = [
-        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um let's meet at 3, actually no, 4"
+        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ?"
     ]
 
     static func launchOrReset(file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
@@ -418,18 +418,40 @@ final class KeyboardFeaturesUITests: XCTestCase {
         app.buttons["Delete"].tap()
         kb.assertEditor("😀")
         app.buttons["emoji.search"].tap()
-        for letter in "rocket" { app.buttons["emoji.search.\(letter)"].firstMatch.tap() }
+        let searchFrames = kb.refreshFrames()
+        XCTAssertTrue(searchFrames.keys.contains("key.shift"))
+        XCTAssertTrue(searchFrames.keys.contains("key.space"))
+        XCTAssertTrue(searchFrames.keys.contains("key.search"))
+        kb.holdKey("m", duration: 0.5)
+        XCTAssertTrue(waitFor(emoji("❓")))
+        kb.tapKey("delete")
+        kb.typeWord("rocket")
         kb.assertEditor("😀")
         capturePanel("search")
+        XCTAssertTrue(waitFor(emoji("🚀")))
         emoji("🚀").tap()
         kb.assertEditor("😀🚀")
+        kb.tapKey("search")
+        XCTAssertTrue(waitFor(app.buttons["emoji.search"]))
+        capturePanel("results")
+        emoji("🚀").tap()
+        kb.assertEditor("😀🚀🚀")
+        app.buttons["emoji.search"].tap()
+        app.buttons["Clear search"].tap()
+        kb.typeWord("wave")
+        emoji("👋").press(forDuration: 0.5)
+        XCTAssertTrue(waitFor(emoji("👋🏽")))
+        app.buttons["Cancel skin tone"].tap()
+        XCTAssertTrue(waitFor(app.keys["key.search"]))
+        app.buttons["Cancel search"].tap()
+        XCTAssertTrue(waitFor(app.buttons["emoji.search"]))
         app.buttons["Back to keyboard"].tap()
         kb.tapKey("emoji")
         XCTAssertTrue(waitFor(emoji("🚀")))
         XCTAssertTrue(emoji("👋🏽").exists)
         app.buttons["Back to keyboard"].tap()
         kb.tapKey("a")
-        kb.assertEditor("😀🚀a")
+        kb.assertEditor("😀🚀🚀a")
     }
 
     func testPracticeSheetsCloseHistoryAndResumeCaptureOnDismissal() {
@@ -491,6 +513,8 @@ final class KeyboardFeaturesUITests: XCTestCase {
         mic.tap()
         let panel = app.otherElements["dictation.panel"]
         XCTAssertTrue(waitFor(panel, timeout: 4))
+        let preview = app.textViews["dictation.transcript"]
+        XCTAssertEqual(preview.value as? String, "um, can we meet on Friday, I mean, Thursday at 4?")
         XCTAssertFalse(app.buttons["Back to Monkey"].exists)
         app.buttons["Cancel dictation"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 4))
@@ -501,16 +525,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dictation.mode"].exists)
         app.buttons["dictation.action"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 20))
-        let cleanedValue = kb.editor.value as? String ?? ""
-        XCTAssertTrue(
-            cleanedValue.contains("4") && !cleanedValue.lowercased().contains("um"),
-            "Expected cleaned dictation text, got: \(cleanedValue)"
-        )
+        let cleanedValue = "Can we meet on Thursday at 4?"
+        kb.assertEditor(cleanedValue)
 
         let useRaw = app.buttons["Use raw transcript"]
         XCTAssertTrue(waitFor(useRaw, timeout: 4))
         useRaw.tap()
-        kb.assertEditor("Um let's meet at 3, actually no, 4")
+        kb.assertEditor("Um, can we meet on Friday, I mean, Thursday at 4?")
 
         let useCleaned = app.buttons["Use cleaned transcript"]
         XCTAssertTrue(waitFor(useCleaned, timeout: 4))

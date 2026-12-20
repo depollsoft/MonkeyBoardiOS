@@ -32,7 +32,7 @@ final class DictationController {
     enum State: Equatable {
         case idle
         case starting
-        case listening(finalized: String, volatile: String, level: Float)
+        case listening(SpeechTranscriptUpdate)
         case cleaning(raw: String)
         case error(title: String, message: String, action: ErrorAction)
     }
@@ -83,9 +83,7 @@ final class DictationController {
             guard let self else { return }
             switch self.state {
             case .starting, .listening:
-                self.state = .listening(
-                    finalized: update.finalizedText, volatile: update.volatileText, level: update.audioLevel
-                )
+                self.state = .listening(update)
             default:
                 break
             }
@@ -115,7 +113,7 @@ final class DictationController {
            let simulated = ProcessInfo.processInfo.environment["MONKEY_DICTATION_TEST_TRANSCRIPT"],
            !simulated.isEmpty {
             testTranscript = simulated
-            state = .listening(finalized: "", volatile: simulated, level: 0.45)
+            state = .listening(SpeechTranscriptUpdate(volatileText: simulated, audioLevel: 0.45))
             return
         }
 
@@ -126,7 +124,7 @@ final class DictationController {
                 try await engine.start(input: input)
                 guard !Task.isCancelled, let self else { return }
                 if case .starting = self.state {
-                    self.state = .listening(finalized: "", volatile: "", level: 0)
+                    self.state = .listening(SpeechTranscriptUpdate())
                 }
                 if self.smartCleanup { self.cleaner.prewarm() }
             } catch {
@@ -137,10 +135,8 @@ final class DictationController {
     }
 
     func finish() {
-        guard case let .listening(finalized, volatile, level) = state else { return }
-        state = .cleaning(raw: SpeechTranscriptUpdate(
-            finalizedText: finalized, volatileText: volatile, audioLevel: level
-        ).fullText)
+        guard case let .listening(update) = state else { return }
+        state = .cleaning(raw: update.fullText)
         let mode: DictationCleanupMode = smartCleanup ? .smart : .verbatim
         let simulated = testTranscript
         // An injected UI-test transcript should be repeatable regardless of installed model assets.
@@ -157,11 +153,13 @@ final class DictationController {
             }
             guard !Task.isCancelled else { return }
             self?.context = DictationCleanupContext()
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else {
                 self?.state = .idle
                 return
             }
+            // The final recognition pass can revise the last words and punctuation.
+            self?.state = .cleaning(raw: trimmed)
             let result = await refiner.clean(trimmed, mode: mode, context: context)
             guard !Task.isCancelled, let self else { return }
             self.state = .idle
