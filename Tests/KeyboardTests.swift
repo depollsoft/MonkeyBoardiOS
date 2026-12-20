@@ -4845,6 +4845,338 @@ final class DictationTests: XCTestCase {
         }
         wait(for: [exp], timeout: 3)
     }
+
+    func testPromptAuthoringPromptCleansSpokenRepairsAndBoundsContext() {
+        let longBefore = String(repeating: "a", count: 400) + "Hi Coach,"
+        let longAfter = "See you soon!" + String(repeating: "b", count: 200)
+        let context = DictationCleanupContext(beforeCursor: longBefore, afterCursor: longAfter)
+        let prompt = DictationCleaner.buildAuthoringPrompt(
+            "um write me a letter apologizing for being late to Tuesday's, I mean, Wednesday's soccer practice",
+            context: context,
+            variation: true
+        )
+        XCTAssertTrue(prompt.contains("<request>Write me a letter apologizing for being late to Wednesday's soccer practice.</request>"))
+        XCTAssertTrue(prompt.contains("<before_cursor>"))
+        XCTAssertTrue(prompt.contains("Hi Coach,</before_cursor>"))
+        XCTAssertTrue(prompt.contains("<after_cursor>See you soon!"))
+        XCTAssertTrue(prompt.contains("fresh alternative"))
+        XCTAssertLessThan(prompt.count, 900)
+
+        let minimal = DictationCleaner.buildAuthoringPrompt("write a thank you note")
+        XCTAssertFalse(minimal.contains("<before_cursor>"))
+        XCTAssertFalse(minimal.contains("<after_cursor>"))
+        XCTAssertFalse(minimal.contains("fresh alternative"))
+        XCTAssertTrue(minimal.contains("<request>Write a thank you note.</request>"))
+    }
+
+    func testPromptResponseFormatterCleansPreamblesFencesQuotesAndNewlines() {
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Sure, here is the apology letter:\n\nDear Coach,\n\nI'm sorry I was late.\n\nBest,\nAlex"),
+            "Dear Coach,\n\nI'm sorry I was late.\n\nBest,\nAlex"
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Here's your message:\r\n\"Running five minutes behind!\""),
+            "Running five minutes behind!"
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("```text\nDear Team,\n\n\n\nSorry for the delay.\n```"),
+            "Dear Team,\n\nSorry for the delay."
+        )
+        // Actual letter headers and multi-quote prose must stay intact.
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Dear Coach:\n\nI apologize for arriving late."),
+            "Dear Coach:\n\nI apologize for arriving late."
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Subject: Late arrival\n\nHi everyone,"),
+            "Subject: Late arrival\n\nHi everyone,"
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("\"First\" and \"second\""),
+            "\"First\" and \"second\""
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.formatStreaming("Here is a draft:\nDear Coach,\n\nI'm sorry"),
+            "Dear Coach,\n\nI'm sorry"
+        )
+    }
+
+    func testPromptGenerationRunnerHandlesSuccessErrorAndTimeout() async throws {
+        let value = try await DictationCleaner.runPromptGeneration(timeout: .seconds(1)) {
+            "Dear Coach,\n\nSorry I was late."
+        }
+        XCTAssertEqual(value, "Dear Coach,\n\nSorry I was late.")
+
+        do {
+            _ = try await DictationCleaner.runPromptGeneration(timeout: .seconds(1)) {
+                throw DictationPromptError.refused("Declined.")
+            }
+            XCTFail("Expected refusal error")
+        } catch let error as DictationPromptError {
+            XCTAssertEqual(error, .refused("Declined."))
+        }
+
+        do {
+            _ = try await DictationCleaner.runPromptGeneration(timeout: .milliseconds(20)) {
+                try await Task.sleep(for: .seconds(2))
+                return "Late"
+            }
+            XCTFail("Expected timeout error")
+        } catch let error as DictationPromptError {
+            XCTAssertEqual(error, .timedOut)
+        }
+    }
+
+    @MainActor
+    func testDictationControllerPromptFlowStreamingRetryUnavailableAndCancel() async throws {
+        final class MockEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var startCount = 0
+            var transcript = "write me a letter apologizing for being late to practice"
+
+            func start(input: SpeechInput) async throws {
+                startCount += 1
+                onUpdate?(SpeechTranscriptUpdate(finalizedText: "", volatileText: transcript, audioLevel: 0.5))
+            }
+
+            func finish() async -> String { transcript }
+            func cancel() {}
+        }
+
+        final class MockPromptCleaner: DictationTextRefining, @unchecked Sendable {
+            private let lock = NSLock()
+            var supportsLocalLLM: Bool { true }
+            var availability: LocalLanguageModelAvailability = .available
+            var promptModelAvailability: LocalLanguageModelAvailability {
+                lock.withLock { availability }
+            }
+            var failFirst = false
+            var delayMs: UInt64 = 0
+            var receivedPrompts = [(prompt: String, variation: Bool)]()
+            var prewarmedModes = [DictationCleanupMode]()
+
+            func prewarm(for mode: DictationCleanupMode) {
+                lock.withLock { prewarmedModes.append(mode) }
+            }
+
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                DictationCleanupResult(text: raw, raw: raw, usedLocalLLM: false)
+            }
+
+            func generate(
+                fromPrompt rawPrompt: String,
+                context: DictationCleanupContext,
+                variation: Bool,
+                onPartial: (@Sendable (String) -> Void)?
+            ) async throws -> DictationCleanupResult {
+                let (shouldFail, delay) = lock.withLock { () -> (Bool, UInt64) in
+                    receivedPrompts.append((rawPrompt, variation))
+                    let fail = failFirst
+                    failFirst = false
+                    return (fail, delayMs)
+                }
+                onPartial?("Dear Coach,")
+                if delay > 0 {
+                    try await Task.sleep(for: .milliseconds(delay))
+                }
+                if shouldFail {
+                    throw DictationPromptError.timedOut
+                }
+                let text = variation
+                    ? "Hi Coach,\n\nApologies for being late today."
+                    : "Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex"
+                onPartial?(text)
+                return DictationCleanupResult(text: text, raw: rawPrompt, usedLocalLLM: true)
+            }
+        }
+
+        // 1. Unavailable model fails before starting the microphone.
+        let engine = MockEngine()
+        let cleaner = MockPromptCleaner()
+        cleaner.availability = .appleIntelligenceDisabled
+        let controller = DictationController(engine: engine, cleaner: cleaner)
+        controller.start(input: .app, mode: .prompt, context: DictationCleanupContext())
+        if case let .error(title, _, action) = controller.state {
+            XCTAssertEqual(title, "Turn on Apple Intelligence")
+            XCTAssertEqual(action, .openSettings)
+        } else {
+            XCTFail("Expected Apple Intelligence unavailable error, got \(controller.state)")
+        }
+        XCTAssertEqual(engine.startCount, 0)
+
+        // 2. Streaming generation with timeout recovery via retryPrompt (no re-recording).
+        cleaner.availability = .available
+        cleaner.failFirst = true
+        let listeningExp = expectation(description: "prompt listening")
+        let errorExp = expectation(description: "prompt timed out")
+        var observedDrafts = [String]()
+        controller.onStateChange = { state in
+            switch state {
+            case .listening:
+                listeningExp.fulfill()
+            case let .generating(_, draft) where !draft.isEmpty:
+                observedDrafts.append(draft)
+            case .error(_, _, .retryPrompt):
+                errorExp.fulfill()
+            default:
+                break
+            }
+        }
+        controller.start(input: .app, mode: .prompt, context: DictationCleanupContext())
+        await fulfillment(of: [listeningExp], timeout: 5)
+        XCTAssertEqual(engine.startCount, 1)
+
+        controller.finish()
+        await fulfillment(of: [errorExp], timeout: 5)
+        XCTAssertTrue(observedDrafts.contains("Dear Coach,"))
+
+        let deliveredExp = expectation(description: "retry delivered")
+        var delivered: DictationController.Delivery?
+        controller.onDeliver = {
+            delivered = $0
+            deliveredExp.fulfill()
+        }
+        controller.retryPrompt()
+        await fulfillment(of: [deliveredExp], timeout: 5)
+        XCTAssertEqual(engine.startCount, 1) // Retried without restarting mic
+        let delivery = try XCTUnwrap(delivered)
+        XCTAssertEqual(delivery.mode, .prompt)
+        XCTAssertTrue(delivery.usedPromptGeneration)
+        XCTAssertFalse(delivery.usedSmartCleanup)
+        XCTAssertTrue(delivery.usedLocalLLM)
+        XCTAssertEqual(delivery.rawText, engine.transcript)
+        XCTAssertEqual(delivery.cleanedText, "Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex")
+        // Multi-paragraph generated letters keep their leading capitalization even mid-line.
+        let formattedMid = delivery.formatted(for: DictationCleanupContext(beforeCursor: "Notes:"))
+        XCTAssertEqual(formattedMid.inserted, " Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex")
+
+        // 3. Cancelling during generation drops stale delivery.
+        cleaner.delayMs = 150
+        var staleDeliveries = 0
+        controller.onDeliver = { _ in staleDeliveries += 1 }
+        controller.regenerate(rawPrompt: "write a quick note", context: DictationCleanupContext(), variation: true)
+        try await Task.sleep(for: .milliseconds(25))
+        controller.cancel()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(staleDeliveries, 0)
+        XCTAssertEqual(controller.state, .idle)
+    }
+
+    @MainActor
+    func testKeyboardViewPromptModeRewriteUndoAndModeRecovery() async throws {
+        final class MockEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var started: XCTestExpectation?
+            var transcript = "write a polite apology for being late"
+            func start(input: SpeechInput) async throws {
+                onUpdate?(SpeechTranscriptUpdate(finalizedText: "", volatileText: transcript, audioLevel: 0.4))
+                started?.fulfill()
+            }
+            func finish() async -> String { transcript }
+            func cancel() {}
+        }
+
+        final class MockPromptCleaner: DictationTextRefining, @unchecked Sendable {
+            private let lock = NSLock()
+            var supportsLocalLLM: Bool { true }
+            var availability: LocalLanguageModelAvailability = .available
+            var promptModelAvailability: LocalLanguageModelAvailability { lock.withLock { availability } }
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                DictationCleanupResult(text: RuleBasedDictationCleaner.cleanSmart(raw), raw: raw, usedLocalLLM: false)
+            }
+            func generate(
+                fromPrompt rawPrompt: String,
+                context: DictationCleanupContext,
+                variation: Bool,
+                onPartial: (@Sendable (String) -> Void)?
+            ) async throws -> DictationCleanupResult {
+                let text = variation
+                    ? "Hi there,\n\nApologies for the delay."
+                    : "Dear Team,\n\nSorry I'm running late."
+                return DictationCleanupResult(text: text, raw: rawPrompt, usedLocalLLM: true)
+            }
+        }
+
+        func findControl<T: UIView>(_ type: T.Type, id: String, in view: UIView) -> T? {
+            if let match = view as? T, match.accessibilityIdentifier == id { return match }
+            for child in view.subviews {
+                if let match = findControl(type, id: id, in: child) { return match }
+            }
+            return nil
+        }
+
+        func findButton(label: String, in view: UIView) -> UIButton? {
+            if let button = view as? UIButton, !button.isHidden, button.accessibilityLabel == label { return button }
+            for child in view.subviews {
+                if let match = findButton(label: label, in: child) { return match }
+            }
+            return nil
+        }
+
+        let engine = MockEngine()
+        let cleaner = MockPromptCleaner()
+        let controller = DictationController(engine: engine, cleaner: cleaner)
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 260),
+            userDictionary: .shared,
+            dictation: controller,
+            loadPreferences: { KeyboardPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        // Starting in Prompt mode should not overwrite the standing smartDictation preference.
+        XCTAssertTrue(keyboard.preferences.smartDictation)
+        let started = expectation(description: "started prompt")
+        engine.started = started
+        keyboard.startDictation(mode: .prompt)
+        await fulfillment(of: [started], timeout: 5)
+        XCTAssertTrue(keyboard.preferences.smartDictation)
+
+        let panel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        let action = try XCTUnwrap(findControl(UIButton.self, id: "dictation.action", in: panel))
+        XCTAssertEqual(action.accessibilityLabel, "Write")
+
+        // Tap Write to generate and insert the letter.
+        action.sendActions(for: .touchUpInside)
+        for _ in 0..<40 where host.beforeCursor != "Dear Team,\n\nSorry I'm running late." {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(host.beforeCursor, "Dear Team,\n\nSorry I'm running late.")
+
+        // Tap Rewrite in the suggestion bar to replace with an alternative take.
+        let rewrite = try XCTUnwrap(findButton(label: "Rewrite with model", in: keyboard))
+        rewrite.sendActions(for: .touchUpInside)
+        for _ in 0..<40 where host.beforeCursor != "Hi there,\n\nApologies for the delay." {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(host.beforeCursor, "Hi there,\n\nApologies for the delay.")
+
+        // Tap Undo to delete the entire generated letter.
+        let undo = try XCTUnwrap(findButton(label: "Undo dictation", in: keyboard))
+        undo.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "")
+
+        // Unavailable Prompt mode shows error and allows switching directly to Clean mode.
+        cleaner.availability = .deviceNotEligible
+        keyboard.startDictation(mode: .prompt)
+        let errorPanel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        let modeControl = try XCTUnwrap(findControl(UISegmentedControl.self, id: "dictation.mode", in: errorPanel))
+        XCTAssertTrue(modeControl.isEnabled)
+        XCTAssertEqual(modeControl.selectedSegmentIndex, 2)
+
+        let recovered = expectation(description: "switched back to clean")
+        engine.started = recovered
+        modeControl.selectedSegmentIndex = 0
+        modeControl.sendActions(for: .valueChanged)
+        await fulfillment(of: [recovered], timeout: 5)
+        XCTAssertEqual(controller.mode, .smart)
+        keyboard.cancelDictation()
+    }
 }
 
 final class ContextualPredictionTests: XCTestCase {
