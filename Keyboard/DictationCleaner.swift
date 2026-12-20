@@ -218,9 +218,12 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
 
     private static func literalTokens(in line: String) -> [String] {
         line.split(whereSeparator: \.isWhitespace).compactMap { word in
-            guard DictationSpacing.isLiteralToken(word) else { return nil }
+            // Uppercase letters beyond the initial are significant in IT,
+            // iOS and similar terms. Ordinary sentence casing may still change.
+            let literal = word.drop { "\"'“‘([{".contains($0) }
+            guard DictationSpacing.isLiteralToken(literal) ||
+                    literal.dropFirst().contains(where: \.isUppercase) else { return nil }
             // A leading dot can be part of a path. Strip sentence punctuation only at the end.
-            let literal = word.drop { "\"“(".contains($0) }
             return String(literal.dropLast(literal.reversed().prefix { ".,;:!?\"”)".contains($0) }.count))
         }
     }

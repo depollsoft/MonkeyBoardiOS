@@ -3911,6 +3911,49 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("we are ready period let's go"), "We are ready. Let's go.")
     }
 
+    func testProofreaderPreservesAcronymsAndMixedCaseTerms() {
+        for term in ["IT", "US", "API", "APIs", "NASA", "iOS", "GitHub", "U.S."] {
+            let draft = "I work in \(term)."
+            XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I work in \(term.lowercased()).", forDraft: draft))
+            XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("I work in \(term).", forDraft: "i work in \(term)"))
+        }
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Send it to Sarah.", forDraft: "send it to sarah"))
+    }
+
+    func testNamesAndValuesAreDistinctInCorrections() {
+        for text in [
+            "Call John. Actually, Monday at noon.", "Call John. Actually, Monday.",
+            "Call John. Wait, sorry, Tuesday.", "Book Friday. Actually, John.",
+            "Call John. Sorry, I meant Monday.", "I can't make it, sorry, I mean tomorrow.",
+            "Call Taylor. Actually, Red.", "I invited Pat. Actually, Tomorrow at noon."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("Call John. Actually, Mark."), "Call Mark.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("Call John on Monday, actually Tuesday."), "Call John on Tuesday.")
+    }
+
+    func testRepeatedUnitsPreserveRemainingDetails() {
+        for (original, expected) in [
+            ("Please add two people to the call, make that three people.", "Please add three people to the call."),
+            ("Add two people to the call, make that three people instead.", "Add three people to the call instead."),
+            ("Add two people to the call, make that three people to the group.", "Add three people to the group."),
+            ("Set the rate at 5% for 2 months, correction 10%.", "Set the rate at 10% for 2 months."),
+            ("Book two rooms for 4 nights, make that three rooms.", "Book three rooms for 4 nights."),
+            ("Charge $10 for 4 tickets, correction $15.", "Charge $15 for 4 tickets."),
+            ("Add two people to the call, make that three.", "Add three people to the call."),
+            ("Order twenty five books for the class, make that thirty books!", "Order thirty books for the class!"),
+            ("Reserve two seats for Lee, correction twenty five seats.", "Reserve twenty five seats for Lee."),
+            ("Take 5 mg before bed, correction 10 mg.", "Take 10 mg before bed."),
+            ("Invite two new members to the meeting, make that three new members.", "Invite three new members to the meeting."),
+            ("Add two people to the call. Actually, three people. Tell Sam.", "Add three people to the call. Tell Sam."),
+            ("We need two tables, actually three tables.", "We need three tables."),
+            ("Meet Friday at four, actually Tuesday at five.", "Meet Tuesday at five.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(original), expected, original)
+        }
+    }
+
     func testProofreaderMustKeepLeadingDecimalPoints() {
         for value in [".5", "(.5)", "\".5\"", "“.5”", "‘.5’", "(.05)", ".50%"] {
             let draft = "Measure \(value) liters."

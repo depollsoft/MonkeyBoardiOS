@@ -24,9 +24,17 @@ enum DictationRepairs {
 
         var withoutMarks: String { String(text.dropLast(trailingMarks.count)) }
 
-        var isName: Bool { text.first?.isUppercase == true && !restarts.contains(key) }
+        var isName: Bool {
+            text.first?.isUppercase == true && value == nil && !isMeridiem && !restarts.contains(key)
+        }
         var beginsThought: Bool { ["i'll", "i'm", "we'll", "we're"].contains(key) }
         var isMeridiem: Bool { ["am", "pm", "a.m", "p.m", "o'clock"].contains(key) }
+
+        var numericMarker: Character? {
+            if let first = text.first, "$£€¥".contains(first) { return first }
+            if withoutMarks.hasSuffix("%") { return "%" }
+            return key.contains(":") ? ":" : nil
+        }
 
         var value: Value? {
             if key.drop(while: { "$£€¥".contains($0) }).first?.isNumber == true || numbers.contains(key) { return .number }
@@ -164,9 +172,7 @@ enum DictationRepairs {
                         // A short value can correct an earlier slot ("add two people, make
                         // that three"). Preserve the words between that value and the cue.
                         if replacement.upperBound < result.count {
-                            let value = leadingValue(in: after)
-                            replaceValue(replacement, in: &result, with: value)
-                            i = value.endIndex
+                            i = replaceValue(replacement, in: &result, from: after)
                         } else {
                             let replaced = result[replacement.lowerBound]
                             result.removeSubrange(replacement)
@@ -192,16 +198,37 @@ enum DictationRepairs {
         }.joined(separator: "\n")
     }
 
-    private static func replaceValue(_ range: Range<Int>, in result: inout [Word], with value: ArraySlice<Word>) {
-        guard let finalWord = value.last, let tail = result.last else { return }
+    /// Consume the unit only if it is actually repeated. "Three people"
+    /// should leave "to the call" intact just like a bare "three" does.
+    private static func replaceValue(_ range: Range<Int>, in result: inout [Word], from after: ArraySlice<Word>) -> Int {
+        let number = leadingValue(in: after)
+        var oldEnd = range.upperBound
+        var newEnd = number.endIndex
+        while oldEnd < result.endIndex, newEnd < after.endIndex, !after[newEnd - 1].paused,
+              result[oldEnd].key == after[newEnd].key {
+            oldEnd += 1
+            newEnd += 1
+        }
+
+        // If the rest is explicitly replaced ("Friday at four" → "Tuesday
+        // at five"), let the normal scan take the new phrase in full.
+        if oldEnd == result.endIndex || (oldEnd > range.upperBound && newEnd < after.endIndex
+            && anchors.contains(result[oldEnd - 1].key) && !after[newEnd - 1].paused) {
+            result.removeSubrange(range.lowerBound...)
+            return after.startIndex
+        }
+
+        let value = after[..<newEnd]
+        let finalWord = after[newEnd - 1]
+        let tail = result[result.count - 1]
         let marks = finalWord.trailingMarks
         let retained = tail.withoutMarks
         result[result.count - 1] = Word(retained.hasSuffix(".") && marks == "." ? retained : retained + marks)
-
         var corrected = Array(value.dropLast())
         let time = value.count == 1 && tail.isMeridiem ? correctedTime(finalWord, replacing: tail) : nil
         corrected.append(Word((time ?? finalWord).withoutMarks))
-        result.replaceSubrange(range, with: corrected)
+        result.replaceSubrange(range.lowerBound..<oldEnd, with: corrected)
+        return newEnd
     }
 
     private static func isReset(in clause: ArraySlice<Word>, marker: Word, after: ArraySlice<Word>) -> Bool {
@@ -291,6 +318,27 @@ enum DictationRepairs {
         return true
     }
 
+    /// Prefer a matching unit over mere proximity. In "5% for two
+    /// months, correction 10%" the duration is a separate quantity.
+    private static func matchingValue(in clause: ArraySlice<Word>, for after: ArraySlice<Word>) -> Int? {
+        guard let first = after.first, let kind = first.value else { return nil }
+        if kind == .number {
+            if let marker = first.numericMarker,
+               let index = clause.lastIndex(where: { $0.value == .number && $0.numericMarker == marker }) {
+                return index
+            }
+            let number = leadingValue(in: after)
+            if number.last?.paused == false, let unit = after[number.endIndex...].first,
+               !anchors.contains(unit.key),
+               let match = clause.indices.dropLast().last(where: { i in
+                   clause[i].value == .number && clause[i + 1].key == unit.key
+               }) {
+                return match
+            }
+        }
+        return clause.suffix(7).lastIndex { $0.value == kind }
+    }
+
     /// A correction must point at something in the unfinished thought. Short
     /// cues such as "no" also occur in ordinary sentences, so require a match
     /// on the value, name, repeated phrase, or a clear change of plan.
@@ -306,7 +354,7 @@ enum DictationRepairs {
             clause.prefix(2).elementsEqual(after.prefix(2), by: { $0.key == $1.key })
         let restart = restarts.contains(first.key) && next != nil
         let anchor = anchors.contains(first.key) ? clause.suffix(6).lastIndex { $0.key == first.key } : nil
-        let value = first.value.flatMap { kind in clause.suffix(7).lastIndex { $0.value == kind } }
+        let value = matchingValue(in: clause, for: after)
         let names = first.isName && last.isName && clause.count > 1
         let nameStart = names && clause.count > 2 && clause[end - 2].isName && next?.isName == true
             ? end - 2 : end - 1
@@ -320,6 +368,11 @@ enum DictationRepairs {
             return nil
         }
         if words.last?.key == "no" && first.key == "longer" { return nil }
+        // Capitalization alone cannot make an unmatched day, color or
+        // quantity interchangeable with the recipient of a message.
+        if (first.value != nil || last.value != nil) && value == nil && !restart && anchor == nil && !repeatsStart {
+            return nil
+        }
         if cue == .ambiguous || cue == .chained {
             // "Red paint but no blue paint" is a coordinated exclusion, even
             // though both sides contain a color and share the same noun.
@@ -358,8 +411,10 @@ enum DictationRepairs {
                 return hasMeridiem ? start..<end : start..<(value + 1)
             }
             let following = after[correctedNumber.endIndex...].first
-            if value == end - 1 || following?.key == clause[value + 1].key { return start..<end }
-            if following == nil || correctedNumber.last?.paused == true { return start..<(value + 1) }
+            if value == end - 1 { return start..<end }
+            if following == nil || correctedNumber.last?.paused == true || following?.key == clause[value + 1].key {
+                return start..<(value + 1)
+            }
             // "three oranges, actually four bananas" has no matching unit.
             return nil
         }
