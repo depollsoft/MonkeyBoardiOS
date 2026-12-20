@@ -3740,6 +3740,67 @@ final class UserDictionaryTests: XCTestCase {
 }
 
 final class DictationTests: XCTestCase {
+    @MainActor
+    func testDictationPreviewAndFinishingUseTheSameSpacing() throws {
+        let panel = DictationPanel(smartCleanup: true)
+        func transcript(in view: UIView) -> UITextView? {
+            if let text = view as? UITextView { return text }
+            for child in view.subviews {
+                if let match = transcript(in: child) { return match }
+            }
+            return nil
+        }
+        let text = try XCTUnwrap(transcript(in: panel))
+        for (final, partial, expected) in [
+            ("Hello", ", world !", "Hello, world!"),
+            ("Hello", " ,world !Next", "Hello, world! Next"),
+            ("Open", "https://example.org/?key=a:b", "Open https://example.org/?key=a:b"),
+            ("Wait ", "  ... really ?", "Wait... really?"),
+            ("We", "’re ready", "We’re ready"),
+            ("He said “", "yes”", "He said “yes”"),
+            ("First.\n", " Second", "First.\nSecond"),
+            ("Meet at 3", ":30", "Meet at 3:30"),
+            ("Use (", "this )", "Use (this)"),
+            ("It's", "'hello'", "It's 'hello'"),
+            ("The total is $", "50", "The total is $50"),
+            ("Please self-", "correct", "Please self-correct"),
+            ("Go", " home", "Go home"),
+            ("", "One , two .", "One, two."),
+            ("Hello , world !", "", "Hello, world!")
+        ] {
+            let update = SpeechTranscriptUpdate(finalizedText: final, volatileText: partial, audioLevel: 0.4)
+            XCTAssertEqual(update.fullText, expected)
+            panel.apply(state: .listening(update))
+            XCTAssertEqual(text.text, expected)
+            panel.apply(state: .cleaning(raw: update.fullText))
+            XCTAssertEqual(text.text, expected)
+        }
+    }
+
+    func testStreamingSpeechRevisionsPreserveSegmentBoundaries() {
+        var update = SpeechTranscriptUpdate(source: .continuous)
+        update.record("Call me this afternoon", isFinal: true)
+        update.record(" . Can we meat", isFinal: false)
+        XCTAssertEqual(update.fullText, "Call me this afternoon. Can we meat")
+        update.record(". Can we meet at 3:", isFinal: true)
+        update.record("30", isFinal: false)
+        XCTAssertEqual(update.fullText, "Call me this afternoon. Can we meet at 3:30")
+        update.record("45?", isFinal: true)
+        update.record("\n\n", isFinal: true)
+        update.record("Auto", isFinal: true)
+        update.record("matic", isFinal: false)
+        XCTAssertEqual(update.fullText, "Call me this afternoon. Can we meet at 3:45?\n\nAutomatic")
+        update.record("", isFinal: false)
+        XCTAssertEqual(update.fullText, "Call me this afternoon. Can we meet at 3:45?\n\nAuto")
+
+        var legacy = SpeechTranscriptUpdate()
+        legacy.record("Call", isFinal: true)
+        legacy.record("me", isFinal: false)
+        legacy.record("", isFinal: true)
+        legacy.record(", please.", isFinal: true)
+        XCTAssertEqual(legacy.fullText, "Call me, please.")
+    }
+
     func testRamblerFillerRemovalPreservesMeaning() {
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("um, so, uh, I think we should, you know, ship it"),
@@ -4006,8 +4067,8 @@ final class DictationTests: XCTestCase {
         )
         await fulfillment(of: [listeningExp], timeout: 5)
         guard case .app = engine.inputs.first else { return XCTFail("Expected native input") }
-        if case let .listening(_, volatile, _) = controller.state {
-            XCTAssertEqual(volatile, "um let's meet at 3, actually no, 4")
+        if case let .listening(update) = controller.state {
+            XCTAssertEqual(update.volatileText, "um let's meet at 3, actually no, 4")
         } else {
             XCTFail("Expected listening state, got \(controller.state)")
         }
@@ -4235,7 +4296,7 @@ final class DictationTests: XCTestCase {
             case .dismissKeyboard:
                 keyboard.willMove(toWindow: nil)
             case .deactivatePlayground:
-                XCTAssertEqual(controller.state, .listening(finalized: "", volatile: "", level: 0))
+                XCTAssertEqual(controller.state, .listening(SpeechTranscriptUpdate()))
                 keyboard.cancelDictation(unlessRequestingPermission: true)
             }
             XCTAssertFalse(engine.listening)

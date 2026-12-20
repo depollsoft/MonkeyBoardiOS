@@ -72,8 +72,11 @@
 		F870B9029264CCAA0B49AC5C /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92863047F040D5CF0A8090AB /* KeyboardView.swift */; };
 		FB851B6466E128E23E26AA39 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 39B154558F403E2E4BF49261 /* Assets.xcassets */; };
 		D1C700010000000000000001 /* DictationCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0010000000000000001 /* DictationCleaner.swift */; };
+		D1C700080000000000000001 /* DictationSpacing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0080000000000000001 /* DictationSpacing.swift */; };
 		D1C700010000000000000002 /* DictationCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0010000000000000001 /* DictationCleaner.swift */; };
+		D1C700080000000000000002 /* DictationSpacing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0080000000000000001 /* DictationSpacing.swift */; };
 		D1C700010000000000000003 /* DictationCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0010000000000000001 /* DictationCleaner.swift */; };
+		D1C700080000000000000003 /* DictationSpacing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0080000000000000001 /* DictationSpacing.swift */; };
 		D1C700020000000000000001 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
 		D1C700020000000000000002 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
 		D1C700020000000000000003 /* SpeechRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7F0020000000000000001 /* SpeechRecognizer.swift */; };
@@ -154,6 +157,7 @@
 		E227CD36753A2D9438472498 /* KeyButton.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyButton.swift; sourceTree = "<group>"; };
 		F31206BC8659F1581951EF1E /* TypingState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TypingState.swift; sourceTree = "<group>"; };
 		D1C7F0010000000000000001 /* DictationCleaner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationCleaner.swift; sourceTree = "<group>"; };
+		D1C7F0080000000000000001 /* DictationSpacing.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationSpacing.swift; sourceTree = "<group>"; };
 		D1C7F0020000000000000001 /* SpeechRecognizer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SpeechRecognizer.swift; sourceTree = "<group>"; };
 		D1C7F0030000000000000001 /* DictationController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationController.swift; sourceTree = "<group>"; };
 		D1C7F00B0000000000000001 /* KeyboardMicrophone.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardMicrophone.swift; sourceTree = "<group>"; };
@@ -234,6 +238,7 @@
 				BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */,
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
 				D1C7F0010000000000000001 /* DictationCleaner.swift */,
+				D1C7F0080000000000000001 /* DictationSpacing.swift */,
 				D1C7F0020000000000000001 /* SpeechRecognizer.swift */,
 				D1C7F0030000000000000001 /* DictationController.swift */,
 				D1C7F00B0000000000000001 /* KeyboardMicrophone.swift */,
@@ -483,6 +488,7 @@
 				E00100030000000000000001 /* ClipboardHistory.swift in Sources */,
 				E00100040000000000000001 /* ClipboardPanel.swift in Sources */,
 				D1C700010000000000000001 /* DictationCleaner.swift in Sources */,
+				D1C700080000000000000001 /* DictationSpacing.swift in Sources */,
 				D1C700020000000000000001 /* SpeechRecognizer.swift in Sources */,
 				D1C700030000000000000001 /* DictationController.swift in Sources */,
 				D1C700050000000000000001 /* KeyboardMicrophone.swift in Sources */,
@@ -511,6 +517,7 @@
 				E00100030000000000000002 /* ClipboardHistory.swift in Sources */,
 				E00100040000000000000002 /* ClipboardPanel.swift in Sources */,
 				D1C700010000000000000002 /* DictationCleaner.swift in Sources */,
+				D1C700080000000000000002 /* DictationSpacing.swift in Sources */,
 				D1C700020000000000000002 /* SpeechRecognizer.swift in Sources */,
 				D1C700030000000000000002 /* DictationController.swift in Sources */,
 				D1C700050000000000000002 /* KeyboardMicrophone.swift in Sources */,
@@ -546,6 +553,7 @@
 				E00100030000000000000003 /* ClipboardHistory.swift in Sources */,
 				E00100040000000000000003 /* ClipboardPanel.swift in Sources */,
 				D1C700010000000000000003 /* DictationCleaner.swift in Sources */,
+				D1C700080000000000000003 /* DictationSpacing.swift in Sources */,
 				D1C700020000000000000003 /* SpeechRecognizer.swift in Sources */,
 				D1C700030000000000000003 /* DictationController.swift in Sources */,
 				D1C700050000000000000003 /* KeyboardMicrophone.swift in Sources */,
