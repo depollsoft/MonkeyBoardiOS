@@ -3264,10 +3264,11 @@ final class TouchDisambiguationTests: XCTestCase {
         pressKey(.space)
         XCTAssertEqual(host.beforeCursor, "Give ")
 
-        // Repeat and verify tapping the preserved suggestion directly also completes cleanly.
+        // A callback the host can attribute to a keyboard edit preserves
+        // the visible button, without waiting for a replacement.
         typeGimeBiasedTowardGive()
         await bar.pendingUpdate()
-        keyboard.sync(cursorMoved: true)
+        keyboard.selectionDidChange(duringKeyboardEdit: true)
         let giveButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Give" })
         let syncFrame = keyboard.convert(giveButton.bounds, from: giveButton)
         let syncTouch = StubTouch(view: keyboard, point: CGPoint(x: syncFrame.midX, y: syncFrame.midY))
@@ -3514,6 +3515,8 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertEqual(engine.suggestions(for: try context("monkeyssh"))[1], "MonkeySSH")
 
         // Adding a word that was previously in built-in substitutions stops autocorrecting it.
+        dictionary.add("tht")
+        XCTAssertNil(engine.correction(for: try context("I believe tht")))
         dictionary.add("lets")
         XCTAssertNil(engine.correction(for: try context("Lets")))
         dictionary.add("teh")
@@ -5349,8 +5352,254 @@ final class ContextualPredictionTests: XCTestCase {
     }
 
     @MainActor
+    func testDroppedLettersAndContextualAlternatives() throws {
+        let engine = Completions()
+        func context(_ text: String) throws -> WordContext {
+            try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+        }
+        for (text, expected) in [
+            ("I believe tht", "that"), ("I am gld", "glad"), ("I would hve", "have"),
+            ("do you knw", "know"), ("did you kow", "know"), ("what tme", "time"),
+            ("a football afn", "fan"), ("is thre", "there")
+        ] {
+            let ctx = try context(text)
+            XCTAssertEqual(engine.correction(for: ctx), expected, text)
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected, text)
+        }
+        // Even strong evidence for a different word shouldn't silently
+        // override a short real word or an accepted dictionary spelling.
+        for (text, expected) in [
+            ("I believe hat", "that"), ("they aer", "are"), ("who ate", "are"),
+            ("did you now", "know")
+        ] {
+            let ctx = try context(text)
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(strip.words.dropFirst().contains(expected), "\(text) → \(strip.words)")
+            XCTAssertNil(strip.autoCorrectIndex, text)
+            XCTAssertNil(engine.correction(for: ctx), text)
+        }
+        for text in ["a red hat", "I just ate", "use git", "I sent the PDF", "I am Gld", "I use ssh"] {
+            XCTAssertNil(engine.correction(for: try context(text)), text)
+        }
+    }
+
+    @MainActor
+    func testMistypedPrefixesStillOfferTheIntendedWord() throws {
+        let engine = Completions()
+        for (before, expected) in [
+            ("see you tomro", "tomorrow"), ("I was thikn", "thinking"),
+            ("Looking forwra", "forward"), ("happy brith", "birthday"),
+            ("Tomro", "Tomorrow"), ("Becua", "Because"), ("Zorgblat recie", "receive"),
+            ("123 tomro", "tomorrow"), ("👍 tomro", "tomorrow"),
+            ("123 tmor", "tomorrow"), ("👍 tmoor", "tomorrow"),
+            ("123 countir", "countries"), ("123 teyr", "they're")
+        ] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            for auto in [true, false] {
+                let strip = engine.suggestions(for: context, autoCorrect: auto)
+                XCTAssertTrue(strip.words.dropFirst().contains(expected), "\(before) → \(strip.words)")
+                XCTAssertNotEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected)
+            }
+        }
+    }
+
+    @MainActor
+    func testMistypedCompletionAcceptsOneMoreTap() async throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "See you "
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func type(_ text: String) throws {
+            for ch in text {
+                let button = try XCTUnwrap(buttons.first { $0.key == .text(String(ch)) })
+                button.onPress?(button.key, nil)
+            }
+        }
+        func displayTomorrow(preceding: String = "See you ") async throws -> UIButton {
+            host.beforeCursor = preceding
+            host.documentIdentifier = UUID()
+            keyboard.startEditing()
+            try type("tomro")
+            await bar.pendingUpdate()
+            return try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
+        }
+
+        // An explicit move is a new edit even if both context windows
+        // happen to show identical text at the new location.
+        let dragged = try await displayTomorrow()
+        let space = try XCTUnwrap(buttons.first { $0.key == .space })
+        space.onMoveCursor?(1)
+        dragged.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        host.beforeCursor = "See you tomro"
+        keyboard.startEditing()
+        await bar.pendingUpdate()
+        let jumped = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
+        keyboard.sync(cursorMoved: true)
+        jumped.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let editorJump = try await displayTomorrow()
+        keyboard.cursorDidMove()
+        editorJump.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        // The last tap may never generate a selection callback. An
+        // unattributed notification is a move even if the windows match.
+        let unacknowledged = try await displayTomorrow()
+        keyboard.selectionDidChange(duringKeyboardEdit: false)
+        unacknowledged.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let differentField = try await displayTomorrow()
+        host.documentIdentifier = UUID()
+        host.beforeCursor = "See you tomror"
+        differentField.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomror")
+
+        let externalEdit = try await displayTomorrow()
+        host.beforeCursor = "See you tomror"
+        externalEdit.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomror")
+
+        let sameSpelling = try await displayTomorrow()
+        host.documentIdentifier = UUID()
+        sameSpelling.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let option = try await displayTomorrow()
+        try type("r")
+        option.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomorrow ")
+
+        // One more tap clips the first visible word, changing nearbyWords
+        // without changing the edit. The app host can expose this window.
+        let longPrefix = String(repeating: "Earlier. ", count: 12) + "Unique. See you "
+        host.contextLimit = "Unique. See you tomro".count
+        let clipped = try await displayTomorrow(preceding: longPrefix)
+        try type("r")
+        keyboard.selectionDidChange(duringKeyboardEdit: true)
+        clipped.sendActions(for: .touchUpInside)
+        host.contextLimit = nil
+        XCTAssertEqual(host.beforeCursor, longPrefix + "tomorrow ")
+
+        let apostropheKey = try XCTUnwrap(buttons.first { $0.key == .text("c") })
+        for mark in ["'", "’"] {
+            host.beforeCursor = "I "
+            keyboard.startEditing()
+            try type("don")
+            await bar.pendingUpdate()
+            let suggestion = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "don't" })
+            apostropheKey.onPress?(.text(mark), nil)
+            suggestion.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "I don't ")
+
+            let stale = try await displayTomorrow()
+            apostropheKey.onPress?(.text(mark), nil)
+            stale.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "See you tomro" + mark)
+        }
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrox", extending: "tomro"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("world", typed: "work", extending: "wor"))
+        for mark in ["'", "’"] {
+            XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomro" + mark, extending: "tomro"))
+            XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomo" + mark, extending: "tomo"))
+        }
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorow", extending: "tomroro"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorox", extending: "tomroro"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "tomorrro", extending: "tomorrr"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("couldn't've", typed: "couldn'tv", extending: "couldn't"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("couldn't've", typed: "couldnt’v", extending: "couldnt"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("couldn't've", typed: "could'ntv", extending: "could"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("you don't", typed: "youdo'nt"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "don’t", extending: "don"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "dont", extending: "don"))
+    }
+
+    func testNextWordLimitsPreserveOrderingAcrossBothSidesOfTheCursor() {
+        let model = ContextLanguageModel.shared
+        for (before, after) in [("how are ", ""), ("the ", ""), ("I ", " to go"), ("Zorgblat ", " much")] {
+            let context = SurroundingContext.extract(before: before, after: after)
+            let ranked = model.nextWordPredictions(in: context, limit: 50)
+            XCTAssertFalse(ranked.isEmpty)
+            XCTAssertEqual(Set(ranked).count, ranked.count)
+            for limit in [0, 1, 3, 12, 20] {
+                XCTAssertEqual(model.nextWordPredictions(in: context, limit: limit), Array(ranked.prefix(limit)))
+            }
+        }
+    }
+
+    @MainActor
+    func testAlternativesUseRightContextAfterClauseBreak() throws {
+        let engine = Completions()
+        for punctuation in [",", ":"] {
+            let before = "Okay" + punctuation + " ate"
+            let ctx = try XCTUnwrap(WordContext(before: before, after: " you", selected: false, shift: .off))
+            XCTAssertTrue(engine.suggestions(for: ctx).contains("are"))
+            XCTAssertNil(engine.correction(for: ctx))
+            let alone = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            XCTAssertFalse(engine.suggestions(for: alone).contains("are"))
+        }
+    }
+
+    func testTypoIndexOnlyChargesAcceptedDistinctCandidates() {
+        let lexicon = SwipeLexicon("tulips\ntunnel\ntomatillo\ntomorrow\ntomorrows\nthey're")
+        var visited = [String]()
+        let matches = lexicon.typoCompletions(for: "tmor", limit: 1) { bare in
+            visited.append(bare)
+            return bare == "tomorrow" ? 0.72 : nil
+        }
+        XCTAssertEqual(matches.map(\.word), ["tomorrow"])
+        XCTAssertEqual(visited, ["tomorrow"])
+        let words = lexicon.typoCompletions(for: "tomo", limit: 2) { bare in
+            bare.hasPrefix("tomor") ? 0.3 : nil
+        }
+        XCTAssertEqual(words.map(\.word), ["tomorrow", "tomorrows"])
+        let contraction = lexicon.typoCompletions(for: "teyr", limit: 1) { $0 == "theyre" ? 0.72 : nil }
+        XCTAssertEqual(contraction.first?.word, "they're")
+    }
+
+    func testSpellingFilterRunsBeforeTwoSidedRanking() {
+        let model = ContextLanguageModel.shared
+        let context = SurroundingContext.extract(before: "I ", after: " the")
+        let all = model.nextWordPredictions(in: context, limit: 20)
+        let filtered = model.nextWordPredictions(in: context, limit: 1) { $0 == "understand" }
+        XCTAssertEqual(filtered, ["understand"])
+        XCTAssertFalse(all.prefix(1).contains("understand"))
+    }
+
+    func testPredictionBackoffRespectsTheWholePhrase() throws {
+        let model = ContextLanguageModel.shared
+        let start = SurroundingContext.extract(before: "I ", after: "")
+        XCTAssertTrue(model.nextWordPredictions(in: start, limit: 3).contains("think"))
+
+        let phrase = SurroundingContext.extract(before: "how are ", after: "")
+        let unknown = SurroundingContext.extract(before: "Zorgblat are ", after: "")
+        XCTAssertEqual(model.contextualFit(for: "not", in: unknown), model.bigramGain("are", "not"), accuracy: 1e-9)
+        XCTAssertLessThan(model.contextualFit(for: "not", in: phrase), model.contextualFit(for: "not", in: unknown))
+        XCTAssertEqual(model.nextWordPredictions(in: phrase, limit: 1), ["you"])
+
+        // A recorded pair can be discounted to zero. It must not acquire a
+        // part-of-speech bonus just because the remaining mass is small.
+        let afterAnd = SurroundingContext.extract(before: "And ", after: "")
+        XCTAssertGreaterThan(model.bigramGain("and", "addressed"), 0)
+        XCTAssertEqual(model.contextualFit(for: "addressed", in: afterAnd), 0, accuracy: 1e-9)
+    }
+
+    @MainActor
     func testConversationalCompletionsBeatWeakSpellingGuesses() throws {
         let engine = Completions()
+        let exact = try XCTUnwrap(WordContext(before: "as a quar", after: "", selected: false, shift: .off))
+        XCTAssertTrue(engine.suggestions(for: exact).contains("quarterback"))
+        let valid = try XCTUnwrap(WordContext(before: "perhaps a punt", after: "", selected: false, shift: .off))
+        XCTAssertFalse(engine.suggestions(for: valid).contains("punctuation"))
+
         for (before, expected) in [
             ("you shou", "should"), ("See you tomor", "tomorrow"), ("youv", "you've"),
             ("Theyr", "They're"), ("couldv", "could've"), ("Let’s m", "meet"),

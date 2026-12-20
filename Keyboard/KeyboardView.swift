@@ -74,6 +74,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
     private var typedRun: TypedRun?
+
+    // A visible suggestion can outlive a text or focus change. Preserve its
+    // identity only across verified keystrokes in the same editing session.
+    private struct CompletionRun {
+        let id: UUID
+        let document: UUID?
+        var beforeHash: Int
+        let afterHash: Int
+
+        func matches(before: String?, after: String?, document: UUID?) -> Bool {
+            self.document == document && beforeHash == (before ?? "").hashValue &&
+                afterHash == (after ?? "").hashValue
+        }
+    }
+    private var completionRun: CompletionRun?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -363,9 +378,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                         search.moveCursor(by: offset)
                         return
                     }
-                    self?.clearTapTrace()
                     self?.host?.moveCursor(by: offset)
-                    self?.sync(cursorMoved: true)
+                    self?.cursorDidMove()
                 }
                 if placement.key == .globe { host?.configureGlobe(button) }
                 addSubview(button)
@@ -932,12 +946,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         dictationInsertion = nil
         clearTapTrace()
         state = TypingState()
+        completionRun = nil
         typedRun = nil
         correction = nil
         keepSpellingContext = nil
         setNeedsLayout()
         sync(cursorMoved: true)
         refreshKeys()
+    }
+
+    // A host can attribute a notification only while it applies our edit.
+    // Never carry an unused callback allowance into the next cursor move.
+    func selectionDidChange(duringKeyboardEdit: Bool) {
+        if !duringKeyboardEdit { cursorDidMove() }
+    }
+
+    func cursorDidMove() {
+        typedRun = nil
+        clearTapTrace()
+        sync(cursorMoved: true)
     }
 
     func sync(cursorMoved: Bool = false) {
@@ -950,6 +977,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         validateTypedRun(in: host)
         let previous = state.shift
         if cursorMoved {
+            completionRun = nil
             state.movedCursor()
             autoSpaceContext = nil
             let sameEditLocation = !host.hasSelection
@@ -1408,8 +1436,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private var wordContext: WordContext? {
-        guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
-        return makeWordContext(before: host.beforeCursor, after: host.afterCursor, in: host)
+        guard let host, host.allowsCorrection, state.layer == .letters else {
+            completionRun = nil
+            return nil
+        }
+        let before = host.beforeCursor
+        let after = host.afterCursor
+        guard var context = makeWordContext(before: before, after: after, in: host) else {
+            completionRun = nil
+            return nil
+        }
+        let document = host.documentIdentifier
+        if completionRun?.matches(before: before, after: after, document: document) != true {
+            completionRun = CompletionRun(id: UUID(), document: document,
+                                          beforeHash: (before ?? "").hashValue, afterHash: (after ?? "").hashValue)
+        }
+        context.completionRunID = completionRun?.id
+        return context
     }
 
     // The strip, an explicit tap, and a delimiter must agree on both the
@@ -1427,16 +1470,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
-        guard let host, let liveContext = wordContext else { return }
+        guard let host, let liveContext = wordContext,
+              let runID = context.completionRunID, liveContext.completionRunID == runID else { return }
         let effectiveContext: WordContext
         if liveContext == context {
             effectiveContext = liveContext
         } else if !isLiteral, word != context.phraseCorrection?.replacement,
-                  liveContext.previous == context.previous,
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
-                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix) {
+                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix, extending: context.prefix) {
+            // The verified run proves continuity even if the visible window
+            // dropped a word on its left as the prefix grew.
             effectiveContext = liveContext
         } else {
             return
@@ -1452,8 +1497,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
     }
 
-    static func completionMatchesTypedPrefix(_ completion: String, typed: String) -> Bool {
-        Completions.matchesTypedPrefix(completion, typed: typed)
+    static func completionMatchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
+        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous)
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {
@@ -1552,6 +1597,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
+            let extendsPrefix = key.isLetter || key.isNumber || key == .text("'") || key == .text("’")
+            let continuing = extendsPrefix && !host.hasSelection &&
+                completionRun?.matches(before: before, after: host.afterCursor, document: host.documentIdentifier) == true
             var pendingRun: (text: String, document: UUID?, inserted: String)?
             if case let .insert(value) = edit, key.isLetter || key == .space,
                preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
@@ -1571,6 +1619,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             autoSpaceContext = nil
             host.apply(edit)
             let updatedBefore = host.beforeCursor
+            if continuing, case let .insert(value) = edit, let updatedBefore,
+               updatedBefore.hasSuffix(value), ((before ?? "") + value).hasSuffix(updatedBefore) {
+                completionRun?.beforeHash = updatedBefore.hashValue
+            } else {
+                completionRun = nil
+            }
             // Hosts can slide their visible window on insertion. Accept only
             // the expected edit, possibly clipped on the left, then validate
             // future events against the whole window actually returned.

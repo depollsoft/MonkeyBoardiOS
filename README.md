@@ -45,6 +45,7 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 
 ## Type and edit
 
+- A small typo needn’t stop completion. For example, type “see you tomro” and tap “tomorrow”. If an existing word looks out of place, check the bar for a nearby spelling. In “did you now”, the keyboard offers “know” and leaves “now” alone when you press Space.
 - Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling, and when the keyboard assumed that word was misspelled, adds it to your local dictionary for future autocompletion. Manage saved words from the Dictionary button in the companion app. Typing punctuation after a completed word removes the space the keyboard just added.
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
