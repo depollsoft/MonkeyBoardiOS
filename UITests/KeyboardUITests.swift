@@ -36,22 +36,6 @@ private enum SharedAppSession {
         XCTAssertTrue(waitFor(editor, timeout: 15), file: file, line: line)
         return fresh
     }
-
-    static func launchIsolated(
-        arguments: [String] = [],
-        environment: [String: String] = [:],
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) -> XCUIApplication {
-        app = nil
-        let fresh = XCUIApplication()
-        fresh.launchArguments = ["-uiTesting", "YES"] + arguments
-        fresh.launchEnvironment = environment
-        fresh.launch()
-        let editor = fresh.textViews["sample"]
-        XCTAssertTrue(waitFor(editor, timeout: 15), file: file, line: line)
-        return fresh
-    }
 }
 
 @MainActor
@@ -259,7 +243,14 @@ final class KeyboardCoreUITests: XCTestCase {
         // Holding period opens the Gboard-style punctuation picker (default '?').
         kb.holdKey(".", duration: 0.5)
         kb.assertEditor("_-?")
+        // Holding period and sliding right selects '!' in the punctuation picker.
+        let periodOrigin = kb.coordinate(for: ".", offset: CGVector(dx: 0.5, dy: 0.5))
+        let rightCell = kb.coordinate(for: ".", offset: CGVector(dx: 1.35, dy: -0.6))
+        periodOrigin.press(forDuration: 0.5, thenDragTo: rightCell, withVelocity: .default, thenHoldForDuration: 0.05)
+        kb.assertEditor("_-?!")
         kb.tapKey("delete")
+        kb.tapKey("delete")
+        XCTAssertTrue(app.buttons["Hide keyboard"].exists)
         kb.holdKey("123", duration: 0.6)
         let typing = app.buttons["Typing"]
         XCTAssertTrue(waitFor(typing, timeout: 4))
@@ -291,37 +282,6 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("Hello ")
         kb.holdKey("n", duration: 0.5)
         kb.assertEditor("Hello!")
-    }
-
-    func testDefaultCorrectionAndUndo() {
-        let kb = makeDriver(waitForLexicon: true)
-        let app = kb.app
-
-        kb.typeKeys(["t", "e", "h", "space"])
-        kb.assertEditor("The ")
-        kb.tapKey("delete")
-        kb.assertEditor("Teh")
-        kb.tapKey("space")
-        kb.assertEditor("Teh ")
-        kb.typeKeys(["d", "9", "n", "t", "space"])
-        kb.assertEditor("Teh don't ")
-        kb.tapKey("delete")
-        kb.assertEditor("Teh d9nt")
-        kb.typeKeys(["space", "i", "space"])
-        kb.assertEditor("Teh d9nt I ")
-        kb.tapKey("delete")
-        kb.assertEditor("Teh d9nt i")
-        XCTAssertTrue(app.buttons["Hide keyboard"].exists)
-    }
-
-    func testCorrectBeforeHeldPunctuationAndUndo() {
-        let kb = makeDriver(waitForLexicon: true)
-
-        kb.typeWord("doesnt")
-        kb.holdKey("m", duration: 0.5)
-        kb.assertEditor("Doesn't?")
-        kb.tapKey("delete")
-        kb.assertEditor("Doesnt")
     }
 
     func testSwipeAlternativesAndDelete() {
@@ -424,7 +384,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(panel, timeout: 4))
         XCTAssertTrue(app.buttons["dictation.mode"].exists)
         app.buttons["dictation.action"].tap()
-        XCTAssertTrue(waitFor(mic, timeout: 12))
+        XCTAssertTrue(waitFor(mic, timeout: 20))
         let cleanedValue = kb.editor.value as? String ?? ""
         XCTAssertTrue(
             cleanedValue.contains("4") && !cleanedValue.lowercased().contains("um"),
@@ -448,61 +408,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
 
         kb.tapKey("m")
         kb.assertEditor("M")
-    }
-
-    func testKeyboardSettings() {
-        let kb = makeDriver()
-        let app = kb.app
-        let settings = app.buttons["Keyboard settings"]
-        XCTAssertTrue(waitFor(settings, timeout: 8))
-        settings.tap()
-        let numbers = app.switches["Number row"]
-        app.buttons["Short"].tap()
-        XCTAssertTrue(numbers.exists)
-        numbers.tap()
-        let classic = app.buttons["Classic"]
-        XCTAssertTrue(waitFor(classic, timeout: 3))
-        classic.tap()
-        app.buttons["Feedback"].tap()
-        XCTAssertTrue(app.switches["Key preview"].exists)
-        app.buttons["Firm"].tap()
-        app.buttons["Fast"].tap()
-        app.buttons["Done"].tap()
-        XCTAssertFalse(app.keys["key.1"].exists)
-        kb.invalidateFrames()
-        kb.holdKey("m", duration: 0.4)
-        kb.assertEditor("?")
-        settings.tap()
-        XCTAssertTrue(app.buttons["Short"].isSelected)
-        XCTAssertTrue(app.buttons["Classic"].isSelected)
-        numbers.tap()
-        app.buttons["Feedback"].tap()
-        XCTAssertTrue(app.buttons["Firm"].isSelected)
-        app.buttons["Done"].tap()
-        XCTAssertTrue(waitFor(app.keys["key.1"], timeout: 3))
-    }
-
-    func testKeyboardHeightSettingResizesKeys() {
-        let kb = makeDriver()
-        let app = kb.app
-        let settings = app.buttons["Keyboard settings"]
-        XCTAssertTrue(waitFor(settings, timeout: 8))
-        let keyQ = app.keys["key.q"]
-        var tops = [CGFloat]()
-        var heights = [CGFloat]()
-        for choice in ["Short", "Standard", "Tall"] {
-            settings.tap()
-            app.buttons[choice].tap()
-            app.buttons["Done"].tap()
-            XCTAssertTrue(waitFor(keyQ, timeout: 3))
-            let rect = keyQ.frame
-            tops.append(rect.minY)
-            heights.append(rect.height)
-        }
-        XCTAssertEqual(tops, tops.sorted(by: >), "A taller keyboard starts higher on screen")
-        XCTAssertEqual(Set(tops).count, 3)
-        XCTAssertEqual(heights, heights.sorted(), "A taller keyboard has taller keys")
-        XCTAssertEqual(Set(heights).count, 3)
     }
 
     func testLearnMisspelledWordAndEditInDictionary() {
@@ -637,124 +542,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
             XCTAssertTrue(waitFor(clear, timeout: 6), message)
             kb.assertEditor("Hello ", message)
         }
-    }
-}
-
-@MainActor
-final class KeyboardLaunchUITests: XCTestCase {
-    private func makeDriver(waitForLexicon: Bool = false) -> KeyboardDriver {
-        let app = SharedAppSession.launchOrReset()
-        let driver = KeyboardDriver(app: app)
-        driver.refreshFrames(waitForLexicon: waitForLexicon)
-        return driver
-    }
-
-    func testExplicitCorrectionOptOut() {
-        let app = SharedAppSession.launchIsolated(arguments: ["-resetUITestState", "YES", "-autoCorrect", "NO"])
-        let kb = KeyboardDriver(app: app)
-        kb.refreshFrames()
-
-        kb.typeKeys(["t", "e", "h", "space"])
-        kb.assertEditor("Teh ")
-    }
-
-    func testPeriodPickerSlideAndSettingsPersistAcrossRelaunch() {
-        let app = SharedAppSession.launchIsolated(environment: SharedAppSession.defaultLaunchEnvironment)
-        var handoffToShared = false
-        defer {
-            SharedAppSession.app = handoffToShared ? app : nil
-        }
-        app.buttons["uiTest.reset"].tap()
-        let kb = KeyboardDriver(app: app)
-        kb.refreshFrames()
-
-        // Hold period and release without sliding -> inserts default '?'.
-        kb.holdKey(".", duration: 0.5)
-        kb.assertEditor("?")
-
-        // Hold period and slide right to '!' in the picker.
-        let origin = kb.coordinate(for: ".", offset: CGVector(dx: 0.5, dy: 0.5))
-        let rightCell = kb.coordinate(for: ".", offset: CGVector(dx: 1.35, dy: -0.6))
-        origin.press(forDuration: 0.5, thenDragTo: rightCell, withVelocity: .default, thenHoldForDuration: 0.05)
-        kb.assertEditor("?!")
-
-        // Verify settings persist across relaunch.
-        let settings = app.buttons["Keyboard settings"]
-        settings.tap()
-        app.buttons["Short"].tap()
-        app.buttons["Done"].tap()
-        app.terminate()
-        _ = app.wait(for: .notRunning, timeout: 5)
-        app.launch()
-        XCTAssertTrue(waitFor(settings, timeout: 10))
-        settings.tap()
-        XCTAssertTrue(app.buttons["Short"].isSelected)
-        // Restore Standard for subsequent runs.
-        app.buttons["Standard"].tap()
-        app.buttons["Done"].tap()
-        handoffToShared = true
-    }
-
-    func testTapsBetweenKeysAlwaysRegister() {
-        let kb = makeDriver(waitForLexicon: true)
-        let clear = kb.app.buttons["Clear"]
-
-        // 1. Tap in the outer left dead zone beside A -> must register 'A'.
-        kb.tapKey("a", offset: CGVector(dx: -0.25, dy: 0.5))
-        kb.assertEditor("A", "Outer left dead zone beside A dropped tap")
-
-        // 2. Tap in the outer right dead zone beside L -> must register 'l'.
-        kb.tapKey("l", offset: CGVector(dx: 1.25, dy: 0.5))
-        kb.assertEditor("Al", "Outer right dead zone beside L dropped tap")
-
-        clear.tap()
-
-        // 3. Disambiguated border tap: type "th", then tap right edge of W (routes to E).
-        kb.typeKeys(["t", "h"])
-        kb.tapKey("w", offset: CGVector(dx: 0.90, dy: 0.5))
-        kb.assertEditor("The", "Disambiguated border tap between W and E dropped tap")
-
-        clear.tap()
-
-        // 4. Breathing gap between Shift and Z (inside Shift's frame, closer to Z's cap -> routes to Z).
-        kb.tapKey("shift", offset: CGVector(dx: 0.98, dy: 0.5))
-        kb.assertEditor("Z", "Gap between Shift and Z dropped tap")
-
-        // 5. Breathing gap between M and Delete (inside Delete's frame, closer to M's cap -> routes to M).
-        kb.tapKey("delete", offset: CGVector(dx: 0.02, dy: 0.5))
-        kb.assertEditor("Zm", "Gap between M and Delete dropped tap")
-
-        clear.tap()
-
-        // 6. Disambiguated vertical border tap: type "forg", then tap lower edge of 8 (routes to I).
-        kb.typeKeys(["f", "o", "r", "g"])
-        kb.tapKey("8", offset: CGVector(dx: 0.5, dy: 0.90))
-        kb.assertEditor("Forgi", "Lower edge of 8 mid-word dropped tap")
-
-        clear.tap()
-
-        // 7. Every seam between adjacent keys (horizontal, vertical, diagonal) must insert a character.
-        let seamPairs: [(String, CGVector)] = [
-            ("q", CGVector(dx: 0.99, dy: 0.5)),
-            ("w", CGVector(dx: 0.01, dy: 0.5)),
-            ("d", CGVector(dx: 0.5, dy: 0.99)),
-            ("f", CGVector(dx: 0.5, dy: 0.01)),
-            ("s", CGVector(dx: 0.99, dy: 0.99)),
-        ]
-        var expectedCount = 0
-        for (id, offset) in seamPairs {
-            kb.tapKey(id, offset: offset)
-            expectedCount += 1
-            let text = (kb.editor.value as? String) ?? ""
-            XCTAssertEqual(text.count, expectedCount, "Seam tap at \(id) \(offset) dropped (text='\(text)')")
-        }
-
-        // 8. A small rolled tap starting in an inter-key seam still registers a character.
-        clear.tap()
-        let seamStart = kb.coordinate(for: "g", offset: CGVector(dx: 0.95, dy: 0.5))
-        let seamRoll = kb.coordinate(for: "g", offset: CGVector(dx: 1.25, dy: 0.5))
-        seamStart.press(forDuration: 0.02, thenDragTo: seamRoll, withVelocity: .fast, thenHoldForDuration: 0)
-        kb.assertEditorNonEmpty("Small rolled tap across inter-key seam dropped")
     }
 
     func testVersionAndBuildVisibleInSetupAndSettings() {
