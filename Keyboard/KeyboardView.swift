@@ -82,6 +82,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let document: UUID?
         var beforeHash: Int
         let afterHash: Int
+        var awaitingSelectionEcho = false
 
         func matches(before: String?, after: String?, document: UUID?) -> Bool {
             self.document == document && beforeHash == (before ?? "").hashValue &&
@@ -369,9 +370,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 button.onPaste = { [weak self] text in self?.insertToolText(text) }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
                 button.onMoveCursor = { [weak self] offset in
-                    self?.clearTapTrace()
                     self?.host?.moveCursor(by: offset)
-                    self?.sync(cursorMoved: true)
+                    self?.cursorDidMove()
                 }
                 if placement.key == .globe { host?.configureGlobe(button) }
                 addSubview(button)
@@ -950,6 +950,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         refreshKeys()
     }
 
+    // A spacebar drag or a selection made outside our editor edit is
+    // authoritative even when the two text windows are identical.
+    func cursorDidMove() {
+        completionRun = nil
+        typedRun = nil
+        clearTapTrace()
+        sync(cursorMoved: true)
+    }
+
     func sync(cursorMoved: Bool = false) {
         guard let host else { return }
         if dictationPanel != nil, dictationDocumentID != host.documentIdentifier {
@@ -960,6 +969,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         validateTypedRun(in: host)
         let previous = state.shift
         if cursorMoved {
+            // The extension can receive a selection notification after a
+            // verified tap. Allow only that one echo at the expected location.
+            if let run = completionRun, run.awaitingSelectionEcho, !host.hasSelection,
+               run.matches(before: host.beforeCursor, after: host.afterCursor, document: host.documentIdentifier) {
+                completionRun?.awaitingSelectionEcho = false
+            } else {
+                completionRun = nil
+            }
             state.movedCursor()
             autoSpaceContext = nil
             let sameEditLocation = !host.hasSelection
@@ -1583,6 +1600,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             if continuing, case let .insert(value) = edit, let updatedBefore,
                updatedBefore.hasSuffix(value), ((before ?? "") + value).hasSuffix(updatedBefore) {
                 completionRun?.beforeHash = updatedBefore.hashValue
+                completionRun?.awaitingSelectionEcho = true
             } else {
                 completionRun = nil
             }

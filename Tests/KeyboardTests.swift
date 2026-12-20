@@ -4899,6 +4899,33 @@ final class ContextualPredictionTests: XCTestCase {
             return try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
         }
 
+        // An explicit move is a new edit even if both context windows
+        // happen to show identical text at the new location.
+        let dragged = try await displayTomorrow()
+        let space = try XCTUnwrap(buttons.first { $0.key == .space })
+        space.onMoveCursor?(1)
+        dragged.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        host.beforeCursor = "See you tomro"
+        keyboard.startEditing()
+        await bar.pendingUpdate()
+        let jumped = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
+        keyboard.sync(cursorMoved: true)
+        jumped.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let editorJump = try await displayTomorrow()
+        keyboard.cursorDidMove()
+        editorJump.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let repeated = try await displayTomorrow()
+        keyboard.sync(cursorMoved: true) // the insertion echo
+        keyboard.sync(cursorMoved: true) // no intervening keyboard edit
+        repeated.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
         let differentField = try await displayTomorrow()
         host.documentIdentifier = UUID()
         host.beforeCursor = "See you tomror"

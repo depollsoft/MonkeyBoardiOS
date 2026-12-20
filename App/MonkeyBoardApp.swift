@@ -698,7 +698,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     func configureGlobe(_ button: UIControl) {}
 
     func textViewDidChangeSelection(_ textView: UITextView) {
-        if !applyingEdit { keyboard.sync(cursorMoved: true) }
+        if !applyingEdit { keyboard.cursorDidMove() }
     }
 
     func textViewDidChange(_ textView: UITextView) {
