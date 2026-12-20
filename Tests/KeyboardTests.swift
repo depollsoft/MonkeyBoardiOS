@@ -3801,6 +3801,208 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(legacy.fullText, "Call me, please.")
     }
 
+    func testRamblerSpokenRepairsSurviveAutomaticPunctuation() {
+        for (raw, expected) in [
+            ("Um, book it for Tuesday, I mean, Thursday at noon.", "Book it for Thursday at noon."),
+            ("Send it to John. Sorry, I meant Sarah.", "Send it to Sarah."),
+            ("Keep this. Meet at 3. Actually, no. Make that 4.", "Keep this. Meet at 4."),
+            ("let’s meet on Monday no Tuesday", "Let’s meet on Tuesday."),
+            ("can we meet at 3 p.m., no, 4 p.m. tomorrow", "Can we meet at 4 p.m. tomorrow?"),
+            ("get the blue one, actually, the red one", "Get the red one."),
+            ("bring two, make that three, actually no four bags", "Bring four bags."),
+            ("call John Smith, sorry, Jane Doe", "Call Jane Doe."),
+            ("I think we should call. Wait, no, we should text.", "We should text."),
+            ("buy apples. Scratch that. Buy oranges.", "Buy oranges."),
+            ("we need it Friday, correction, Thursday", "We need it Thursday."),
+            ("send it to John I mean Sarah", "Send it to Sarah.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+    }
+
+    func testRamblerKeepsOrdinarySpeechThatSoundsLikeARepair() {
+        for raw in [
+            "I have no idea.", "I actually like it.", "I mean it.", "I’m sorry, I was wrong.",
+            "I said no, thank you.", "Do you know what I mean?", "It makes no sense.",
+            "Don’t forget that we’re leaving.", "We need to start over.",
+            "I can make that work.", "There is actually no rush.", "Never mind the rain.",
+            "I think, actually, this works.", "I like it, I mean it."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), raw)
+        }
+    }
+
+    func testRamblerPreservesNegativesAndResetsOnlyTheAbandonedThought() {
+        for raw in [
+            "I like coffee. No sugar, please.", "I'd like a large pizza, no mushrooms.",
+            "Don't you ever forget that.", "I always forget that you like tea.",
+            "I forgot that you can start over.", "It's actually no different than before.",
+            "No no no don't do that.", "Please make that change.", "I can wait until tomorrow.",
+            "It’s fine. I mean it.", "I said “scratch that” out loud.",
+            "She didn’t say “start over”.", "You know what I mean when I say that.",
+            "Do you want to make that three days?", "There is no correction needed.",
+            "This is a new line of products.", "The period of time I spent there was short.",
+            "Can you explain the difference between a comma and a period?"
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), raw)
+        }
+    }
+
+    func testRamblerKeepsEarlierDetailsAndHandlesChainedRepairs() {
+        for (raw, expected) in [
+            ("please add two people to the call actually make that three", "Please add three people to the call."),
+            ("let’s meet on Friday at four actually Tuesday at five", "Let’s meet on Tuesday at five."),
+            ("can we meet at 3 PM, no, 4", "Can we meet at 4 PM?"),
+            ("send that to John Smith no sorry Jane Doe", "Send that to Jane Doe."),
+            ("we should go to lunch. Actually, let's get dinner instead.", "Let's get dinner instead."),
+            ("let’s get coffee actually let’s get tea", "Let’s get tea."),
+            ("pick up milk—no, wait—pick up bread", "Pick up bread."),
+            ("call Alice. Text Sam. Scratch that. Call Lee.", "Call Alice. Call Lee."),
+            ("let's meet on Monday no Tuesday I'll bring the coffee scratch that. I'll bring some tea. See you then.",
+             "Let's meet on Tuesday. I'll bring some tea. See you then."),
+            ("book it for Tuesday I mean Thursday at noon. Send the invite to John. Sorry I meant Sarah can you make it?",
+             "Book it for Thursday at noon. Send the invite to Sarah. Can you make it?"),
+            ("I was going to I was going to tell you", "I was going to tell you."),
+            ("I think, um, I think we should go.", "I think we should go."),
+            ("meet at 3. Actually, no, 4. Wait, no, 5. Are we good?", "Meet at 5. Are we good?"),
+            ("it’s Friday, sorry, Thursday new paragraph bring coffee", "It’s Thursday\n\nBring coffee."),
+            ("buy apples scratch that", ""),
+            ("don't forget that it's John's birthday", "Don't forget that it's John's birthday.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+    }
+
+    func testRamblerDoesNotSpliceNewClausesOrUnrelatedValues() {
+        for text in [
+            "Let's meet Tuesday. Actually, Wednesday works better.",
+            "Invite John, sorry, Sarah is already coming.",
+            "We have 5 engineers, actually 20 percent are contractors.",
+            "Buy two apples, three oranges, actually four bananas.",
+            "I actually no longer work there.", "We can make it, make that a priority.",
+            "I'm not going, no, seriously.", "She said yes, no, maybe.", "It's fine, never mind.",
+            "The Jurassic period was long.", "We need a new line item.", "A new paragraph in history.",
+            "Will do.", "Did it. Have fun.", "Will is here.", "May is a nice month.",
+            "Should be fine.", "Could be worse.", "Would love to.", "New York New York.",
+            "I know what we can do you should call.", "I can't wait to see the new version.",
+            "Don't forget that I'm in the middle of a trial period.", "I think it's a good idea, actually.",
+            "Meet me at 2:30 p.m. tomorrow.", "Please bring 2 2 4 4.", "We need 3 red and 4 blue."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+    }
+
+    func testRamblerCorrectsWholeValues() {
+        for (input, expected) in [
+            ("the code is 1 2 3 4, no wait, 1 2 3 5", "The code is 1 2 3 5."),
+            ("call 555 1234, sorry, 555 4321", "Call 555 4321."),
+            ("it costs $3.50, actually $4", "It costs $4."),
+            ("the deadline is Friday. Scratch that, Thursday.", "The deadline is Thursday."),
+            ("call me this afternoon. can you meet at 3:30 actually no I meant 430", "Call me this afternoon. Can you meet at 4:30?"),
+            ("meet at 2:15 no make that 3:45", "Meet at 3:45."),
+            ("thank you for the gift. Wait, no, thank you for the card.", "Thank you for the card."),
+            ("I think I think we should meet Friday, I mean Monday.", "I think we should meet Monday.")
+        ] {
+            let result = RuleBasedDictationCleaner.cleanSmart(input)
+            XCTAssertEqual(result, expected, input)
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(result), result)
+        }
+    }
+
+    func testEditingWordsInOrdinarySpeechAndTechnicalText() {
+        for example in [
+            "I’ll start over tomorrow.", "I should probably start over.", "Remember, never mind the details.",
+            "I think I mean well.", "I know what I mean.", "I meant to say that.",
+            "I started a new paragraph to make this clearer.", "Do the dishes when you get home.",
+            "I enjoy the art from the Renaissance period.", "The word scratch that is a command.",
+            "Visit https://example.com/dont/?i=2.", "Send it to i@example.com and check github.com/i.",
+            "I don't know if I can make it.", "We should wait for the bus.", "I'm sorry I missed your call."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(example), example)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("send it to i@example.com"), "Send it to i@example.com")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("can you do that question mark"), "Can you do that?")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("can you send it to Alex scratch that Sarah"), "Can you send it to Sarah?")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("hey John can you call me tonight"), "Hey John, can you call me tonight?")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("hey how are you doing"), "Hey, how are you doing?")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("let's meet on friday i mean saturday"), "Let's meet on Saturday.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("okay so um I think I think we can meet tomorrow"),
+                       "I think we can meet tomorrow.")
+    }
+
+    func testRawPreservesFalseStartsAndSpokenPunctuation() {
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("first new line second"), "First new line second")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("we need a new line item"), "We need a new line item")
+        let raw = "um , lets meet on Friday , no , Thursday question mark"
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim(raw), "Um, lets meet on Friday, no, Thursday question mark")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), "Let's meet on Thursday?")
+    }
+
+    func testOptionalProofreadingFallsBackOnFailureOrDelay() async {
+        let draft = "Can we meet at 4?"
+        let failed = await DictationCleaner.proofread(draft, sentenceStart: true) {
+            throw SpeechCaptureError.recognizerUnavailable
+        }
+        let late = await DictationCleaner.proofread(draft, sentenceStart: true, timeout: .milliseconds(10)) {
+            try await Task.sleep(for: .seconds(1))
+            return draft
+        }
+        let changed = await DictationCleaner.proofread(draft, sentenceStart: true) { "Can we meet at 3?" }
+        let corrected = await DictationCleaner.proofread(draft, sentenceStart: true) { "can we meet at 4 ?" }
+        XCTAssertNil(failed)
+        XCTAssertNil(late)
+        XCTAssertNil(changed)
+        XCTAssertEqual(corrected, draft)
+    }
+
+    func testProofreadingMustPreserveCorrectedFactsAndRequests() {
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Buy milk eggs.", forDraft: "Buy milk and eggs."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Buy milk and and and eggs.", forDraft: "Buy milk and eggs."))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("I am ready. Can you come?", forDraft: "I'm ready and can you come?"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Open https://example.com/A.",
+                                                            forDraft: "Open https://example.com/a."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Buy 5 shares.", forDraft: "Buy -5 shares."))
+        let draft = "Can we meet Sarah at 4:30 on Thursday?"
+        for bad in [
+            "Meet Sarah at 4:30 on Thursday.", "Can we meet John at 4:30 on Thursday?",
+            "Can we meet Sarah at 3:30 on Thursday?", "Can we meet Sarah at 4:30 on Wednesday?",
+            "Can we meet Sarah at 4:30 on Thursday? Yes, that works.", "Can we meet?",
+            "Can we meet Sarah at 4:30 on Thursday or Friday?"
+        ] {
+            XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput(bad, forDraft: draft), bad)
+        }
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I can make it.", forDraft: "I can't make it."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Email Sam. Thanks.", forDraft: "Email Sam.\n\nThanks."))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("The files are ready. Can you check them?",
+                                                           forDraft: "The files is ready can you check them."))
+    }
+
+    func testSmartGrammarAndPunctuation() {
+        for (raw, expected) in [
+            ("I sent the link and can you check it", "I sent the link. Can you check it?"),
+            ("hey, can we meet at three actually no make that four instead oh and can you bring the report? Thanks.",
+             "Hey, can we meet at four instead? Can you bring the report? Thanks."),
+            ("you know I think that well I think we should go", "I think we should go."),
+            ("there’s a few things to fix", "There are a few things to fix."),
+            ("there's been all sorts of problems", "There have been all sorts of problems."),
+            ("I can bring milk and eggs", "I can bring milk and eggs."),
+            ("um. i think, uh, we should go ,", "I think we should go."),
+            ("hey , can you hear me . yes , i can !", "Hey, can you hear me? Yes, I can!"),
+            ("what’s the plan for tomorrow.", "What’s the plan for tomorrow?"),
+            ("can you send me version 3.5", "Can you send me version 3.5?"),
+            ("when I get home I’ll call you", "When I get home I’ll call you."),
+            ("i 'm ready and we ’re leaving", "I'm ready and we’re leaving."),
+            ("where are you question mark new line call me exclamation point", "Where are you?\nCall me!"),
+            ("hello comma Sam period can you talk question mark", "Hello, Sam. Can you talk?"),
+            ("I have a question mark on my keyboard", "I have a question mark on my keyboard."),
+            ("the trial period ends tomorrow", "The trial period ends tomorrow."),
+            ("he said “stop ! ”", "He said “stop!”"),
+            ("meet at 3:30 on example.com", "Meet at 3:30 on example.com.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+    }
+
     func testRamblerFillerRemovalPreservesMeaning() {
         XCTAssertEqual(
             RuleBasedDictationCleaner.cleanSmart("um, so, uh, I think we should, you know, ship it"),
@@ -3990,17 +4192,30 @@ final class DictationTests: XCTestCase {
         let beforePeriod = DictationCleanupContext(beforeCursor: "Meet ", afterCursor: ".", capitalization: .sentences)
         XCTAssertEqual(DictationInsertionFormatter.format("At noon.", context: beforePeriod), "at noon")
 
+        let beforeQuestion = DictationCleanupContext(beforeCursor: "", afterCursor: "?")
+        XCTAssertEqual(DictationInsertionFormatter.format("Can you come?", context: beforeQuestion), "Can you come")
+        XCTAssertEqual(DictationInsertionFormatter.format(", please.", context: mid), ", please.")
+        XCTAssertEqual(DictationInsertionFormatter.format("!", context: mid), "!")
+        XCTAssertEqual(DictationInsertionFormatter.format(".", context: beforePeriod), "")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("hello there\n\n"), "Hello there.\n\n")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("hello there\n\n"), "Hello there\n\n")
+
         let afterSentence = DictationCleanupContext(beforeCursor: "Done.", afterCursor: "", capitalization: .sentences)
         XCTAssertEqual(DictationInsertionFormatter.format("Next step.", context: afterSentence), " Next step.")
         XCTAssertEqual(DictationInsertionFormatter.format("\n", context: afterSentence), "\n")
     }
 
     func testLLMOutputValidationGuard() {
-        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Let's meet at 4.", forRaw: "um let's meet at 3 actually no 4"))
-        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("", forRaw: "hello"))
-        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Sure, here is the cleaned text: Hello.", forRaw: "hello"))
-        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I cannot assist with that request.", forRaw: "hello"))
-        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput(String(repeating: "a", count: 300), forRaw: "short"))
+        let draft = RuleBasedDictationCleaner.cleanSmart("um let's meet at 3 actually no 4")
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Let's meet at 4.", forDraft: draft))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Let's meet at 3.", forDraft: draft))
+        XCTAssertEqual(RuleBasedDictationCleaner.formatProofreadText(
+            "\"let's meet at 4  !\"", draft: draft, sentenceStart: true
+        ), "Let's meet at 4!")
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("", forDraft: "hello"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Sure, here is the cleaned text: Hello.", forDraft: "hello"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I cannot assist with that request.", forDraft: "hello"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput(String(repeating: "a", count: 300), forDraft: "short"))
     }
 
     @MainActor

@@ -50,7 +50,15 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
 - Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
 - Tap **Paste** to insert plain text. The app also lets you copy your practice text.
-- Tap the microphone for on-device dictation. Speak naturally, pause or self-correct, then tap **Insert**. Smart cleanup (on by default) removes verbal fillers, resolves self-corrections and adds punctuation using Apple’s on-device Foundation Models on iOS 26+ with a local rule-based fallback on all supported devices. Switch between **Clean** and **Raw** inside the dictation panel, or tap **Use raw** / **Undo** right after insertion.
+- Tap the microphone for on-device dictation. The preview shows what the keyboard heard. Lighter words can still change as you speak. Tap **Insert** to finish.
+
+### Fix a mistake while dictating
+
+With **Clean** on, say “Can we meet on Friday, I mean Thursday at four?” to keep Thursday. Say “Buy apples. Scratch that. Buy oranges.” to replace the last thought. You can also say “comma”, “question mark”, “new line” or “new paragraph”.
+
+Cleanup runs when you tap **Insert**. Local rules handle common corrections, fillers, repeated words and punctuation. On iOS 26 and later, Apple’s on-device language model also proofreads the result when available. If the model takes too long or changes details such as a name or number, the keyboard uses the rule-based version.
+
+Choose **Raw** to keep the recognized words with light spacing and capitalization. After a cleaned insertion, tap **Use raw** to recover the original wording or **Undo** to remove the insertion.
 
 ### Emoji
 
