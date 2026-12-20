@@ -188,8 +188,10 @@ class ReportXCResultTests(unittest.TestCase):
             console, markdown = result
             self.assertIn("Log diagnostics:", console)
             self.assertIn("Testing failed:", console)
+            self.assertIn("Timed out waiting for AX", console)
             self.assertIn("**Log diagnostics:**", markdown)
             self.assertIn("Testing failed:", markdown)
+            self.assertIn("Timed out waiting for AX", markdown)
 
 
 if __name__ == "__main__":

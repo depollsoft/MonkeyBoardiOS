@@ -16,8 +16,9 @@ TEST_CASE_RE = re.compile(
     r"|Test [Cc]ase '([^']+)' (passed|failed|skipped)(?: on '[^']*')? \(([0-9.]+) seconds\)\.?"
 )
 ERROR_LINE_RE = re.compile(
-    r"(?:: error: |xcodebuild: error:|Testing failed:|\*\* TEST .*FAILED \*\*|\*\* BUILD FAILED \*\*)"
+    r"(?:: error: |xcodebuild: error:|Testing failed:|Failing tests:|\*\* TEST .*FAILED \*\*|\*\* BUILD FAILED \*\*)"
 )
+ERROR_HEADING_RE = re.compile(r"(?:Testing failed:|Failing tests:)\s*$")
 
 
 def run_xcresulttool(subcommand: str, bundle_path: Path) -> dict:
@@ -76,7 +77,16 @@ def parse_log_cases(log_text: str) -> list[dict]:
 
 def extract_log_errors(log_text: str, max_lines: int = 40) -> list[str]:
     lines = log_text.splitlines()
-    matched = [line for line in lines if ERROR_LINE_RE.search(line)]
+    matched: list[str] = []
+    capture_indented = False
+    for line in lines:
+        if ERROR_LINE_RE.search(line):
+            matched.append(line)
+            capture_indented = bool(ERROR_HEADING_RE.search(line))
+        elif capture_indented and line[:1] in (" ", "\t") and line.strip():
+            matched.append(line)
+        else:
+            capture_indented = False
     if matched:
         return matched[-max_lines:]
     return [line for line in lines if line.strip()][-max_lines:]
