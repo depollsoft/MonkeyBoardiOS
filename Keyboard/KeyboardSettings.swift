@@ -132,7 +132,8 @@ struct KeyboardPreferences: Equatable, Codable {
 
     /// Loads preferences, syncing with the shared keychain store between the companion app
     /// and keyboard extension while preserving launch-argument overrides for testing.
-    static func load(defaults: UserDefaults = .standard) -> KeyboardPreferences {
+    static func load(defaults: UserDefaults = .standard,
+                     arguments: [String: Any]? = nil) -> KeyboardPreferences {
         let local = KeyboardPreferences(defaults: defaults)
         let localUpdated = defaults.double(forKey: updatedAtKey)
         var resolved = local
@@ -147,12 +148,11 @@ struct KeyboardPreferences: Equatable, Codable {
         } else if localUpdated > 0 {
             SharedPreferencesStore.write(local, updatedAt: localUpdated)
         }
-        resolved.applyArgumentOverrides(from: defaults)
+        resolved.applyArgumentOverrides(arguments ?? defaults.volatileDomain(forName: UserDefaults.argumentDomain))
         return resolved
     }
 
-    private mutating func applyArgumentOverrides(from defaults: UserDefaults) {
-        let args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    private mutating func applyArgumentOverrides(_ args: [String: Any]) {
         guard !args.isEmpty else { return }
         func boolArg(_ key: String) -> Bool? {
             guard let raw = args[key] else { return nil }

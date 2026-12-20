@@ -38,7 +38,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             : UIColor(red: 0.875, green: 0.885, blue: 0.91, alpha: 1)
     }
 
-    private(set) var preferences = KeyboardPreferences.load()
+    private(set) var preferences: KeyboardPreferences
+    var persistsPreferences = true
+    private let loadPreferences: () -> KeyboardPreferences
     private let userDictionary: UserDictionary
     private(set) var backdropView: UIVisualEffectView?
     private var impact: UIImpactFeedbackGenerator?
@@ -109,7 +111,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
-    init(frame: CGRect, userDictionary: UserDictionary) {
+    init(frame: CGRect, userDictionary: UserDictionary,
+         loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
+        self.loadPreferences = loadPreferences
+        self.preferences = loadPreferences()
         self.userDictionary = userDictionary
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
@@ -831,7 +836,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         guard let targetSplit else { return false }
         preferences.split = targetSplit
-        preferences.save(syncShared: true)
+        if persistsPreferences {
+            preferences.save(syncShared: true)
+        }
         lastLayout = nil
         setNeedsLayout()
         keyFeedback()
@@ -840,7 +847,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     func reloadPreferences() {
         userDictionary.reload()
-        let latest = KeyboardPreferences.load()
+        let latest = loadPreferences()
         if latest != preferences {
             preferences = latest
             impact = nil

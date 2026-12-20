@@ -246,15 +246,9 @@ final class KeyboardTests: XCTestCase {
     @MainActor
     func testTwoFingerPinchSplitsAndJoinsWideKeyboard() {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.persistsPreferences = false
         keyboard.applyTheme(.classic)
         keyboard.layoutIfNeeded()
-        let initialSplit = keyboard.preferences.split
-        defer {
-            // Restore initial split preference.
-            if keyboard.preferences.split != initialSplit {
-                _ = keyboard.applyPinch(scale: initialSplit ? 1.4 : 0.6, distanceDelta: initialSplit ? 60 : -60)
-            }
-        }
         if !keyboard.preferences.split {
             XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
         }
@@ -944,25 +938,23 @@ final class KeyboardTests: XCTestCase {
 
     @MainActor
     func testExplicitAutoCorrectOptOutArgument() throws {
-        let standard = UserDefaults.standard
-        let priorArgs = standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        defer {
-            standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
-            if !priorArgs.isEmpty {
-                standard.setVolatileDomain(priorArgs, forName: UserDefaults.argumentDomain)
-            }
-        }
+        let suite = "ExplicitAutoCorrectOptOut.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
 
-        var args = priorArgs
-        args["autoCorrect"] = "NO"
-        standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
-        standard.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
+        var baseline = KeyboardPreferences(defaults: defaults)
+        baseline.autoCorrect = true
+        baseline.save(to: defaults)
 
-        let loaded = KeyboardPreferences.load(defaults: standard)
+        let loaded = KeyboardPreferences.load(defaults: defaults, arguments: ["autoCorrect": "NO"])
         XCTAssertFalse(loaded.autoCorrect)
 
         let host = MockKeyboardHost()
-        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            loadPreferences: { KeyboardPreferences.load(defaults: defaults, arguments: ["autoCorrect": "NO"]) }
+        )
         keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
@@ -2617,13 +2609,7 @@ final class SwipeTests: XCTestCase {
             // 14. On wide Duo layout, pinch starting BEFORE either stroke activates still splits/joins even after
             //     fingers move past the swipe threshold, whereas a pinch starting DURING an active swipe is blocked.
             if width >= 640 {
-                let savedSplit = keyboard.preferences.split
-                defer {
-                    if keyboard.preferences.split != savedSplit {
-                        _ = keyboard.applyPinch(scale: savedSplit ? 1.4 : 0.6, distanceDelta: savedSplit ? 60 : -60)
-                        keyboard.layoutIfNeeded()
-                    }
-                }
+                keyboard.persistsPreferences = false
                 if !keyboard.preferences.split {
                     _ = keyboard.applyPinch(scale: 1.4, distanceDelta: 60)
                     keyboard.layoutIfNeeded()
@@ -2928,8 +2914,6 @@ final class TouchDisambiguationTests: XCTestCase {
     @MainActor
     func testZeroDeadSpacePixelSweepAcrossLayouts() throws {
         let host = MockKeyboardHost()
-        let initialPreferences = KeyboardPreferences.load()
-        defer { initialPreferences.save(syncShared: true) }
 
         let configs: [(name: String, width: CGFloat, height: CGFloat, split: Bool)] = [
             ("iPhone390-std", 390, 271, true),
@@ -2941,6 +2925,7 @@ final class TouchDisambiguationTests: XCTestCase {
         ]
         for cfg in configs {
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: cfg.width, height: cfg.height))
+            keyboard.persistsPreferences = false
             keyboard.applyTheme(.classic)
             keyboard.host = host
             keyboard.showsGlobe = true

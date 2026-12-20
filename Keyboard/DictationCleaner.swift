@@ -801,6 +801,12 @@ enum DictationInsertionFormatter {
                 return true
             }
         }
+        // Valid lowercase contractions (e.g. "let's", "we're", "don't") are not proper nouns;
+        // feeding them into NLTagger's "In <X> yesterday." probe splits on the apostrophe and
+        // can false-positive ("Let" -> PlaceName) on iOS 27.0/27.1 and macOS 27.
+        if lower.contains("'") || lower.contains("’") {
+            return false
+        }
 
         // 2. Also consult on-device NLTagger for proper names whose lowercase forms are common words.
         let tagger = NLTagger(tagSchemes: [.nameType])
