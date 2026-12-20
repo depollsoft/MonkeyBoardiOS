@@ -288,95 +288,111 @@ struct ContextLanguageModel: Sendable {
     init?(data: Data) {
         let headerSize = 4 + 2 + 4 + 4 + 4 + 4 + 4 // 26 bytes
         guard data.count >= headerSize + 64 else { return nil }
-        guard data[0] == 0x4D, data[1] == 0x4B, data[2] == 0x4C, data[3] == 0x4D else { return nil } // "MKLM"
 
-        func readUInt16(_ offset: Int) -> UInt16 {
-            UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+        let parsed: (
+            vocab: [String],
+            wordToID: [String: UInt16],
+            posMasks: [UInt8],
+            posMatrix: [Double],
+            bigramKeys: [UInt32],
+            bigramScores: [UInt8],
+            trigramKeys: [UInt64],
+            trigramScores: [UInt8],
+            logMin: Double,
+            logMax: Double
+        )? = data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let count = rawBuffer.count
+            guard base[0] == 0x4D, base[1] == 0x4B, base[2] == 0x4C, base[3] == 0x4D else { return nil } // "MKLM"
+
+            @inline(__always)
+            func readUInt16(_ offset: Int) -> UInt16 {
+                UInt16(base[offset]) | (UInt16(base[offset + 1]) << 8)
+            }
+            @inline(__always)
+            func readUInt32(_ offset: Int) -> UInt32 {
+                UInt32(base[offset])
+                    | (UInt32(base[offset + 1]) << 8)
+                    | (UInt32(base[offset + 2]) << 16)
+                    | (UInt32(base[offset + 3]) << 24)
+            }
+            @inline(__always)
+            func readFloat32(_ offset: Int) -> Float {
+                Float(bitPattern: readUInt32(offset))
+            }
+
+            let version = readUInt16(4)
+            guard version == 1 else { return nil }
+            let vocabCount = Int(readUInt32(6))
+            let bigramCount = Int(readUInt32(10))
+            let trigramCount = Int(readUInt32(14))
+            let lmin = Double(readFloat32(18))
+            let lmax = Double(readFloat32(22))
+
+            var offset = headerSize
+            var matrix = [Double]()
+            matrix.reserveCapacity(64)
+            for i in 0..<64 {
+                let signed = Int8(bitPattern: base[offset + i])
+                matrix.append(Double(signed) / 32.0)
+            }
+            offset += 64
+
+            guard offset + vocabCount <= count else { return nil }
+            let masks = Array(UnsafeBufferPointer(start: base.advanced(by: offset), count: vocabCount))
+            offset += vocabCount
+
+            var words = [String]()
+            words.reserveCapacity(vocabCount)
+            var map = [String: UInt16](minimumCapacity: vocabCount)
+            for i in 0..<vocabCount {
+                guard offset < count else { return nil }
+                let len = Int(base[offset])
+                offset += 1
+                guard offset + len <= count else { return nil }
+                let slice = UnsafeBufferPointer(start: base.advanced(by: offset), count: len)
+                offset += len
+                let word = String(decoding: slice, as: UTF8.self)
+                words.append(word)
+                map[word] = UInt16(i)
+            }
+
+            guard offset + bigramCount * 5 + trigramCount * 7 <= count else { return nil }
+            var bKeys = [UInt32](repeating: 0, count: bigramCount)
+            var bScores = [UInt8](repeating: 0, count: bigramCount)
+            for i in 0..<bigramCount {
+                let w1 = readUInt16(offset)
+                let w2 = readUInt16(offset + 2)
+                bKeys[i] = (UInt32(w1) << 16) | UInt32(w2)
+                bScores[i] = base[offset + 4]
+                offset += 5
+            }
+
+            var tKeys = [UInt64](repeating: 0, count: trigramCount)
+            var tScores = [UInt8](repeating: 0, count: trigramCount)
+            for i in 0..<trigramCount {
+                let w1 = readUInt16(offset)
+                let w2 = readUInt16(offset + 2)
+                let w3 = readUInt16(offset + 4)
+                tKeys[i] = (UInt64(w1) << 32) | (UInt64(w2) << 16) | UInt64(w3)
+                tScores[i] = base[offset + 6]
+                offset += 7
+            }
+
+            return (words, map, masks, matrix, bKeys, bScores, tKeys, tScores, lmin, lmax)
         }
-        func readUInt32(_ offset: Int) -> UInt32 {
-            UInt32(data[offset])
-                | (UInt32(data[offset + 1]) << 8)
-                | (UInt32(data[offset + 2]) << 16)
-                | (UInt32(data[offset + 3]) << 24)
-        }
-        func readFloat32(_ offset: Int) -> Float {
-            Float(bitPattern: readUInt32(offset))
-        }
 
-        let version = readUInt16(4)
-        guard version == 1 else { return nil }
-        let vocabCount = Int(readUInt32(6))
-        let bigramCount = Int(readUInt32(10))
-        let trigramCount = Int(readUInt32(14))
-        let lmin = Double(readFloat32(18))
-        let lmax = Double(readFloat32(22))
-
-        var offset = headerSize
-        var matrix = [Double]()
-        matrix.reserveCapacity(64)
-        for i in 0..<64 {
-            let signed = Int8(bitPattern: data[offset + i])
-            matrix.append(Double(signed) / 32.0)
-        }
-        offset += 64
-
-        guard offset + vocabCount <= data.count else { return nil }
-        let masks = Array(data[offset..<(offset + vocabCount)])
-        offset += vocabCount
-
-        var words = [String]()
-        words.reserveCapacity(vocabCount)
-        var map = [String: UInt16](minimumCapacity: vocabCount)
-        for i in 0..<vocabCount {
-            guard offset < data.count else { return nil }
-            let len = Int(data[offset])
-            offset += 1
-            guard offset + len <= data.count else { return nil }
-            let slice = data[offset..<(offset + len)]
-            offset += len
-            let word = String(decoding: slice, as: UTF8.self)
-            words.append(word)
-            map[word] = UInt16(i)
-        }
-
-        guard offset + bigramCount * 5 + trigramCount * 7 <= data.count else { return nil }
-        var bKeys = [UInt32]()
-        var bScores = [UInt8]()
-        bKeys.reserveCapacity(bigramCount)
-        bScores.reserveCapacity(bigramCount)
-        for _ in 0..<bigramCount {
-            let w1 = readUInt16(offset)
-            let w2 = readUInt16(offset + 2)
-            let q = data[offset + 4]
-            offset += 5
-            bKeys.append((UInt32(w1) << 16) | UInt32(w2))
-            bScores.append(q)
-        }
-
-        var tKeys = [UInt64]()
-        var tScores = [UInt8]()
-        tKeys.reserveCapacity(trigramCount)
-        tScores.reserveCapacity(trigramCount)
-        for _ in 0..<trigramCount {
-            let w1 = readUInt16(offset)
-            let w2 = readUInt16(offset + 2)
-            let w3 = readUInt16(offset + 4)
-            let q = data[offset + 6]
-            offset += 7
-            tKeys.append((UInt64(w1) << 32) | (UInt64(w2) << 16) | UInt64(w3))
-            tScores.append(q)
-        }
-
-        self.vocab = words
-        self.wordToID = map
-        self.posMasks = masks
-        self.posMatrix = matrix
-        self.bigramKeys = bKeys
-        self.bigramScores = bScores
-        self.trigramKeys = tKeys
-        self.trigramScores = tScores
-        self.logMin = lmin
-        self.logMax = lmax
+        guard let parsed else { return nil }
+        self.vocab = parsed.vocab
+        self.wordToID = parsed.wordToID
+        self.posMasks = parsed.posMasks
+        self.posMatrix = parsed.posMatrix
+        self.bigramKeys = parsed.bigramKeys
+        self.bigramScores = parsed.bigramScores
+        self.trigramKeys = parsed.trigramKeys
+        self.trigramScores = parsed.trigramScores
+        self.logMin = parsed.logMin
+        self.logMax = parsed.logMax
     }
 
     var isLoaded: Bool { !vocab.isEmpty }

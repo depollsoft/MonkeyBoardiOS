@@ -103,10 +103,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
         isMultipleTouchEnabled = true
-        Task.detached(priority: .userInitiated) {
-            _ = SwipeLexicon.shared
-            _ = ContextLanguageModel.shared
-        }
+        Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
+        Task.detached(priority: .utility) { _ = ContextLanguageModel.shared }
         settingsButton.onFeedback = { [weak self] in self?.keyFeedback() }
         settingsButton.onTap = { [weak self] in
             self?.showSettings()
