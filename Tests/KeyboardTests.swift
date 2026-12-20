@@ -4890,8 +4890,8 @@ final class ContextualPredictionTests: XCTestCase {
                 button.onPress?(button.key, nil)
             }
         }
-        func displayTomorrow() async throws -> UIButton {
-            host.beforeCursor = "See you "
+        func displayTomorrow(preceding: String = "See you ") async throws -> UIButton {
+            host.beforeCursor = preceding
             host.documentIdentifier = UUID()
             keyboard.startEditing()
             try type("tomro")
@@ -4919,6 +4919,34 @@ final class ContextualPredictionTests: XCTestCase {
         try type("r")
         option.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "See you tomorrow ")
+
+        // One more tap clips the first visible word, changing nearbyWords
+        // without changing the edit. The app host can expose this window.
+        let longPrefix = String(repeating: "Earlier. ", count: 12) + "Unique. See you "
+        host.contextLimit = "Unique. See you tomro".count
+        let clipped = try await displayTomorrow(preceding: longPrefix)
+        try type("r")
+        keyboard.sync(cursorMoved: true)
+        clipped.sendActions(for: .touchUpInside)
+        host.contextLimit = nil
+        XCTAssertEqual(host.beforeCursor, longPrefix + "tomorrow ")
+
+        let apostropheKey = try XCTUnwrap(buttons.first { $0.key == .text("c") })
+        for mark in ["'", "’"] {
+            host.beforeCursor = "I "
+            keyboard.startEditing()
+            try type("don")
+            await bar.pendingUpdate()
+            let suggestion = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "don't" })
+            apostropheKey.onPress?(.text(mark), nil)
+            suggestion.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "I don't ")
+
+            let stale = try await displayTomorrow()
+            apostropheKey.onPress?(.text(mark), nil)
+            stale.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "See you tomro" + mark)
+        }
         XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrox", extending: "tomro"))
         XCTAssertFalse(Completions.matchesTypedPrefix("world", typed: "work", extending: "wor"))
         for mark in ["'", "’"] {

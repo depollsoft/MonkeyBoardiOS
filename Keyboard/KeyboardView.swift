@@ -1444,12 +1444,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if liveContext == context {
             effectiveContext = liveContext
         } else if !isLiteral, word != context.phraseCorrection?.replacement,
-                  liveContext.previous == context.previous,
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
-                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix,
-                                                    extending: liveContext.surrounding == context.surrounding ? context.prefix : nil) {
+                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix, extending: context.prefix) {
+            // The verified run proves continuity even if the visible window
+            // dropped a word on its left as the prefix grew.
             effectiveContext = liveContext
         } else {
             return
@@ -1558,7 +1558,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
-            let continuing = key.isLetter && !host.hasSelection &&
+            let extendsPrefix = key.isLetter || key.isNumber || key == .text("'") || key == .text("’")
+            let continuing = extendsPrefix && !host.hasSelection &&
                 completionRun?.matches(before: before, after: host.afterCursor, document: host.documentIdentifier) == true
             var pendingRun: (text: String, document: UUID?, inserted: String)?
             if case let .insert(value) = edit, key.isLetter || key == .space,
