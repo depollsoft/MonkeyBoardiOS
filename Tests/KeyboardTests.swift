@@ -4079,6 +4079,13 @@ final class ContextualPredictionTests: XCTestCase {
 
         // Space-adjacent typo ("Sobmuch" -> "So much") and omitted space ("somuch" -> "so much").
         XCTAssertEqual(fix("Sobmuch"), "So much")
+        // Out-of-vocabulary previous2 does not receive a sentence-start trigram bonus in bigramBridgeFit.
+        let bosThank = SurroundingContext.extract(before: "thank ", after: "")
+        let oovThank = SurroundingContext.extract(before: "zorgblat thank ", after: "")
+        XCTAssertGreaterThan(
+            ContextLanguageModel.shared.bigramBridgeFit(first: "you", second: "so", in: bosThank),
+            ContextLanguageModel.shared.bigramBridgeFit(first: "you", second: "so", in: oovThank)
+        )
         XCTAssertEqual(fix("sobmuch"), "so much")
         XCTAssertEqual(fix("sovmuch"), "so much")
         XCTAssertEqual(fix("sonmuch"), "so much")

@@ -505,9 +505,16 @@ struct ContextLanguageModel: Sendable {
                 let biQ = bigramScore(w1: p1ID, w2: id1)
                 var leftLexical = biQ > 0 ? max(0, dequantize(biQ) - logMin) : 0
                 if !context.afterClauseBreak {
-                    let p2ID = context.previous2.flatMap { wordToID[$0] } ?? Self.bosID
-                    let tri1Q = trigramScore(w1: p2ID, w2: p1ID, w3: id1)
-                    if tri1Q > 0 { leftLexical += 0.45 * max(0, dequantize(tri1Q) - logMin) }
+                    let p2ID: UInt16?
+                    if let p2 = context.previous2 {
+                        p2ID = wordToID[p2]
+                    } else {
+                        p2ID = Self.bosID
+                    }
+                    if let p2ID {
+                        let tri1Q = trigramScore(w1: p2ID, w2: p1ID, w3: id1)
+                        if tri1Q > 0 { leftLexical += 0.45 * max(0, dequantize(tri1Q) - logMin) }
+                    }
                     if let id2 {
                         let tri2Q = trigramScore(w1: p1ID, w2: id1, w3: id2)
                         if tri2Q > 0 { leftLexical += 0.60 * max(0, dequantize(tri2Q) - logMin) }
