@@ -1,7 +1,44 @@
 import SwiftUI
 
+private enum UITestSupport {
+    static let isEnabled = ProcessInfo.processInfo.arguments.contains("-uiTesting")
+    static let shouldResetOnLaunch = isEnabled && ProcessInfo.processInfo.arguments.contains("-resetUITestState")
+
+    @MainActor
+    @discardableResult
+    static func resetPersistedState() -> KeyboardPreferences {
+        let defaults = UserDefaults.standard
+        for key in [
+            "keyboardHeight", "toolPlacement", "keyboardTheme",
+            "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
+            "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",
+            "keyHaptics", "keyClicks", "keyPreview", "symbolHold",
+            "settingsUpdatedAt"
+        ] {
+            defaults.removeObject(forKey: key)
+        }
+        // Decode canonical defaults independent of volatile argumentDomain overrides (e.g., -autoCorrect NO)
+        // so persisted state resets cleanly while KeyboardPreferences.load() still honors launch arguments.
+        let clean = (try? JSONDecoder().decode(KeyboardPreferences.self, from: Data("{}".utf8)))
+            ?? KeyboardPreferences(defaults: defaults)
+        clean.save(to: defaults, syncShared: true)
+        UserDictionary.shared.removeAll()
+        UIPasteboard.general.items = []
+        return clean
+    }
+}
+
 @main
 struct MonkeyBoardApp: App {
+    init() {
+        if UITestSupport.isEnabled {
+            UIView.setAnimationsEnabled(false)
+        }
+        if UITestSupport.shouldResetOnLaunch {
+            UITestSupport.resetPersistedState()
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             PlaygroundScene()
@@ -24,7 +61,12 @@ private struct PlaygroundScene: View {
             } else {
                 Color(uiColor: .systemGroupedBackground)
                     .ignoresSafeArea()
-                    .onAppear { sample = SampleDocument() }
+                    .onAppear {
+                        if UITestSupport.isEnabled {
+                            UIView.setAnimationsEnabled(false)
+                        }
+                        sample = SampleDocument()
+                    }
             }
         }
         .onOpenURL { url in
@@ -55,11 +97,31 @@ private struct Playground: View {
             VStack(spacing: 0) {
                 VStack(spacing: compact ? 10 : 22) {
                     HStack(spacing: 10) {
-                        Image("Mark")
-                            .resizable()
-                            .frame(width: 42, height: 42)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .accessibilityHidden(true)
+                        ZStack(alignment: .topLeading) {
+                            Image("Mark")
+                                .resizable()
+                                .frame(width: 42, height: 42)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .accessibilityHidden(true)
+                            if UITestSupport.isEnabled {
+                                KeyFrameProbe(document: sample)
+                                    .frame(width: 2, height: 2)
+                                    .allowsHitTesting(false)
+                                Button {
+                                    showSetup = false
+                                    showDictionary = false
+                                    relay.showOverlay = false
+                                    sample.resetForUITest()
+                                } label: {
+                                    Color.black.opacity(0.001)
+                                        .frame(width: 42, height: 42)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Reset UI test state")
+                                .accessibilityIdentifier("uiTest.reset")
+                            }
+                        }
                         Text("MonkeyBoard")
                             .font(wide ? .title.bold() : .title3.bold())
                             .lineLimit(2)
@@ -535,6 +597,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     let hasFullAccess = true
     var sizing = KeyboardPreferences.load()
     private var applyingEdit = false
+    @ObservationIgnored private var lexiconReady = false
 
     override init() {
         super.init()
@@ -555,6 +618,12 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         configureWritingArea()
         keyboard.host = self
         keyboard.startEditing()
+        if UITestSupport.isEnabled {
+            Task.detached(priority: .userInitiated) { [weak self] in
+                _ = SwipeLexicon.shared
+                await MainActor.run { self?.lexiconReady = true }
+            }
+        }
     }
 
     private func configureWritingArea() {
@@ -609,6 +678,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         copyButton.setImage(UIImage(systemName: "checkmark"), for: .normal)
         UIAccessibility.post(notification: .announcement, argument: "Copied")
         resetCopy?.cancel()
+        guard !UITestSupport.isEnabled else { return }
         resetCopy = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.2))
             guard !Task.isCancelled else { return }
@@ -625,6 +695,40 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         updateEditor()
         keyboard.startEditing()
         focus()
+    }
+
+    func resetForUITest() {
+        resetCopy?.cancel()
+        resetCopy = nil
+        copyButton.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
+        let clean = UITestSupport.resetPersistedState()
+        editor.text = ""
+        updateEditor()
+        sizing = clean
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        editor.becomeFirstResponder()
+    }
+
+    func keyFramesSnapshot() -> String {
+        keyboard.layoutIfNeeded()
+        var entries = [String]()
+        entries.append("lexicon\t\(lexiconReady ? 1 : 0)")
+        func collect(from view: UIView) {
+            guard !view.isHidden, view.alpha > 0.01 else { return }
+            if let id = view.accessibilityIdentifier,
+               id.hasPrefix("key.") || id == "pasteText" || id.hasPrefix("completion.") {
+                let rect = view.convert(view.bounds, to: nil)
+                if rect.width > 0, rect.height > 0 {
+                    entries.append("\(id)\t\(rect.minX),\(rect.minY),\(rect.width),\(rect.height)")
+                }
+            }
+            for subview in view.subviews {
+                collect(from: subview)
+            }
+        }
+        collect(from: keyboard)
+        return entries.joined(separator: "\n")
     }
 
     var beforeCursor: String? {
@@ -710,4 +814,36 @@ private struct SampleKeyboard: UIViewRepresentable {
     let document: SampleDocument
     func makeUIView(context: Context) -> KeyboardView { document.keyboard }
     func updateUIView(_ uiView: KeyboardView, context: Context) {}
+}
+
+private final class KeyFrameProbeView: UIView {
+    var provider: () -> String = { "" }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = true
+        accessibilityIdentifier = "uiTest.keyFrames"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var accessibilityValue: String? {
+        get { provider() }
+        set {}
+    }
+}
+
+private struct KeyFrameProbe: UIViewRepresentable {
+    let document: SampleDocument
+
+    func makeUIView(context: Context) -> KeyFrameProbeView {
+        let view = KeyFrameProbeView()
+        view.provider = { [weak document] in document?.keyFramesSnapshot() ?? "" }
+        return view
+    }
+
+    func updateUIView(_ uiView: KeyFrameProbeView, context: Context) {
+        uiView.provider = { [weak document] in document?.keyFramesSnapshot() ?? "" }
+    }
 }
