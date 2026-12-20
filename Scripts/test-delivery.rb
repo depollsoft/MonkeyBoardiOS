@@ -217,9 +217,19 @@ assert(
 
 ci_workflow = YAML.safe_load(File.read(File.join(Delivery::ROOT, '.github/workflows/ci.yml')))
 assert(!ci_workflow.key?('concurrency'), 'CI concurrency must be job-scoped so workflow_call serializes main CI')
+ci_on = ci_workflow['on'] || ci_workflow.fetch(true)
+assert(
+  Array(ci_on.dig('merge_group', 'types')).include?('checks_requested'),
+  'CI workflow must trigger on merge_group checks_requested for GitHub Merge Queue'
+)
+assert(
+  !ci_on.fetch('pull_request').key?('paths-ignore'),
+  'CI workflow must not use paths-ignore on pull_request so doc-only PRs do not deadlock the required CI status check'
+)
 ci_jobs = ci_workflow.fetch('jobs')
-assert(ci_jobs.keys.sort == %w[archive ui-tests unit-tests], 'CI must parallelize unit-tests, ui-tests, and archive jobs')
-ci_groups = ci_jobs.map do |job_id, job|
+assert(ci_jobs.keys.sort == %w[archive ci ui-tests unit-tests], 'CI must define unit-tests, ui-tests, archive, and the CI gate job')
+ci_groups = %w[unit-tests ui-tests archive].map do |job_id|
+  job = ci_jobs.fetch(job_id)
   group = job.dig('concurrency', 'group').to_s
   assert(
     group.start_with?('keyboard-ci-') && group.end_with?('-${{ github.ref }}'),
@@ -235,6 +245,18 @@ assert(ci_groups.uniq.length == ci_groups.length, 'Parallel CI jobs must not sha
 assert(
   ci_jobs.dig('archive', 'if').to_s.include?('!inputs.skip-archive'),
   'CI archive job must respect the skip-archive workflow_call input'
+)
+ui_if = ci_jobs.dig('ui-tests', 'if').to_s
+assert(
+  ui_if.include?("github.event_name != 'pull_request'") && ui_if.include?('run-ui-tests'),
+  'CI ui-tests job must run on merge_group/main/dispatch and on PRs labeled run-ui-tests'
+)
+gate_job = ci_jobs.fetch('ci')
+assert(gate_job['name'] == 'CI', 'CI gate job must be named CI for branch protection / Merge Queue')
+assert(gate_job['if'] == 'always()', 'CI gate job must run with if: always()')
+assert(
+  Array(gate_job['needs']).sort == %w[archive ui-tests unit-tests],
+  'CI gate job must depend on unit-tests, archive, and ui-tests'
 )
 
 ui_matrix = Array(ci_jobs.dig('ui-tests', 'strategy', 'matrix', 'include'))

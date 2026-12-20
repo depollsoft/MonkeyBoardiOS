@@ -3,7 +3,6 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md', 'Screenshots/**']
   merge_group:
     types: [checks_requested]
   workflow_call:
@@ -53,6 +52,9 @@ jobs:
 
   ui-tests:
     name: UI tests (${{ matrix.shard }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-ui-tests')
     runs-on: xcode-27
     timeout-minutes: 15
     strategy:
@@ -61,10 +63,8 @@ jobs:
         include:
           - shard: core
             only_testing: KeyboardUITests/KeyboardCoreUITests
-            simulator_runtime: '27.2'
           - shard: features
             only_testing: KeyboardUITests/KeyboardFeaturesUITests
-            simulator_runtime: '27.0'
     concurrency:
       group: keyboard-ci-ui-${{ matrix.shard }}-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -88,7 +88,6 @@ jobs:
       - name: Build and run UI tests (${{ matrix.shard }})
         env:
           ONLY_TESTING: ${{ matrix.only_testing }}
-          SIMULATOR_RUNTIME: ${{ matrix.simulator_runtime }}
         run: |
           set -euo pipefail
           args=(
@@ -131,3 +130,44 @@ jobs:
           Scripts/ci.sh --archive --ci-archive \
             --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData" \
             --archive-path "$RUNNER_TEMP/MonkeyBoard.xcarchive"
+
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [unit-tests, archive, ui-tests]
+    steps:
+      - name: Verify required CI jobs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SKIP_ARCHIVE: ${{ inputs.skip-archive }}
+          RUN_UI: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-ui-tests') }}
+          UNIT_RESULT: ${{ needs.unit-tests.result }}
+          ARCHIVE_RESULT: ${{ needs.archive.result }}
+          UI_RESULT: ${{ needs.ui-tests.result }}
+        run: |
+          set -euo pipefail
+          echo "CI gate: event=$EVENT_NAME skip_archive=$SKIP_ARCHIVE run_ui=$RUN_UI unit-tests=$UNIT_RESULT archive=$ARCHIVE_RESULT ui-tests=$UI_RESULT"
+          if [[ "$UNIT_RESULT" != "success" ]]; then
+            echo "::error::unit-tests did not succeed ($UNIT_RESULT)"
+            exit 1
+          fi
+          if [[ "$SKIP_ARCHIVE" == "true" ]]; then
+            if [[ "$ARCHIVE_RESULT" != "success" && "$ARCHIVE_RESULT" != "skipped" ]]; then
+              echo "::error::archive did not succeed ($ARCHIVE_RESULT)"
+              exit 1
+            fi
+          elif [[ "$ARCHIVE_RESULT" != "success" ]]; then
+            echo "::error::archive did not succeed ($ARCHIVE_RESULT)"
+            exit 1
+          fi
+          if [[ "$RUN_UI" == "true" ]]; then
+            if [[ "$UI_RESULT" != "success" ]]; then
+              echo "::error::ui-tests did not succeed ($UI_RESULT)"
+              exit 1
+            fi
+          elif [[ "$UI_RESULT" != "success" && "$UI_RESULT" != "skipped" ]]; then
+            echo "::error::ui-tests had unexpected result ($UI_RESULT)"
+            exit 1
+          fi
