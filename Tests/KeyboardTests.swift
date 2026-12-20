@@ -410,13 +410,17 @@ final class KeyboardTests: XCTestCase {
             let size = CGSize(width: width, height: 255)
             let layout = KeyboardLayout(size: size, layer: .letters, showsGlobe: true, tools: .toolbar)
             let placements = layout.placements()
-            XCTAssertLessThanOrEqual(layout.suggestionFrame.height, 34)
+            XCTAssertEqual(layout.suggestionFrame.minY, 0)
+            XCTAssertEqual(layout.suggestionFrame.maxY, layout.keyGridTop)
+            XCTAssertLessThanOrEqual(layout.suggestionFrame.height, 40)
             let numberKey = try XCTUnwrap(placements.first { $0.key == .text("1") })
             let letterKey = try XCTUnwrap(placements.first { $0.key == .text("q") })
             XCTAssertLessThanOrEqual(numberKey.frame.height, letterKey.frame.height * 0.72)
             XCTAssertGreaterThanOrEqual(letterKey.frame.height, 45)
             for tool in [Key.paste, .voice] {
                 let placement = try XCTUnwrap(placements.first { $0.key == tool })
+                XCTAssertEqual(placement.frame.minY, 0)
+                XCTAssertEqual(placement.frame.maxY, layout.keyGridTop)
                 XCTAssertLessThanOrEqual(placement.frame.width, 44)
             }
 
@@ -3144,7 +3148,9 @@ final class TouchDisambiguationTests: XCTestCase {
                 return hit === expected
             }
 
-            // Top 2pt strip and bottom 1pt seam directly above/below every toolbar control resolve to that exact control.
+            // Every toolbar control extends all the way to y = 0 and flush to the key grid top.
+            let keyGridMinY = keyboard.subviews.compactMap { $0 as? KeyButton }
+                .filter { $0.frame.minY >= 16 }.map(\.frame.minY).min()!
             let toolbarControls: [(String, UIView, CGRect)] = [
                 ("paste", paste, paste.frame),
                 ("voice", voice, voice.frame),
@@ -3156,7 +3162,9 @@ final class TouchDisambiguationTests: XCTestCase {
                 ("completion.\(idx)", btn, keyboard.convert(btn.bounds, from: btn))
             }
             for (name, control, frame) in toolbarControls {
-                for y in [CGFloat(0.5), CGFloat(1.5), frame.maxY + 0.5] {
+                XCTAssertEqual(frame.minY, 0, accuracy: 0.01, "width=\(width) \(name) must reach top edge y=0")
+                XCTAssertEqual(frame.maxY, keyGridMinY, accuracy: 0.01, "width=\(width) \(name) must fill down to keyGridTop")
+                for y in [CGFloat(0), CGFloat(0.5), CGFloat(1.5), frame.maxY - 0.5] {
                     for x in [frame.minX + 4, frame.midX, frame.maxX - 4] {
                         let hit = keyboard.hitTest(CGPoint(x: x, y: y), with: nil)
                         XCTAssertTrue(
@@ -3346,6 +3354,83 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(voiceButton.continueTracking(voiceTouch, with: nil), "30pt thumb roll on Dictate toolbar button should not cancel")
         voiceTouch.pointInReference = CGPoint(x: voiceButton.frame.midX, y: voiceButton.frame.maxY + 55)
         XCTAssertFalse(voiceButton.continueTracking(voiceTouch, with: nil), "55pt drag-away on Dictate toolbar button should cancel")
+
+        // 6. Real touchesBegan/touchesEnded delivery works at the top edge (y=0.5) AND for
+        //    touches routed outside a toolbar button's bounds (outer margins, 4pt inter-button gaps,
+        //    and side reach), where UIControl.touchesBegan would otherwise reject the touch.
+        var dismissCount = 0
+        final class DismissSpyHost: KeyboardHost {
+            var onDismiss: (() -> Void)?
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .none
+            var smartPeriod = false
+            var allowsCorrection = false
+            var returnType: UIReturnKeyType = .default
+            var isPreview = true
+            var hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func dismissKeyboard() { onDismiss?() }
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+        let spyHost = DismissSpyHost()
+        spyHost.onDismiss = { dismissCount += 1 }
+        let duo = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255),
+                               userDictionary: UserDictionary(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!),
+                               loadPreferences: { KeyboardPreferences() })
+        duo.host = spyHost
+        duo.layoutIfNeeded()
+        let dismissCtrl = try XCTUnwrap(duo.subviews.first { $0.accessibilityIdentifier == "key.dismiss" } as? UIControl)
+        let settingsDuo = try XCTUnwrap(duo.subviews.first { $0.accessibilityLabel == "Keyboard settings" } as? UIControl)
+        let emojiDuo = try XCTUnwrap(duo.subviews.first { $0.accessibilityIdentifier == "key.emoji" } as? UIControl)
+        let duoVoice = button(.voice, in: duo)
+
+        // Top edge (y = 0.5) and outer right margin (outside dismissCtrl.bounds) both fire Dismiss.
+        for point in [CGPoint(x: dismissCtrl.frame.midX, y: 0.5), CGPoint(x: duo.bounds.width - 1, y: 0.5)] {
+            XCTAssertTrue(duo.hitTest(point, with: nil) === dismissCtrl)
+            let t = StubTouch(view: duo, point: point)
+            t.stubPhase = .began
+            dismissCtrl.touchesBegan([t], with: nil)
+            t.stubPhase = .ended
+            dismissCtrl.touchesEnded([t], with: nil)
+        }
+        XCTAssertEqual(dismissCount, 2, "Top-edge and outer-margin touches must fire ToolbarActionButton")
+
+        // Inter-button 4pt gap beside Dictate (outside duoVoice.bounds) fires Dictate via touchesBegan/touchesEnded.
+        var voiceCount = 0
+        duoVoice.onPress = { key, _ in if key == .voice { voiceCount += 1 } }
+        let voiceSettingsGap = (duoVoice.frame.maxX + settingsDuo.frame.minX) / 2
+        for point in [CGPoint(x: duoVoice.frame.midX, y: 0.5), CGPoint(x: voiceSettingsGap - 0.5, y: 12)] {
+            XCTAssertTrue(duo.hitTest(point, with: nil) === duoVoice)
+            let t = StubTouch(view: duo, point: point)
+            t.stubPhase = .began
+            duoVoice.touchesBegan([t], with: nil)
+            t.stubPhase = .ended
+            duoVoice.touchesEnded([t], with: nil)
+        }
+        XCTAssertEqual(voiceCount, 2, "Top-edge and inter-button gap touches must fire toolbar voice KeyButton")
+
+        // Fast drag-away release without touchesMoved on toolbar voice KeyButton does not fire.
+        let dragAwayVoice = StubTouch(view: duo, point: CGPoint(x: duoVoice.frame.midX, y: duoVoice.frame.midY))
+        dragAwayVoice.stubPhase = .began
+        duoVoice.touchesBegan([dragAwayVoice], with: nil)
+        dragAwayVoice.pointInReference = CGPoint(x: duoVoice.frame.midX, y: duoVoice.frame.maxY + 60)
+        dragAwayVoice.stubPhase = .ended
+        duoVoice.touchesEnded([dragAwayVoice], with: nil)
+        XCTAssertEqual(voiceCount, 2, "Far release without touchesMoved on toolbar voice KeyButton must not fire")
+
+        // Side reach (8pt to the right of Emoji, outside emojiDuo.bounds) opens EmojiPanel via touchesBegan/touchesEnded.
+        let emojiReachPoint = CGPoint(x: emojiDuo.frame.maxX + 8, y: 0.5)
+        XCTAssertTrue(duo.hitTest(emojiReachPoint, with: nil) === emojiDuo)
+        let emojiTouch = StubTouch(view: duo, point: emojiReachPoint)
+        emojiTouch.stubPhase = .began
+        emojiDuo.touchesBegan([emojiTouch], with: nil)
+        emojiTouch.stubPhase = .ended
+        emojiDuo.touchesEnded([emojiTouch], with: nil)
+        XCTAssertTrue(duo.subviews.contains { $0 is EmojiPanel }, "Rescued side-reach touch must open EmojiPanel")
     }
 
     @MainActor

@@ -96,7 +96,7 @@ final class KeyButton: UIControl {
     }
 
     private func computedCapRect(for rect: CGRect) -> CGRect {
-        let gap = min(3.0, max(rect.height < 26 ? 1.5 : 2.0, (rect.height - 22) * 0.10))
+        let gap = inToolbar ? 1.5 : min(3.0, max(rect.height < 26 ? 1.5 : 2.0, (rect.height - 22) * 0.10))
         let pitch = columnPitch ?? rect.width
         let side = Self.horizontalInset(forPitch: pitch)
         var leftInset = side
@@ -439,7 +439,16 @@ final class KeyButton: UIControl {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard key != .globe, !inToolbar else {
+        if inToolbar {
+            // Handle toolbar touches directly so hits routed by KeyboardView.hitTest from
+            // inter-button gaps or margins are never dropped by UIControl's bounds check.
+            guard key != .globe, isEnabled, primaryTouch == nil, let first = touches.first else { return }
+            if beginTracking(first, with: event) {
+                primaryTouch = first
+            }
+            return
+        }
+        guard key != .globe else {
             super.touchesBegan(touches, with: event)
             return
         }
@@ -459,6 +468,13 @@ final class KeyButton: UIControl {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if inToolbar {
+            guard let primaryTouch, touches.contains(primaryTouch) else { return }
+            if !continueTracking(primaryTouch, with: event) {
+                self.primaryTouch = nil
+            }
+            return
+        }
         guard !secondaryStrokes.isEmpty || primaryTouch != nil else {
             super.touchesMoved(touches, with: event)
             return
@@ -476,6 +492,12 @@ final class KeyButton: UIControl {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if inToolbar {
+            guard let primaryTouch, touches.contains(primaryTouch) else { return }
+            self.primaryTouch = nil
+            endTracking(primaryTouch, with: event)
+            return
+        }
         guard !secondaryStrokes.isEmpty || primaryTouch != nil else {
             super.touchesEnded(touches, with: event)
             return
@@ -507,6 +529,12 @@ final class KeyButton: UIControl {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if inToolbar {
+            guard let primaryTouch, touches.contains(primaryTouch) else { return }
+            self.primaryTouch = nil
+            cancelTracking(with: event)
+            return
+        }
         guard !secondaryStrokes.isEmpty || primaryTouch != nil else {
             super.touchesCancelled(touches, with: event)
             return
@@ -923,7 +951,15 @@ final class KeyButton: UIControl {
         let usedAlternate = preview != nil
         let output = preview?.text.map(Key.text) ?? key
         let tapPoint = usedAlternate ? nil : touchOrigin
-        let shouldInsert = !cancelled && !dragging && key != .globe && (key != .backspace || deferredBackspace)
+        let withinReleaseBounds: Bool
+        if inToolbar, let touch {
+            withinReleaseBounds = Self.isWithinTrackingBounds(
+                point: touch.location(in: self), bounds: bounds, origin: localTouchOrigin, dx: -36, dy: -44
+            )
+        } else {
+            withinReleaseBounds = true
+        }
+        let shouldInsert = !cancelled && !dragging && withinReleaseBounds && key != .globe && (key != .backspace || deferredBackspace)
         let lingerPopup = shouldInsert && preview == nil && pressPopup != nil
         resetTracking(keepPressPopup: lingerPopup)
         if lingerPopup { dismissPressPopup(immediate: false) }

@@ -2139,6 +2139,7 @@ private final class ToolbarActionButton: UIControl {
     private let highlightView = UIView()
     private let iconView = UIImageView()
     private var theme: KeyboardPreferences.Theme = .adaptive
+    private var activeTouch: UITouch?
     private var localOrigin: CGPoint?
     private var cancelled = false
 
@@ -2168,16 +2169,25 @@ private final class ToolbarActionButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let gap = min(5.5, max(bounds.height < 26 ? 1.8 : 2.2, (bounds.height - 29) * 0.22))
-        let side: CGFloat = bounds.width < 44 ? 3 : 5
-        let capRect = CGRect(x: side, y: gap,
+        let topGap: CGFloat = 1
+        let bottomGap: CGFloat = 3
+        let side: CGFloat = bounds.width < 44 ? 2 : 3
+        let capRect = CGRect(x: side, y: topGap,
                              width: max(0, bounds.width - 2 * side),
-                             height: max(0, bounds.height - 2 * gap))
+                             height: max(0, bounds.height - topGap - bottomGap))
         highlightView.frame = capRect
         highlightView.layer.cornerRadius = min(capRect.height * 0.31, capRect.width * 0.31)
         let pointSize = min(15.5, max(13, bounds.height * 0.48))
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-        iconView.frame = bounds
+        iconView.frame = capRect
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden, activeTouch != nil {
+                cancelTracking(with: nil)
+            }
+        }
     }
 
     override var isHighlighted: Bool {
@@ -2199,6 +2209,42 @@ private final class ToolbarActionButton: UIControl {
         onFeedback?()
         onTap?()
         return true
+    }
+
+    // Handle touches directly so hits routed by KeyboardView.hitTest from inter-button
+    // gaps, side reach, or outer margins are never dropped by UIControl's bounds check.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, activeTouch == nil, let touch = touches.first else { return }
+        if beginTracking(touch, with: event) {
+            activeTouch = touch
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        if !continueTracking(activeTouch, with: event) {
+            self.activeTouch = nil
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        endTracking(activeTouch, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        cancelTracking(with: event)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil, activeTouch != nil {
+            activeTouch = nil
+            cancelTracking(with: nil)
+        }
+        super.willMove(toWindow: newWindow)
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -2234,6 +2280,7 @@ private final class ToolbarActionButton: UIControl {
     }
 
     override func cancelTracking(with event: UIEvent?) {
+        activeTouch = nil
         cancelled = true
         localOrigin = nil
         isHighlighted = false

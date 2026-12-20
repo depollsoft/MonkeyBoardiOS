@@ -667,8 +667,8 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let pasteCases: [(CGVector, String)] = [
             (CGVector(dx: 0.08, dy: 0.5), "Edge tap on Paste should paste"),
             (CGVector(dx: -0.08, dy: 0.5), "Outer left margin tap beside Paste should paste"),
-            (CGVector(dx: 0.5, dy: -0.03), "Top-seam tap above Paste should paste"),
-            (CGVector(dx: 0.5, dy: 1.008), "Bottom-seam tap below Paste should paste"),
+            (CGVector(dx: 0.5, dy: 0.02), "Top-edge tap on Paste should paste"),
+            (CGVector(dx: 0.5, dy: 0.96), "Bottom-edge tap on Paste should paste"),
         ]
         for (index, (offset, message)) in pasteCases.enumerated() {
             if index > 0 {
