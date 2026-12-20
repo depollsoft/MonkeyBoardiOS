@@ -613,6 +613,8 @@ struct SwipeDecoder: Sendable {
 
         let useContext = context != nil && contextModel.isLoaded
         let poolLimit = useContext ? 14 : 3
+        let contextBounds: (maxBonus: Double, maxPenalty: Double) = (useContext ? context.map { contextModel.swipeCostBounds(in: $0) } : nil) ?? (0.0, 0.0)
+        let maxContextSwing = contextBounds.maxBonus + contextBounds.maxPenalty + 0.01
         var best = [(word: String, score: Double)]()
         var ideal = [Point]()
         var template = [Point]()
@@ -636,6 +638,11 @@ struct SwipeDecoder: Sendable {
                     var variants = 1
                     var variant = 0
                     var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 3.05
+                    if useContext && best.count >= 3 {
+                        let contextCap = best[2].score + maxContextSwing
+                        if contextCap < bestScore { bestScore = contextCap }
+                    }
+                    var cachedEntryAdjustment: Double?
                     var matches = false
                     repeat {
                         ideal.removeAll(keepingCapacity: true)
@@ -682,6 +689,23 @@ struct SwipeDecoder: Sendable {
                         }
 
                         guard min(baseFull, baseHook) < bestScore else { continue }
+                        if useContext, let context, best.count >= 3 {
+                            let entryAdj: Double
+                            if let cached = cachedEntryAdjustment {
+                                entryAdj = cached
+                            } else {
+                                let computed = contextModel.swipeCostAdjustment(for: entry.word, in: context)
+                                cachedEntryAdjustment = computed
+                                entryAdj = computed
+                            }
+                            // Any final top-3 geometric candidate has adjusted score <= best[2].score + maxPenalty,
+                            // so entries above this cap can never reach the final top 3 after context reranking.
+                            let adjustedCap = best[2].score + contextBounds.maxPenalty + 0.0002 - entryAdj
+                            if adjustedCap < bestScore {
+                                bestScore = adjustedCap
+                                guard min(baseFull, baseHook) < bestScore else { continue }
+                            }
+                        }
                         Self.sample(ideal, length: distance, into: &template)
                         Self.normalizeShape(template, into: &templateShape)
 
