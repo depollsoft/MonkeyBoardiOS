@@ -51,8 +51,10 @@ struct PredictionBenchmark {
                     // Compare exactly the same four-letter prefixes, with and
                     // without transposing the last two taps. Leave at least
                     // two letters to complete, and skip unchanged swaps.
-                    if bare.count >= 6 {
-                        var prefix = Array(bare.prefix(4))
+                    // Use actual letters from the source, without first
+                    // introducing an apostrophe omission into both samples.
+                    if bare.count >= 6, word.prefix(4).allSatisfy(\.isLetter) {
+                        var prefix = Array(word.prefix(4))
                         if prefix[2] != prefix[3] {
                             partials += 1
                             if suggestions(String(prefix)).dropFirst().contains(word) { cleanHits += 1 }

@@ -715,7 +715,9 @@ struct ContextLanguageModel: Sendable {
                     }
                 }
             }
-            if leftLexical > 0 {
+            // Zero after discounting is still a measured pair. Only fall
+            // back to part of speech if there was no lexical evidence.
+            if biQ > 0 || leftLexical > 0 {
                 total += clauseScale * leftLexical
             } else {
                 total += clauseScale * posTransitionBonus(from: p1ID, to: cID)

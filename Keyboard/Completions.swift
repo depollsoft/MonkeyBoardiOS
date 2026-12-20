@@ -216,14 +216,19 @@ final class Completions {
         if lowerCompletion.hasPrefix(lowerTyped) { return true }
         let strippedCompletion = lowerCompletion.replacingOccurrences(of: "'", with: "")
         let strippedTyped = lowerTyped.replacingOccurrences(of: "'", with: "")
-        if strippedCompletion.hasPrefix(strippedTyped) { return true }
+        // A missing apostrophe is fine, but never erase one the user just
+        // added to a single-word prefix while an old suggestion is visible.
+        if strippedCompletion.hasPrefix(strippedTyped) && !lowerTyped.contains("'") { return true }
         guard let spaceIndex = lowerCompletion.firstIndex(of: " ") else {
             // Only keep an existing typo-tolerant match alive. A stale exact
             // match must not acquire permission to replace a new spelling.
             guard let previous, previous.count < lowerTyped.count,
+                  lowerTyped.allSatisfy({ $0.isASCII && $0.isLetter }),
                   lowerTyped.hasPrefix(previous.lowercased()),
                   prefixTypoCost(previous.lowercased(), strippedCompletion) != nil else { return false }
-            return prefixTypoCost(strippedTyped, strippedCompletion) != nil
+            // The last matching tap can finish the word during debounce.
+            return prefixTypoCost(lowerTyped, strippedCompletion) != nil ||
+                (typoCost(lowerTyped, strippedCompletion) ?? .infinity) <= 0.8
         }
         let first = String(lowerCompletion[..<spaceIndex])
         let second = String(lowerCompletion[lowerCompletion.index(after: spaceIndex)...])
@@ -1573,7 +1578,9 @@ final class Completions {
 
         let normalizedPrefix = prefix.replacingOccurrences(of: "’", with: "'")
         let lexiconMatches = lexicon.completions(forPrefix: normalizedPrefix, limit: 12)
-        if contextModel.isLoaded && (context.surrounding.hasNeighborWords || context.surrounding.atSentenceStart) {
+        let useContext = contextModel.isLoaded &&
+            (context.surrounding.hasNeighborWords || context.surrounding.atSentenceStart)
+        if useContext || (words.count < 3 && lexiconMatches.isEmpty) {
             var pool = [String: (display: String, score: Double)]()
             func addCompletion(_ display: String, knownFit: Double? = nil, penalty: Double = 0) {
                 let lower = display.lowercased()
@@ -1583,8 +1590,10 @@ final class Completions {
                 let score = completionScore(rank: lexicon.commonWords[lower] ?? 16_000, fit: fit) + penalty
                 pool[lower] = (display, score)
             }
-            for item in contextModel.prefixPredictions(for: prefix, in: context.surrounding, limit: 8) {
-                addCompletion(item.word, knownFit: item.fit)
+            if useContext {
+                for item in contextModel.prefixPredictions(for: prefix, in: context.surrounding, limit: 8) {
+                    addCompletion(item.word, knownFit: item.fit)
+                }
             }
             for word in following[context.previous] ?? [] where word.lowercased().hasPrefix(prefix) {
                 addCompletion(word)

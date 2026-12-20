@@ -4860,7 +4860,8 @@ final class ContextualPredictionTests: XCTestCase {
         for (before, expected) in [
             ("see you tomro", "tomorrow"), ("I was thikn", "thinking"),
             ("Looking forwra", "forward"), ("happy brith", "birthday"),
-            ("Tomro", "Tomorrow"), ("Becua", "Because"), ("Zorgblat recie", "receive")
+            ("Tomro", "Tomorrow"), ("Becua", "Because"), ("Zorgblat recie", "receive"),
+            ("123 tomro", "tomorrow"), ("👍 tomro", "tomorrow")
         ] {
             let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
             for auto in [true, false] {
@@ -4895,6 +4896,14 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "See you tomorrow ")
         XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrox", extending: "tomro"))
         XCTAssertFalse(Completions.matchesTypedPrefix("world", typed: "work", extending: "wor"))
+        for mark in ["'", "’"] {
+            XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomro" + mark, extending: "tomro"))
+            XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomo" + mark, extending: "tomo"))
+        }
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorow", extending: "tomroro"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorox", extending: "tomroro"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "don’t", extending: "don"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "dont", extending: "don"))
     }
 
     func testNextWordLimitsPreserveOrderingAcrossBothSidesOfTheCursor() {
@@ -4920,6 +4929,12 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(model.contextualFit(for: "not", in: unknown), model.bigramGain("are", "not"), accuracy: 1e-9)
         XCTAssertLessThan(model.contextualFit(for: "not", in: phrase), model.contextualFit(for: "not", in: unknown))
         XCTAssertEqual(model.nextWordPredictions(in: phrase, limit: 1), ["you"])
+
+        // A recorded pair can be discounted to zero. It must not acquire a
+        // part-of-speech bonus just because the remaining mass is small.
+        let afterAnd = SurroundingContext.extract(before: "And ", after: "")
+        XCTAssertGreaterThan(model.bigramGain("and", "addressed"), 0)
+        XCTAssertEqual(model.contextualFit(for: "addressed", in: afterAnd), 0, accuracy: 1e-9)
     }
 
     @MainActor
