@@ -1830,7 +1830,7 @@ private final class SuggestionButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let rect = bounds.insetBy(dx: 2, dy: 2)
+        let rect = CGRect(x: 2, y: 1, width: max(0, bounds.width - 4), height: max(0, bounds.height - 4))
         highlightView.frame = rect
         highlightView.layer.cornerRadius = min(rect.height * 0.31, rect.width * 0.31)
     }
