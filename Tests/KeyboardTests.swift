@@ -3974,6 +3974,7 @@ final class ContextualPredictionTests: XCTestCase {
         let host = MockKeyboardHost()
         host.capitalization = .none
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
@@ -4321,6 +4322,7 @@ final class ContextualPredictionTests: XCTestCase {
 
         let host = MockKeyboardHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: dictionary)
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()

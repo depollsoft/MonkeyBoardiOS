@@ -621,6 +621,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         if UITestSupport.isEnabled {
             Task.detached(priority: .userInitiated) { [weak self] in
                 _ = SwipeLexicon.shared
+                _ = ContextLanguageModel.shared
                 await MainActor.run { self?.lexiconReady = true }
             }
         }
