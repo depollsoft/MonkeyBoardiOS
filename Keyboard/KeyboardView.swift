@@ -1525,6 +1525,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
+            var pendingRun: (text: String, document: UUID?, inserted: String)?
             if case let .insert(value) = edit, key.isLetter || key == .space,
                preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
                host.afterCursor?.isEmpty != false {
@@ -1532,11 +1533,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 let previousRun = typedRun.flatMap { run in
                     run.matches(before: before, document: document) ? run.text : nil
                 } ?? ""
-                typedRun = TypedRun(text: String((previousRun + value).suffix(20)), document: document,
-                                    expectedBeforeHash: ((before ?? "") + value).hashValue)
-            } else {
-                typedRun = nil
+                pendingRun = (String((previousRun + value).suffix(20)), document, value)
             }
+            typedRun = nil
             if case let .insert(value) = edit, [".", ",", "!", "?", ":", ";", "…"].contains(value),
                let suffix = autoSpaceContext, host.beforeCursor?.hasSuffix(suffix) == true,
                !host.hasSelection {
@@ -1544,8 +1543,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             }
             autoSpaceContext = nil
             host.apply(edit)
+            let updatedBefore = host.beforeCursor
+            // Hosts can slide their visible window on insertion. Accept only
+            // the expected edit, possibly clipped on the left, then validate
+            // future events against the whole window actually returned.
+            if let pendingRun, let updatedBefore, host.documentIdentifier == pendingRun.document,
+               updatedBefore.hasSuffix(pendingRun.text),
+               ((before ?? "") + pendingRun.inserted).hasSuffix(updatedBefore) {
+                typedRun = TypedRun(text: pendingRun.text, document: pendingRun.document,
+                                    expectedBeforeHash: updatedBefore.hashValue)
+            }
             recordTap(key: key, edit: edit, at: point)
-            state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
+            state.updateCapitalization(before: updatedBefore, style: preferences.autoCapitalize ? host.capitalization : .none)
         }
         let context = wordContext
         suggestions.update(context, autoCorrect: canAutoCorrect,

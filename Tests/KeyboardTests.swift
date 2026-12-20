@@ -2741,7 +2741,15 @@ private final class StubTouch: UITouch {
 @MainActor
 private final class MockKeyboardHost: KeyboardHost {
     var documentIdentifier: UUID?
-    var beforeCursor: String? = ""
+    var contextLimit: Int?
+    private var fullBefore: String? = ""
+    var beforeCursor: String? {
+        get {
+            guard let contextLimit, let fullBefore else { return fullBefore }
+            return String(fullBefore.suffix(contextLimit))
+        }
+        set { fullBefore = newValue }
+    }
     var afterCursor: String? = ""
     var hasSelection = false
     var capitalization: UITextAutocapitalizationType = .sentences
@@ -2758,7 +2766,7 @@ private final class MockKeyboardHost: KeyboardHost {
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
     func dismissKeyboard() {}
     func apply(_ edit: TypingState.Edit) {
-        var text = beforeCursor ?? ""
+        var text = fullBefore ?? ""
         switch edit {
         case .insert(let value): text.append(value)
         case .delete: if !text.isEmpty { text.removeLast() }
@@ -2766,7 +2774,7 @@ private final class MockKeyboardHost: KeyboardHost {
             if text.last == " " { text.removeLast() }
             text.append(". ")
         }
-        beforeCursor = text
+        fullBefore = text
     }
     var cursorMoves = [Int]()
     func moveCursor(by offset: Int) { cursorMoves.append(offset) }
@@ -4744,6 +4752,20 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Its going")
         try press(.space)
         XCTAssertEqual(host.beforeCursor, "Its going ")
+
+        // The practice host exposes a sliding 100-character window.
+        let message = String(repeating: "Some earlier text. ", count: 8)
+        host.contextLimit = 100
+        begin(message)
+        try type("ill be")
+        keyboard.sync()
+        await bar.pendingUpdate()
+        XCTAssertTrue(bar.visibleButtons.contains { $0.title(for: .normal) == "I'll be" })
+        try press(.space)
+        host.contextLimit = nil
+        XCTAssertEqual(host.beforeCursor, message + "I'll be ")
+        try press(.backspace)
+        XCTAssertEqual(host.beforeCursor, message + "Ill be")
 
         // A replacement in the same document can preserve every letter we typed.
         begin()
