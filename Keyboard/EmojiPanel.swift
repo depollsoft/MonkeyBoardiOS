@@ -400,7 +400,7 @@ private struct EmojiQuery {
         case .delete:
             before = String(before.dropLast(max(1, swipeLength)))
         case .insert(let value):
-            insert(swipeLength > 0 && key.isLetter ? " " + value : value)
+            guard insert(swipeLength > 0 && key.isLetter ? " " + value : value) > 0 else { return }
         default:
             return
         }
@@ -410,16 +410,20 @@ private struct EmojiQuery {
     mutating func insertSwipe(_ words: [String]) -> Bool {
         guard let swipe = SwipeInsertion(words: words, before: before, after: after,
                                          shift: state.shift, selected: false) else { return false }
-        let previous = before.count
-        insert(swipe.text)
-        swipeLength = before.count - previous
+        let inserted = insert(swipe.text)
+        // A decoded swipe at the limit is handled. Don't fall back to a tap
+        // or replace the undo length of the last successful swipe.
+        guard inserted > 0 else { return true }
+        swipeLength = inserted
         state.movedCursor()
         state.updateCapitalization(before: before, style: .none)
         return true
     }
 
-    private mutating func insert(_ value: String) {
-        before += value.prefix(max(0, 40 - text.count))
+    private mutating func insert(_ value: String) -> Int {
+        let accepted = value.prefix(max(0, 40 - text.count))
+        before += accepted
+        return accepted.count
     }
 
     mutating func moveCursor(by offset: Int) {

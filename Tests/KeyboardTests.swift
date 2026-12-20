@@ -5044,6 +5044,33 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Keep me")
     }
 
+    @MainActor
+    func testFullEmojiQueryPreservesSwipeUndoAfterRejectedInput() throws {
+        let panel = EmojiPanel(preferences: KeyboardPreferences())
+        let field = try XCTUnwrap(panel.subviews.first { $0.accessibilityIdentifier == "emoji.search" } as? UIButton)
+        field.sendActions(for: .touchUpInside)
+        let prefix = String(repeating: "a", count: 36)
+        panel.press(.text(prefix))
+
+        XCTAssertTrue(panel.insertSwipe(["cat"]))
+        XCTAssertEqual(field.accessibilityValue, prefix + " cat")
+        XCTAssertTrue(panel.insertSwipe(["dog"]), "A decoded swipe at the limit must not fall back to a tap")
+        XCTAssertEqual(field.accessibilityValue, prefix + " cat")
+        panel.press(.backspace)
+        XCTAssertEqual(field.accessibilityValue, prefix)
+
+        // A swipe that only partly fits must undo exactly what was inserted.
+        let clear = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Clear search" } as? UIButton)
+        clear.sendActions(for: .touchUpInside)
+        panel.press(.text(prefix))
+        XCTAssertTrue(panel.insertSwipe(["cats"]))
+        XCTAssertEqual(field.accessibilityValue, prefix + " cat")
+        panel.press(.text("s"))
+        XCTAssertEqual(field.accessibilityValue, prefix + " cat")
+        panel.press(.backspace)
+        XCTAssertEqual(field.accessibilityValue, prefix)
+    }
+
     func testEmojiAndClipboardLeaveRoomForTyping() {
         for width in [320.0, 375, 390, 466, 640, 669, 801, 951, 1024] {
             for tools in ToolPlacement.allCases {
