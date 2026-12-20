@@ -243,7 +243,7 @@ struct SurroundingContext: Equatable, Sendable {
 }
 
 /// Compact on-device n-gram and POS language model loaded from ContextModel.bin.
-/// Uses flat sorted arrays for <1 MB RAM usage and sub-microsecond lookups.
+/// Flat sorted arrays support binary search without building per-phrase objects.
 struct ContextLanguageModel: Sendable {
     static let shared: ContextLanguageModel = {
         let url = Bundle(for: ContextModelResources.self).url(forResource: "ContextModel", withExtension: "bin")
@@ -267,6 +267,8 @@ struct ContextLanguageModel: Sendable {
     private let posMatrix: [Double] // 8x8 flattened row-major
     private let bigramKeys: [UInt32]
     private let bigramScores: [UInt8]
+    private let predecessorOffsets: [Int]
+    private let predecessors: [UInt16]
     private let trigramKeys: [UInt64]
     private let trigramScores: [UInt8]
     private let logMin: Double
@@ -279,6 +281,8 @@ struct ContextLanguageModel: Sendable {
         posMatrix = Array(repeating: 0, count: 64)
         bigramKeys = []
         bigramScores = []
+        predecessorOffsets = []
+        predecessors = []
         trigramKeys = []
         trigramScores = []
         logMin = -11.5
@@ -324,6 +328,7 @@ struct ContextLanguageModel: Sendable {
             let version = readUInt16(4)
             guard version == 1 else { return nil }
             let vocabCount = Int(readUInt32(6))
+            guard vocabCount <= Int(UInt16.max) else { return nil }
             let bigramCount = Int(readUInt32(10))
             let trigramCount = Int(readUInt32(14))
             let lmin = Double(readFloat32(18))
@@ -363,6 +368,7 @@ struct ContextLanguageModel: Sendable {
             for i in 0..<bigramCount {
                 let w1 = readUInt16(offset)
                 let w2 = readUInt16(offset + 2)
+                guard w1 < vocabCount, w2 < vocabCount else { return nil }
                 bKeys[i] = (UInt32(w1) << 16) | UInt32(w2)
                 bScores[i] = base[offset + 4]
                 offset += 5
@@ -374,6 +380,7 @@ struct ContextLanguageModel: Sendable {
                 let w1 = readUInt16(offset)
                 let w2 = readUInt16(offset + 2)
                 let w3 = readUInt16(offset + 4)
+                guard w1 < vocabCount, w2 < vocabCount, w3 < vocabCount else { return nil }
                 tKeys[i] = (UInt64(w1) << 32) | (UInt64(w2) << 16) | UInt64(w3)
                 tScores[i] = base[offset + 6]
                 offset += 7
@@ -389,6 +396,21 @@ struct ContextLanguageModel: Sendable {
         self.posMatrix = parsed.posMatrix
         self.bigramKeys = parsed.bigramKeys
         self.bigramScores = parsed.bigramScores
+
+        // Invert the pairs once. Editing before a word can then consider candidates
+        // from either side without scanning the entire model on each keystroke.
+        var offsets = Array(repeating: 0, count: parsed.vocab.count + 1)
+        for key in parsed.bigramKeys { offsets[Int(key & 0xffff) + 1] += 1 }
+        for i in 1..<offsets.count { offsets[i] += offsets[i - 1] }
+        self.predecessorOffsets = offsets
+        var heads = Array(repeating: UInt16(0), count: parsed.bigramKeys.count)
+        for key in parsed.bigramKeys {
+            let tail = Int(key & 0xffff)
+            heads[offsets[tail]] = UInt16(key >> 16)
+            offsets[tail] += 1
+        }
+        self.predecessors = heads
+
         self.trigramKeys = parsed.trigramKeys
         self.trigramScores = parsed.trigramScores
         self.logMin = parsed.logMin
@@ -608,6 +630,15 @@ struct ContextLanguageModel: Sendable {
         return scored
     }
 
+    // The two histories predict the same event. Interpolate their probabilities
+    // (4:1 in favor of the longer history) instead of adding log gains, which
+    // rewarded even weak three-word matches twice. The common denominator
+    // cancels for ranking. Zero means no evidence above the model floor.
+    private func combinedGain(bigram: Double, trigram: Double) -> Double {
+        guard trigram > 0 else { return bigram }
+        return log(exp(bigram) + 4 * exp(trigram))
+    }
+
     /// Returns a contextual fit score in nats (higher = better match to surrounding words).
     /// Zero means neutral/no contextual evidence; negative values indicate mild grammatical clash.
     func contextualFit(for candidate: String, in context: SurroundingContext) -> Double {
@@ -645,7 +676,7 @@ struct ContextLanguageModel: Sendable {
                 if let p2ID {
                     let triQ = trigramScore(w1: p2ID, w2: p1ID, w3: cID)
                     if triQ > 0 {
-                        leftLexical += 0.55 * max(0, dequantize(triQ) - logMin)
+                        leftLexical = combinedGain(bigram: leftLexical, trigram: dequantize(triQ) - logMin)
                     }
                 }
             }
@@ -760,61 +791,26 @@ struct ContextLanguageModel: Sendable {
             }
         }
 
-        func addTrigramSuccessors(of firstID: UInt16, _ secondID: UInt16, weight: Double) {
-            let range = trigramRange(forFirst: firstID, second: secondID)
-            for idx in range {
-                let w3 = UInt16(trigramKeys[idx] & 0xFFFF)
-                guard w3 >= 2 else { continue }
-                let val = weight * max(0, dequantize(trigramScores[idx]) - logMin)
-                scores[w3, default: 0] += val
-            }
-        }
-
-        if context.atSentenceStart {
+        if context.atSentenceStart || context.afterClauseBreak {
             addBigramSuccessors(of: Self.bosID, weight: 0.75)
         } else if let p1 = context.previous1, let p1ID = wordToID[p1] {
-            let clauseScale = context.afterClauseBreak ? 0.35 : 1.0
-            addBigramSuccessors(of: p1ID, weight: clauseScale)
-            if !context.afterClauseBreak {
-                let p2ID: UInt16?
-                if let p2 = context.previous2 {
-                    p2ID = wordToID[p2]
-                } else {
-                    p2ID = Self.bosID
-                }
-                if let p2ID {
-                    addTrigramSuccessors(of: p2ID, p1ID, weight: 0.75)
+            addBigramSuccessors(of: p1ID, weight: 1)
+            let p2ID = context.previous2 == nil ? Self.bosID : context.previous2.flatMap { wordToID[$0] }
+            if let p2ID {
+                for idx in trigramRange(forFirst: p2ID, second: p1ID) {
+                    let w3 = UInt16(trigramKeys[idx] & 0xffff)
+                    guard w3 >= 2 else { continue }
+                    scores[w3] = combinedGain(bigram: scores[w3] ?? 0, trigram: dequantize(trigramScores[idx]) - logMin)
                 }
             }
         }
 
-        // Boost candidates that also bridge cleanly into the following word when editing mid-sentence.
-        // If left context was unknown and produced no candidates, seed directly from bigram predecessors
-        // of the following word so right context works independently of left-word coverage.
-        if !context.beforeClauseBreak, let n1 = context.next1, let n1ID = wordToID[n1] {
-            if scores.isEmpty {
-                let n2ID = context.next2.flatMap { wordToID[$0] }
-                for idx in 0..<bigramKeys.count {
-                    let key = bigramKeys[idx]
-                    guard UInt16(key & 0xFFFF) == n1ID else { continue }
-                    let w1 = UInt16(key >> 16)
-                    guard w1 >= 2 else { continue }
-                    var score = 0.85 * max(0, dequantize(bigramScores[idx]) - logMin)
-                    if let n2ID {
-                        let rightTriQ = trigramScore(w1: w1, w2: n1ID, w3: n2ID)
-                        if rightTriQ > 0 {
-                            score += 0.45 * max(0, dequantize(rightTriQ) - logMin)
-                        }
-                    }
-                    scores[w1, default: 0] += score
-                }
-            } else {
-                for (candID, current) in scores {
-                    let rightQ = bigramScore(w1: candID, w2: n1ID)
-                    if rightQ > 0 {
-                        scores[candID] = current + 0.85 * max(0, dequantize(rightQ) - logMin)
-                    }
-                }
+        // Include words seen only on the right, even if some left matches exist.
+        // Score the union with the same two-sided evidence as prefix completions.
+        if !context.beforeClauseBreak, let next = context.next1, let id = wordToID[next] {
+            for head in predecessors(of: id) where head >= 2 { scores[head] = 0 }
+            for candidate in scores.keys {
+                scores[candidate] = contextualFit(for: vocab[Int(candidate)], in: context)
             }
         }
 
@@ -879,17 +875,10 @@ struct ContextLanguageModel: Sendable {
             }
         }
 
-        // Seed from bigram predecessors of the following word when left context had no matches.
-        if candidateIDs.isEmpty, !context.beforeClauseBreak, let n1 = context.next1, let n1ID = wordToID[n1] {
-            for idx in 0..<bigramKeys.count {
-                let key = bigramKeys[idx]
-                guard UInt16(key & 0xFFFF) == n1ID else { continue }
-                let w1 = UInt16(key >> 16)
-                guard w1 >= 2 else { continue }
-                let w = vocab[Int(w1)]
-                if w.hasPrefix(lowerPrefix) && w != lowerPrefix {
-                    candidateIDs.insert(w1)
-                }
+        if !context.beforeClauseBreak, let next = context.next1, let id = wordToID[next] {
+            for head in predecessors(of: id) where head >= 2 {
+                let word = vocab[Int(head)]
+                if word.hasPrefix(lowerPrefix) && word != lowerPrefix { candidateIDs.insert(head) }
             }
         }
 
@@ -918,6 +907,10 @@ struct ContextLanguageModel: Sendable {
         if lower.hasPrefix("i'") { return "I" + lower.dropFirst() }
         if let canonical = SwipeLexicon.canonicalCompletions[lower] { return canonical }
         return lower
+    }
+
+    private func predecessors(of id: UInt16) -> ArraySlice<UInt16> {
+        predecessors[predecessorOffsets[Int(id)]..<predecessorOffsets[Int(id) + 1]]
     }
 
     private func bigramRange(forFirst w1: UInt16) -> Range<Int> {

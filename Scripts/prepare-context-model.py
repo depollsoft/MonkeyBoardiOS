@@ -5,6 +5,7 @@ Sources (see Keyboard/Words.md for full attribution and licenses):
 - SymSpell English bigram dictionary (MIT; derived from Google Books Ngrams CC BY 3.0 + SCOWL)
 - Google Books Ngram Frequency v3 lists (CC BY 3.0, via orgtre/google-books-ngram-frequency)
 - Keyboard/English.txt (CC BY-SA 4.0) for vocabulary filtering
+- Topical-Chat conversations (train split only)
 - Curated conversational/mobile contractions and everyday phrases
 
 Usage:
@@ -15,11 +16,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import math
 import re
 import struct
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 MAGIC = b"MKLM"
@@ -859,6 +861,8 @@ CONVERSATIONAL_TRIGRAMS: list[tuple[str, str, str, int]] = [
 
 def load_allowed_words(english_txt: Path) -> set[str]:
     allowed = {"i", "a", BOS, EOS}
+    allowed.update(CONTRACTION_JOINS.values())
+    allowed.update("where's when's that'll it'll there'll what'll who'll y'all would've could've should've might've must've needn't mustn't".split())
     for line in english_txt.read_text(encoding="utf-8").splitlines():
         w = line.strip().lower()
         if w and w not in EXCLUDED_WORDS:
@@ -872,7 +876,10 @@ def normalize_gb_tokens(raw_tokens: list[str]) -> list[str]:
     out: list[str] = []
     i = 0
     while i < len(tokens):
-        if i + 1 < len(tokens) and (tokens[i], tokens[i + 1]) in CONTRACTION_JOINS:
+        if i + 2 < len(tokens) and tokens[i + 1] == "'" and (tokens[i], "'" + tokens[i + 2]) in CONTRACTION_JOINS:
+            out.append(CONTRACTION_JOINS[(tokens[i], "'" + tokens[i + 2])])
+            i += 3
+        elif i + 1 < len(tokens) and (tokens[i], tokens[i + 1]) in CONTRACTION_JOINS:
             out.append(CONTRACTION_JOINS[(tokens[i], tokens[i + 1])])
             i += 2
         else:
@@ -994,12 +1001,111 @@ def compute_pos_matrix(bigrams: dict[tuple[str, str], int], pos_masks: dict[str,
     return matrix
 
 
+# Short logistical messages are sparse in both books and topic-driven chats.
+# Give these common continuations a prior, using the same count scale as above.
+MESSAGE_CONTINUATIONS = {
+    "let's": "go see do meet get make try talk grab start plan say find check",
+    "can you": "help send please tell check call get",
+    "could you": "please send help let tell",
+    "can we": "meet talk get go do",
+    "please": "let send call check help",
+    "please let": "me us",
+    "let's meet": "at up tomorrow",
+    "i'm on": "my the",
+    "on my": "way phone own",
+    "i'm running": "late behind",
+    "running late": "for today",
+    "be right": "back there",
+    "i'll be": "there back right home",
+    "i'll call": "you back",
+    "call me": "back when later",
+    "talk to": "you me",
+    "to you": "later soon",
+    "see you": "soon later there tomorrow",
+    "i miss": "you it",
+    "i love": "you it that",
+    "happy": "birthday to new",
+    "happy birthday": "to hope",
+    "where are": "you we they",
+    "what are": "you your we",
+    "what time": "is are do should",
+    "where's": "the my your",
+    "how's it": "going looking",
+    "thank you": "for so very",
+    "thanks for": "the your helping letting",
+    "hey": "there how everyone",
+    "my": "own phone friend way",
+    "your": "own phone name help",
+    "are you": "going sure ready free",
+    "have a": "good great nice",
+    "we can": "do go meet try",
+    "i want": "to you a",
+    "want to": "go get see do",
+    "need to": "get go do",
+    "cup of": "coffee tea",
+    "i think": "it's that we",
+    "it's": "not a the going been just so raining",
+    "we're": "going not almost ready",
+    "i'll": "be see get let call",
+    "i'd": "like love rather",
+    "we'd": "like love better",
+    "could've": "been done had",
+    "would've": "been done liked",
+    "should've": "been done said",
+}
+
+
+def add_message_counts(bigrams: dict, trigrams: dict) -> None:
+    for history, choices in MESSAGE_CONTINUATIONS.items():
+        for rank, word in enumerate(choices.split()):
+            key = (*history.split(), word)
+            counts = bigrams if len(key) == 2 else trigrams
+            counts[key] = max(counts[key], int(950_000_000 / (1 + 0.30 * rank)))
+
+
+def add_dialogue_counts(path: Path, allowed: set[str], bigrams: dict, trigrams: dict) -> None:
+    """Blend repeated English chat patterns into the book counts, without storing messages."""
+    # Count a phrase at most once per conversation. People repeat the same topic,
+    # names and facts across turns. Requiring several independent conversations
+    # also filters isolated misspellings. Keep the curated evidence for ambiguous
+    # spellings that frequently lose their apostrophe in the chat data itself.
+    noisy = {"lets", "its", "ill", "id", "wed", "well", "were", "hell", "shed", "shell"}
+    vocabulary = allowed - noisy
+    pairs = Counter()
+    triples = Counter()
+    token = re.compile(r"[a-z]+(?:'[a-z]+)*|[^\sa-z]+")
+    for conversation in json.loads(path.read_text(encoding="utf-8")).values():
+        seen_pairs = set()
+        seen_triples = set()
+        for turn in conversation["content"]:
+            prev2, prev1 = None, BOS
+            for word in token.findall(turn["message"].lower().replace("’", "'")):
+                if word not in vocabulary:
+                    # Unknown words and punctuation interrupt the chain. Never
+                    # stitch together fragments on opposite sides of a gap.
+                    prev2, prev1 = None, BOS if word in (".", "!", "?") else None
+                    continue
+                if prev1 is not None:
+                    seen_pairs.add((prev1, word))
+                    if prev2 is not None:
+                        seen_triples.add((prev2, prev1, word))
+                prev2, prev1 = prev1, word
+        pairs.update(seen_pairs)
+        triples.update(seen_triples)
+
+    # Match the scale of the book counts while bounding the influence of
+    # recurring conversation prompts. Sort ties for reproducible pruning.
+    for counts, target in ((pairs, bigrams), (triples, trigrams)):
+        for key in sorted(k for k, n in counts.items() if n >= 6):
+            target[key] += min(counts[key], 1_000) * 1_000_000
+
+
 def build_model(
     english_txt: Path,
     data_dir: Path,
     output_path: Path,
-    max_bigrams: int = 60_000,
-    max_trigrams: int = 10_000,
+    max_bigrams: int = 95_000,
+    max_trigrams: int = 50_000,
 ) -> None:
     allowed = load_allowed_words(english_txt)
     pos_masks = load_pos_masks(data_dir / "1grams_pos.csv", allowed)
@@ -1018,6 +1124,8 @@ def build_model(
         w1, w2 = parts[0].lower(), parts[1].lower()
         if is_valid_token(w1, allowed) and is_valid_token(w2, allowed):
             raw_bigrams[(w1, w2)] += int(parts[2])
+
+    web_counts = dict(raw_bigrams)
 
     # 2. Load Google Books 2-grams, 3-grams, 4-grams (English + Fiction, weighted toward dialogue).
     gb_scale = 8.0  # align Google Books 2010-2019 scale with SymSpell total scale
@@ -1091,6 +1199,16 @@ def build_model(
                     elif len(variant) == 4 and all(is_valid_token(t, allowed) for t in variant):
                         raw_trigrams[(variant[0], variant[1], variant[2])] += int(freq * 0.45)
                         raw_trigrams[(variant[1], variant[2], variant[3])] += int(freq * 0.45)
+
+    add_dialogue_counts(data_dir / "train.json", allowed, raw_bigrams, raw_trigrams)
+
+    # Extremely frequent web boilerplate like "please upgrade" and "my products"
+    # otherwise beats ordinary prose. Keep these pairs as backoff evidence but
+    # compress their counts unless another corpus also supports them.
+    for pair, count in web_counts.items():
+        if count == raw_bigrams[pair] and count > 60_000_000:
+            raw_bigrams[pair] = 60_000_000 + int(10_000_000 * math.log(count / 60_000_000))
+    add_message_counts(raw_bigrams, raw_trigrams)
 
     # 3. Blend in curated conversational phrases & contractions.
     for w1, w2, weight in CONVERSATIONAL_BIGRAMS:
@@ -1240,8 +1358,8 @@ def main() -> int:
         type=Path,
         default=Path(__file__).resolve().parents[1] / "Keyboard/ContextModel.bin",
     )
-    parser.add_argument("--max-bigrams", type=int, default=60_000)
-    parser.add_argument("--max-trigrams", type=int, default=10_000)
+    parser.add_argument("--max-bigrams", type=int, default=95_000)
+    parser.add_argument("--max-trigrams", type=int, default=50_000)
     args = parser.parse_args()
     build_model(args.english, args.data_dir, args.output, args.max_bigrams, args.max_trigrams)
     return 0
