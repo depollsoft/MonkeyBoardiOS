@@ -13,10 +13,17 @@ enum DictationSpacing {
         return !["a.m.", "p.m.", "e.g.", "i.e.", "dr.", "mr.", "mrs.", "ms.", "prof.", "vs."].contains(word.lowercased())
     }
 
-    static func needsSpace(between left: String, and right: String) -> Bool {
+    static func isDotPrefixedWord(_ text: some StringProtocol) -> Bool {
+        guard text.first == ".", let second = text.dropFirst().first else { return false }
+        return second.isLetter || second == "_"
+    }
+
+    static func needsSpace(between left: String, and right: some StringProtocol) -> Bool {
         guard let last = left.last, let first = right.first,
               !last.isWhitespace, !first.isWhitespace else { return false }
-        if "([{“‘$€£¥".contains(last) || ",.;:!?…%)]}”’".contains(first) { return false }
+        if "([{“‘$€£¥".contains(last) { return false }
+        if first == "." { return isDotPrefixedWord(right) }
+        if ",;:!?…%)]}”’".contains(first) { return false }
         if last == "-" && left.dropLast().last?.isLetter == true && first.isLetter { return false }
         if first == "'" && isContraction(right.dropFirst()) { return false }
         if first == "\"" || first == "'" {
@@ -31,7 +38,7 @@ enum DictationSpacing {
         return true
     }
 
-    private static func isContraction(_ suffix: Substring) -> Bool {
+    private static func isContraction(_ suffix: some StringProtocol) -> Bool {
         ["s", "d", "m", "t", "re", "ll", "ve"].contains(suffix.prefix(while: \.isLetter).lowercased())
     }
 
@@ -51,9 +58,7 @@ enum DictationSpacing {
                 continue
             }
             if pendingSpace {
-                // Look ahead only for ambiguous straight quotes and split contractions.
-                let right = (char == "'" || char == "\"") ? String(text[index...].prefix(5)) : String(char)
-                if needsSpace(between: output, and: right) {
+                if needsSpace(between: output, and: text[index...]) {
                     output.append(" ")
                     inAddress = false
                 }

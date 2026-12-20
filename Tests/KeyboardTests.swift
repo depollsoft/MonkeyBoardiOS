@@ -3753,6 +3753,8 @@ final class DictationTests: XCTestCase {
         let text = try XCTUnwrap(transcript(in: panel))
         for (final, partial, expected) in [
             ("Hello", ", world !", "Hello, world!"),
+            ("Use", ".NET", "Use .NET"),
+            ("Open ", " .env", "Open .env"),
             ("Hello", " ,world !Next", "Hello, world! Next"),
             ("Open", "https://example.org/?key=a:b", "Open https://example.org/?key=a:b"),
             ("Wait ", "  ... really ?", "Wait... really?"),
@@ -3799,6 +3801,87 @@ final class DictationTests: XCTestCase {
         legacy.record("", isFinal: true)
         legacy.record(", please.", isFinal: true)
         XCTAssertEqual(legacy.fullText, "Call me, please.")
+    }
+
+    func testDictationKeepsInvertedStatementsAndUncorrectedDaysIntact() {
+        for sentence in [
+            "Under no circumstances can you leave early.",
+            "At no point did we agree to that.",
+            "I told you under no circumstances can you leave early.",
+            "Only after the last test can you leave.",
+            "Never in my life have we been so lucky.",
+            "Stop. On no account are you to open the door.",
+            "By next Friday I'll have finished the report.",
+            "Early next Monday we’re leaving for London."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(sentence), sentence)
+        }
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput(
+            "Under no circumstances. Can you leave early?", forDraft: "Under no circumstances can you leave early."
+        ))
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I finished the report can you review it"),
+                       "I finished the report. Can you review it?")
+    }
+
+    func testAmbiguousNumericClausesAreNotCorrections() {
+        for sentence in [
+            "We ordered two. Actually three people came.",
+            "We ordered two. Actually, three new people arrived.",
+            "We asked for 5, actually 3 people showed up.",
+            "We ordered two tickets. Actually three tickets were available.",
+            "We ordered two. Actually three came."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(sentence), sentence)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("We ordered two. Actually three."), "We ordered three.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("We ordered two tickets, actually three tickets."),
+                       "We ordered three tickets.")
+    }
+
+    func testDictationRepairsPreserveUnitsAndWholeTimes() {
+        for (spoken, expected) in [
+            ("The tax is 5% of the price, correction 10%.", "The tax is 10% of the price."),
+            ("Add 2% to the total, make that 3.5%!", "Add 3.5% to the total!"),
+            ("Meet at three PM, no, four thirty.", "Meet at four thirty PM."),
+            ("Can we meet at 3 PM, no, 430?", "Can we meet at 4:30 PM?"),
+            ("can we meet at 3 no 4 no 5", "Can we meet at 5?"),
+            ("Meet at three thirty PM, no, four forty five.", "Meet at four forty five PM."),
+            ("Meet at three PM, no, four thirty AM.", "Meet at four thirty AM."),
+            ("Can we meet at three p.m., no, four thirty tomorrow", "Can we meet at four thirty p.m. tomorrow?"),
+            ("Meet at three PM, no, four. Five people will come.", "Meet at four PM. Five people will come.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+    }
+
+    func testDictationPreservesPeriodAsANoun() {
+        for sentence in [
+            "We went through a difficult period.", "Her recovery period lasted six weeks.",
+            "They had a very busy period.", "Our adjustment period ended yesterday.",
+            "We had a period of heavy rain.", "I need another quiet period."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(sentence), sentence)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I have my notes period let's start"), "I have my notes. Let's start.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("we are ready period let's go"), "We are ready. Let's go.")
+    }
+
+    func testDictationPreservesTechnicalTokenBoundariesAndCase() {
+        for token in [".NET", ".env", ".gitignore", ".env.local"] {
+            let text = "Use " + token
+            XCTAssertEqual(DictationSpacing.join("Use", token), text)
+            XCTAssertEqual(DictationSpacing.normalize(text), text)
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim(text), text)
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text + ".")
+        }
+        for path in ["example.com/AbC", "Sources/Folder/FILE", "/Users/Alex/README", "./Local/Notes"] {
+            XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Open " + path.lowercased() + ".",
+                                                                forDraft: "Open " + path + "."))
+            XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Open " + path + ".",
+                                                               forDraft: "open " + path))
+        }
+        XCTAssertEqual(DictationSpacing.normalize("Hello . Next ."), "Hello. Next.")
+        XCTAssertEqual(DictationSpacing.normalize("Version 3 .5"), "Version 3.5")
     }
 
     func testRamblerSpokenRepairsSurviveAutomaticPunctuation() {

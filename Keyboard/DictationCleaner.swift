@@ -193,6 +193,9 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             for mark: Character in ["?", "!"] where before.filter({ $0 == mark }).count > after.filter({ $0 == mark }).count {
                 return false
             }
+            if !before.contains("?"), after.contains("?"), RuleBasedDictationCleaner.hasLimitingOpening(before) {
+                return false
+            }
             if literalTokens(in: before) != literalTokens(in: after) { return false }
             let original = proofreadWords(before)
             let revised = proofreadWords(after)
@@ -214,8 +217,11 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
 
     private static func literalTokens(in line: String) -> [String] {
         line.split(whereSeparator: \.isWhitespace).compactMap { word in
-            guard word.contains("://") || word.contains("@") || word.contains("_") else { return nil }
-            return word.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"“”()"))
+            guard word.contains("/") || word.contains("@") || word.contains("_")
+                    || DictationSpacing.isDotPrefixedWord(word) else { return nil }
+            // A leading dot can be part of a path. Strip sentence punctuation only at the end.
+            let literal = word.drop { "\"“(".contains($0) }
+            return String(literal.dropLast(literal.reversed().prefix { ".,;:!?\"”)".contains($0) }.count))
         }
     }
 
@@ -350,6 +356,25 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         return text
     }
 
+    /// In "her recovery period" or "a very difficult period", the determiner
+    /// belongs to the noun even when one or more modifiers intervene.
+    private static func isLiteralPeriod(after words: [String], before next: String?) -> Bool {
+        let determiners: Set<String> = [
+            "a", "an", "the", "this", "that", "another", "each", "every", "any", "some",
+            "my", "your", "his", "her", "its", "our", "their"
+        ]
+        // A fresh sentence after "period" is evidence for a spoken command,
+        // even if the preceding statement happens to end with a noun.
+        if let next, questionPronounSubjects.contains(next) ||
+            ["let's", "let’s", "please", "then", "call", "send", "tell", "thanks"].contains(next) {
+            return false
+        }
+        let modifiers = words.reversed().prefix(3).prefix { !DictationSpacing.endsSentence($0) }
+        if modifiers.contains(where: { determiners.contains($0.lowercased()) }) { return true }
+        guard let next else { return false }
+        return ["of", "is", "was", "has", "will", "ends", "lasts", "ended", "lasted"].contains(next)
+    }
+
     /// Apple may have already converted commands to marks. Handle the remaining
     /// spoken forms in Clean only, avoiding common literal uses such as "a comma".
     private static func applySpokenPunctuation(_ input: String) -> String {
@@ -373,10 +398,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 let phrase = tokens[i..<(i + count)].joined(separator: " ").lowercased().trimmingCharacters(in: .punctuationCharacters)
                 let previous = output.last?.lowercased().trimmingCharacters(in: .punctuationCharacters) ?? ""
                 let next = tokens.dropFirst(i + count).first?.lowercased()
-                let literalPeriod = phrase == "period" && (
-                    output.dropLast().last?.lowercased() == "the" ||
-                    next.map { ["of", "is", "was", "has", "will", "ends"].contains($0) } == true
-                )
+                let literalPeriod = phrase == "period" && isLiteralPeriod(after: output, before: next)
                 if let mark = commands[phrase], !literal.contains(previous), !literalPeriod,
                    !token.hasPrefix("“"), !token.hasPrefix("\""),
                    (!output.isEmpty || i + count == tokens.count) {
@@ -464,6 +486,21 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         }.joined(separator: "\n")
     }
 
+    /// Negative and restrictive adverbials put an auxiliary before its
+    /// subject even in a statement ("Only after lunch can we leave").
+    static func hasLimitingOpening(_ clause: String) -> Bool {
+        let words = clause.lowercased().split { !$0.isLetter }
+        guard let first = words.first else { return false }
+        if ["never", "not", "no", "nowhere", "rarely", "seldom", "only", "hardly",
+            "scarcely", "neither", "nor", "little", "barely"].contains(first) { return true }
+        // This construction can also follow reported speech, as in
+        // "I told you under no circumstances can you leave".
+        return words.indices.contains { i in
+            ["at", "by", "for", "in", "on", "to", "under", "with", "from"].contains(words[i])
+                && words[(i + 1)...].prefix(2).contains("no")
+        }
+    }
+
     /// A new direct question after a statement is a common missing boundary
     /// when the speaker does not pause ("I sent the link can you check it").
     private static func separateQuestions(_ input: String) -> String {
@@ -483,6 +520,8 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 guard i - start >= 3, i + 2 < words.count,
                       ["can", "could", "would", "did", "do", "have", "are", "will"].contains(words[i].lowercased()),
                       ["you", "we"].contains(words[i + 1].lowercased()) else { continue }
+                let preceding = words[start..<i].joined(separator: " ")
+                guard !hasLimitingOpening(preceding) else { continue }
                 if words[i - 1].lowercased() == "and", i - start > 3 {
                     // A separate request is often run into the previous thought:
                     // "I sent the link and can you check it".
@@ -498,7 +537,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                         "which", "time", "often", "long", "much", "many", "else", "only", "that", "than", "as",
                         "whether", "well", "please", "now", "hey", "oh", "can", "could", "should", "would", "will"].contains(words[i - 1].lowercased()),
                       words[i - 1].last?.isPunctuation != true,
-                      !isLikelyQuestion(words[start..<i].joined(separator: " "))
+                      !isLikelyQuestion(preceding)
                 else { continue }
                 words[i - 1] += "."
                 start = i
@@ -590,7 +629,8 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     /// address or identifier containing "i" or "dont" must survive verbatim.
     private static func formatWord(_ token: String, smart: Bool, atStart: Bool) -> String {
         let word = token.trimmingCharacters(in: .punctuationCharacters)
-        guard !word.isEmpty, !token.contains("@"), !token.hasPrefix("#"), let range = token.range(of: word),
+        guard !word.isEmpty, !DictationSpacing.isDotPrefixedWord(token),
+              !token.contains("@"), !token.hasPrefix("#"), let range = token.range(of: word),
               word.allSatisfy({ $0.isLetter || "'’-".contains($0) }) else { return token }
         let lower = word.lowercased()
         var value = word
