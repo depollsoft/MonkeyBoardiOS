@@ -1,0 +1,129 @@
+# Category	Recognized English dictation	Intended text
+correction	can we meet at 3, actually no, 4	Can we meet at 4?
+correction	call Priya, sorry, I meant Rosa	Call Rosa.
+correction	I can come Monday or rather Wednesday	I can come Wednesday.
+correction	pick up some milk scratch that pick up some eggs	Pick up some eggs.
+correction	Let's go to the Italian place, I mean the Thai place	Let's go to the Thai place.
+correction	Um, bring the red paint. Actually, the blue paint.	Bring the blue paint.
+correction	I need a medium, no, a large coffee	I need a large coffee.
+correction	reserve a table for 6. No wait, make it 8.	Reserve a table for 8.
+correction	share the file with Mei. Sorry, that should be Jo.	Share the file with Jo.
+correction	send the message to Jake, I meant to say Sam	Send the message to Sam.
+correction	Let's meet at seven. Actually, make that eight instead.	Let's meet at eight instead.
+correction	we need thirty two copies, correction, twenty copies	We need twenty copies.
+correction	Turn left, no, right at the bridge.	Turn right at the bridge.
+correction	The package arrives Monday. Sorry, I should have said Tuesday.	The package arrives Tuesday.
+correction	order tea, no sorry, coffee	Order coffee.
+correction	Can we talk next Wednesday? I mean next Thursday.	Can we talk next Thursday?
+correction	I'll send it on Friday. No, wait, scratch that. I'll call instead.	I'll call instead.
+correction	put it on the top shelf, sorry, on the bottom shelf	Put it on the bottom shelf.
+correction	I need a train to Lisbon, sorry, I meant Porto, not Lisbon.	I need a train to Porto.
+correction	call Ben no actually I meant Leo instead of Ben	Call Leo.
+detail	send the invoice to Taylor this afternoon. I meant Morgan.	Send the invoice to Morgan this afternoon.
+detail	email Nora the slides before lunch, sorry I meant Lena	Email Lena the slides before lunch.
+detail	Let's meet at Grand Central tomorrow. Actually, I meant Penn Station.	Let's meet at Penn Station tomorrow.
+detail	I'll see you on July 12 at noon, actually July 14.	I'll see you on July 14 at noon.
+detail	the appointment is on March 3, I mean April 6	The appointment is on April 6.
+detail	book a flight to San Diego, no, San Jose	Book a flight to San Jose.
+detail	Send the proposal to Alice Chen tomorrow morning. Correction, Dana Lee.	Send the proposal to Dana Lee tomorrow morning.
+detail	meet at eight thirty AM, no, nine fifteen	Meet at nine fifteen AM.
+detail	meet me at 2:15 PM tomorrow, make that 3:45 PM	Meet me at 3:45 PM tomorrow.
+detail	we need four seats for Tuesday. Actually, make that five seats.	We need five seats for Tuesday.
+detail	the total is $15, no wait, 18	The total is $18.
+detail	set the discount to 10%, I mean 15	Set the discount to 15%.
+detail	I need twenty minutes, actually make that an hour	I need an hour.
+detail	can we move the meeting from Tuesday to Thursday, sorry, Friday	Can we move the meeting from Tuesday to Friday?
+detail	the call is at 9 in the morning, correction 11	The call is at 11 in the morning.
+detail	bring the blue folder to the office, I mean the green folder	Bring the green folder to the office.
+detail	we're going to New York City, sorry, I meant San Francisco	We're going to San Francisco.
+detail	The reference is AB 125, correction, AB 128.	The reference is AB 128.
+detail	tell Jamie the bus leaves at 4. I meant Jordan.	Tell Jordan the bus leaves at 4.
+detail	charge $40 for two hours. No, make that $55.	Charge $55 for two hours.
+restart	I I think the the order is ready	I think the order is ready.
+restart	Well, um, we should, you know, leave now.	We should leave now.
+restart	I wanted to say I wanted to say thank you	I wanted to say thank you.
+restart	can you um could you send me the link	Could you send me the link?
+restart	I want to go to I want to go to the park	I want to go to the park.
+restart	we need to finish the we need to finish the report	We need to finish the report.
+restart	I was wondering if you could I was wondering if you could help me	I was wondering if you could help me.
+restart	I'm going to I'm going to head home	I'm going to head home.
+restart	I think we should, I think we should call them	I think we should call them.
+restart	I was going to call, wait, scratch that, send a text	Send a text.
+restart	Book the flight. Get a taxi. Scratch that last sentence. Take the train.	Book the flight. Take the train.
+restart	The first draft is fine. Ignore that last sentence. The second one is better.	The second one is better.
+restart	Thanks for coming. Find a seat. Delete the last sentence.	Thanks for coming.
+restart	Keep the date. We could meet at the park or we could, um, scratch that, we could meet at home.	Keep the date. We could meet at home.
+restart	I will I will I will handle it	I will handle it.
+restart	Uh, um, okay, so, I think, I think we're ready.	I think we're ready.
+edit	Meet me on Friday at noon. Change Friday to Monday.	Meet me on Monday at noon.
+edit	send the files to Anna tomorrow replace Anna with Sam	Send the files to Sam tomorrow.
+edit	I need the blue folder by lunch. Replace blue with green.	I need the green folder by lunch.
+edit	Can we go to Union Square after work? Change Union Square to Central Park.	Can we go to Central Park after work?
+edit	Plan for three guests at six. Change three to five.	Plan for five guests at six.
+edit	Send the email to Alice. Change Alice to Bob. Change Bob to Dana.	Send the email to Dana.
+edit	Please call Morgan at noon. Replace noon with 2 PM.	Please call Morgan at 2 PM.
+edit	Send me the latest draft tomorrow. Delete the last word.	Send me the latest draft.
+edit	I like the red blue, scratch that last word	I like the red.
+edit	I can help tomorrow afternoon. Delete the last two words.	I can help.
+edit	Save this version. Start over. Send a fresh copy.	Save this version. Send a fresh copy.
+edit	I'll take coffee. Strike that. I'll take tea.	I'll take tea.
+edit	Call my brother. Actually, scratch that. Text my sister.	Text my sister.
+edit	Remind me about lunch on Tuesday. Make that Wednesday, not Tuesday.	Remind me about lunch on Wednesday.
+edit	We should go to the beach. No, I mean we should stay home.	We should stay home.
+edit	Meet Alex tomorrow. I meant Blake instead of Alex.	Meet Blake tomorrow.
+format	hello comma Robin period can we talk question mark	Hello, Robin. Can we talk?
+format	first line new line second line new paragraph final thought	First line\nSecond line\n\nFinal thought.
+format	note colon bring a charger	Note: bring a charger.
+format	we agree semicolon let's proceed	We agree; let's proceed.
+format	The venue open parenthesis downtown close parenthesis is full	The venue (downtown) is full.
+format	call me at noon exclamation mark	Call me at noon!
+format	please send the agenda full stop thank you	Please send the agenda. Thank you.
+format	groceries colon apples comma bread comma and cheese	Groceries: apples, bread, and cheese.
+format	the deadline is Friday period new paragraph are you free question mark	The deadline is Friday.\n\nAre you free?
+format	wait ellipsis did you hear that question mark	Wait... Did you hear that?
+format	hello there. new line. are you coming?	Hello there.\nAre you coming?
+format	Please call Nora, new paragraph, the file is ready	Please call Nora\n\nThe file is ready.
+format	the budget open paren excluding tax close paren is $50	The budget (excluding tax) is $50.
+format	save the date comma June 5 comma at noon	Save the date, June 5, at noon.
+format	Are we ready question mark yes comma we are exclamation point	Are we ready? Yes, we are!
+format	she said open quote see you tomorrow close quote	She said “See you tomorrow.”
+grammar	hi Riley can you call me tomorrow	Hi Riley, can you call me tomorrow?
+grammar	its a nice day and were going out	It's a nice day and we're going out.
+grammar	theyre on their way	They're on their way.
+grammar	i dont know if youre still coming	I don't know if you're still coming.
+grammar	weve already sent the package	We've already sent the package.
+grammar	youll have to ask Maya	You'll have to ask Maya.
+grammar	thats exactly what i meant	That's exactly what I meant.
+grammar	let me know when youre ready	Let me know when you're ready.
+grammar	whats the best time to call	What's the best time to call?
+grammar	how much does it cost	How much does it cost?
+grammar	why didnt you call me	Why didn't you call me?
+grammar	isnt that what I said	Isn't that what I said?
+grammar	There's a few things to discuss.	There are a few things to discuss.
+grammar	I sent the link can you check it	I sent the link. Can you check it?
+grammar	thanks for your help ill see you tomorrow	Thanks for your help. I'll see you tomorrow.
+grammar	i was running late so i took a taxi are you still there	I was running late so I took a taxi. Are you still there?
+keep	I said no, thank you.	I said no, thank you.
+keep	We like coffee and tea.	We like coffee and tea.
+keep	I really really mean it.	I really really mean it.
+keep	I'm sorry, I can't help today.	I'm sorry, I can't help today.
+keep	Don't forget that the address changed.	Don't forget that the address changed.
+keep	Can you scratch that spot for me?	Can you scratch that spot for me?
+keep	When you get home can you call me?	When you get home can you call me?
+keep	I have no idea.	I have no idea.
+keep	They want to change Friday to a holiday.	They want to change Friday to a holiday.
+keep	Please replace the battery with a new one.	Please replace the battery with a new one.
+keep	I need to delete the last word from the title.	I need to delete the last word from the title.
+keep	The sign says “scratch that last sentence”.	The sign says “scratch that last sentence”.
+keep	I want red paint but no blue paint.	I want red paint but no blue paint.
+keep	He meant to call earlier.	He meant to call earlier.
+keep	We had a difficult period.	We had a difficult period.
+keep	Send it to dev@example.com by Friday.	Send it to dev@example.com by Friday.
+keep	Please check https://example.org/AbC?a=5&b=2.	Please check https://example.org/AbC?a=5&b=2.
+keep	We were going to be late.	We were going to be late.
+keep	The cat lost its collar.	The cat lost its collar.
+keep	She was ill last week.	She was ill last week.
+keep	The doctor asked about my colon.	The doctor asked about my colon.
+keep	Can you explain the semicolon?	Can you explain the semicolon?
+keep	I work in IT.	I work in IT.
+keep	The code is 4 4 6 6.	The code is 4 4 6 6.
