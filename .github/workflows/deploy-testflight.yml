@@ -19,8 +19,14 @@ permissions:
 jobs:
   ci:
     name: CI
-    if: github.event_name != 'workflow_dispatch' || inputs.target != 'firebase'
+    needs: readiness
+    if: >-
+      !cancelled() &&
+      (needs.readiness.result == 'success' || needs.readiness.result == 'skipped') &&
+      (github.event_name != 'workflow_dispatch' || inputs.target != 'firebase')
     uses: ./.github/workflows/ci.yml
+    with:
+      skip-archive: ${{ needs.readiness.outputs.run-testflight == 'true' || needs.readiness.outputs.run-firebase == 'true' }}
 
   readiness:
     name: Check delivery configuration
@@ -180,6 +186,7 @@ jobs:
             "CURRENT_PROJECT_VERSION=$BUILD_NUMBER" \
             DEVELOPMENT_TEAM=43AWMS3YJX \
             CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             -quiet \
             archive
           python3 Scripts/verify-archive.py "$ARCHIVE_PATH"

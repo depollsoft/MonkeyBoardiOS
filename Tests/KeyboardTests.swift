@@ -91,6 +91,19 @@ final class KeyboardTests: XCTestCase {
 
     @MainActor
     func testKeyPressPopupGeometryStaysInsideBoundsAcrossLayouts() {
+        // Verify full KeyButton layout (default adaptive theme) matches capFrameInSuperview
+        // across letter, number, and symbol keys before sweeping all placements with a reused button.
+        let sampleFrame = CGRect(x: 12, y: 40, width: 39, height: 46)
+        for sampleKey in [Key.text("q"), .text("1"), .text("@")] {
+            let sampleButton = KeyButton(key: sampleKey, inToolbar: false)
+            sampleButton.frame = sampleFrame
+            sampleButton.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+            sampleButton.layoutIfNeeded()
+            let laidOutCap = sampleButton.subviews.first!.frame.offsetBy(dx: sampleFrame.minX, dy: sampleFrame.minY)
+            XCTAssertEqual(laidOutCap, sampleButton.capFrameInSuperview)
+        }
+
+        let probeButton = KeyButton(key: .text("q"), inToolbar: false, theme: .classic)
         for compact in [false, true] {
             for width in [320.0, 390, 466, 640, 801, 951, 1024] {
                 for heightSetting in KeyboardPreferences.Height.allCases {
@@ -105,11 +118,8 @@ final class KeyboardTests: XCTestCase {
                             )
                             for placement in layout.placements() {
                                 guard case .text = placement.key else { continue }
-                                let button = KeyButton(key: placement.key, inToolbar: false)
-                                button.frame = placement.frame
-                                button.configure(shift: .off, layer: layer, returnType: .default, showHints: true)
-                                button.layoutIfNeeded()
-                                let capRect = button.subviews.first!.frame.offsetBy(dx: placement.frame.minX, dy: placement.frame.minY)
+                                probeButton.frame = placement.frame
+                                let capRect = probeButton.capFrameInSuperview
                                 let capRadius = min(capRect.height * 0.31, capRect.width * 0.31)
                                 let geometry = KeyPopupView.layout(for: capRect, capRadius: capRadius, in: container)
 
@@ -132,6 +142,7 @@ final class KeyboardTests: XCTestCase {
     @MainActor
     func testKeyPressPopupLifecycleAndTransitions() throws {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.showsGlobe = true
         keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
@@ -201,6 +212,7 @@ final class KeyboardTests: XCTestCase {
     @MainActor
     func testSpaceBarForgivingHitTesting() {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.showsGlobe = true
         keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
@@ -234,14 +246,9 @@ final class KeyboardTests: XCTestCase {
     @MainActor
     func testTwoFingerPinchSplitsAndJoinsWideKeyboard() {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
         keyboard.layoutIfNeeded()
-        let initialSplit = keyboard.preferences.split
-        defer {
-            // Restore initial split preference.
-            if keyboard.preferences.split != initialSplit {
-                _ = keyboard.applyPinch(scale: initialSplit ? 1.4 : 0.6, distanceDelta: initialSplit ? 60 : -60)
-            }
-        }
         if !keyboard.preferences.split {
             XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
         }
@@ -412,6 +419,7 @@ final class KeyboardTests: XCTestCase {
             }
 
             let keyboard = KeyboardView(frame: CGRect(origin: .zero, size: size))
+            keyboard.applyTheme(.classic)
             keyboard.layoutIfNeeded()
             let keyButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
             let voice = try XCTUnwrap(keyButtons.first { $0.key == .voice })
@@ -552,6 +560,7 @@ final class KeyboardTests: XCTestCase {
 
         let host = StubHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.startEditing()
         keyboard.layoutIfNeeded()
@@ -598,6 +607,7 @@ final class KeyboardTests: XCTestCase {
 
         let host = StubHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.startEditing()
         keyboard.layoutIfNeeded()
@@ -925,6 +935,258 @@ final class KeyboardTests: XCTestCase {
         let expectedColumnWidth = (704 - 4 - 52) / 2.0
         XCTAssertEqual(themeControl.bounds.width, expectedColumnWidth, accuracy: 2)
     }
+
+    @MainActor
+    func testExplicitAutoCorrectOptOutArgument() throws {
+        let suite = "ExplicitAutoCorrectOptOut.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var baseline = KeyboardPreferences(defaults: defaults)
+        baseline.autoCorrect = true
+        baseline.save(to: defaults)
+
+        let loaded = KeyboardPreferences.load(defaults: defaults, arguments: ["autoCorrect": "NO"])
+        XCTAssertFalse(loaded.autoCorrect)
+
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            loadPreferences: { KeyboardPreferences.load(defaults: defaults, arguments: ["autoCorrect": "NO"]) }
+        )
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func press(_ key: Key) {
+            let button = buttons.first { $0.key == key }
+            button?.onPress?(key, nil)
+        }
+
+        for letter in ["t", "e", "h"] { press(.text(letter)) }
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "Teh ")
+    }
+
+    @MainActor
+    func testKeyboardSettingsControlsAndPersistence() throws {
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews {
+                matches.append(contentsOf: findViews(of: type, in: subview))
+            }
+            return matches
+        }
+        func segmented(_ label: String, in view: UIView) throws -> UISegmentedControl {
+            try XCTUnwrap(findViews(of: UISegmentedControl.self, in: view).first { $0.accessibilityLabel == label })
+        }
+        func toggle(_ label: String, in view: UIView) throws -> UISwitch {
+            try XCTUnwrap(findViews(of: UISwitch.self, in: view).first { $0.accessibilityLabel == label })
+        }
+        func selectSegment(_ title: String, in control: UISegmentedControl) throws {
+            let index = try XCTUnwrap((0..<control.numberOfSegments).first { control.titleForSegment(at: $0) == title })
+            control.selectedSegmentIndex = index
+            control.sendActions(for: .valueChanged)
+        }
+        func selectedTitle(of control: UISegmentedControl) -> String? {
+            control.selectedSegmentIndex >= 0 ? control.titleForSegment(at: control.selectedSegmentIndex) : nil
+        }
+
+        let suite = "KeyboardSettingsControlsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var persisted = KeyboardPreferences(defaults: defaults)
+        var doneCount = 0
+        let settings = KeyboardSettings(preferences: persisted, preview: true, fullAccess: true)
+        settings.frame = CGRect(x: 0, y: 0, width: 390, height: 255)
+        settings.onChange = { newValue in
+            persisted = newValue
+            newValue.save(to: defaults)
+        }
+        settings.onDone = { doneCount += 1 }
+        settings.layoutIfNeeded()
+
+        // Layout tab: Short height, Number row off, Classic theme.
+        let heightControl = try segmented("Keyboard height", in: settings)
+        try selectSegment("Short", in: heightControl)
+        let numbersSwitch = try toggle("Number row", in: settings)
+        XCTAssertTrue(numbersSwitch.isOn)
+        numbersSwitch.isOn = false
+        numbersSwitch.sendActions(for: .valueChanged)
+        let themeControl = try segmented("Theme", in: settings)
+        try selectSegment("Classic", in: themeControl)
+
+        // Feedback tab: Key preview exists, Firm haptics, Fast hold (200ms).
+        let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+            $0.numberOfSegments == 3 && $0.titleForSegment(at: 0) == "Layout"
+        })
+        try selectSegment("Feedback", in: tabBar)
+        settings.layoutIfNeeded()
+        _ = try toggle("Key preview", in: settings)
+        try selectSegment("Firm", in: try segmented("Key haptics", in: settings))
+        try selectSegment("Fast", in: try segmented("Hold for symbols", in: settings))
+
+        let doneButton = try XCTUnwrap(findViews(of: UIButton.self, in: settings).first { $0.title(for: .normal) == "Done" })
+        doneButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(doneCount, 1)
+
+        // Verify persisted preferences hide key.1 and configure fast 200ms hold + alternate punctuation.
+        let reloaded = KeyboardPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.height, .short)
+        XCTAssertFalse(reloaded.numbers)
+        XCTAssertEqual(reloaded.theme, .classic)
+        XCTAssertEqual(reloaded.haptics, .firm)
+        XCTAssertEqual(reloaded.hold, .fast)
+        XCTAssertEqual(reloaded.hold.milliseconds, 200)
+
+        let noNumbersLayout = KeyboardLayout(
+            size: CGSize(width: 390, height: KeyboardLayout.preferredHeight(width: 390, compactHeight: false, height: reloaded.height, numberRow: reloaded.numbers)),
+            layer: .letters, showsGlobe: true, numberRow: reloaded.numbers
+        )
+        XCTAssertFalse(noNumbersLayout.placements().contains { $0.key == .text("1") })
+
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        let mButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("m") })
+        mButton.holdMilliseconds = reloaded.hold.milliseconds
+        XCTAssertEqual(mButton.holdMilliseconds, 200)
+        mButton.onPress?(.text(try XCTUnwrap(Key.text("m").alternate)), nil)
+        XCTAssertEqual(host.beforeCursor, "?")
+
+        // Reopen settings with reloaded preferences: verify selections persisted and re-enabling Number row restores key.1.
+        let reopened = KeyboardSettings(preferences: reloaded, preview: true, fullAccess: true)
+        reopened.frame = CGRect(x: 0, y: 0, width: 390, height: 255)
+        reopened.onChange = { newValue in
+            persisted = newValue
+            newValue.save(to: defaults)
+        }
+        reopened.layoutIfNeeded()
+        XCTAssertEqual(selectedTitle(of: try segmented("Keyboard height", in: reopened)), "Short")
+        XCTAssertEqual(selectedTitle(of: try segmented("Theme", in: reopened)), "Classic")
+        let reopenedNumbers = try toggle("Number row", in: reopened)
+        XCTAssertFalse(reopenedNumbers.isOn)
+        reopenedNumbers.isOn = true
+        reopenedNumbers.sendActions(for: .valueChanged)
+
+        let reopenedTabs = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: reopened).first {
+            $0.numberOfSegments == 3 && $0.titleForSegment(at: 0) == "Layout"
+        })
+        try selectSegment("Feedback", in: reopenedTabs)
+        reopened.layoutIfNeeded()
+        XCTAssertEqual(selectedTitle(of: try segmented("Key haptics", in: reopened)), "Firm")
+        XCTAssertEqual(selectedTitle(of: try segmented("Hold for symbols", in: reopened)), "Fast")
+
+        let restored = KeyboardPreferences(defaults: defaults)
+        XCTAssertTrue(restored.numbers)
+        let withNumbersLayout = KeyboardLayout(
+            size: CGSize(width: 390, height: KeyboardLayout.preferredHeight(width: 390, compactHeight: false, height: restored.height, numberRow: restored.numbers)),
+            layer: .letters, showsGlobe: true, numberRow: restored.numbers
+        )
+        XCTAssertTrue(withNumbersLayout.placements().contains { $0.key == .text("1") })
+    }
+
+    @MainActor
+    func testKeyboardHeightPreferenceResizesKeyFrames() throws {
+        final class ResizingHost: KeyboardHost {
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            var returnType: UIReturnKeyType = .default
+            let isPreview = true
+            let hasFullAccess = true
+            let containerHeight: CGFloat = 844
+            let width: CGFloat = 390
+            weak var keyboard: KeyboardView?
+            var appliedHeights = [KeyboardPreferences.Height]()
+
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+                appliedHeights.append(preferences.height)
+                let preferredHeight = KeyboardLayout.preferredHeight(
+                    width: width, compactHeight: false, height: preferences.height, numberRow: preferences.numbers
+                )
+                keyboard?.frame = CGRect(x: 0, y: containerHeight - preferredHeight, width: width, height: preferredHeight)
+            }
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews {
+                matches.append(contentsOf: findViews(of: type, in: subview))
+            }
+            return matches
+        }
+
+        let suite = "HeightResizeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let host = ResizingHost()
+        let initialHeight = KeyboardLayout.preferredHeight(width: host.width, compactHeight: false, height: .standard, numberRow: true)
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: host.containerHeight - initialHeight, width: host.width, height: initialHeight),
+            userDictionary: .shared,
+            loadPreferences: { KeyboardPreferences(defaults: defaults) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
+        host.keyboard = keyboard
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        var tops = [CGFloat]()
+        var heights = [CGFloat]()
+
+        for choice in ["Short", "Standard", "Tall"] {
+            keyboard.showSettings()
+            keyboard.layoutIfNeeded()
+            let settings = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+            let heightControl = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+                $0.accessibilityLabel == "Keyboard height"
+            })
+            let segmentIndex = try XCTUnwrap((0..<heightControl.numberOfSegments).first {
+                heightControl.titleForSegment(at: $0) == choice
+            })
+            heightControl.selectedSegmentIndex = segmentIndex
+            heightControl.sendActions(for: .valueChanged)
+
+            let doneButton = try XCTUnwrap(findViews(of: UIButton.self, in: settings).first {
+                $0.title(for: .normal) == "Done"
+            })
+            doneButton.sendActions(for: .touchUpInside)
+            keyboard.layoutIfNeeded()
+
+            let keyQ = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first {
+                $0.accessibilityIdentifier == "key.q"
+            })
+            tops.append(keyboard.frame.minY + keyQ.frame.minY)
+            heights.append(keyQ.frame.height)
+        }
+
+        XCTAssertTrue(host.appliedHeights.contains(.short))
+        XCTAssertTrue(host.appliedHeights.contains(.standard))
+        XCTAssertTrue(host.appliedHeights.contains(.tall))
+        XCTAssertEqual(tops, tops.sorted(by: >), "A taller keyboard starts higher on screen")
+        XCTAssertEqual(Set(tops).count, 3)
+        XCTAssertEqual(heights, heights.sorted(), "A taller keyboard has taller keys")
+        XCTAssertEqual(Set(heights).count, 3)
+    }
 }
 
 final class CompletionTests: XCTestCase {
@@ -1194,6 +1456,7 @@ final class CompletionTests: XCTestCase {
         _ = SwipeLexicon.shared
         let host = MockHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()
@@ -1359,6 +1622,7 @@ final class CompletionTests: XCTestCase {
         _ = SwipeLexicon.shared
         let host = MockHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()
@@ -1457,6 +1721,71 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(host.text, "iPhone")
         XCTAssertTrue(keyboard.commitSwipe(try ["m", "o", "n", "d", "a", "y"].map(center)))
         XCTAssertEqual(host.text, "iPhone Monday")
+    }
+
+    @MainActor
+    func testDefaultCorrectionAndUndoFlow() throws {
+        _ = SwipeLexicon.shared
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        XCTAssertNotNil(keyboard.subviews.first { $0.accessibilityLabel == "Hide keyboard" })
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func press(_ key: Key) {
+            let button = buttons.first { $0.key == key }
+            button?.onPress?(key, nil)
+        }
+
+        for letter in ["t", "e", "h"] { press(.text(letter)) }
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "The ")
+        press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Teh")
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "Teh ")
+
+        for key in ["d", "9", "n", "t"] { press(.text(key)) }
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "Teh don't ")
+        press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Teh d9nt")
+
+        press(.space)
+        press(.text("i"))
+        press(.space)
+        XCTAssertEqual(host.beforeCursor, "Teh d9nt I ")
+        press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Teh d9nt i")
+    }
+
+    @MainActor
+    func testCorrectBeforeHeldPunctuationAndUndo() throws {
+        _ = SwipeLexicon.shared
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func press(_ key: Key) {
+            let button = buttons.first { $0.key == key }
+            button?.onPress?(key, nil)
+        }
+
+        for ch in "doesnt" { press(.text(String(ch))) }
+        let mButton = try XCTUnwrap(buttons.first { $0.key == .text("m") })
+        let questionMark = try XCTUnwrap(Key.text("m").alternate)
+        XCTAssertEqual(questionMark, "?")
+        mButton.onPress?(.text(questionMark), nil)
+        XCTAssertEqual(host.beforeCursor, "Doesn't?")
+        press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Doesnt")
     }
 }
 
@@ -1694,6 +2023,7 @@ final class SwipeTests: XCTestCase {
         }
 
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.applyTheme(.classic)
         _ = SwipeLexicon.shared
         let host = MockHost()
         keyboard.host = host
@@ -1789,6 +2119,7 @@ final class SwipeTests: XCTestCase {
             let host = MockKeyboardHost()
             host.capitalization = .none
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.applyTheme(.classic)
             keyboard.host = host
             keyboard.showsGlobe = true
             keyboard.layoutIfNeeded()
@@ -2027,6 +2358,7 @@ final class SwipeTests: XCTestCase {
             let host = MockKeyboardHost()
             host.capitalization = .none
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.applyTheme(.classic)
             keyboard.host = host
             keyboard.showsGlobe = true
             keyboard.layoutIfNeeded()
@@ -2344,13 +2676,7 @@ final class SwipeTests: XCTestCase {
             // 14. On wide Duo layout, pinch starting BEFORE either stroke activates still splits/joins even after
             //     fingers move past the swipe threshold, whereas a pinch starting DURING an active swipe is blocked.
             if width >= 640 {
-                let savedSplit = keyboard.preferences.split
-                defer {
-                    if keyboard.preferences.split != savedSplit {
-                        _ = keyboard.applyPinch(scale: savedSplit ? 1.4 : 0.6, distanceDelta: savedSplit ? 60 : -60)
-                        keyboard.layoutIfNeeded()
-                    }
-                }
+                keyboard.persistsPreferences = false
                 if !keyboard.preferences.split {
                     _ = keyboard.applyPinch(scale: 1.4, distanceDelta: 60)
                     keyboard.layoutIfNeeded()
@@ -2444,6 +2770,7 @@ final class TouchDisambiguationTests: XCTestCase {
     @MainActor
     private func makeKeyboard(width: CGFloat, height: CGFloat, host: MockKeyboardHost) -> KeyboardView {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: height))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.showsGlobe = true
         keyboard.layoutIfNeeded()
@@ -2654,8 +2981,6 @@ final class TouchDisambiguationTests: XCTestCase {
     @MainActor
     func testZeroDeadSpacePixelSweepAcrossLayouts() throws {
         let host = MockKeyboardHost()
-        let initialPreferences = KeyboardPreferences.load()
-        defer { initialPreferences.save(syncShared: true) }
 
         let configs: [(name: String, width: CGFloat, height: CGFloat, split: Bool)] = [
             ("iPhone390-std", 390, 271, true),
@@ -2667,6 +2992,8 @@ final class TouchDisambiguationTests: XCTestCase {
         ]
         for cfg in configs {
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: cfg.width, height: cfg.height))
+            keyboard.persistsPreferences = false
+            keyboard.applyTheme(.classic)
             keyboard.host = host
             keyboard.showsGlobe = true
             if cfg.width >= 640, keyboard.preferences.split != cfg.split {
@@ -3241,6 +3568,7 @@ final class UserDictionaryTests: XCTestCase {
 
         let host = MockHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: dictionary)
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()
@@ -3371,8 +3699,21 @@ final class UserDictionaryTests: XCTestCase {
 
         // Deleting more than 200 words individually never resurrects stale entries on reload.
         let bulkWords = (0..<205).map { "bulkword\($0)" }
-        for word in bulkWords { XCTAssertTrue(extDict.add(word)) }
+        let baseState = sharedStore.stored ?? .empty
+        let bulkStamp = baseState.updatedAt + 1
+        var seededEntries = baseState.entries
+        for word in bulkWords {
+            seededEntries[word] = UserDictionary.StoredState.Entry(word: word, updatedAt: bulkStamp)
+        }
+        sharedStore.stored = UserDictionary.StoredState(
+            entries: seededEntries,
+            clearedAt: baseState.clearedAt,
+            updatedAt: bulkStamp
+        )
+        extDict.reload()
         appDict.reload()
+        XCTAssertEqual(extDict.words.count, 206)
+        XCTAssertEqual(appDict.words.count, 206)
         XCTAssertTrue(appDict.remove(bulkWords))
         extDict.reload()
         XCTAssertEqual(extDict.words, ["beta"])
@@ -3564,6 +3905,9 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(DictationInsertionFormatter.format("iPhone is great.", context: midProper), " iPhone is great.")
         XCTAssertEqual(DictationInsertionFormatter.format("Sarah.", context: DictationCleanupContext(beforeCursor: "Send it to ", afterCursor: "", capitalization: .sentences)), "Sarah.")
         XCTAssertEqual(DictationInsertionFormatter.format("London.", context: DictationCleanupContext(beforeCursor: "Fly to ", afterCursor: "", capitalization: .sentences)), "London.")
+        XCTAssertEqual(DictationInsertionFormatter.format("Let's meet at 4.", context: DictationCleanupContext(beforeCursor: "Hello", afterCursor: "", capitalization: .sentences)), " let's meet at 4.")
+        XCTAssertEqual(DictationInsertionFormatter.format("Mark's car is here.", context: DictationCleanupContext(beforeCursor: "I saw", afterCursor: "", capitalization: .sentences)), " Mark's car is here.")
+        XCTAssertEqual(DictationInsertionFormatter.format("Bill's idea worked.", context: DictationCleanupContext(beforeCursor: "Honestly", afterCursor: "", capitalization: .sentences)), " Bill's idea worked.")
 
         let beforeWord = DictationCleanupContext(beforeCursor: "Meet ", afterCursor: "tomorrow", capitalization: .sentences)
         XCTAssertEqual(DictationInsertionFormatter.format("At noon.", context: beforeWord), "at noon ")
@@ -3932,11 +4276,53 @@ final class ContextualPredictionTests: XCTestCase {
         }
     }
 
+    func testContextualSwipeDecodingIsOrderIndependent() {
+        let keys = geometry(390)
+        let decoder = SwipeDecoder(keys: keys)
+        let l = center("l", in: keys)
+        let i = center("i", in: keys)
+        let k = center("k", in: keys)
+        let m = center("m", in: keys)
+        let e = center("e", in: keys)
+        let driftedTowardM = CGPoint(x: k.x + (m.x - k.x) * 0.62, y: k.y + (m.y - k.y) * 0.62)
+        let feelsCtx = SurroundingContext.extract(before: "It still feels ", after: "")
+
+        // Build >14 competing l..e entries with identical priors in forward vs reversed traversal order
+        // and verify contextual swipe pruning returns identical top-3 results regardless of bucket order.
+        let competingWords = [
+            "like", "lime", "line", "live", "life", "lice", "lure", "lube",
+            "lute", "lobe", "lone", "lode", "lore", "lose", "love", "lame",
+            "lane", "late", "lake", "laze", "lite", "lyre"
+        ]
+        let entries: [SwipeLexicon.Entry] = competingWords.enumerated().map { index, word in
+            let keyCodes = word.utf8.map { ($0 | 32) - 97 }
+            return SwipeLexicon.Entry(word: word, keys: keyCodes, prior: 0.02 * Double(index))
+        }
+        let bucketIndex = Int(Character("l").asciiValue! - 97) * 26 + Int(Character("e").asciiValue! - 97)
+        let emptyLexicon = SwipeLexicon("")
+
+        let forward = decoder.candidates(
+            for: [l, i, driftedTowardM, e],
+            lexicon: emptyLexicon,
+            extraBuckets: [bucketIndex: entries],
+            context: feelsCtx
+        )
+        let reversed = decoder.candidates(
+            for: [l, i, driftedTowardM, e],
+            lexicon: emptyLexicon,
+            extraBuckets: [bucketIndex: Array(entries.reversed())],
+            context: feelsCtx
+        )
+        XCTAssertEqual(forward.first, "like")
+        XCTAssertEqual(forward, reversed, "Contextual swipe pruning must be independent of lexicon traversal order")
+    }
+
     @MainActor
     func testKeyboardViewCommitSwipeUsesSurroundingText() throws {
         let host = MockKeyboardHost()
         host.capitalization = .none
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
@@ -4284,6 +4670,7 @@ final class ContextualPredictionTests: XCTestCase {
 
         let host = MockKeyboardHost()
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: dictionary)
+        keyboard.applyTheme(.classic)
         keyboard.host = host
         keyboard.layoutIfNeeded()
         keyboard.startEditing()

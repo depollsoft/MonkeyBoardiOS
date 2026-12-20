@@ -613,6 +613,8 @@ struct SwipeDecoder: Sendable {
 
         let useContext = context != nil && contextModel.isLoaded
         let poolLimit = useContext ? 14 : 3
+        let contextBounds: (maxBonus: Double, maxPenalty: Double) = (useContext ? context.map { contextModel.swipeCostBounds(in: $0) } : nil) ?? (0.0, 0.0)
+        let maxContextSwing = contextBounds.maxBonus + contextBounds.maxPenalty + 0.01
         var best = [(word: String, score: Double)]()
         var ideal = [Point]()
         var template = [Point]()
@@ -636,6 +638,10 @@ struct SwipeDecoder: Sendable {
                     var variants = 1
                     var variant = 0
                     var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 3.05
+                    if useContext && best.count >= 3 {
+                        let contextCap = best[2].score + maxContextSwing
+                        if contextCap < bestScore { bestScore = contextCap }
+                    }
                     var matches = false
                     repeat {
                         ideal.removeAll(keepingCapacity: true)

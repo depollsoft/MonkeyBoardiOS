@@ -3,22 +3,111 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md', 'Screenshots/**']
   merge_group:
     types: [checks_requested]
   workflow_call:
+    inputs:
+      skip-archive:
+        description: 'Skip unsigned Release archive verification when the caller builds its own archive'
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  check:
-    name: CI
+  unit-tests:
+    name: Unit tests
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 10
     concurrency:
-      group: keyboard-ci-${{ github.ref }}
+      group: keyboard-ci-unit-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache Xcode SDK precompiled modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/MonkeyBoardDerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKStatCaches.noindex
+          key: xcode-sdk-v1-${{ runner.os }}-xcode27.2-unit-catalyst-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-sdk-v1-${{ runner.os }}-xcode27.2-unit-catalyst-
+            xcode-sdk-v1-${{ runner.os }}-xcode27.2-
+      - name: Validate delivery configuration
+        run: Scripts/ci.sh --delivery
+      - name: Build and run unit tests
+        run: |
+          Scripts/ci.sh --unit-catalyst \
+            --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData" \
+            --result-bundle "$RUNNER_TEMP/UnitTests.xcresult"
+
+  ui-tests:
+    name: UI tests (${{ matrix.shard }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-ui-tests')
+    runs-on: xcode-27
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            only_testing: KeyboardUITests/KeyboardCoreUITests
+          - shard: features
+            only_testing: KeyboardUITests/KeyboardFeaturesUITests
+    concurrency:
+      group: keyboard-ci-ui-${{ matrix.shard }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache Xcode SDK precompiled modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/MonkeyBoardDerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKStatCaches.noindex
+          key: xcode-sdk-v1-${{ runner.os }}-xcode27.2-ui-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-sdk-v1-${{ runner.os }}-xcode27.2-ui-
+            xcode-sdk-v1-${{ runner.os }}-xcode27.2-
+      - name: Build and run UI tests (${{ matrix.shard }})
+        env:
+          ONLY_TESTING: ${{ matrix.only_testing }}
+        run: |
+          set -euo pipefail
+          args=(
+            --ui
+            --retry-ui 2
+            --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData"
+            --result-bundle "$RUNNER_TEMP/UITests-${{ matrix.shard }}.xcresult"
+          )
+          for spec in $ONLY_TESTING; do
+            args+=(--only-testing "$spec")
+          done
+          Scripts/ci.sh "${args[@]}"
+
+  archive:
+    name: Verify unsigned iOS archive
+    if: ${{ !inputs.skip-archive }}
+    runs-on: xcode-27
+    timeout-minutes: 15
+    concurrency:
+      group: keyboard-ci-archive-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -26,13 +115,59 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Validate delivery configuration
+      - name: Cache Xcode SDK precompiled modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/MonkeyBoardDerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/MonkeyBoardDerivedData/SDKStatCaches.noindex
+          key: xcode-sdk-v1-${{ runner.os }}-xcode27.1-archive-${{ hashFiles('MonkeyBoard.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-sdk-v1-${{ runner.os }}-xcode27.1-archive-
+      - name: Build and verify unsigned device archive
         run: |
-          ruby -c fastlane/Fastfile
-          ruby -c fastlane/delivery.rb
-          ruby -c fastlane/release_notes.rb
-          ruby Scripts/test-delivery.rb
-          python3 -m unittest Scripts/test-fetch-pr-commits.py
-          plutil -lint App/Info.plist Extension/Info.plist Keyboard/PrivacyInfo.xcprivacy fastlane/CloudExport.plist fastlane/CloudAdHocExport.plist
-      - name: Test on iPhone and verify the unsigned device archive
-        run: Scripts/ci.sh
+          Scripts/ci.sh --archive --ci-archive \
+            --derived-data "$RUNNER_TEMP/MonkeyBoardDerivedData" \
+            --archive-path "$RUNNER_TEMP/MonkeyBoard.xcarchive"
+
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [unit-tests, archive, ui-tests]
+    steps:
+      - name: Verify required CI jobs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SKIP_ARCHIVE: ${{ inputs.skip-archive }}
+          RUN_UI: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-ui-tests') }}
+          UNIT_RESULT: ${{ needs.unit-tests.result }}
+          ARCHIVE_RESULT: ${{ needs.archive.result }}
+          UI_RESULT: ${{ needs.ui-tests.result }}
+        run: |
+          set -euo pipefail
+          echo "CI gate: event=$EVENT_NAME skip_archive=$SKIP_ARCHIVE run_ui=$RUN_UI unit-tests=$UNIT_RESULT archive=$ARCHIVE_RESULT ui-tests=$UI_RESULT"
+          if [[ "$UNIT_RESULT" != "success" ]]; then
+            echo "::error::unit-tests did not succeed ($UNIT_RESULT)"
+            exit 1
+          fi
+          if [[ "$SKIP_ARCHIVE" == "true" ]]; then
+            if [[ "$ARCHIVE_RESULT" != "success" && "$ARCHIVE_RESULT" != "skipped" ]]; then
+              echo "::error::archive did not succeed ($ARCHIVE_RESULT)"
+              exit 1
+            fi
+          elif [[ "$ARCHIVE_RESULT" != "success" ]]; then
+            echo "::error::archive did not succeed ($ARCHIVE_RESULT)"
+            exit 1
+          fi
+          if [[ "$RUN_UI" == "true" ]]; then
+            if [[ "$UI_RESULT" != "success" ]]; then
+              echo "::error::ui-tests did not succeed ($UI_RESULT)"
+              exit 1
+            fi
+          elif [[ "$UI_RESULT" != "success" && "$UI_RESULT" != "skipped" ]]; then
+            echo "::error::ui-tests had unexpected result ($UI_RESULT)"
+            exit 1
+          fi

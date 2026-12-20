@@ -723,6 +723,19 @@ struct ContextLanguageModel: Sendable {
         return -bonus
     }
 
+    /// Tight upper bounds on the bonus (`-min(adjustment)`) and penalty (`max(adjustment)`)
+    /// returned by `swipeCostAdjustment(for:in:)` for any word in `context`, enabling exact
+    /// branch-and-bound pruning in `SwipeDecoder` with identical top-3 results.
+    func swipeCostBounds(in context: SurroundingContext) -> (maxBonus: Double, maxPenalty: Double) {
+        guard isLoaded else { return (0, 0) }
+        if context.atSentenceStart && !context.hasNeighborWords
+            && !context.beforeClauseBreak && context.nearbyWords.isEmpty {
+            let maxFit = 0.42 * max(0.0, logMax - logMin)
+            return (1.15 * tanh(maxFit / 14.0), 0.0)
+        }
+        return (1.15, 0.18)
+    }
+
     /// Cost adjustment for tap spelling recovery (negative = better).
     func correctionCostAdjustment(for candidate: String, in context: SurroundingContext) -> Double {
         let fit = contextualFit(for: candidate, in: context)

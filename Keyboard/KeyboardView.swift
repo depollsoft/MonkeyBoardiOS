@@ -38,7 +38,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             : UIColor(red: 0.875, green: 0.885, blue: 0.91, alpha: 1)
     }
 
-    private(set) var preferences = KeyboardPreferences.load()
+    private(set) var preferences: KeyboardPreferences
+    var persistsPreferences = true
+    private let loadPreferences: () -> KeyboardPreferences
     private let userDictionary: UserDictionary
     private(set) var backdropView: UIVisualEffectView?
     private var impact: UIImpactFeedbackGenerator?
@@ -68,6 +70,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var panel: UIView?
     private var state = TypingState()
     private var buttons = [KeyButton]()
+    private struct HitTestGrid {
+        let gridButtons: [KeyButton]
+        let bottomRowButtons: [KeyButton]
+        let spaces: [KeyButton]
+        let keyGridMinY: CGFloat
+        let bottomRowMinY: CGFloat
+        let bottomRowMaxY: CGFloat
+        let leftClusterMaxX: CGFloat
+        let rightClusterMinX: CGFloat
+    }
+    private var hitTestGrid: HitTestGrid?
     private var lastLayout: KeyboardLayout?
     private var lastReturnType = UIReturnKeyType.default
     private var letterTop: CGFloat = 0
@@ -98,7 +111,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
-    init(frame: CGRect, userDictionary: UserDictionary) {
+    init(frame: CGRect, userDictionary: UserDictionary,
+         loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
+        self.loadPreferences = loadPreferences
+        self.preferences = loadPreferences()
         self.userDictionary = userDictionary
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
@@ -333,6 +349,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 button.hitInsets = .zero
             }
         }
+        rebuildHitTestGrid()
         if host != nil, currentSwipe == nil, dictationInsertion == nil {
             suggestions.update(wordContext, autoCorrect: canAutoCorrect, tapPoints: nil, keyMap: keyMap)
         }
@@ -348,6 +365,61 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if window != nil { prepareHaptics() }
     }
 
+    private func rebuildHitTestGrid() {
+        var gridButtons = [KeyButton]()
+        gridButtons.reserveCapacity(buttons.count)
+        var spaces = [KeyButton]()
+        spaces.reserveCapacity(2)
+        var keyGridMinY = CGFloat.greatestFiniteMagnitude
+        var bottomRowMinY: CGFloat = 0
+        var bottomRowMaxY: CGFloat = 0
+        for button in buttons where button.frame.minY >= 16 {
+            gridButtons.append(button)
+            let frame = button.frame
+            if frame.minY < keyGridMinY { keyGridMinY = frame.minY }
+            if frame.minY > bottomRowMinY { bottomRowMinY = frame.minY }
+            if frame.maxY > bottomRowMaxY { bottomRowMaxY = frame.maxY }
+            if button.key == .space { spaces.append(button) }
+        }
+        guard !gridButtons.isEmpty else {
+            hitTestGrid = nil
+            return
+        }
+        spaces.sort { $0.frame.minX < $1.frame.minX }
+        var bottomRowButtons = [KeyButton]()
+        bottomRowButtons.reserveCapacity(10)
+        var leftClusterMaxX: CGFloat = 0
+        var rightClusterMinX: CGFloat = bounds.width
+        let hasSplitSpaces = spaces.count == 2
+        if hasSplitSpaces {
+            leftClusterMaxX = 0
+            rightClusterMinX = bounds.width
+            let midX = bounds.midX
+            for button in gridButtons {
+                let frame = button.frame
+                if frame.minY >= bottomRowMinY - 4 { bottomRowButtons.append(button) }
+                if frame.midX < midX, frame.maxX > leftClusterMaxX { leftClusterMaxX = frame.maxX }
+                if frame.midX > midX, frame.minX < rightClusterMinX { rightClusterMinX = frame.minX }
+            }
+            if leftClusterMaxX == 0 { leftClusterMaxX = spaces[0].frame.maxX }
+            if rightClusterMinX == bounds.width { rightClusterMinX = spaces[1].frame.minX }
+        } else {
+            for button in gridButtons where button.frame.minY >= bottomRowMinY - 4 {
+                bottomRowButtons.append(button)
+            }
+        }
+        hitTestGrid = HitTestGrid(
+            gridButtons: gridButtons,
+            bottomRowButtons: bottomRowButtons,
+            spaces: spaces,
+            keyGridMinY: keyGridMinY,
+            bottomRowMinY: bottomRowMinY,
+            bottomRowMaxY: bottomRowMaxY,
+            leftClusterMaxX: leftClusterMaxX,
+            rightClusterMinX: rightClusterMinX
+        )
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, isUserInteractionEnabled, alpha >= 0.01, self.point(inside: point, with: event) else {
             return nil
@@ -360,8 +432,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if let button = direct as? KeyButton, button.frame.minY < 16 {
             return button.preferredToolbarHitTarget
         }
-        let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
-        let keyGridMinY = gridButtons.map(\.frame.minY).min() ?? bounds.maxY
+        if hitTestGrid == nil && !buttons.isEmpty {
+            rebuildHitTestGrid()
+        }
+        let keyGridMinY = hitTestGrid?.keyGridMinY ?? bounds.maxY
         // Resolve touches across the entire toolbar strip (0 ..< keyGridMinY) to the nearest
         // visible toolbar control so top/bottom seams, outer margins, and inter-button gaps
         // never drop taps or let one control steal touches from a neighbor.
@@ -369,17 +443,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
            let target = resolveToolbarHit(at: point) {
             return target
         }
-        guard !gridButtons.isEmpty else { return direct ?? self }
+        guard let grid = hitTestGrid else { return direct ?? self }
 
-        let bottomRowMinY = gridButtons.map(\.frame.minY).max() ?? 0
-        let bottomRowMaxY = gridButtons.map(\.frame.maxY).max() ?? bounds.maxY
-        let spaces = gridButtons.filter { $0.key == .space }.sorted { $0.frame.minX < $1.frame.minX }
-        let leftClusterMaxX = spaces.count == 2
-            ? (gridButtons.filter { $0.frame.midX < bounds.midX }.map(\.frame.maxX).max() ?? spaces[0].frame.maxX)
-            : 0
-        let rightClusterMinX = spaces.count == 2
-            ? (gridButtons.filter { $0.frame.midX > bounds.midX }.map(\.frame.minX).min() ?? spaces[1].frame.minX)
-            : bounds.width
+        let gridButtons = grid.gridButtons
+        let bottomRowMaxY = grid.bottomRowMaxY
+        let spaces = grid.spaces
+        let leftClusterMaxX = grid.leftClusterMaxX
+        let rightClusterMinX = grid.rightClusterMinX
 
         // 1. Padding below the bottom row: space bars own the area beneath them (and the gap between them),
         //    with generous side forgiveness; other bottom-row keys catch touches directly below them.
@@ -387,8 +457,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             if let space = nearestSpace(for: point.x, spaces: spaces, outerMargin: 16) {
                 return space
             }
-            let bottomRow = gridButtons.filter { $0.frame.minY >= bottomRowMinY - 4 }
-            if let nearest = bottomRow.min(by: {
+            if let nearest = grid.bottomRowButtons.min(by: {
                 Self.horizontalDistance(from: point.x, to: $0.frame) < Self.horizontalDistance(from: point.x, to: $1.frame)
             }) {
                 return nearest
@@ -421,17 +490,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
 
         // 4. Outer horizontal dead zones (left of A/Q/1/Shift/?123 and right of L/P/0/Backspace/Enter).
-        let exactRow = gridButtons.filter { point.y >= $0.frame.minY && point.y <= $0.frame.maxY }
-        let rowButtons = exactRow.isEmpty
-            ? gridButtons.filter { point.y >= $0.frame.minY - 6 && point.y <= $0.frame.maxY + 6 }
-            : exactRow
-        if !rowButtons.isEmpty {
-            if let leftmost = rowButtons.min(by: { $0.frame.minX < $1.frame.minX }), point.x < leftmost.frame.minX {
-                return leftmost
+        var leftmostExact: KeyButton?
+        var rightmostExact: KeyButton?
+        var leftmostNear: KeyButton?
+        var rightmostNear: KeyButton?
+        for button in gridButtons {
+            let frame = button.frame
+            if point.y >= frame.minY && point.y <= frame.maxY {
+                if leftmostExact == nil || frame.minX < leftmostExact!.frame.minX { leftmostExact = button }
+                if rightmostExact == nil || frame.maxX > rightmostExact!.frame.maxX { rightmostExact = button }
+            } else if leftmostExact == nil && point.y >= frame.minY - 6 && point.y <= frame.maxY + 6 {
+                if leftmostNear == nil || frame.minX < leftmostNear!.frame.minX { leftmostNear = button }
+                if rightmostNear == nil || frame.maxX > rightmostNear!.frame.maxX { rightmostNear = button }
             }
-            if let rightmost = rowButtons.max(by: { $0.frame.maxX < $1.frame.maxX }), point.x > rightmost.frame.maxX {
-                return rightmost
-            }
+        }
+        if let leftmost = leftmostExact ?? leftmostNear, point.x < leftmost.frame.minX {
+            return leftmost
+        }
+        if let rightmost = rightmostExact ?? rightmostNear, point.x > rightmost.frame.maxX {
+            return rightmost
         }
 
         let pitch = keyMap?.pitch ?? keyPitch
@@ -448,14 +525,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 }
                 let reachX = max(26, pitch * 0.65)
                 let reachY = max(12, rowHeight * 0.45)
-                var candidates = gridButtons.filter { button in
-                    let dx = Self.horizontalDistance(from: point.x, to: button.frame)
-                    let dy = Self.verticalDistance(from: point.y, to: button.frame)
-                    return dx <= reachX && dy <= reachY
+                var candidates = [KeyButton]()
+                candidates.reserveCapacity(8)
+                for button in gridButtons {
+                    let frame = button.frame
+                    if Self.horizontalDistance(from: point.x, to: frame) <= reachX
+                        && Self.verticalDistance(from: point.y, to: frame) <= reachY {
+                        candidates.append(button)
+                    }
                 }
                 if candidates.isEmpty, point.x <= leftClusterMaxX || point.x >= rightClusterMinX {
-                    candidates = gridButtons.filter {
-                        point.x <= leftClusterMaxX ? $0.frame.midX < bounds.midX : $0.frame.midX > bounds.midX
+                    let useLeft = point.x <= leftClusterMaxX
+                    let midX = bounds.midX
+                    for button in gridButtons where useLeft ? button.frame.midX < midX : button.frame.midX > midX {
+                        candidates.append(button)
                     }
                 }
                 if candidates.isEmpty {
@@ -463,9 +546,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 }
                 return disambiguateKey(at: point, candidates: candidates, pitch: pitch, rowHeight: rowHeight) ?? self
             } else {
-                let candidates = gridButtons.filter { button in
-                    Self.horizontalDistance(from: point.x, to: button.frame) <= pitch
-                        && Self.verticalDistance(from: point.y, to: button.frame) <= rowHeight
+                var candidates = [KeyButton]()
+                candidates.reserveCapacity(8)
+                for button in gridButtons {
+                    let frame = button.frame
+                    if Self.horizontalDistance(from: point.x, to: frame) <= pitch
+                        && Self.verticalDistance(from: point.y, to: frame) <= rowHeight {
+                        candidates.append(button)
+                    }
                 }
                 return disambiguateKey(at: point, candidates: candidates.isEmpty ? gridButtons : candidates,
                                        pitch: pitch, rowHeight: rowHeight) ?? self
@@ -473,17 +561,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
 
         // 6. Central core of any directly hit key stays locked to that key so deliberate taps always register.
-        let context = wordContext
-        let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
-        let isMidWordLetters = state.layer == .letters && !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
+        var cachedContext: WordContext??
         if let button = direct as? KeyButton {
             let cap = button.capFrameInSuperview
             if button.key == .space {
                 if cap.insetBy(dx: 6, dy: 5).contains(point) { return button }
-            } else if button.key.isNumber && isMidWordLetters {
-                // Mid-word: upper 62% center still hits the digit deliberately; lower edge clips disambiguate.
-                if point.y < button.frame.minY + button.frame.height * 0.62
-                    && abs(point.x - cap.midX) <= cap.width * 0.30 {
+            } else if button.key.isNumber && state.layer == .letters {
+                let context = wordContext
+                cachedContext = .some(context)
+                let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
+                let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
+                if isMidWordLetters {
+                    // Mid-word: upper 62% center still hits the digit deliberately; lower edge clips disambiguate.
+                    if point.y < button.frame.minY + button.frame.height * 0.62
+                        && abs(point.x - cap.midX) <= cap.width * 0.30 {
+                        return button
+                    }
+                } else if abs(point.x - cap.midX) <= cap.width * 0.28 && abs(point.y - cap.midY) <= cap.height * 0.28 {
                     return button
                 }
             } else if abs(point.x - cap.midX) <= cap.width * 0.28 && abs(point.y - cap.midY) <= cap.height * 0.28 {
@@ -492,11 +586,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
 
         // 7. Edge / border disambiguation using distance to visual keycaps plus next-key language probabilities.
-        let nearby = gridButtons.filter { button in
-            Self.horizontalDistance(from: point.x, to: button.frame) <= pitch * 0.75
-                && Self.verticalDistance(from: point.y, to: button.frame) <= rowHeight * 0.75
+        let maxDX = pitch * 0.75
+        let maxDY = rowHeight * 0.75
+        var nearby = [KeyButton]()
+        nearby.reserveCapacity(8)
+        for button in gridButtons {
+            let frame = button.frame
+            if Self.horizontalDistance(from: point.x, to: frame) <= maxDX
+                && Self.verticalDistance(from: point.y, to: frame) <= maxDY {
+                nearby.append(button)
+            }
         }
-        return disambiguateKey(at: point, candidates: nearby, pitch: pitch, rowHeight: rowHeight) ?? direct ?? self
+        return disambiguateKey(at: point, candidates: nearby, pitch: pitch, rowHeight: rowHeight,
+                               cachedContext: cachedContext) ?? direct ?? self
     }
 
     private func resolveToolbarHit(at point: CGPoint) -> UIView? {
@@ -552,17 +654,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func disambiguateKey(at point: CGPoint, candidates: [KeyButton],
-                                 pitch: CGFloat, rowHeight: CGFloat) -> KeyButton? {
+                                 pitch: CGFloat, rowHeight: CGFloat,
+                                 cachedContext: WordContext?? = nil) -> KeyButton? {
         guard !candidates.isEmpty else { return nil }
-        let context = wordContext
+        let context = cachedContext ?? wordContext
         let allowLanguageBias = state.layer == .letters
             && preferences.autoCorrect
             && host?.allowsCorrection != false
             && (host == nil || context != nil)
         let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
-        let surrounding = currentSwipe == nil
-            ? context?.surrounding
-            : SurroundingContext.extract(before: host?.beforeCursor, after: host?.afterCursor)
+        let surrounding = allowLanguageBias
+            ? (currentSwipe == nil
+                ? context?.surrounding
+                : SurroundingContext.extract(before: host?.beforeCursor, after: host?.afterCursor))
+            : nil
         let prediction = allowLanguageBias
             ? SwipeLexicon.shared.nextKeyPrediction(for: prefix, in: surrounding)
             : nil
@@ -731,7 +836,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         guard let targetSplit else { return false }
         preferences.split = targetSplit
-        preferences.save(syncShared: true)
+        if persistsPreferences {
+            preferences.save(syncShared: true)
+        }
         lastLayout = nil
         setNeedsLayout()
         keyFeedback()
@@ -740,7 +847,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     func reloadPreferences() {
         userDictionary.reload()
-        let latest = KeyboardPreferences.load()
+        let latest = loadPreferences()
         if latest != preferences {
             preferences = latest
             impact = nil
@@ -1561,7 +1668,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             let old = self.preferences
             self.preferences = newValue
-            newValue.save(syncShared: true)
+            if self.persistsPreferences {
+                newValue.save(syncShared: true)
+            }
             if old.height != newValue.height || old.numbers != newValue.numbers {
                 self.host?.applyKeyboardSize(newValue)
             }
