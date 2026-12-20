@@ -199,6 +199,7 @@ private struct Playground: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }
+            if phase == .inactive { sample.keyboard.cancelDictation(unlessRequestingPermission: true) }
             if phase == .background { sample.keyboard.cancelDictation() }
         }
         .sheet(isPresented: $showSetup, onDismiss: sample.focus) {

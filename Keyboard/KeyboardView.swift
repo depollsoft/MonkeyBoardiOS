@@ -1704,7 +1704,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         UIAccessibility.post(notification: .screenChanged, argument: settings)
     }
 
-    func cancelDictation() {
+    func cancelDictation(unlessRequestingPermission: Bool = false) {
+        // The system temporarily deactivates the playground for its own consent dialogs.
+        if unlessRequestingPermission, dictation.state == .starting, DictationPermissions.issue == .setupRequired {
+            return
+        }
         if dictation.state != .idle { dictation.cancel() }
     }
 

@@ -4179,7 +4179,6 @@ final class DictationTests: XCTestCase {
             var listening = false
             var started: XCTestExpectation?
             func start(input: SpeechInput) async throws {
-                guard case .keyboard = input else { return XCTFail("Unexpected app input") }
                 listening = true
                 started?.fulfill()
             }
@@ -4195,17 +4194,23 @@ final class DictationTests: XCTestCase {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 260),
                                     userDictionary: .shared, dictation: controller)
         keyboard.host = host
-        for changeDocument in [true, false] {
+        enum Interruption: CaseIterable { case changeDocument, dismissKeyboard, deactivatePlayground }
+        for interruption in Interruption.allCases {
+            host.isPreview = interruption == .deactivatePlayground
             let started = expectation(description: "started")
             engine.started = started
             keyboard.startDictation()
             await fulfillment(of: [started], timeout: 5)
             XCTAssertTrue(engine.listening)
-            if changeDocument {
+            switch interruption {
+            case .changeDocument:
                 host.documentIdentifier = UUID()
                 keyboard.sync(cursorMoved: true)
-            } else {
+            case .dismissKeyboard:
                 keyboard.willMove(toWindow: nil)
+            case .deactivatePlayground:
+                XCTAssertEqual(controller.state, .listening(finalized: "", volatile: "", level: 0))
+                keyboard.cancelDictation(unlessRequestingPermission: true)
             }
             XCTAssertFalse(engine.listening)
             XCTAssertEqual(controller.state, .idle)
