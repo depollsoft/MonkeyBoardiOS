@@ -68,7 +68,7 @@ enum DictationRepairs {
         "always", "ever", "just", "sometimes", "often", "i", "you", "they", "we", "he", "she", "word", "phrase"
     ]
 
-    private enum Cue { case reset, repair, ambiguous }
+    private enum Cue { case reset, repair, chained, ambiguous }
 
     /// Prefer the longest cue, e.g. "actually, no. Make that" is one repair.
     private static func cue(in words: ArraySlice<Word>) -> (kind: Cue, length: Int)? {
@@ -87,7 +87,50 @@ enum DictationRepairs {
         }
         if first.key == "correction" { return (.repair, 1) }
         guard !intro.isEmpty, !intro.dropFirst().contains(where: { $0.key == first.key }) else { return nil }
-        return (intro.count > 1 ? .repair : .ambiguous, intro.count)
+        return (intro.count > 1 ? .chained : .ambiguous, intro.count)
+    }
+
+    /// Keep the range of each quotation, including its delimiters and any
+    /// line breaks, so cleanup and model validation agree on what was said.
+    static func quotations(in text: String) -> [Substring] {
+        let pairs: [Character: Character] = ["“": "”", "‘": "’", "\"": "\"", "'": "'"]
+        var spans = [Substring]()
+        var open: (start: String.Index, closing: Character)?
+        for index in text.indices {
+            let char = text[index]
+            guard "\"'“”‘’".contains(char) else { continue }
+            let previous = index == text.startIndex ? nil : text[text.index(before: index)]
+            let next = text[text.index(after: index)...].first
+            if (char == "'" || char == "’") && previous?.isLetter == true && next?.isLetter == true {
+                continue // don't, we'll, O'Neil
+            }
+            if let quote = open {
+                guard char == quote.closing else { continue }
+                spans.append(text[quote.start...index])
+                open = nil
+            } else if let end = pairs[char], previous?.isLetter != true && previous?.isNumber != true {
+                open = (index, end)
+            }
+        }
+        if let open { spans.append(text[open.start...]) }
+        return spans
+    }
+
+    /// Never let a spoken edit execute inside a quotation or reach across it.
+    static func editOutsideQuotes(_ text: String, using edit: (String) -> String) -> String {
+        func apply(_ part: Substring) -> String {
+            guard !part.isEmpty else { return "" }
+            let value = edit(part.trimmingCharacters(in: .whitespaces))
+            return (part.first == " " ? " " : "") + value + (part.last == " " ? " " : "")
+        }
+        var result = ""
+        var start = text.startIndex
+        for quote in quotations(in: text) {
+            result += apply(text[start..<quote.startIndex])
+            result += quote
+            start = quote.endIndex
+        }
+        return result + apply(text[start...])
     }
 
     static func resolve(_ text: String) -> String {
@@ -196,7 +239,9 @@ enum DictationRepairs {
     /// A weak cue can introduce a new statement. Only consume a replacement
     /// if the entire fragment aligns, including repeated units or a time
     /// qualifier. An unknown continuation could be a predicate ("looks better").
-    private static func isReplacementFragment(_ words: ArraySlice<Word>, replacing old: ArraySlice<Word>) -> Bool {
+    private static func isReplacementFragment(
+        _ words: ArraySlice<Word>, replacing old: ArraySlice<Word>, allowUnit: Bool
+    ) -> Bool {
         guard let first = words.first, let previous = old.first else { return false }
         var remaining = words
         var original = old
@@ -218,11 +263,13 @@ enum DictationRepairs {
             remaining = remaining.dropFirst()
             original = original.dropFirst()
         }
-        if let next = remaining.first, next.isMeridiem {
+        if let next = remaining.first,
+           next.isMeridiem || (head.isName && head.value == nil && next.isName) ||
+            (allowUnit && head.value == .number && next.key.hasSuffix("s")) {
             if next.paused { return true }
             remaining = remaining.dropFirst()
         }
-        if let next = remaining.first, ["at", "on", "by", "for"].contains(next.key) {
+        if let next = remaining.first, ["at", "on", "by", "for", "this", "next"].contains(next.key) {
             guard let time = remaining.dropFirst().first, time.value == .day || time.value == .number else { return false }
             remaining = remaining.dropFirst()
         }
@@ -230,6 +277,11 @@ enum DictationRepairs {
             if let edit = cue(in: remaining), remaining.dropFirst(edit.length).first?.value == head.value,
                head.value != nil { return true }
             if head.value == .day && word.beginsThought { return true }
+            // A following request belongs to the next sentence.
+            let followup = remaining.drop(while: { $0.key == "oh" || $0.key == "and" })
+            if let auxiliary = followup.first, ["can", "could", "will", "would"].contains(auxiliary.key) {
+                return ["you", "we"].contains(followup.dropFirst().first?.key ?? "")
+            }
             guard word.value == .day || word.value == .number || word.isMeridiem ||
                 ["instead", "please", "tonight", "morning", "afternoon", "evening"].contains(word.key)
             else { return false }
@@ -268,17 +320,23 @@ enum DictationRepairs {
             return nil
         }
         if words.last?.key == "no" && first.key == "longer" { return nil }
-        if cue == .ambiguous {
+        if cue == .ambiguous || cue == .chained {
             // "Red paint but no blue paint" is a coordinated exclusion, even
             // though both sides contain a color and share the same noun.
             if marker.key == "no" && clause.suffix(2).contains(where: { ["and", "but", "or", "yet", "with"].contains($0.key) }) {
                 return nil
             }
-            if marker.key == "wait" && !paused { return nil }
+            if cue == .ambiguous && marker.key == "wait" && !paused { return nil }
             let changeOfPlan = marker.key == "actually" && first.key == "let's"
-            if !changeOfPlan && !repeatsStart {
-                guard let start = anchor ?? value ?? (names ? nameStart : nil),
-                      isReplacementFragment(after, replacing: clause[start...]) else { return nil }
+            if !changeOfPlan && !repeatsStart && !(cue == .chained && restart) {
+                // Combining two hesitant cues does not make a following
+                // predicate safe to splice into the preceding sentence.
+                if let start = anchor ?? value ?? (names ? nameStart : nil) {
+                    let allowUnit = cue == .chained && !DictationSpacing.endsSentence(last.text)
+                    guard isReplacementFragment(after, replacing: clause[start...], allowUnit: allowUnit) else { return nil }
+                } else if cue == .ambiguous || (next != nil && !first.paused) {
+                    return nil
+                }
             }
         }
 
@@ -313,7 +371,7 @@ enum DictationRepairs {
                   ["want", "order", "get", "bring", "buy", "need", "prefer"].contains(clause[end - 2].key)
             else { return nil }
         }
-        if marker.key == "make" || marker.key == "correction" || cue != .repair { return nil }
+        if marker.key == "make" || marker.key == "correction" || (cue != .repair && cue != .chained) { return nil }
         // Allow an explicit short edit such as "order coffee, I mean tea". Don't
         // splice an unrelated sentence onto the final word.
         guard next == nil || first.paused || (paused && after.count <= 3) else { return nil }

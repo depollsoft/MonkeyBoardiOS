@@ -27,7 +27,10 @@ enum DictationSpacing {
         guard let last = left.last, let first = right.first,
               !last.isWhitespace, !first.isWhitespace else { return false }
         if "([{“‘$€£¥".contains(last) { return false }
-        if first == "." { return isDotPrefixedWord(right) }
+        if first == "." {
+            if right.dropFirst().first?.isNumber == true { return !last.isNumber }
+            return isDotPrefixedWord(right)
+        }
         if ",;:!?…%)]}”’".contains(first) { return false }
         if last == "-" && left.dropLast().last?.isLetter == true && first.isLetter { return false }
         if first == "'" && isContraction(right.dropFirst()) { return false }

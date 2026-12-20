@@ -185,7 +185,8 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     /// The local model is a proofreader. Compare against the corrected draft,
     /// so restoring a superseded value or dropping a request fails closed.
     static func isAcceptableLLMOutput(_ output: String, forDraft draft: String) -> Bool {
-        guard !output.isEmpty, output.count <= draft.count * 2 + 20 else { return false }
+        guard !output.isEmpty, output.count <= draft.count * 2 + 20,
+              DictationRepairs.quotations(in: draft) == DictationRepairs.quotations(in: output) else { return false }
         let lines = draft.components(separatedBy: "\n")
         let edited = output.components(separatedBy: "\n")
         guard lines.count == edited.count else { return false }
@@ -239,6 +240,10 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             .replacingOccurrences(of: "there's", with: "there is")
         return normalized.split(whereSeparator: \.isWhitespace).compactMap { word in
             let token = word.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"'“”‘’()[]{}…"))
+            // Punctuation can surround a leading fraction: “.5” and (.5)
+            // still mean half a unit, not five units.
+            if token.first?.isNumber == true, let digit = word.firstIndex(where: \.isNumber),
+               word[..<digit].last == "." { return "." + token }
             switch token {
             case "": return nil
             case "a", "an": return "a"
@@ -317,7 +322,13 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         let trimmed = DictationSpacing.normalize(input)
         guard !trimmed.isEmpty else { return "" }
 
-        var text = applySpokenBreaks(trimmed)
+        let text = DictationRepairs.editOutsideQuotes(trimmed, using: cleanSpokenPhrase)
+        guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return text }
+        return formatSentences(normalizeSpacingAndPunctuation(text), sentenceStart: sentenceStart, smart: true)
+    }
+
+    private static func cleanSpokenPhrase(_ input: String) -> String {
+        var text = applySpokenBreaks(input)
         text = applySpokenPunctuation(text)
         if !text.contains(where: { $0.isLetter || $0.isNumber }) { return text }
         text = removePureFillers(text)
@@ -330,12 +341,8 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         text = replaceRegex(text, pattern: #"(?i)\b(there)(?:['’]s| is) (?=(?:a few|several|many|multiple) \w+s\b)"#, with: "$1 are ")
         text = replaceRegex(text, pattern: #"(?i)\b(there)['’]s been (?=all sorts of |(?:a few|several|many|multiple) \w+s\b)"#, with: "$1 have been ")
         text = collapseRepeatedWords(text)
-        text = separateQuestions(text)
-        text = normalizeSpacingAndPunctuation(text)
-        guard text.contains(where: { $0.isLetter || $0.isNumber }) else {
-            return text.filter(\.isNewline)
-        }
-        return formatSentences(text, sentenceStart: sentenceStart, smart: true)
+        guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return text.filter(\.isNewline) }
+        return separateQuestions(text)
     }
 
     static func formatProofreadText(_ input: String, draft: String, sentenceStart: Bool) -> String {
