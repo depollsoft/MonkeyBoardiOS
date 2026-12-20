@@ -7,6 +7,7 @@ extension DictationRepairs {
         let target: Range<Int>
         let replacement: ArraySlice<Word>
         let next: Int
+        var closeAside = false
 
         func apply(to words: inout [Word], inputEnd: Int) {
             let originalStop = words[words.count - 1].trailingMarks.filter { ".!?…".contains($0) }
@@ -28,7 +29,8 @@ extension DictationRepairs {
                 let last = inserted.count - 1
                 var value = inserted[last].withoutMarks
                 if !value.hasSuffix(closing) { value += closing }
-                inserted[last] = Word(value + (middle ? original.trailingMarks : stop))
+                let punctuation = closeAside ? "," : (middle ? original.trailingMarks : stop)
+                inserted[last] = Word(value + punctuation)
             }
             let closing = inserted.isEmpty ? Self.unmatchedClosers(in: words[target]) : ""
             words.replaceSubrange(target, with: inserted)
@@ -80,22 +82,20 @@ extension DictationRepairs {
         }
 
         if verb == "change" || verb == "replace" {
+            // The connector can itself be part of either phrase. Accept
+            // exactly one parse with an unambiguous target in this thought.
             let delimiter = verb == "change" ? "to" : "with"
-            guard let split = command.firstIndex(where: { $0.key == delimiter }) else { return nil }
-            let old = command[(command.startIndex + 1)..<split]
-            let new = command[(split + 1)...]
-            guard let target = uniqueMatch(old, in: clause), isShortReplacement(new) else { return nil }
-            if !last.paused && target.upperBound < clause.endIndex {
-                // Without a pause, look for corroborating structure. A list,
-                // a date or a pair of names can locate the intended item.
-                let tail = clause[target.upperBound...]
-                let list = tail.count == 2 && tail.first?.key == "and"
-                let time = tail.count == 1 && (last.value == .day || ["tonight", "later"].contains(last.key))
-                let names = old.first?.isName == true && new.first?.isName == true
-                let sameKind = old.first?.value != nil && old.first?.value == new.first?.value
-                guard list || time || names || sameKind else { return nil }
+            var edit: Edit?
+            for split in command.indices where command[split].key == delimiter {
+                let old = command[(command.startIndex + 1)..<split]
+                let new = command[(split + 1)...]
+                guard let target = uniqueMatch(old, in: clause), isShortReplacement(new) else { continue }
+                guard edit == nil else { return nil }
+                edit = Edit(target: target, replacement: new, next: command.endIndex)
             }
-            return Edit(target: target, replacement: new, next: command.endIndex)
+            guard let edit, last.paused ||
+                    (hasCommandContext(clause) && allowsUnpausedReplacement(edit, in: clause)) else { return nil }
+            return edit
         }
 
         // Only a complete editing command can remove words. A longer request
@@ -103,8 +103,8 @@ extension DictationRepairs {
         let keys = command.dropFirst().map(\.key)
         // A long prefix alone is not evidence of a pause. In “the editor
         // lets me delete the last word” the command is an ordinary verb.
-        let unpunctuatedEdit = clause.count >= 3 &&
-            (!intro.isEmpty || last.value != nil || ["tonight", "later", "now"].contains(last.key))
+        let time = last.value == .day || ["tonight", "later", "now"].contains(last.key)
+        let unpunctuatedEdit = clause.count >= 4 && hasCommandContext(clause) && (!intro.isEmpty || time)
         guard let article = keys.first, ["that", "the", "my"].contains(article),
               keys.count >= 3, keys[1] == "last", last.paused || unpunctuatedEdit else { return nil }
         // Speech can omit a sentence boundary. A trailing deletion must
@@ -132,6 +132,60 @@ extension DictationRepairs {
         guard indices.count == count, let start = indices.last,
               command.endIndex < input.endIndex || previous[..<start].contains(where: { !$0.key.isEmpty }) else { return nil }
         return Edit(target: start..<previous.endIndex, replacement: [], next: command.endIndex)
+    }
+
+    /// With no recognized pause, require an identifiable request or plan.
+    /// An arbitrary subject can govern “change”, “replace” or “delete”,
+    /// even if the words happen to repeat an earlier name or date.
+    static func hasCommandContext(_ clause: ArraySlice<Word>) -> Bool {
+        guard let first = clause.first, let second = clause.dropFirst().first else { return false }
+        let subordinate = ["because", "since", "if", "when", "whenever", "whether", "while", "who", "which", "why", "how"]
+        if clause.contains(where: { subordinate.contains($0.key) }) { return false }
+        let actions = ["add", "book", "bring", "buy", "call", "email", "get", "invite", "meet", "order",
+                       "pack", "pick", "plan", "put", "reserve", "save", "schedule", "send", "set", "take",
+                       "tell", "text", "use", "visit", "write"]
+        if actions.contains(first.key) || ["please", "let's", "i'll", "we'll", "i'm", "we're"].contains(first.key) {
+            return true
+        }
+        if ["i", "we"].contains(first.key) {
+            return actions.contains(second.key) ||
+                ["can", "will", "should", "would", "need", "want", "have", "am", "are"].contains(second.key)
+        }
+        if ["can", "could", "would", "will", "do", "did", "should", "see"].contains(first.key) {
+            return ["we", "you"].contains(second.key)
+        }
+        // A scheduled event often ends in “is on Monday” or “is at noon”.
+        let ending = clause.suffix(3)
+        return ending.first?.key == "is" && ["on", "at", "for"].contains(ending.dropFirst().first?.key ?? "")
+            && clause.last?.value != nil
+    }
+
+    /// Matching names or colors alone cannot distinguish a command from
+    /// narrative speech. Require adjacency, a list or a bounded qualifier
+    /// between the matched target and an unpunctuated command.
+    private static func allowsUnpausedReplacement(_ edit: Edit, in clause: ArraySlice<Word>) -> Bool {
+        var tail = clause[edit.target.upperBound...]
+        guard let first = tail.first else { return true }
+        if first.key == "and" && tail.count == 2 {
+            return clause[edit.target.lowerBound].value == tail.last?.value
+        }
+        if ["this", "next"].contains(first.key) && tail.count == 2 && tail.last?.value == .day { return true }
+        if tail.count == 1 && (first.value == .day || ["tonight", "later"].contains(first.key)) { return true }
+        let target = clause[edit.target.lowerBound]
+        if target.value == .color || target.value == .size {
+            // “Take the red bag to school replace red with black.”
+            tail = tail.dropFirst()
+            if tail.count == 2 && tail.first?.key == "to" { return true }
+        }
+        guard let qualifier = tail.first, ["on", "at", "for", "in", "before", "after", "by"].contains(qualifier.key)
+        else { return false }
+        tail = tail.dropFirst()
+        if tail.first?.key == "the" { tail = tail.dropFirst() }
+        guard let time = tail.first, tail.count == 1 || (tail.count == 2 && tail.last?.isMeridiem == true) else {
+            return false
+        }
+        return time.value == .day || time.value == .number ||
+            ["breakfast", "lunch", "dinner", "work", "school", "morning", "afternoon", "evening"].contains(time.key)
     }
 
     /// Speech sometimes omits the pause in "change A to B replace B
@@ -181,7 +235,10 @@ extension DictationRepairs {
             candidate.elementsEqual(phrase) { left, right in
                 let literal = DictationSpacing.isLiteralToken(left.text) || DictationSpacing.isLiteralToken(right.text)
                 if literal { return left.withoutMarks == right.withoutMarks }
-                return left.withoutMarks.caseInsensitiveCompare(right.withoutMarks) == .orderedSame
+                let grouping = CharacterSet(charactersIn: "()[]{}")
+                let lhs = left.withoutMarks.trimmingCharacters(in: grouping)
+                let rhs = right.withoutMarks.trimmingCharacters(in: grouping)
+                return !lhs.isEmpty && lhs.caseInsensitiveCompare(rhs) == .orderedSame
             }
         }
     }
@@ -209,6 +266,15 @@ extension DictationRepairs {
         }
 
         if explicit, phrase.count <= 4, phrase.allSatisfy(\.isName), let range = uniqueName(in: clause) {
+            if range.upperBound < clause.endIndex && last.trailingMarks == "," && phrase.endIndex < after.endIndex {
+                // An appositive follows the corrected name, before the
+                // untouched object or deadline. Decline uncertain attachment.
+                let aside = firstPhrase(in: after[phrase.endIndex...], limit: 8)
+                guard let start = aside.first, let end = aside.last, aside.count >= 2,
+                      ["our", "my", "your", "their", "his", "her", "the", "a", "an", "who", "whom", "whose"].contains(start.key),
+                      end.paused || aside.endIndex == after.endIndex else { return nil }
+                return Edit(target: range, replacement: after[..<aside.endIndex], next: aside.endIndex, closeAside: true)
+            }
             return Edit(target: range, replacement: phrase, next: phrase.endIndex)
         }
 

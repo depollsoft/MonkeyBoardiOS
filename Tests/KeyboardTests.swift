@@ -4195,6 +4195,59 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("Tell John I mean Mary"), "Tell Mary.")
     }
 
+    func testUnpausedNarrativeEditsAndAmbiguousConnectorsStayLiteral() {
+        for text in [
+            "We picked blue because painters replace blue with green.",
+            "We picked blue and painters replace blue with green.",
+            "I chose red because artists change that to orange.",
+            "I saw Bob replace Bob with Jim.",
+            "I watched the editor today delete the last word.", "I can now delete the last word.",
+            "We chose blue when artists change blue to yellow.",
+            "I met Jo before the managers replace Jo with Tim.",
+            "Shortcuts added in 2024 delete the last word.",
+            "The extensions installed today remove the last word.",
+            "Some editors now delete the last word.",
+            "I want coffee with milk. Replace coffee with milk with tea.",
+            "We fly from Rome to Paris. Change Rome to Paris to Berlin.",
+            "I called Nora after lunch. I meant Lena, please call her later."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+        for (spoken, expected) in [
+            ("I like tea. Replace tea with coffee with milk.", "I like coffee with milk."),
+            ("Meet Lee before lunch replace Lee with Dana", "Meet Dana before lunch."),
+            ("Pick up bread and tea change bread to cheese", "Pick up cheese and tea."),
+            ("We can leave later delete the last word", "We can leave.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected)
+        }
+    }
+
+    func testNameContinuationsAndGroupedReplacementTargets() {
+        for (spoken, expected) in [
+            ("Email Nora the slides before lunch. I meant Lena, our new lead.",
+             "Email Lena, our new lead, the slides before lunch."),
+            ("Call Pat tomorrow. I meant Lee, who is on duty. Thanks.", "Call Lee, who is on duty, tomorrow. Thanks."),
+            ("Book (two) tickets. Change two to three.", "Book (three) tickets."),
+            ("Book [two] tickets. I meant three, not two.", "Book [three] tickets."),
+            ("Buy (dark blue) shoes. Replace dark blue with red.", "Buy (red) shoes."),
+            ("Use (-5) today. Change 5 to 6.", "Use (-5) today. Change 5 to 6."),
+            ("Use (5%) today. Change 5 to 6.", "Use (5%) today. Change 5 to 6."),
+            ("Open /Users/Sam. Change /users/sam to /tmp.", "Open /Users/Sam. Change /users/sam to /tmp.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+    }
+
+    func testProofreaderPreservesSpokenEllipses() {
+        let draft = RuleBasedDictationCleaner.cleanSmart("Wait ellipsis are you there")
+        XCTAssertEqual(draft, "Wait... Are you there?")
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Wait. Are you there?", forDraft: draft))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Wait. Are you there?", forDraft: "Wait… Are you there?"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Wait... No. Really?", forDraft: "Wait... No... Really?"))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput(draft, forDraft: draft))
+    }
+
     func testDescribingAnEditDoesNotPerformIt() {
         for sentence in [
             "The new editor lets me delete the last word.",

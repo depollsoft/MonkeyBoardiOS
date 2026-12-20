@@ -411,6 +411,7 @@ enum DictationRepairs {
         }
         if marker.key == "make" || marker.key == "change" {
             guard !isLiteralVerb(in: clause), last.paused || first.value != nil else { return false }
+            if marker.key == "change" && !last.paused && !hasCommandContext(clause) { return false }
         }
         if ["ok", "okay", "fine", "good", "great", "enough", "correct"].contains(first.key),
            cue.last?.key == "be" { return false }

@@ -192,6 +192,10 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         let edited = output.components(separatedBy: "\n")
         guard lines.count == edited.count else { return false }
         for (before, after) in zip(lines, edited) {
+            // The spoken ellipsis command renders three ASCII periods.
+            if before.components(separatedBy: "...").count > after.components(separatedBy: "...").count {
+                return false
+            }
             for mark: Character in ["?", "!", ";", ":", "(", ")", "…"] where before.filter({ $0 == mark }).count > after.filter({ $0 == mark }).count {
                 return false
             }
