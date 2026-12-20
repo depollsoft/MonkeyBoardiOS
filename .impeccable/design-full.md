@@ -158,7 +158,7 @@ The palette stays neutral and system-led so the single teal accent carries all i
 - **Brand Icon Green** (`#7cff8a`): Used exclusively inside the app icon's winking keycap eyes alongside the `#121417` monkey silhouette and teal background (`#14756c` light, gradient `#35605f` to `#233d40` dark).
 
 ### Neutral
-- **Classic Canvas** (`#dfe2e8` light, `#292929` dark): Opaque keyboard backdrop when Classic mode is active or Reduce Transparency disables translucency.
+- **Classic Canvas** (`#dfe2e8` light, `#292929` dark): Opaque keyboard backdrop for the companion-app keyboard preview when Classic mode is active or Reduce Transparency disables translucency. The installed extension always leaves its root background clear before checking the theme (`Keyboard/KeyboardView.swift:183-186`).
 - **Classic Keycap** (`#ffffff` light, `#545454` dark): Opaque keycap surface in Classic mode.
 - **Elevated Popups & Cards** (`#ffffff` light, `#6b6b6b` key press popup dark, `#3d3d3d` punctuation picker dark, `#3b3b3b` dictation transcript card dark): High-contrast floating surfaces separating raised feedback from resting keys.
 - **Adaptive Tint Overlays**: White/black translucent glass tints layered over system material so light and dark keycaps remain legible over arbitrary host backgrounds.
@@ -184,7 +184,7 @@ The palette stays neutral and system-led so the single teal accent carries all i
 - **Suggestion Bar** (`regular` default, `semibold` selected, `bold` pending autocorrection; 11 to 14.5 pt): Dynamically fitted so all three slots share one consistent size.
 - **Companion App, Settings & Dictation** (Dynamic Type: `.title2` editor, `.headline` headers and primary actions, `.body` settings rows and transcript, `.subheadline` hints and status, `.footnote` explanations and version strings with `.monospacedDigit()`).
 
-**The Uniform Suggestion Scale Rule.** All visible suggestions in a bar share one fitted font size (floor 11 pt); weight alone signals selection or pending autocorrection.
+**The Uniform Suggestion Scale Rule.** All visible suggestions in a bar share one fitted font size (floor 11 pt); weight signals selection or pending autocorrection, and selected suggestions also use `monkey-teal-deep` (light) or `systemMint` (dark).
 
 ## Layout
 
@@ -194,7 +194,7 @@ The palette stays neutral and system-led so the single teal accent carries all i
 - **Toolbar & suggestions:** Toolbar is 34 pt tall starting at `y: 2`. On wide displays, Paste, Dictate (in Toolbar mode), and Settings sit on the left, Dismiss sits on the right, and the suggestion bar anchors to the right thumb (up to 340 pt wide). On narrow displays, suggestions fill the space between compact toolbar buttons (40 pt wide).
 - **Companion app:** Single-screen editor and live embedded keyboard. Horizontal padding is 38 pt when width >= 600 pt and 18 pt on narrower screens. Compact vertical size class hides the hint footer below the editor divider to preserve typing space.
 - **Settings panel:** Two equal columns separated by 52 pt when safe width >= 640 pt, collapsing to one vertical column on narrow widths. Content caps at 704 pt wide. Inline segmented controls stack vertically at accessibility Dynamic Type sizes or when column width falls below 250 pt.
-- **Dictation panel:** Centered stack capped at 680 pt wide with 24 pt minimum horizontal margin.
+- **Dictation panel:** Centered stack capped at 680 pt wide with a 12 pt minimum margin on each side (24 pt total horizontal inset).
 
 ## Elevation & Depth
 

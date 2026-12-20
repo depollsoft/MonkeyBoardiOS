@@ -139,7 +139,7 @@ Radius: keycap-max 10.5px, popup-head 13px, picker-panel 14px, dictation-card 14
 North Star: "Precision Instrument on Native Glass"
 Rules:
 - The One Teal Voice Rule. Use teal only for active guidance, held alternates, swipe paths, dictation activity, and interactive tint.
-- The Uniform Suggestion Scale Rule. All visible suggestions in a bar share one fitted font size (floor 11 pt); weight alone signals selection or pending autocorrection.
+- The Uniform Suggestion Scale Rule. All visible suggestions in a bar share one fitted font size (floor 11 pt); weight signals selection or pending autocorrection, and selected suggestions also use `monkey-teal-deep` (light) or `systemMint` (dark).
 - The Flat-At-Rest Rule. Resting keys rely on contrast and translucency rather than drop shadows.
 Elevation:
 - Key press popup: Black shadow at 22% opacity (light) or 42% opacity (dark), radius 7 pt (8 pt dark), y-offset 2.5 pt (3 pt dark), tracing the curved callout CGPath.
