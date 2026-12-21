@@ -10,13 +10,34 @@ struct EmojiCatalog: Sendable {
         let searchText: String
     }
 
-    static let shared = EmojiCatalog()
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var loaded: EmojiCatalog?
+
+        var current: EmojiCatalog {
+            lock.withLock {
+                if let loaded { return loaded }
+                let catalog = EmojiCatalog()
+                loaded = catalog
+                return catalog
+            }
+        }
+
+        func clear() {
+            lock.withLock { loaded = nil }
+        }
+    }
+
+    private static let cache = Cache()
+    static var shared: EmojiCatalog { cache.current }
+    static func clearCache() { cache.clear() }
     let entries: [Entry]
     private let index: [String: Int]
 
     private init() {
         let url = Bundle(for: EmojiResources.self).url(forResource: "Emoji", withExtension: "txt")
-        let data = url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        let data = url.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
         var entries = [Entry]()
         var index = [String: Int]()
         for row in data.split(separator: "\n") where !row.hasPrefix("#") {
