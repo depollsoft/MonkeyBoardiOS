@@ -10185,6 +10185,7 @@ final class PhraseLearningTests: XCTestCase {
             var settings = KeyboardPreferences()
             settings.autoCorrect = autoCorrect
             settings.swipe = true
+            settings.doubleSpace = true
             settings.autoCapitalize = false
             keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
                                     userDictionary: .shared, phraseLearning: learning, loadPreferences: { settings })
@@ -10271,6 +10272,25 @@ final class PhraseLearningTests: XCTestCase {
         f.host.isSensitiveField = true
         f.keyboard.sync()
         XCTAssertTrue(f.bar.visibleButtons.isEmpty)
+    }
+
+    func testDeletingDoubleSpacePeriodRetractsPhrase() throws {
+        let f = try Fixture()
+        defer { try? f.learning.setEnabled(false) }
+        f.start()
+        let prefix = try context("purple ")
+        for _ in 0..<2 {
+            try f.type("purple kayak  ")
+            XCTAssertEqual(f.host.beforeCursor, "purple kayak. ")
+            for _ in "purple kayak. " { try f.press(.backspace) }
+            XCTAssertEqual(f.host.beforeCursor, "")
+        }
+        XCTAssertEqual(f.learning.suggestions(for: prefix), [])
+
+        try f.type("purple kayak  ")
+        XCTAssertEqual(f.learning.suggestions(for: prefix), [])
+        try f.type("purple kayak  ")
+        XCTAssertEqual(f.learning.suggestions(for: prefix), ["kayak"])
     }
 
     func testKeyboardCountsFinalCorrectionAndSwipeOnly() throws {

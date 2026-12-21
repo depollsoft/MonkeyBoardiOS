@@ -2076,8 +2076,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             case .delete:
                 replaceTypedText(1, with: "", in: host)
             case .replaceSpaceWithPeriod:
-                phraseRun = nil
-                host.apply(edit)
+                replaceTypedText(1, with: ". ", in: host)
             }
             autoSpaceContext = nil
             let updatedBefore = host.beforeCursor
