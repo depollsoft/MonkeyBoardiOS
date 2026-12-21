@@ -403,10 +403,10 @@ final class Completions {
             }
             return predictor.predict(history: context.history)
         }
-        // A single unfamiliar word isn't enough context. Word priors
-        // can still recover longer misspellings following a name.
-        if surrounding.previous1 == nil ||
-           (context.history.count == 1 && !predictor.recognizes(context.history[0])) {
+        // The phrase model skips non-ASCII names. Earlier words still
+        // provide a useful history to the sentence model after "Zoë".
+        if context.history.count <= 1,
+           surrounding.previous1 == nil || !context.history.contains(where: predictor.recognizes) {
             guard context.prefix.count >= 3,
                   SwipeLexicon.shared.commonWords[context.prefix.lowercased()] == nil else { return nil }
             return predictor.unconditioned
@@ -1828,7 +1828,8 @@ final class Completions {
         var scores = [String: Double]()
         for word in phrases + prediction.mostLikely(limit: 24) {
             let lower = word.lowercased()
-            guard scores[lower] == nil, lower != context.previous1 else { continue }
+            guard scores[lower] == nil else { continue }
+            if !context.afterClauseBreak && lower == context.previous1 { continue }
             let fit = contextModel.contextualFit(for: lower, in: context)
             scores[lower] = prediction.continuationScore(lower, rank: ranks[lower], fit: fit, contextModel: contextModel)
         }

@@ -6322,6 +6322,33 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertFalse(all.prefix(1).contains("understand"))
     }
 
+    @MainActor
+    func testPredictionKeepsSentenceHistoryAfterAName() throws {
+        let engine = Completions()
+        func suggestions(_ before: String) throws -> [String] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            return engine.suggestions(for: ctx)
+        }
+
+        // Both names are outside the vocabulary. The name with a
+        // diacritic also has no previous1 in the short phrase model.
+        let afterName = try suggestions("I'll see Zoë ")
+        XCTAssertTrue(afterName.contains("soon"), "\(afterName)")
+        XCTAssertEqual(afterName, try suggestions("I'll see Zorgblat "))
+        XCTAssertTrue(try suggestions("Let's see Zoë t").contains("tomorrow"))
+        XCTAssertEqual(try suggestions("Zoë "), ["the", "I", "and"])
+        XCTAssertEqual(try suggestions("👍 "), ["the", "I", "and"])
+    }
+
+    @MainActor
+    func testPredictionAllowsRepetitionAcrossClauseBreaks() throws {
+        let engine = Completions()
+        for (text, allowRepeat) in [("Ha, ", true), ("Ha ", false)] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            XCTAssertEqual(engine.suggestions(for: ctx).contains("ha"), allowRepeat, text)
+        }
+    }
+
     func testPredictionBackoffRespectsTheWholePhrase() throws {
         let model = ContextLanguageModel.shared
         let start = SurroundingContext.extract(before: "I ", after: "")
