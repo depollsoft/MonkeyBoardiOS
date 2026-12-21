@@ -126,6 +126,13 @@ Tap the clock with the arrow in the toolbar and turn on **Clipboard history** to
 
 If setup is incomplete, the keyboard shows instructions in place. If the mic is unavailable, check permissions and try again. You can also use the globe key to switch to Apple’s keyboard.
 
+### Per-app themes
+
+iOS does not expose the active app to keyboard extensions, so MonkeyBoard supports per-app themes in two App Store-safe ways (both require **Allow Full Access** and Pro for color themes in other apps):
+
+- **MonkeySSH automatic sync (on by default):** Companion apps signed by the same team can publish their active theme to the shared Keychain (`$(AppIdentifierPrefix)xyz.depollsoft.monkeykeyboard`, service `xyz.depollsoft.monkeykeyboard.theme-override`, account `companion`) while in the foreground and delete it on background. Toggle **Match MonkeySSH theme** under **Themes** to turn this on or off.
+- **Any app via Apple Shortcuts:** MonkeyBoard provides silent background App Intents (**Set Keyboard Theme** and **Reset Keyboard Theme**). Create a Personal Automation in **Shortcuts → Automation** for **App → Is Opened** (**Run Immediately** on, **Notify When Run** off) calling **Set Keyboard Theme**, and a matching **Is Closed** automation calling **Reset Keyboard Theme**.
+
 ## Privacy and iOS constraints
 
 Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. MonkeyBoard stores keyboard preferences locally and processes dictation on device. The keyboard makes no network requests. The companion app uses Apple’s StoreKit for products, purchases and entitlement checks, sharing only the Pro plan and expiration date through the existing device Keychain. In the companion app, searching or browsing the optional iTerm2ColorSchemes.com theme pack fetches scheme listings and `.itermcolors` files from GitHub only when you request them. [Learn phrases](#learn-phrases) saves repeated phrases on this device by default. Turn it off under **Typing** to erase them and stop learning. The containing app and extension have no third-party dependencies.

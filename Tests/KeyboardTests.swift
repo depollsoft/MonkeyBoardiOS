@@ -12107,6 +12107,294 @@ final class ThemePackTests: XCTestCase {
         XCTAssertEqual(message.textColor, .label)
     }
 
+    private final class InMemoryAppThemeOverrideStore: AppThemeOverrideSharedStore {
+        var records = [AppThemeOverride.Source: AppThemeOverride]()
+
+        func read(source: AppThemeOverride.Source) -> AppThemeOverride? {
+            records[source]
+        }
+
+        func write(_ override: AppThemeOverride, source: AppThemeOverride.Source) {
+            records[source] = override.withSource(source)
+        }
+
+        func clear(source: AppThemeOverride.Source) {
+            records.removeValue(forKey: source)
+        }
+    }
+
+    func testAppThemeOverrideDecodingExpirationAndTieBreaking() throws {
+        // Minimal JSON from a companion app (such as MonkeySSH) decodes with sensible defaults.
+        let minimalJSON = Data(#"{"themeId":"monkeyssh-dark","appName":"MonkeySSH","updatedAt":1000}"#.utf8)
+        let decoded = try JSONDecoder().decode(AppThemeOverride.self, from: minimalJSON)
+        XCTAssertEqual(decoded.themeID, "monkeyssh-dark")
+        XCTAssertFalse(decoded.useSystemTheme)
+        XCTAssertEqual(decoded.source, .companion)
+        XCTAssertEqual(decoded.mode, .all)
+        XCTAssertEqual(decoded.appName, "MonkeySSH")
+        XCTAssertEqual(decoded.displaySourceName, "MonkeySSH")
+        XCTAssertTrue(decoded.isActive(at: Date(timeIntervalSince1970: 1500)))
+
+        // "system" or empty string normalizes to explicit System theme override.
+        let systemJSON = Data(#"{"themeID":"system","updatedAt":1200}"#.utf8)
+        let systemOverride = try JSONDecoder().decode(AppThemeOverride.self, from: systemJSON)
+        XCTAssertNil(systemOverride.themeID)
+        XCTAssertTrue(systemOverride.useSystemTheme)
+        XCTAssertTrue(systemOverride.isActive())
+        XCTAssertEqual(systemOverride.displayThemeName { ColorThemes.theme(id: $0) }, "System")
+
+        // Expiration disables stale overrides.
+        let expiring = AppThemeOverride(
+            themeID: ColorThemes.dracula.id,
+            source: .companion,
+            updatedAt: 1000,
+            expiresAt: 1100
+        )
+        XCTAssertTrue(expiring.isActive(at: Date(timeIntervalSince1970: 1099)))
+        XCTAssertFalse(expiring.isActive(at: Date(timeIntervalSince1970: 1100)))
+
+        // Mode filtering applies only to matching Light/Dark styles.
+        let darkOnly = AppThemeOverride(themeID: ColorThemes.nord.id, mode: .dark, source: .shortcut, updatedAt: 100)
+        XCTAssertTrue(darkOnly.applies(to: .dark))
+        XCTAssertFalse(darkOnly.applies(to: .light))
+    }
+
+    @MainActor
+    func testKeyboardViewAppliesCompanionAndShortcutThemeOverridesWithProGating() throws {
+        let suite = "PerAppThemeOverrides.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        // Companion app (MonkeySSH) matching is enabled by default.
+        XCTAssertTrue(prefs.matchCompanionAppTheme)
+        let legacyJSON = Data("{\"height\":\"Standard\",\"tools\":\"Toolbar\",\"theme\":\"Classic\"}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.matchCompanionAppTheme)
+
+        prefs.theme = .adaptive
+        prefs.lightThemeID = ColorThemes.monkeyLight.id
+        prefs.darkThemeID = ColorThemes.monkeyDark.id
+        prefs.save(to: defaults, syncShared: false)
+
+        let argDisabled = KeyboardPreferences.load(
+            defaults: defaults,
+            arguments: ["matchCompanionAppTheme": false]
+        )
+        XCTAssertFalse(argDisabled.matchCompanionAppTheme)
+
+        let sharedOverrides = InMemoryAppThemeOverrideStore()
+        let overrideStore = AppThemeOverrideStore(sharedStore: sharedOverrides, postsDarwinNotifications: false)
+        let themeStore = ThemeStore(defaults: defaults, sharedStore: InMemoryThemeSharedStore())
+
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = true
+        host.hasProAccess = true
+
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            themeStore: themeStore,
+            overrideStore: overrideStore,
+            loadPreferences: { KeyboardPreferences(defaults: defaults) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.overrideUserInterfaceStyle = .light
+        keyboard.host = host
+        keyboard.reloadPreferences()
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.monkeyLight.id)
+
+        // Companion app (MonkeySSH) publishes an inline custom palette not installed in ThemeStore.
+        let inlineCustom = ColorThemeData(
+            id: "iterm2-monkeyssh-custom",
+            name: "MonkeySSH Custom",
+            isDark: true,
+            isCustom: true,
+            foreground: ColorThemes.dracula.foreground,
+            background: ColorThemes.dracula.background,
+            cursor: ColorThemes.dracula.cursor,
+            selection: ColorThemes.dracula.selection,
+            black: ColorThemes.dracula.black,
+            red: ColorThemes.dracula.red,
+            green: ColorThemes.dracula.green,
+            yellow: ColorThemes.dracula.yellow,
+            blue: ColorThemes.dracula.blue,
+            magenta: ColorThemes.dracula.magenta,
+            cyan: ColorThemes.dracula.cyan,
+            white: ColorThemes.dracula.white,
+            brightBlack: ColorThemes.dracula.brightBlack,
+            brightRed: ColorThemes.dracula.brightRed,
+            brightGreen: ColorThemes.dracula.brightGreen,
+            brightYellow: ColorThemes.dracula.brightYellow,
+            brightBlue: ColorThemes.dracula.brightBlue,
+            brightMagenta: ColorThemes.dracula.brightMagenta,
+            brightCyan: ColorThemes.dracula.brightCyan,
+            brightWhite: ColorThemes.dracula.brightWhite
+        )
+        sharedOverrides.write(
+            AppThemeOverride(
+                themeID: inlineCustom.id,
+                customTheme: inlineCustom,
+                appName: "MonkeySSH",
+                source: .companion,
+                updatedAt: 2000
+            ),
+            source: .companion
+        )
+        keyboard.reloadPreferences()
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, inlineCustom.id)
+
+        // A newer Shortcuts override wins over an older companion override, and can force System + Classic.
+        sharedOverrides.write(
+            AppThemeOverride(
+                useSystemTheme: true,
+                style: .classic,
+                mode: .light,
+                appName: "Safari",
+                source: .shortcut,
+                updatedAt: 3000
+            ),
+            source: .shortcut
+        )
+        keyboard.reloadPreferences()
+        XCTAssertNil(keyboard.currentAppearance.colorTheme)
+        XCTAssertEqual(keyboard.currentAppearance.style, .classic)
+
+        // Dark mode falls back to the companion override because the Shortcuts override is Light-only.
+        keyboard.overrideUserInterfaceStyle = .dark
+        keyboard.applyTheme()
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, inlineCustom.id)
+        XCTAssertEqual(keyboard.currentAppearance.style, .adaptive)
+
+        // Turning off Match MonkeySSH Theme ignores the companion override immediately.
+        prefs.matchCompanionAppTheme = false
+        prefs.save(to: defaults, syncShared: false)
+        keyboard.reloadPreferences()
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.monkeyDark.id)
+
+        // Without Pro access, color themes stay off while keycap style overrides remain active.
+        keyboard.overrideUserInterfaceStyle = .light
+        host.hasProAccess = false
+        keyboard.proAccessDidChange()
+        XCTAssertNil(keyboard.currentAppearance.colorTheme)
+        XCTAssertEqual(keyboard.currentAppearance.style, .classic)
+
+        // Re-enable Pro and verify the in-keyboard Themes tab shows and clears the active override.
+        host.hasProAccess = true
+        keyboard.proAccessDidChange()
+        keyboard.showSettings()
+        let settings = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews { matches.append(contentsOf: findViews(of: type, in: subview)) }
+            return matches
+        }
+
+        let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.tabs"
+        })
+        tabBar.selectedSegmentIndex = 3
+        tabBar.sendActions(for: .valueChanged)
+        settings.layoutIfNeeded()
+
+        let resetButton = try XCTUnwrap(findViews(of: UIButton.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.themes.clearOverride"
+        })
+        resetButton.sendActions(for: .touchUpInside)
+        XCTAssertNil(overrideStore.shortcutOverride)
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.monkeyLight.id)
+        XCTAssertEqual(keyboard.currentAppearance.style, .adaptive)
+    }
+
+    @MainActor
+    func testKeyboardThemeIntentsCatalogSearchSetAndReset() throws {
+        let suite = "ThemeIntents.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertFalse(SetKeyboardThemeIntent.openAppWhenRun)
+        XCTAssertFalse(ResetKeyboardThemeIntent.openAppWhenRun)
+
+        let themeStore = ThemeStore(defaults: defaults, sharedStore: InMemoryThemeSharedStore())
+        let custom = ColorThemeData(
+            id: "iterm2-zenburn-custom",
+            name: "Zenburn Custom",
+            isDark: true,
+            isCustom: true,
+            foreground: ColorThemes.dracula.foreground,
+            background: ColorThemes.dracula.background,
+            cursor: ColorThemes.dracula.cursor,
+            selection: ColorThemes.dracula.selection,
+            black: ColorThemes.dracula.black,
+            red: ColorThemes.dracula.red,
+            green: ColorThemes.dracula.green,
+            yellow: ColorThemes.dracula.yellow,
+            blue: ColorThemes.dracula.blue,
+            magenta: ColorThemes.dracula.magenta,
+            cyan: ColorThemes.dracula.cyan,
+            white: ColorThemes.dracula.white,
+            brightBlack: ColorThemes.dracula.brightBlack,
+            brightRed: ColorThemes.dracula.brightRed,
+            brightGreen: ColorThemes.dracula.brightGreen,
+            brightYellow: ColorThemes.dracula.brightYellow,
+            brightBlue: ColorThemes.dracula.brightBlue,
+            brightMagenta: ColorThemes.dracula.brightMagenta,
+            brightCyan: ColorThemes.dracula.brightCyan,
+            brightWhite: ColorThemes.dracula.brightWhite
+        )
+        themeStore.saveCustomTheme(custom)
+
+        let catalog = KeyboardThemeOptionEntity.catalog(themeStore: themeStore)
+        XCTAssertEqual(catalog.first?.id, KeyboardThemeOptionEntity.systemID)
+        XCTAssertEqual(catalog[1].id, custom.id)
+        XCTAssertEqual(catalog.count, 1 + 1 + ColorThemes.all.count)
+
+        let resolved = KeyboardThemeOptionEntity.resolve(
+            identifiers: ["system", "monkeyssh-dark", custom.id, "missing"],
+            themeStore: themeStore
+        )
+        XCTAssertEqual(resolved.map(\.id), [KeyboardThemeOptionEntity.systemID, ColorThemes.monkeyDark.id, custom.id])
+
+        let matches = KeyboardThemeOptionEntity.search(matching: "github dark", themeStore: themeStore)
+        XCTAssertEqual(matches.map(\.id), [ColorThemes.githubDarkDefault.id])
+
+        let overrideStore = AppThemeOverrideStore(
+            sharedStore: InMemoryAppThemeOverrideStore(),
+            postsDarwinNotifications: false
+        )
+        overrideStore.setCompanionOverride(
+            AppThemeOverride(themeID: ColorThemes.monkeyDark.id, appName: "MonkeySSH", source: .companion, updatedAt: 100)
+        )
+
+        let written = KeyboardThemeIntentHandler.setTheme(
+            themeID: "dracula",
+            keycapStyle: .classic,
+            mode: .dark,
+            appName: "Slack",
+            overrideStore: overrideStore,
+            themeStore: themeStore
+        )
+        XCTAssertEqual(written.themeID, ColorThemes.dracula.id)
+        XCTAssertEqual(written.style, .classic)
+        XCTAssertEqual(written.mode, .dark)
+        XCTAssertEqual(written.appName, "Slack")
+        XCTAssertEqual(written.source, .shortcut)
+        XCTAssertEqual(overrideStore.shortcutOverride, written)
+
+        // Default reset clears only the Shortcuts override and preserves MonkeySSH's companion override.
+        KeyboardThemeIntentHandler.resetTheme(includeCompanionApp: false, overrideStore: overrideStore)
+        XCTAssertNil(overrideStore.shortcutOverride)
+        XCTAssertNotNil(overrideStore.companionOverride)
+
+        // Reset with includeCompanionApp clears both channels.
+        KeyboardThemeIntentHandler.resetTheme(includeCompanionApp: true, overrideStore: overrideStore)
+        XCTAssertNil(overrideStore.shortcutOverride)
+        XCTAssertNil(overrideStore.companionOverride)
+    }
+
     private func sampleItermPlist(
         colorSpace: String? = nil,
         foreground: (Double, Double, Double) = (1, 1, 1),

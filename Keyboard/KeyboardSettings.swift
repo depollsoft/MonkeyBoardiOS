@@ -69,6 +69,7 @@ struct KeyboardPreferences: Equatable, Codable {
     var theme: Theme
     var lightThemeID: String?
     var darkThemeID: String?
+    var matchCompanionAppTheme: Bool
     var oneHanded: OneHanded
     var swipe: Bool
     var smartDictation: Bool
@@ -114,6 +115,7 @@ struct KeyboardPreferences: Equatable, Codable {
         theme = Theme(rawValue: defaults.string(forKey: "keyboardTheme") ?? "") ?? .adaptive
         lightThemeID = Self.normalizeThemeID(defaults.string(forKey: "lightColorTheme"))
         darkThemeID = Self.normalizeThemeID(defaults.string(forKey: "darkColorTheme"))
+        matchCompanionAppTheme = enabled("matchCompanionAppTheme")
         oneHanded = OneHanded(rawValue: defaults.string(forKey: "oneHandedMode") ?? "") ?? .off
         swipe = enabled("swipeTyping")
         smartDictation = enabled("smartDictation")
@@ -136,6 +138,7 @@ struct KeyboardPreferences: Equatable, Codable {
         theme = try container.decodeIfPresent(Theme.self, forKey: .theme) ?? .adaptive
         lightThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .lightThemeID))
         darkThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .darkThemeID))
+        matchCompanionAppTheme = try container.decodeIfPresent(Bool.self, forKey: .matchCompanionAppTheme) ?? true
         oneHanded = try container.decodeIfPresent(OneHanded.self, forKey: .oneHanded) ?? .off
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
         smartDictation = try container.decodeIfPresent(Bool.self, forKey: .smartDictation) ?? true
@@ -167,6 +170,7 @@ struct KeyboardPreferences: Equatable, Codable {
         } else {
             defaults.removeObject(forKey: "darkColorTheme")
         }
+        defaults.set(matchCompanionAppTheme, forKey: "matchCompanionAppTheme")
         defaults.set(oneHanded.rawValue, forKey: "oneHandedMode")
         defaults.set(swipe, forKey: "swipeTyping")
         defaults.set(smartDictation, forKey: "smartDictation")
@@ -224,6 +228,7 @@ struct KeyboardPreferences: Equatable, Codable {
         if let v = stringArg("keyboardTheme").flatMap(Theme.init(rawValue:)) { theme = v }
         if args["lightColorTheme"] != nil { lightThemeID = Self.normalizeThemeID(stringArg("lightColorTheme")) }
         if args["darkColorTheme"] != nil { darkThemeID = Self.normalizeThemeID(stringArg("darkColorTheme")) }
+        if let v = boolArg("matchCompanionAppTheme") { matchCompanionAppTheme = v }
         if let v = stringArg("oneHandedMode").flatMap(OneHanded.init(rawValue:)) { oneHanded = v }
         if let v = boolArg("swipeTyping") { swipe = v }
         if let v = boolArg("smartDictation") { smartDictation = v }
@@ -327,9 +332,11 @@ final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
     var onDone: (() -> Void)?
     var onOpenThemeBrowser: (() -> Void)?
+    var onOverrideChange: (() -> Void)?
     private var preferences: KeyboardPreferences
     private let phraseLearning: PhraseLearning
     private let themeStore: ThemeStore
+    private let overrideStore: AppThemeOverrideStore
     private let preview: Bool
     private var appearance: KeyboardAppearance
     private let hasProAccess: Bool
@@ -357,12 +364,14 @@ final class KeyboardSettings: UIView {
         hasProAccess: Bool = true,
         phraseLearning: PhraseLearning = .shared,
         themeStore: ThemeStore = .shared,
+        overrideStore: AppThemeOverrideStore = .shared,
         appearance: KeyboardAppearance? = nil,
         appVersion: AppVersion = .current
     ) {
         self.preferences = preferences
         self.phraseLearning = phraseLearning
         self.themeStore = themeStore
+        self.overrideStore = overrideStore
         self.preview = preview
         self.appearance = appearance ?? KeyboardAppearance(style: preferences.theme)
         self.hasProAccess = hasProAccess
@@ -682,6 +691,54 @@ final class KeyboardSettings: UIView {
         }
 
         themeStore.reload()
+        overrideStore.reload()
+        if let activeOverride = overrideStore.activeOverride(
+            for: nil,
+            allowCompanion: preferences.matchCompanionAppTheme
+        ) {
+            let banner = UIStackView()
+            banner.axis = isAccessibilitySize ? .vertical : .horizontal
+            banner.alignment = isAccessibilitySize ? .fill : .center
+            banner.spacing = 8
+            banner.isLayoutMarginsRelativeArrangement = true
+            banner.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+            banner.layer.cornerRadius = 10
+            banner.layer.cornerCurve = .continuous
+            banner.backgroundColor = appearance.palette?.panelPillFill ?? .secondarySystemFill
+            banner.accessibilityIdentifier = "settings.themes.overrideBanner"
+
+            let themeName = activeOverride.displayThemeName { themeStore.theme(id: $0) }
+            let info = UILabel()
+            info.text = "Active override: \(themeName) (\(activeOverride.displaySourceName))"
+            info.font = .preferredFont(forTextStyle: .footnote)
+            info.adjustsFontForContentSizeCategory = true
+            info.numberOfLines = 0
+            info.textColor = appearance.palette?.panelPillText ?? .label
+            banner.addArrangedSubview(info)
+
+            let reset = UIButton(type: .system)
+            var resetConfig = UIButton.Configuration.plain()
+            resetConfig.title = "Reset"
+            resetConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
+            reset.configuration = resetConfig
+            reset.tintColor = appearance.palette?.accent ?? .monkeyTeal
+            reset.accessibilityIdentifier = "settings.themes.clearOverride"
+            reset.setContentHuggingPriority(.required, for: .horizontal)
+            reset.setContentCompressionResistancePriority(.required, for: .horizontal)
+            reset.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                switch activeOverride.source {
+                case .shortcut:
+                    self.overrideStore.clearShortcutOverride()
+                case .companion:
+                    self.overrideStore.clearCompanionOverride()
+                }
+                self.onOverrideChange?()
+                self.buildThemesPage(columnCount: cols)
+            }, for: .touchUpInside)
+            banner.addArrangedSubview(reset)
+            themesContainer.addArrangedSubview(banner)
+        }
         let matchingCustom = themeStore.customThemes.filter { $0.isDark == isDarkSlot }
         let matchingBuiltIns = isDarkSlot ? ColorThemes.darkThemes : ColorThemes.lightThemes
         var orderedItems: [ColorThemeData?] = [nil]
