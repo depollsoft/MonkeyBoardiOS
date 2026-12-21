@@ -54,7 +54,7 @@ final class DictationPanel: UIView {
         accessibilityIdentifier = "dictation.panel"
         accessibilityViewIsModal = true
         setupViews()
-        modeControl.isHidden = !hasProAccess
+        updateProAccess(hasProAccess)
         syncModeControl()
         apply(state: .starting)
     }
@@ -284,6 +284,10 @@ final class DictationPanel: UIView {
             primaryButton.heightAnchor.constraint(equalToConstant: 40),
             primaryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 108)
         ])
+    }
+
+    func updateProAccess(_ enabled: Bool) {
+        modeControl.isHidden = !enabled
     }
 
     func updateMode(_ newMode: DictationCleanupMode) {

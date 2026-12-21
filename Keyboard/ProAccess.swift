@@ -23,6 +23,33 @@ struct ProAccess: Codable, Equatable, Sendable {
     }
 }
 
+/// Concurrent StoreKit callers need the result of the newest access check.
+/// Only one caller commits that result, including when saving it fails.
+@MainActor
+final class ProAccessRefresh {
+    private var revision = 0
+    private var result: Bool?
+
+    func run(read: () async -> ProAccess?, save: (ProAccess?) -> Bool) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        revision += 1
+        result = nil
+        while !Task.isCancelled {
+            let request = revision
+            let access = await read()
+            guard !Task.isCancelled else { return false }
+            if let result { return result }
+            // Retry a stale read against the latest revision without invalidating
+            // other callers' retries. The newer caller may itself be cancelled.
+            guard request == revision else { continue }
+            let saved = save(access)
+            result = saved
+            return saved
+        }
+        return false
+    }
+}
+
 enum SharedProAccess {
     private static var query: [String: Any] {
         [

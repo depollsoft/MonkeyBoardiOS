@@ -21,6 +21,103 @@ final class ProTests: XCTestCase {
     }
 
     @MainActor
+    func testSupersededRefreshSharesTheLatestSaveResult() async {
+        let refresh = ProAccessRefresh()
+        let lifetime = ProAccess(plan: .lifetime, expiration: nil)
+        for succeeds in [true, false] {
+            var writes = [ProAccess?]()
+            let canFinish = await refresh.run {
+                let newer = await refresh.run { lifetime } save: { access in
+                    writes.append(access)
+                    return succeeds
+                }
+                XCTAssertEqual(newer, succeeds)
+                return nil
+            } save: { access in
+                writes.append(access)
+                return true
+            }
+            XCTAssertEqual(canFinish, succeeds)
+            XCTAssertEqual(writes, [lifetime])
+        }
+    }
+
+    @MainActor
+    func testRefreshRetriesWhenNewerCallerCancels() async {
+        let refresh = ProAccessRefresh()
+        let lifetime = ProAccess(plan: .lifetime, expiration: nil)
+        var reads = 0
+        let canFinish = await refresh.run {
+            reads += 1
+            if reads == 1 {
+                let cancelled = Task { @MainActor in
+                    await refresh.run {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        return nil
+                    } save: { _ in
+                        XCTFail("Cancelled callers must not write access")
+                        return true
+                    }
+                }
+                let value = await cancelled.value
+                XCTAssertFalse(value)
+                return nil
+            }
+            return lifetime
+        } save: { access in
+            XCTAssertEqual(access, lifetime)
+            return true
+        }
+        XCTAssertTrue(canFinish)
+        XCTAssertEqual(reads, 2)
+    }
+
+    @MainActor
+    func testRawRecordingSurvivesAccessChanges() throws {
+        final class Recording: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var cancelled = false
+            func start(input: SpeechInput) async throws {}
+            func finish() async -> String { "keep these words" }
+            func cancel() { cancelled = true }
+        }
+        func modeControl(in view: UIView) -> UISegmentedControl? {
+            if let control = view as? UISegmentedControl, control.accessibilityIdentifier == "dictation.mode" {
+                return control
+            }
+            for child in view.subviews {
+                if let control = modeControl(in: child) { return control }
+            }
+            return nil
+        }
+
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        let engine = Recording()
+        let controller = DictationController(engine: engine, cleaner: RuleBasedDictationCleaner())
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, dictation: controller)
+        keyboard.host = host
+        keyboard.startDictation(mode: .verbatim)
+        defer { keyboard.cancelDictation() }
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? DictationPanel }.first)
+        let modes = try XCTUnwrap(modeControl(in: panel))
+        let transcript = SpeechTranscriptUpdate(volatileText: "keep these words")
+        engine.onUpdate?(transcript)
+        for enabled in [false, true] {
+            host.hasProAccess = enabled
+            keyboard.proAccessDidChange()
+            keyboard.layoutIfNeeded()
+            XCTAssertTrue(panel.superview === keyboard)
+            XCTAssertEqual(modes.isHidden, !enabled)
+            XCTAssertEqual(controller.state, .listening(transcript))
+            XCTAssertEqual(controller.mode, .verbatim)
+            XCTAssertFalse(engine.cancelled)
+        }
+    }
+
+    @MainActor
     func testInstalledKeyboardUsesRawUntilProIsActive() throws {
         let host = MockKeyboardHost()
         host.isPreview = false

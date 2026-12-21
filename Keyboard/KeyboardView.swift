@@ -403,7 +403,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func proAccessDidChange() {
         hasPausedHistory = !hasProAccess && clipboard.enabled
-        if panel is DictationPanel || panel is ClipboardPanel || panel is KeyboardSettings {
+        if let dictationPanel, hasProAccess || dictation.mode == .verbatim {
+            dictationPanel.updateProAccess(hasProAccess)
+        } else if panel is DictationPanel || panel is ClipboardPanel || panel is KeyboardSettings {
             dismissPanel()
         }
         pendingRewrite = nil

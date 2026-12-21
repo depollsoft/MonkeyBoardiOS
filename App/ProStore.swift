@@ -14,7 +14,7 @@ final class ProStore {
     private(set) var loading = false
     private(set) var syncFailed = false
     private(set) var message: String?
-    private var revision = 0
+    private let accessRefresh = ProAccessRefresh()
 
     func listen() async {
         for await update in Transaction.updates {
@@ -40,9 +40,16 @@ final class ProStore {
 
     @discardableResult
     func refresh() async -> Bool {
-        // A purchase, foreground transition, and transaction update can overlap.
-        revision += 1
-        let request = revision
+        await accessRefresh.run(read: currentAccess) { updated in
+            access = updated
+            checkedAccess = true
+            syncFailed = !SharedProAccess.save(updated)
+            scheduleRenewal()
+            return !syncFailed
+        }
+    }
+
+    private func currentAccess() async -> ProAccess? {
         var grants = [ProAccess]()
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result,
@@ -56,12 +63,7 @@ final class ProStore {
             }
             grants.append(ProAccess(plan: plan, expiration: expiration))
         }
-        guard request == revision, !Task.isCancelled else { return false }
-        access = ProAccess.current(from: grants)
-        checkedAccess = true
-        syncFailed = !SharedProAccess.save(access)
-        scheduleRenewal()
-        return !syncFailed
+        return ProAccess.current(from: grants)
     }
 
     func loadProducts() async {
