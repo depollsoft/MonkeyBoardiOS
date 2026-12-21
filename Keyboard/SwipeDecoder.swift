@@ -36,6 +36,7 @@ struct SwipeLexicon: Sendable {
         let wordOffset: UInt32
         let wordLength: UInt8
         let rank: UInt16
+        let letters: UInt64
     }
 
     private struct PrefixEntry: Sendable {
@@ -53,7 +54,7 @@ struct SwipeLexicon: Sendable {
                 let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
                 let lexicon: SwipeLexicon
                 if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
-                    lexicon = SwipeLexicon(utf8Data: data)
+                    lexicon = SwipeLexicon(utf8Data: data, predictor: EnglishPredictor.load())
                 } else {
                     assertionFailure("Missing swipe vocabulary")
                     lexicon = SwipeLexicon("")
@@ -163,10 +164,12 @@ struct SwipeLexicon: Sendable {
     // Share the most frequent spellings with tap correction and completions. No history
     // from the host text field is stored in the lexicon.
     private(set) var commonWords = [String: Int]()
+    // The same cache owns the optional predictor, so an off-screen
+    // purge releases the language data and the indexes built from it.
+    let predictor: EnglishPredictor?
     private let completionEntries: [CompletionEntry]
     private let completionOffsets: [Int]
-    // Offsets into each frequency-ordered letter bucket. Only 15,000
-    // completions are indexed, so offsets always fit in UInt16.
+    // Only ranks below UInt16.max are eligible for the typo index.
     private let typoStarts: [UInt32: [UInt16]]
 
     private let prefixEntries: [PrefixEntry]
@@ -177,7 +180,14 @@ struct SwipeLexicon: Sendable {
         self.init(utf8Data: Data(text.utf8))
     }
 
-    init(utf8Data data: Data) {
+    init(utf8Data data: Data, predictor: EnglishPredictor? = nil) {
+        self.predictor = predictor
+        // Both passes must agree on eligibility. Extend only the completion
+        // index for rarer words in the model, leaving swipe priors unchanged.
+        func includeCompletion(_ lower: String, rank: Int) -> Bool {
+            (rank < 15_000 || (rank < Int(UInt16.max) && predictor?.recognizes(lower) == true))
+                && !Self.excludedCompletions.contains(lower)
+        }
         let bucketCount = 26 * 26
         var bucketCounts = Array(repeating: 0, count: bucketCount)
         var completionCounts = Array(repeating: 0, count: 26)
@@ -219,7 +229,7 @@ struct SwipeLexicon: Sendable {
                 let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
                 if Self.excludedTokens.contains(lowerWord) { return }
                 if rank < 12_000 { commonCount += 1 }
-                if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
+                if includeCompletion(lowerWord, rank: rank),
                    let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
                     completionCounts[Int(firstByte - 97)] += 1
                 }
@@ -261,7 +271,7 @@ struct SwipeLexicon: Sendable {
         var keyBytes = [UInt8]()
         keyBytes.reserveCapacity(totalKeyBytes)
 
-        var completionEntries = Array(repeating: CompletionEntry(wordOffset: 0, wordLength: 0, rank: 0),
+        var completionEntries = Array(repeating: CompletionEntry(wordOffset: 0, wordLength: 0, rank: 0, letters: 0),
                                       count: completionOffsets[26])
         var commonWords = [String: Int](minimumCapacity: commonCount)
 
@@ -286,14 +296,15 @@ struct SwipeLexicon: Sendable {
                 let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
                 if Self.excludedTokens.contains(lowerWord) { return }
                 if rank < 12_000 { commonWords[lowerWord] = rank }
-                if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
+                if includeCompletion(lowerWord, rank: rank),
                    let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
                     let letterIdx = Int(firstByte - 97)
                     let dst = completionWriteCursor[letterIdx]
                     let localOffset = UInt16(dst - completionOffsets[letterIdx])
                     completionEntries[dst] = CompletionEntry(wordOffset: UInt32(lineStart),
                                                              wordLength: UInt8(slice.count),
-                                                             rank: UInt16(rank))
+                                                             rank: UInt16(rank),
+                                                             letters: Self.letterMask(lowerWord))
                     completionWriteCursor[letterIdx] = dst + 1
                     let bare = Self.withoutApostrophes(lowerWord)
                     if bare.utf8.count > 4 {
@@ -549,11 +560,39 @@ struct SwipeLexicon: Sendable {
     }
 
     static func isExcludedCompletion(_ word: String) -> Bool {
-        excludedCompletions.contains(word.lowercased())
+        let lower = word.lowercased()
+        return excludedTokens.contains(lower) || excludedCompletions.contains(lower)
     }
 
     private static func withoutApostrophes(_ word: String) -> String {
         word.utf8.contains(39) ? word.replacingOccurrences(of: "'", with: "") : word
+    }
+
+    // Two bits per letter encode presence and repetition. One edit can
+    // add or remove at most one bit in each direction. The mask only
+    // rules words out. The caller still verifies the actual spelling.
+    private static func letterMask(_ word: String) -> UInt64 {
+        var seen: UInt64 = 0, repeats: UInt64 = 0
+        for byte in word.utf8 {
+            guard (97...122).contains(byte) else { return 0 }
+            let bit = UInt64(1) << (byte - 97)
+            repeats |= seen & bit
+            seen |= bit
+        }
+        return seen | (repeats << 26)
+    }
+
+    func forEachSimilarSpelling(to typed: String, visit: (String) -> Void) {
+        let mask = Self.letterMask(typed)
+        guard mask != 0 else { return }
+        let n = typed.utf8.count
+        for entry in completionEntries where entry.rank < 12_000 && entry.letters != 0 {
+            let length = Int(entry.wordLength)
+            guard length >= 5, abs(length - n) <= 2,
+                  (entry.letters & ~mask).nonzeroBitCount <= min(2, 2 + length - n),
+                  (mask & ~entry.letters).nonzeroBitCount <= min(2, 2 + n - length) else { continue }
+            visit(word(atOffset: entry.wordOffset, length: entry.wordLength).lowercased())
+        }
     }
 
     // Each supported edit preserves the first letter and at least two of
@@ -591,6 +630,32 @@ struct SwipeLexicon: Sendable {
         return results
     }
 
+    // The ordinary typo index preserves the first character. For an
+    // initial swap the rest of the prefix must match exactly, so only
+    // one three-letter posting list from the other bucket is needed.
+    func initialSwapCompletions(for typed: String, limit: Int) -> [String] {
+        var bytes = Array(typed.utf8)
+        guard limit > 0, bytes.count >= 4, bytes[0] != bytes[1],
+              (97...122).contains(bytes[1]) else { return [] }
+        bytes.swapAt(0, 1)
+        let key = UInt32(bytes[0]) << 16 | UInt32(bytes[1]) << 8 | UInt32(bytes[2])
+        guard let offsets = typoStarts[key] else { return [] }
+        let bucket = completionOffsets[Int(bytes[0] - 97)]
+        var result = [String]()
+        var last: UInt16?
+        for offset in offsets where offset != last {
+            last = offset
+            let item = completionEntries[bucket + Int(offset)]
+            let raw = word(atOffset: item.wordOffset, length: item.wordLength)
+            let lower = raw.lowercased()
+            let bare = Self.withoutApostrophes(lower)
+            guard bare.utf8.count > bytes.count, bare.utf8.starts(with: bytes) else { continue }
+            result.append(Self.canonicalCompletions[lower] ?? raw)
+            if result.count == limit { break }
+        }
+        return result
+    }
+
     func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
         guard limit > 0, let firstByte = prefix.utf8.first, (97...122).contains(firstByte) else { return [] }
         let prefixBytes = Array(prefix.utf8)
@@ -605,6 +670,7 @@ struct SwipeLexicon: Sendable {
             let totalBytes = raw.count
             for idx in start..<end {
                 let item = completionEntries[idx]
+                if item.rank >= 15_000 && prefixLen < 4 { break }
                 let wordLen = Int(item.wordLength)
                 guard wordLen > prefixLen else { continue }
                 let wordStart = Int(item.wordOffset)

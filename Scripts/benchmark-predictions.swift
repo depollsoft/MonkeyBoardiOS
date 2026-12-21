@@ -9,10 +9,56 @@ struct PredictionBenchmark {
         let content: [Turn]
     }
 
+    // Fixed seed and sorted inputs make both runs visit the same edits. Vary
+    // the location independently of the edit, including the final letter.
+    struct Edits {
+        private var state: UInt64 = 0x4d4b_454e
+
+        mutating func index(_ count: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 32) % UInt64(count))
+        }
+
+        mutating func vary(_ letters: inout [Character], allowShort: Bool = false) -> Bool {
+            let kind = index(5)
+            let i = index(letters.count - (kind == 0 ? 1 : 0))
+            switch kind {
+            case 0: letters.swapAt(i, i + 1)
+            case 1:
+                guard letters.count > 3 || allowShort else { return false }
+                letters.remove(at: i)
+            case 2: letters.insert(letters[i], at: i)
+            default:
+                let neighbors = Array("abcdefghijklmnopqrstuvwxyz").filter {
+                    $0 != letters[i] && KeyboardKeyMap.qwertyDistanceSquared($0, letters[i]) <= 1.3
+                }
+                let letter = neighbors[index(neighbors.count)]
+                if kind == 3 { letters[i] = letter }
+                else { letters.insert(letter, at: i + index(2)) }
+            }
+            return true
+        }
+
+        // Keep an unchanged letter between slips so one cannot undo
+        // the other. Exclude edits such as swapping identical keys.
+        mutating func twoSlips(in word: String) -> String? {
+            let letters = Array(word)
+            guard letters.count >= 6 else { return nil }
+            let pivot = 2 + index(letters.count - 4)
+            var left = Array(letters[..<pivot]), right = Array(letters[(pivot + 1)...])
+            guard vary(&left, allowShort: true), vary(&right, allowShort: true),
+                  !left.elementsEqual(letters[..<pivot]),
+                  !right.elementsEqual(letters[(pivot + 1)...]) else { return nil }
+            let typed = String(left + [letters[pivot]] + right)
+            return typed != word ? typed : nil
+        }
+    }
+
     @MainActor
     static func main() throws {
-        guard CommandLine.arguments.count == 2 else {
-            print("Pass a held-out Topical-Chat conversation file. See Keyboard/Words.md.")
+        let varied = CommandLine.arguments.count == 3 && CommandLine.arguments[2] == "--varied"
+        guard CommandLine.arguments.count == 2 || varied else {
+            print("Pass a held-out Topical-Chat conversation file and optionally --varied. See Keyboard/Words.md.")
             exit(2)
         }
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -22,6 +68,8 @@ struct PredictionBenchmark {
         var words = 0, nextHits = 0, prefixHits = 0, prefixes = 0
         var typos = 0, recovered = 0, wrong = 0, changed = 0, knownWords = 0
         var partials = 0, cleanHits = 0, typoHits = 0, available = 0
+        var edits = Edits(), doubleEdits = Edits()
+        var doubles = 0, doublesShown = 0, doublesCorrect = 0, doublesWrong = 0
         var position = 0
         let known = SwipeLexicon.shared.commonWords
         for key in conversations.keys.sorted() {
@@ -30,10 +78,10 @@ struct PredictionBenchmark {
                 for match in message.matches(of: /[a-z]+(?:'[a-z]+)*/) {
                     let word = String(match.output)
                     let leading = String(message[..<match.range.lowerBound])
-                    guard leading.last == " " else { continue }
+                    guard leading.last == " " || (varied && leading.isEmpty) else { continue }
                     position += 1
                     guard position.isMultiple(of: 20) else { continue }
-                    // The leading space guarantees a boundary. The lexicon
+                    // Each sampled word starts at a boundary. The lexicon
                     // limits typed test words to 24 characters.
                     func context(_ typed: String) -> WordContext {
                         WordContext(before: leading + typed, after: "", selected: false, shift: .off)!
@@ -49,16 +97,17 @@ struct PredictionBenchmark {
                         if suggestions(String(bare.prefix(1))).dropFirst().contains(word) { prefixHits += 1 }
                     }
                     // Compare exactly the same four-letter prefixes, with and
-                    // without transposing the last two taps. Leave at least
+                    // without transposing adjacent taps. Leave at least
                     // two letters to complete, and skip unchanged swaps.
                     // Use actual letters from the source, without first
                     // introducing an apostrophe omission into both samples.
                     if bare.count >= 6, word.prefix(4).allSatisfy(\.isLetter) {
                         var prefix = Array(word.prefix(4))
-                        if prefix[2] != prefix[3] {
+                        let swap = varied ? edits.index(3) : 2
+                        if prefix[swap] != prefix[swap + 1] {
                             partials += 1
                             if suggestions(String(prefix)).dropFirst().contains(word) { cleanHits += 1 }
-                            prefix.swapAt(2, 3)
+                            prefix.swapAt(swap, swap + 1)
                             if suggestions(String(prefix)).dropFirst().contains(word) { typoHits += 1 }
                         }
                     }
@@ -66,9 +115,19 @@ struct PredictionBenchmark {
                     guard known[word] != nil else { continue }
                     knownWords += 1
                     if let fix = engine.correction(for: context(word)), fix.lowercased() != word { changed += 1 }
+                    if varied, word == bare, let typed = doubleEdits.twoSlips(in: word) {
+                        let strip = engine.suggestions(for: context(typed), autoCorrect: true)
+                        doubles += 1
+                        if strip.words.dropFirst().contains(where: { $0.lowercased() == word }) { doublesShown += 1 }
+                        if let fix = engine.correction(for: context(typed)) {
+                            if fix.lowercased() == word { doublesCorrect += 1 } else { doublesWrong += 1 }
+                        }
+                    }
                     guard bare.count >= 3 else { continue }
                     var typo = Array(bare)
-                    if word == bare {
+                    if word == bare && varied {
+                        guard edits.vary(&typo), String(typo) != word else { continue }
+                    } else if word == bare {
                         let sample = position / 20
                         let index = (sample / 3) % (typo.count - 1)
                         switch sample % 3 {
@@ -90,6 +149,9 @@ struct PredictionBenchmark {
                     }
                 }
             }
+        }
+        if varied {
+            print("Two slips in longer words \(doubles), in strip \(doublesShown), recovered \(doublesCorrect), wrong replacement \(doublesWrong)")
         }
         print("Next word in top 3 \(nextHits)/\(words), one-letter completion in top 2 \(prefixHits)/\(prefixes)")
         print("Four-letter completion in top 2, clean \(cleanHits)/\(partials), transposed \(typoHits)/\(partials)")

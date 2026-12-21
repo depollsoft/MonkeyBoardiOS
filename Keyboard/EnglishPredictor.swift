@@ -6,12 +6,12 @@ private final class EnglishPredictorResource: NSObject {}
 /// A small, fixed-window English word model. Input rows and output weights
 /// stay in signed bytes. Neither past requests nor their predictions are cached.
 final class EnglishPredictor: Sendable {
-    static let shared: EnglishPredictor? = {
+    static func load() -> EnglishPredictor? {
         guard let url = Bundle(for: EnglishPredictorResource.self)
                 .url(forResource: "EnglishPredictor", withExtension: "bin"),
               let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
         return EnglishPredictor(data: data)
-    }()
+    }
 
     private let words: [String]
     private let index: [String: Int]

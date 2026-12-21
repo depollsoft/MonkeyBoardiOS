@@ -1,4 +1,4 @@
-# English swipe vocabulary and context model
+# English vocabulary and prediction models
 
 English.txt is adapted from Hermit Dave’s [FrequencyWords English list](https://github.com/hermitdave/FrequencyWords/blob/master/content/2018/en/en_50k.txt), based on [OpenSubtitles 2018](https://opus.nlpl.eu/OpenSubtitles2018.php). The original data and the adapted list are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
@@ -17,7 +17,17 @@ The keyboard mixes probabilities from the previous word and the previous two wor
 
 Tap correction uses a smaller frequency penalty when a word fits the phrase well. For three-letter misspellings the keyboard can also search for a dropped letter when the surrounding words support the longer spelling. The strip can offer alternatives to valid words and complete a mistyped prefix. Those suggestions alone never authorize automatic replacement.
 
-## Rebuild the model
+## English tap predictions
+
+`EnglishPredictor.bin` is an offline neural word model. It scores a vocabulary of 10,466 English words plus four internal tokens. Its input is up to eight tokens from the current sentence, with markers for the beginning, unknown words, numbers and clause breaks. It can distinguish similar short phrases using earlier words in the sentence. It uses only the live cursor context for each request. It never records typing history or trains on your text.
+
+Short completions and next words mix the neural distribution with the phrase model. Longer prefixes and spelling alternatives also use word frequency, the type of edit and available touch positions. A word can appear as a suggestion even when the evidence is too close for Space to choose it. If the predictor is unavailable, the keyboard keeps the original dictionary and phrase ranking. A known following word still uses two-sided phrase scoring when editing existing text.
+
+The network concatenates eight 64-value embeddings, then applies a 384-unit ReLU layer, a 96-unit tanh layer and a vocabulary projection. The embedding and output matrices use signed 8-bit weights with a floating-point scale per row. The Swift reader checks the format and uses Accelerate to multiply the weights in small blocks. The app and keyboard extension each bundle a copy of the 2.86 MB file.
+
+Training uses only the Topical-Chat **training** split linked above, the bundled English vocabulary and hand-written message examples from `Scripts/prepare-context-model.py` and `Scripts/train-english-predictor.py`. A word is eligible if it appears in six training conversations or belongs to the first 1,500 lexicon entries. The article “a” and pronoun “I” are also included. The scripts keep the source conversations out of the app. The examples help with short messages such as “I’ll be home” that are less common in conversations about articles.
+
+## Rebuild the phrase model
 
 Run these commands in Bash from the repository root. Keep the source files outside the app. The checked-in binary is sufficient for ordinary builds.
 
@@ -35,19 +45,34 @@ curl -fsSL "$chat/train.json" -o "$data/train.json"
 python3 Scripts/prepare-context-model.py --data-dir "$data"
 ```
 
+## Rebuild the word predictor
+
+Ordinary builds use the bundled weights. To retrain, use `train.json` from the commands above. The trainer checks the SHA-256 of the input before reading it. The reference build used Python 3.9.6 on Apple silicon, four CPU threads, a fixed seed and deterministic PyTorch operations. Different hardware and library versions can change the weights. The optional `--device mps` flag is useful for experiments. Evaluate any new file before replacing the bundled weights.
+
+```bash
+python3 -m venv "$data/training"
+"$data/training/bin/python3" -m pip install numpy==1.26.4 torch==2.7.1
+"$data/training/bin/python3" Scripts/train-english-predictor.py "$data/train.json" \
+    --output "$data/EnglishPredictor.bin"
+shasum -a 256 "$data/EnglishPredictor.bin" Keyboard/EnglishPredictor.bin
+```
+
 ## Measure prediction quality
 
 Use the same Mac, Xcode version and held-out split for both builds. The benchmark compiles the production Swift engine for Mac Catalyst with an empty local dictionary. It samples every twentieth word after a space in conversation ID order. It counts next-word hits in the three visible slots and one-letter completion hits in the two slots beside the literal spelling. For common words, it also tests omitted apostrophes, transpositions, adjacent-key substitutions and dropped letters. For words of six or more letters, the benchmark also compares the first four letters with the same prefix after swapping taps three and four. It skips identical swaps and prefixes containing an apostrophe. The strip metric counts how often a synthetic typo's intended correction is available in either nonliteral slot, including when pressing Space would keep the typo. Wrong replacements, missed corrections and changes to unmodified words are distinct outcomes. The original messages may themselves contain mistakes.
 
+The optional `--varied` run also samples message openings. It uses a fixed seed to swap any neighboring pair in four-letter prefixes. For full words it tests adjacent swaps, omissions, repeated keys, neighboring-key substitutions and stray adjacent keys across rows, including edits at the end of the word. The sample changes between modes. Compare builds within each mode.
+
 ```bash
 curl -fsSL "$chat/test_rare.json" -o "$data/test_rare.json"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
-cp Keyboard/{English.txt,ContextModel.bin} "$data/"
+cp Keyboard/{English.txt,ContextModel.bin,EnglishPredictor.bin} "$data/"
 swiftc -O -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
     -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
-    Keyboard/{Completions,ContextModel,SwipeDecoder,SwipeInput,TypingState,UserDictionary,KeyboardLayout,KeyboardSettings,KeyButton}.swift \
+    Keyboard/{Completions,ContextModel,EnglishPredictor,SwipeDecoder,SwipeInput,TypingState,UserDictionary,KeyboardLayout,KeyboardSettings,KeyButton}.swift \
     Scripts/benchmark-predictions.swift -o "$data/benchmark"
 "$data/benchmark" "$data/test_rare.json"
+"$data/benchmark" "$data/test_rare.json" --varied
 ```
 
 This measures left-to-right predictions and individual word corrections. The simulator tests separately exercise actual key presses, correction after the next word, cursor changes and undo.
