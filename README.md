@@ -130,7 +130,7 @@ If setup is incomplete, the keyboard shows instructions in place. If the mic is 
 
 iOS does not expose the active app to keyboard extensions, so MonkeyBoard supports per-app themes in two App Store-safe ways (both require **Allow Full Access** and Pro for color themes in other apps):
 
-- **MonkeySSH automatic sync (on by default):** Companion apps signed by the same team can publish their active theme to the shared Keychain (`$(AppIdentifierPrefix)xyz.depollsoft.monkeykeyboard`, service `xyz.depollsoft.monkeykeyboard.theme-override`, account `companion`) while in the foreground and delete it on background. Toggle **Match MonkeySSH theme** under **Themes** to turn this on or off.
+- **MonkeySSH automatic sync:** Companion apps signed by the same team can publish their active theme to the shared Keychain (`$(AppIdentifierPrefix)xyz.depollsoft.monkeykeyboard`, service `xyz.depollsoft.monkeykeyboard.theme-override`, account `companion`) while in the foreground and delete it on background. MonkeyBoard matches it automatically.
 - **Any app via Apple Shortcuts:** MonkeyBoard provides silent background App Intents (**Set Keyboard Theme** and **Reset Keyboard Theme**). Create a Personal Automation in **Shortcuts → Automation** for **App → Is Opened** (**Run Immediately** on, **Notify When Run** off) calling **Set Keyboard Theme**, and a matching **Is Closed** automation calling **Reset Keyboard Theme**.
 
 ## Privacy and iOS constraints

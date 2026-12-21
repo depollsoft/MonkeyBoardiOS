@@ -12166,22 +12166,10 @@ final class ThemePackTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         var prefs = KeyboardPreferences(defaults: defaults)
-        // Companion app (MonkeySSH) matching is enabled by default.
-        XCTAssertTrue(prefs.matchCompanionAppTheme)
-        let legacyJSON = Data("{\"height\":\"Standard\",\"tools\":\"Toolbar\",\"theme\":\"Classic\"}".utf8)
-        let decodedLegacy = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
-        XCTAssertTrue(decodedLegacy.matchCompanionAppTheme)
-
         prefs.theme = .adaptive
         prefs.lightThemeID = ColorThemes.monkeyLight.id
         prefs.darkThemeID = ColorThemes.monkeyDark.id
         prefs.save(to: defaults, syncShared: false)
-
-        let argDisabled = KeyboardPreferences.load(
-            defaults: defaults,
-            arguments: ["matchCompanionAppTheme": false]
-        )
-        XCTAssertFalse(argDisabled.matchCompanionAppTheme)
 
         let sharedOverrides = InMemoryAppThemeOverrideStore()
         let overrideStore = AppThemeOverrideStore(sharedStore: sharedOverrides, postsDarwinNotifications: false)
@@ -12267,9 +12255,8 @@ final class ThemePackTests: XCTestCase {
         XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, inlineCustom.id)
         XCTAssertEqual(keyboard.currentAppearance.style, .adaptive)
 
-        // Turning off Match MonkeySSH Theme ignores the companion override immediately.
-        prefs.matchCompanionAppTheme = false
-        prefs.save(to: defaults, syncShared: false)
+        // Clearing the companion override (e.g. when MonkeySSH leaves the foreground) falls back to the saved default.
+        sharedOverrides.clear(source: .companion)
         keyboard.reloadPreferences()
         XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.monkeyDark.id)
 

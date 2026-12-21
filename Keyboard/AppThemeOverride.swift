@@ -330,7 +330,6 @@ final class AppThemeOverrideStore {
 
     func activeOverride(
         for interfaceStyle: UIUserInterfaceStyle? = nil,
-        allowCompanion: Bool = true,
         at date: Date = .now
     ) -> AppThemeOverride? {
         func matches(_ override: AppThemeOverride?) -> AppThemeOverride? {
@@ -342,7 +341,7 @@ final class AppThemeOverrideStore {
         }
 
         let shortcut = matches(shortcutOverride)
-        let companion = allowCompanion ? matches(companionOverride) : nil
+        let companion = matches(companionOverride)
         switch (shortcut, companion) {
         case let (s?, c?):
             return c.updatedAt >= s.updatedAt ? c : s
@@ -364,7 +363,6 @@ final class AppThemeOverrideStore {
     ) -> KeyboardAppearance {
         let override = activeOverride(
             for: interfaceStyle,
-            allowCompanion: preferences.matchCompanionAppTheme,
             at: date
         )
         let style = override?.style ?? preferences.theme

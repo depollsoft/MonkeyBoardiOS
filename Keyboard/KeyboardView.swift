@@ -2767,8 +2767,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             if old.theme != newValue.theme
                 || old.lightThemeID != newValue.lightThemeID
-                || old.darkThemeID != newValue.darkThemeID
-                || old.matchCompanionAppTheme != newValue.matchCompanionAppTheme {
+                || old.darkThemeID != newValue.darkThemeID {
                 self.applyTheme()
             }
             if old.haptics != newValue.haptics || old.clicks != newValue.clicks {

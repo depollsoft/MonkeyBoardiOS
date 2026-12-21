@@ -69,7 +69,6 @@ struct KeyboardPreferences: Equatable, Codable {
     var theme: Theme
     var lightThemeID: String?
     var darkThemeID: String?
-    var matchCompanionAppTheme: Bool
     var oneHanded: OneHanded
     var swipe: Bool
     var smartDictation: Bool
@@ -115,7 +114,6 @@ struct KeyboardPreferences: Equatable, Codable {
         theme = Theme(rawValue: defaults.string(forKey: "keyboardTheme") ?? "") ?? .adaptive
         lightThemeID = Self.normalizeThemeID(defaults.string(forKey: "lightColorTheme"))
         darkThemeID = Self.normalizeThemeID(defaults.string(forKey: "darkColorTheme"))
-        matchCompanionAppTheme = enabled("matchCompanionAppTheme")
         oneHanded = OneHanded(rawValue: defaults.string(forKey: "oneHandedMode") ?? "") ?? .off
         swipe = enabled("swipeTyping")
         smartDictation = enabled("smartDictation")
@@ -138,7 +136,6 @@ struct KeyboardPreferences: Equatable, Codable {
         theme = try container.decodeIfPresent(Theme.self, forKey: .theme) ?? .adaptive
         lightThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .lightThemeID))
         darkThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .darkThemeID))
-        matchCompanionAppTheme = try container.decodeIfPresent(Bool.self, forKey: .matchCompanionAppTheme) ?? true
         oneHanded = try container.decodeIfPresent(OneHanded.self, forKey: .oneHanded) ?? .off
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
         smartDictation = try container.decodeIfPresent(Bool.self, forKey: .smartDictation) ?? true
@@ -170,7 +167,6 @@ struct KeyboardPreferences: Equatable, Codable {
         } else {
             defaults.removeObject(forKey: "darkColorTheme")
         }
-        defaults.set(matchCompanionAppTheme, forKey: "matchCompanionAppTheme")
         defaults.set(oneHanded.rawValue, forKey: "oneHandedMode")
         defaults.set(swipe, forKey: "swipeTyping")
         defaults.set(smartDictation, forKey: "smartDictation")
@@ -228,7 +224,6 @@ struct KeyboardPreferences: Equatable, Codable {
         if let v = stringArg("keyboardTheme").flatMap(Theme.init(rawValue:)) { theme = v }
         if args["lightColorTheme"] != nil { lightThemeID = Self.normalizeThemeID(stringArg("lightColorTheme")) }
         if args["darkColorTheme"] != nil { darkThemeID = Self.normalizeThemeID(stringArg("darkColorTheme")) }
-        if let v = boolArg("matchCompanionAppTheme") { matchCompanionAppTheme = v }
         if let v = stringArg("oneHandedMode").flatMap(OneHanded.init(rawValue:)) { oneHanded = v }
         if let v = boolArg("swipeTyping") { swipe = v }
         if let v = boolArg("smartDictation") { smartDictation = v }
@@ -692,10 +687,7 @@ final class KeyboardSettings: UIView {
 
         themeStore.reload()
         overrideStore.reload()
-        if let activeOverride = overrideStore.activeOverride(
-            for: nil,
-            allowCompanion: preferences.matchCompanionAppTheme
-        ) {
+        if let activeOverride = overrideStore.activeOverride(for: nil) {
             let banner = UIStackView()
             banner.axis = isAccessibilitySize ? .vertical : .horizontal
             banner.alignment = isAccessibilitySize ? .fill : .center

@@ -144,10 +144,7 @@ struct ThemeBrowserView: View {
 
     private var activeOverride: AppThemeOverride? {
         _ = overrideStore.version
-        return overrideStore.activeOverride(
-            for: nil,
-            allowCompanion: preferences.matchCompanionAppTheme
-        )
+        return overrideStore.activeOverride(for: nil)
     }
 
     var body: some View {
@@ -248,14 +245,7 @@ struct ThemeBrowserView: View {
                 ProView()
             }
             .sheet(isPresented: $showPerAppGuide) {
-                PerAppThemesGuideView(
-                    matchCompanionAppTheme: Binding(
-                        get: { preferences.matchCompanionAppTheme },
-                        set: { enabled in
-                            updatePreferences { $0.matchCompanionAppTheme = enabled }
-                        }
-                    )
-                )
+                PerAppThemesGuideView()
             }
         }
     }
@@ -424,58 +414,35 @@ struct ThemeBrowserView: View {
             .padding(.vertical, 10)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            VStack(spacing: 0) {
-                Toggle(isOn: Binding(
-                    get: { preferences.matchCompanionAppTheme },
-                    set: { enabled in
-                        updatePreferences { $0.matchCompanionAppTheme = enabled }
-                    }
-                )) {
+            Button {
+                showPerAppGuide = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "bolt.circle")
+                        .font(.body)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Match MonkeySSH theme")
+                        Text("Per-App Themes with Shortcuts")
                             .font(.subheadline.weight(.medium))
-                        Text("Automatically match MonkeySSH while it is open.")
+                            .foregroundStyle(.primary)
+                        Text("Switch themes automatically when any app opens.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
-                .accessibilityIdentifier("themes.matchMonkeySSH")
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-
-                Divider()
-                    .padding(.leading, 14)
-
-                Button {
-                    showPerAppGuide = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "bolt.circle")
-                            .font(.body)
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Per-App Themes with Shortcuts")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text("Switch themes automatically when any app opens.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("themes.perAppGuide")
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityIdentifier("themes.perAppGuide")
         }
     }
 
@@ -1426,7 +1393,6 @@ enum ShortcutsAutomationLauncher {
 }
 
 private struct PerAppThemesGuideView: View {
-    @Binding var matchCompanionAppTheme: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var shortcutsUnavailable = false
 
@@ -1434,12 +1400,14 @@ private struct PerAppThemesGuideView: View {
         NavigationStack {
             List {
                 Section {
-                    Toggle("Match MonkeySSH theme", isOn: $matchCompanionAppTheme)
-                        .accessibilityIdentifier("themes.perAppGuide.matchMonkeySSH")
+                    Label(
+                        "MonkeyBoard automatically matches MonkeySSH's active theme while MonkeySSH is open.",
+                        systemImage: "terminal"
+                    )
                 } header: {
                     Text("MonkeySSH")
                 } footer: {
-                    Text("When on, MonkeyBoard automatically matches MonkeySSH's active theme while MonkeySSH is open. Requires Allow Full Access and MonkeyBoard Pro.")
+                    Text("Requires Allow Full Access and MonkeyBoard Pro. No Shortcuts setup needed.")
                 }
 
                 Section {

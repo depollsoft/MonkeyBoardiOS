@@ -1113,17 +1113,11 @@ final class KeyboardFeaturesUITests: XCTestCase {
         app.buttons["pro.done"].tap()
         XCTAssertTrue(waitFor(lightSlot, timeout: 4))
 
-        // Match MonkeySSH theme starts on by default and the Per-App Themes Shortcuts guide opens cleanly.
-        let matchMonkeySSH = app.switches["themes.matchMonkeySSH"]
-        XCTAssertTrue(waitFor(matchMonkeySSH, timeout: 4))
-        XCTAssertEqual(matchMonkeySSH.value as? String, "1")
+        // The Per-App Themes Shortcuts guide opens cleanly from the Theme Browser.
         let perAppGuide = app.buttons["themes.perAppGuide"]
         XCTAssertTrue(waitFor(perAppGuide, timeout: 4))
         perAppGuide.tap()
         XCTAssertTrue(waitFor(app.buttons["themes.openShortcuts"], timeout: 4))
-        let guideToggle = app.switches["themes.perAppGuide.matchMonkeySSH"]
-        XCTAssertTrue(waitFor(guideToggle, timeout: 4))
-        XCTAssertEqual(guideToggle.value as? String, "1")
         app.buttons["themes.perAppGuide.done"].tap()
         XCTAssertTrue(waitFor(lightSlot, timeout: 4))
 
