@@ -459,6 +459,7 @@ final class KeyButton: UIControl {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is SplitPinchGestureRecognizer { return true }
         if key == .globe { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
         if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
         if !inToolbar, gestureRecognizer is UIPinchGestureRecognizer, gestureRecognizer.view === superview {
