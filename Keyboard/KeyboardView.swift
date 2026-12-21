@@ -1507,6 +1507,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             refreshKeys()
         } else if latestAppearance != currentAppearance {
             applyTheme()
+        } else if let settings = panel as? KeyboardSettings {
+            settings.refreshOverrides()
         }
         if currentSwipe == nil, dictationInsertion == nil {
             let context = wordContext

@@ -473,6 +473,11 @@ final class KeyboardSettings: UIView {
         }
     }
 
+    func refreshOverrides() {
+        guard hasProAccess, tabs.selectedSegmentIndex == 3 else { return }
+        buildThemesPage()
+    }
+
     private func applyControlPalette() {
         let palette = appearance.palette
         let accent = palette?.accent ?? .monkeyTeal
@@ -687,7 +692,7 @@ final class KeyboardSettings: UIView {
 
         themeStore.reload()
         overrideStore.reload()
-        if let activeOverride = overrideStore.activeOverride(for: nil) {
+        if let activeOverride = overrideStore.activeOverride(for: currentStyle) {
             let banner = UIStackView()
             banner.axis = isAccessibilitySize ? .vertical : .horizontal
             banner.alignment = isAccessibilitySize ? .fill : .center

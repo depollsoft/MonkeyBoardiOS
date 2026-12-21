@@ -144,7 +144,7 @@ struct ThemeBrowserView: View {
 
     private var activeOverride: AppThemeOverride? {
         _ = overrideStore.version
-        return overrideStore.activeOverride(for: nil)
+        return overrideStore.activeOverride(for: activeSlotStyle)
     }
 
     var body: some View {

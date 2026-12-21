@@ -107,6 +107,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.releaseTransientMemory()
         expirationTask?.cancel()
         expirationTask = nil
+        AppThemeOverrideStore.shared.suspendExpirationTimer()
     }
 
     @objc private func themeOverrideDidChange() {
@@ -121,6 +122,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.releaseTransientMemory()
         expirationTask?.cancel()
         expirationTask = nil
+        AppThemeOverrideStore.shared.suspendExpirationTimer()
         super.viewWillDisappear(animated)
     }
 

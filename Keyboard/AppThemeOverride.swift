@@ -261,6 +261,7 @@ final class AppThemeOverrideStore {
     private(set) var shortcutOverride: AppThemeOverride?
     private(set) var companionOverride: AppThemeOverride?
     private(set) var version: Int = 0
+    @ObservationIgnored private var expirationTask: Task<Void, Never>?
 
     init(
         sharedStore: AppThemeOverrideSharedStore? = nil,
@@ -281,6 +282,12 @@ final class AppThemeOverrideStore {
         if changed {
             version += 1
         }
+        rescheduleExpirationRefresh()
+    }
+
+    func suspendExpirationTimer() {
+        expirationTask?.cancel()
+        expirationTask = nil
     }
 
     func setShortcutOverride(_ override: AppThemeOverride) {
@@ -288,6 +295,7 @@ final class AppThemeOverrideStore {
         sharedStore.write(normalized, source: .shortcut)
         shortcutOverride = normalized
         version += 1
+        rescheduleExpirationRefresh()
         notifyChange()
     }
 
@@ -296,6 +304,7 @@ final class AppThemeOverrideStore {
         sharedStore.write(normalized, source: .companion)
         companionOverride = normalized
         version += 1
+        rescheduleExpirationRefresh()
         notifyChange()
     }
 
@@ -305,6 +314,7 @@ final class AppThemeOverrideStore {
             shortcutOverride = nil
             version += 1
         }
+        rescheduleExpirationRefresh()
         notifyChange()
     }
 
@@ -314,6 +324,7 @@ final class AppThemeOverrideStore {
             companionOverride = nil
             version += 1
         }
+        rescheduleExpirationRefresh()
         notifyChange()
     }
 
@@ -325,7 +336,44 @@ final class AppThemeOverrideStore {
             companionOverride = nil
             version += 1
         }
+        rescheduleExpirationRefresh()
         notifyChange()
+    }
+
+    func nextExpirationDate(after date: Date = .now) -> Date? {
+        let threshold = date.timeIntervalSince1970
+        let upcoming = [shortcutOverride, companionOverride]
+            .compactMap { override -> Double? in
+                guard let override, override.isEffective, let expiresAt = override.expiresAt,
+                      expiresAt > threshold else {
+                    return nil
+                }
+                return expiresAt
+            }
+            .min()
+        return upcoming.map(Date.init(timeIntervalSince1970:))
+    }
+
+    private func rescheduleExpirationRefresh(now: Date = .now) {
+        expirationTask?.cancel()
+        expirationTask = nil
+        guard let nextExpiration = nextExpirationDate(after: now) else { return }
+        expirationTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let remaining = nextExpiration.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                try? await Task.sleep(for: .seconds(remaining + 0.05))
+            }
+            guard !Task.isCancelled else { return }
+            self?.handleScheduledExpiration()
+        }
+    }
+
+    private func handleScheduledExpiration() {
+        expirationTask = nil
+        version += 1
+        rescheduleExpirationRefresh()
+        NotificationCenter.default.post(name: .appThemeOverrideDidChange, object: nil)
     }
 
     func activeOverride(
