@@ -196,6 +196,74 @@ final class ProTests: XCTestCase {
         XCTAssertTrue(clipboard.isHidden)
     }
 
+    @MainActor
+    func testOpeningProToolsRefreshesAccessFromHost() throws {
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasProAccess = false
+        var refreshedCount = 0
+        let controller = DictationController()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, dictation: controller)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        host.onRefreshProAccess = {
+            refreshedCount += 1
+            host.hasProAccess = true
+            keyboard.proAccessDidChange()
+        }
+        keyboard.startDictation()
+        defer { keyboard.cancelDictation() }
+        XCTAssertEqual(refreshedCount, 1)
+        XCTAssertEqual(controller.mode, .smart)
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? DictationPanel }.first)
+        func modeControl(in view: UIView) -> UISegmentedControl? {
+            if let control = view as? UISegmentedControl, control.accessibilityIdentifier == "dictation.mode" {
+                return control
+            }
+            for child in view.subviews {
+                if let match = modeControl(in: child) { return match }
+            }
+            return nil
+        }
+        XCTAssertFalse(try XCTUnwrap(modeControl(in: panel)).isHidden)
+
+        keyboard.cancelDictation()
+        keyboard.showSettings()
+        XCTAssertEqual(refreshedCount, 2)
+    }
+
+    @MainActor
+    func testExpiredPaidPostDictationActionDoesNotUndo() throws {
+        func button(_ label: String, in view: UIView) -> UIButton? {
+            guard !view.isHidden else { return nil }
+            if let control = view as? UIButton, control.accessibilityLabel == label { return control }
+            for child in view.subviews {
+                if let match = button(label, in: child) { return match }
+            }
+            return nil
+        }
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasProAccess = true
+        host.beforeCursor = "Hello "
+        let controller = DictationController()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, dictation: controller)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        controller.onDeliver?(.init(cleanedText: "cleaned text", rawText: "raw text",
+                                    mode: .smart, usedLocalLLM: false))
+        XCTAssertEqual(host.beforeCursor, "Hello cleaned text")
+        let useRaw = try XCTUnwrap(button("Use raw transcript", in: keyboard))
+        // Simulate expiration right before the user taps the paid action button.
+        host.hasProAccess = false
+        useRaw.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Hello cleaned text")
+        try XCTUnwrap(button("Undo dictation", in: keyboard)).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+    }
+
     #if !targetEnvironment(macCatalyst)
     // Clipboard capture requires a live window, unavailable to the hostless Catalyst runner.
     @MainActor
@@ -3105,6 +3173,8 @@ private final class MockKeyboardHost: KeyboardHost {
         (isPreview || hasFullAccess) && TypingState.allowsClipboardHistory(contentType: contentType, isSecure: false)
     }
 
+    var onRefreshProAccess: (() -> Void)?
+    func refreshProAccess() { onRefreshProAccess?() }
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
     func dismissKeyboard() {}
     func apply(_ edit: TypingState.Edit) {

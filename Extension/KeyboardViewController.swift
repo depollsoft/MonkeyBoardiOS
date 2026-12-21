@@ -10,10 +10,12 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     var hasProAccess: Bool { access?.isActive(at: .now) == true }
 
-    // StoreKit runs only in the containing app. Refresh on entry and at the
-    // signed expiration date, never on the keystroke or pasteboard hot paths.
-    private func refreshProAccess() {
+    // StoreKit runs only in the containing app. Refresh on entry, when opening
+    // Pro-gated tools, and at the signed expiration date, never on keystroke or
+    // pasteboard hot paths.
+    func refreshProAccess() {
         expirationTask?.cancel()
+        expirationTask = nil
         let previouslyEnabled = access != nil
         access = SharedProAccess.read().flatMap { $0.isActive(at: .now) ? $0 : nil }
         if previouslyEnabled != (access != nil) {
@@ -21,7 +23,11 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
         guard let expiration = access?.expiration else { return }
         expirationTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(0, expiration.timeIntervalSinceNow)))
+            while !Task.isCancelled {
+                let remaining = expiration.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                try? await Task.sleep(for: .seconds(remaining + 0.05))
+            }
             guard !Task.isCancelled else { return }
             self?.refreshProAccess()
         }
@@ -32,6 +38,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        access = SharedProAccess.read().flatMap { $0.isActive(at: .now) ? $0 : nil }
         keyboard.host = self
         NotificationCenter.default.addObserver(
             self, selector: #selector(hostWillResignActive),
@@ -93,6 +100,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.setClipboardActive(false)
         keyboard.cancelDictation()
         keyboard.releaseTransientMemory()
+        expirationTask?.cancel()
+        expirationTask = nil
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -101,6 +110,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.cancelDictation()
         keyboard.releaseTransientMemory()
         expirationTask?.cancel()
+        expirationTask = nil
         super.viewWillDisappear(animated)
     }
 

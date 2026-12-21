@@ -60,7 +60,11 @@ struct MonkeyBoardApp: App {
                 }
                 .task(id: store.access?.expiration) {
                     guard let expiration = store.access?.expiration else { return }
-                    try? await Task.sleep(for: .seconds(max(0, expiration.timeIntervalSinceNow)))
+                    while !Task.isCancelled {
+                        let remaining = expiration.timeIntervalSinceNow
+                        if remaining <= 0 { break }
+                        try? await Task.sleep(for: .seconds(remaining + 0.05))
+                    }
                     if !Task.isCancelled { await store.refresh() }
                 }
         }

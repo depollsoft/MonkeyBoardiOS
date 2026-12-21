@@ -131,9 +131,13 @@ final class ProStore {
         defer { busy = false }
         do {
             try await AppStore.sync()
-            await refresh()
-            message = access == nil ? "No active Pro purchase found for this Apple Account." : "Purchases restored."
-            if access == nil { await loadProducts() }
+            let synced = await refresh()
+            if access == nil {
+                message = "No active Pro purchase found for this Apple Account."
+                await loadProducts()
+            } else if synced {
+                message = "Purchases restored."
+            }
         } catch {
             message = "Couldn’t restore purchases. Check your connection and try again."
         }
