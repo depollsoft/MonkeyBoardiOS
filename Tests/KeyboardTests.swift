@@ -7775,7 +7775,7 @@ final class ContextualPredictionTests: XCTestCase {
         let engine = Completions()
         let map = tapMap()
         for (text, target, automatic) in [
-            ("I live im", "in", "in"), ("I think im", "in", "I'm"), ("I want yo", "to", nil)
+            ("I live im", "in", "in"), ("I think im", "in", "I'm"), ("I want yo", "to", "to")
         ] {
             let context = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
             let points = try taps(context.prefix, toward: target, on: map)
@@ -7786,6 +7786,77 @@ final class ContextualPredictionTests: XCTestCase {
         }
         let literal = try XCTUnwrap(WordContext(before: "I live im", after: "", selected: false, shift: .off))
         XCTAssertEqual(engine.correction(for: literal, tapPoints: try taps("im", toward: "im", on: map), keyMap: map), "I'm")
+        // A real word needs both a border tap and a much likelier sentence.
+        for (text, toward) in [("I want yo", "yo"), ("The Dolphins fan", "can"), ("He is a good dad", "sad"),
+                               ("We went to the lake", "take"), ("She is on the mat", "map"), ("I ate a pear", "year")] {
+            let context = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            let points = try taps(context.prefix, toward: toward, on: map)
+            XCTAssertNil(engine.correction(for: context, tapPoints: points, keyMap: map), text)
+        }
+    }
+
+    @MainActor
+    func testTapPositionsRecoverManyNearMissesAcrossTheFullVocabulary() throws {
+        let engine = Completions()
+        let map = tapMap()
+        for (before, target) in [
+            ("The view was spwxtaxular", "spectacular"), ("I need some motivqtionql", "motivational"),
+            ("We have two cinferences", "conferences"), ("I am vwey", "very"),
+            ("This looks luje", "like"), ("I know thus", "this"), ("It depends om", "on")
+        ] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let edge = try taps(context.prefix, toward: target, on: map)
+            XCTAssertEqual(engine.correction(for: context, tapPoints: edge, keyMap: map), target, before)
+            let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: edge, keyMap: map)
+            XCTAssertEqual(strip.words.first, context.prefix)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, target, before)
+            // A trace that describes other letters is not evidence.
+            XCTAssertNotEqual(engine.correction(for: context, tapPoints: edge.reversed(), keyMap: map), target, before)
+        }
+    }
+
+    @MainActor
+    func testTapPositionsKeepNamesSavedWordsAndRepeatedSpellings() throws {
+        let map = tapMap()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let saved = UserDictionary(defaults: defaults, syncShared: false)
+        saved.add("luje")
+        for (before, target, engine) in [
+            ("I talked to Luje", "like", Completions()), ("This looks luje", "like", Completions(userDictionary: saved)),
+            ("The spwxtaxular was new. I want a spwxtaxular", "spectacular", Completions())
+        ] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let edge = try taps(context.prefix.lowercased(), toward: target, on: map)
+            XCTAssertNil(engine.correction(for: context, tapPoints: edge, keyMap: map), before)
+        }
+    }
+
+    // "would" is one key from "sould", but so is a missed letter in "should".
+    @MainActor
+    func testTapPositionsCompeteWithMissedLetters() throws {
+        let engine = Completions()
+        let map = tapMap()
+        for (before, rival) in [("We sould", "would"), ("It is alo", "all"), ("I have a coat, a hat and suckd", "sucks")] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let points = try taps(context.prefix, toward: context.prefix, on: map)
+            XCTAssertNotEqual(engine.correction(for: context, tapPoints: points, keyMap: map), rival, before)
+        }
+    }
+
+    func testNearbySpellingLookupHandlesLengthApostrophesAndLimits() {
+        let words = SwipeLexicon("this\nthus\nthese\ndon't\nthat\n")
+        func find(_ typed: String, limit: Float) -> [String] {
+            var costs = [Float](repeating: 1, count: typed.utf8.count * 26)
+            for (i, byte) in typed.utf8.enumerated() { costs[i * 26 + Int(byte) - 97] = 0 }
+            var found = [String]()
+            words.forEachSpelling(nearTaps: costs, limit: limit) { word, _, _ in found.append(word) }
+            return found.sorted()
+        }
+        XCTAssertEqual(find("this", limit: 0), ["this"])
+        XCTAssertEqual(find("this", limit: 1), ["this", "thus"])
+        XCTAssertEqual(find("this", limit: 2), ["that", "this", "thus"])
+        XCTAssertEqual(find("dont", limit: 0), ["don't"])
+        XCTAssertTrue(find("t", limit: 9).isEmpty)
     }
 
     @MainActor
