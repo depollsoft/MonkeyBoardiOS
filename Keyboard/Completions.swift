@@ -1699,6 +1699,7 @@ final class SuggestionBar: UIView {
     private var displayedTitles = [String]()
     private var selectedIndex: Int?
     private var autoCorrectIndex: Int?
+    private var dividers = [Int: UIView]()
     private let stack = UIStackView()
 
     var visibleButtons: [UIButton] {
@@ -1735,6 +1736,7 @@ final class SuggestionBar: UIView {
                 divider.isUserInteractionEnabled = false
                 divider.translatesAutoresizingMaskIntoConstraints = false
                 button.addSubview(divider)
+                dividers[index] = divider
                 NSLayoutConstraint.activate([
                     divider.leadingAnchor.constraint(equalTo: button.leadingAnchor),
                     divider.widthAnchor.constraint(equalToConstant: 0.5),
@@ -1841,9 +1843,9 @@ final class SuggestionBar: UIView {
         pending()
     }
 
-    private func display(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
-                         autoCorrect: Int? = nil, accessibilityLabels: [String]? = nil,
-                         choose: @escaping (Int) -> Void) {
+    func display(_ words: [String], quoteFirst: Bool = false, selected: Int? = nil,
+                 autoCorrect: Int? = nil, accessibilityLabels: [String]? = nil,
+                 choose: @escaping (Int) -> Void) {
         let apply: () -> Void = { [weak self] in
             self?.applyDisplay(words, quoteFirst: quoteFirst, selected: selected,
                                autoCorrect: autoCorrect, accessibilityLabels: accessibilityLabels,
@@ -1899,20 +1901,33 @@ final class SuggestionBar: UIView {
         return stack.arrangedSubviews.count
     }
 
-    private var activeVisibleSlotCount: Int {
-        var limit = maxVisibleSlots
-        if let selected = selectedIndex, selected >= limit {
-            limit = min(stack.arrangedSubviews.count, selected + 1)
+    private var activeVisibleSlotIndices: [Int] {
+        let total = min(displayedTitles.count, stack.arrangedSubviews.count)
+        guard total > 0 else { return [] }
+        let limit = min(total, maxVisibleSlots)
+        if limit == total { return Array(0..<total) }
+        var kept = [Int]()
+        if let auto = autoCorrectIndex, auto >= 0, auto < total, !kept.contains(auto) {
+            kept.append(auto)
         }
-        return min(displayedTitles.count, limit)
+        if let selected = selectedIndex, selected >= 0, selected < total, !kept.contains(selected), kept.count < limit {
+            kept.append(selected)
+        }
+        for index in 0..<total where kept.count < limit && !kept.contains(index) {
+            kept.append(index)
+        }
+        return kept.sorted()
     }
 
     private func applyVisibleSlots() {
-        let visibleCount = activeVisibleSlotCount
+        let visibleIndices = activeVisibleSlotIndices
+        let visibleSet = Set(visibleIndices)
+        let firstVisible = visibleIndices.first
         for (index, view) in stack.arrangedSubviews.enumerated() {
-            view.isHidden = index >= visibleCount
+            view.isHidden = !visibleSet.contains(index)
+            dividers[index]?.isHidden = !visibleSet.contains(index) || index == firstVisible
         }
-        applyConsistentFonts(visibleCount: visibleCount)
+        applyConsistentFonts(visibleIndices: visibleIndices)
     }
 
     private func fontWeight(at index: Int) -> UIFont.Weight {
@@ -1921,15 +1936,15 @@ final class SuggestionBar: UIView {
         return .regular
     }
 
-    private func applyConsistentFonts(visibleCount: Int? = nil) {
-        let visibleCount = visibleCount ?? activeVisibleSlotCount
-        guard visibleCount > 0 else { return }
+    private func applyConsistentFonts(visibleIndices: [Int]? = nil) {
+        let visibleIndices = visibleIndices ?? activeVisibleSlotIndices
+        guard !visibleIndices.isEmpty else { return }
         let height = bounds.height > 0 ? bounds.height : 32
         let baseSize = min(14.5, max(12, (height * 0.44 * 2).rounded() / 2))
         var scale: CGFloat = 1
         if bounds.width > 0 {
-            let slotWidth = max(24, bounds.width / CGFloat(visibleCount) - 10)
-            for index in 0..<visibleCount {
+            let slotWidth = max(24, bounds.width / CGFloat(visibleIndices.count) - 10)
+            for index in visibleIndices {
                 let font = UIFont.systemFont(ofSize: baseSize, weight: fontWeight(at: index))
                 let textWidth = (displayedTitles[index] as NSString).size(withAttributes: [.font: font]).width
                 if textWidth > slotWidth, textWidth > 0 {
@@ -1938,8 +1953,9 @@ final class SuggestionBar: UIView {
             }
         }
         let fittedSize = max(11, (baseSize * max(0.78, scale) * 2).rounded(.down) / 2)
-        for (index, view) in stack.arrangedSubviews.enumerated() {
-            guard let button = view as? UIButton, index < visibleCount else { continue }
+        for index in visibleIndices {
+            guard stack.arrangedSubviews.indices.contains(index),
+                  let button = stack.arrangedSubviews[index] as? UIButton else { continue }
             button.titleLabel?.font = .systemFont(ofSize: fittedSize, weight: fontWeight(at: index))
         }
     }

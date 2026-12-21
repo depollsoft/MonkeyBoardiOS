@@ -2485,7 +2485,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         if activeTouch != nil || touches.count > 1 {
-            state = .failed
+            _ = processAdditionalTouch()
             return
         }
         guard let touch = touches.first, let view else {
@@ -2494,6 +2494,13 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
         }
         activeTouch = touch
         processBegan(at: touch.location(in: view), time: touch.timestamp)
+    }
+
+    @discardableResult
+    func processAdditionalTouch() -> UIGestureRecognizer.State {
+        let next: UIGestureRecognizer.State = (committed || state == .began || state == .changed) ? .cancelled : .failed
+        state = next
+        return next
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {

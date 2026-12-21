@@ -6887,30 +6887,51 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     @MainActor
-    func testSuggestionBarAdaptsVisibleSlotsToCompactWidth() {
+    func testSuggestionBarAdaptsVisibleSlotsToCompactWidth() async {
         let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 140, height: 34))
-        let swipe = SwipeInsertion(words: ["hello", "helps", "heels"], before: nil, after: nil, shift: .off, selected: false)!
-        bar.showSwipe(swipe) { _ in }
+        var chosenIndex: Int?
+        var swipe = SwipeInsertion(words: ["hello", "helps", "heels"], before: nil, after: nil, shift: .off, selected: false)!
+        swipe.select(2)
+        bar.showSwipe(swipe) { chosenIndex = $0 }
         bar.layoutIfNeeded()
         XCTAssertEqual(bar.visibleButtons.count, 3)
 
-        // Compact one-handed width (< 108 pt) reduces to 2 slots so each word stays readable.
+        // Compact one-handed width (< 108 pt) caps at 2 readable slots while keeping selected index 2 visible.
         bar.frame = CGRect(x: 0, y: 0, width: 96, height: 34)
         bar.setNeedsLayout()
         bar.layoutIfNeeded()
-        XCTAssertEqual(bar.visibleButtons.count, 2)
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.0", "completion.2"])
+        bar.visibleButtons.last?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(chosenIndex, 2)
 
-        // Very narrow width (< 72 pt) shows 1 slot.
+        // Very narrow width (< 72 pt) shows 1 slot and keeps the selected item.
         bar.frame = CGRect(x: 0, y: 0, width: 64, height: 34)
         bar.setNeedsLayout()
         bar.layoutIfNeeded()
-        XCTAssertEqual(bar.visibleButtons.count, 1)
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.2"])
 
         // Expanding back restores all 3 slots.
         bar.frame = CGRect(x: 0, y: 0, width: 140, height: 34)
         bar.setNeedsLayout()
         bar.layoutIfNeeded()
         XCTAssertEqual(bar.visibleButtons.count, 3)
+
+        // Pending autocorrection placed at index 2 stays visible in compact 2-slot and 1-slot modes
+        // while preserving its choice index and "Applied on space" hint.
+        var autoChoice: Int?
+        bar.frame = CGRect(x: 0, y: 0, width: 96, height: 34)
+        bar.display(["teh", "te", "the"], quoteFirst: true, autoCorrect: 2) { autoChoice = $0 }
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.0", "completion.2"])
+        XCTAssertEqual(bar.visibleButtons.last?.accessibilityHint, "Applied on space")
+        bar.visibleButtons.last?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(autoChoice, 2)
+
+        bar.frame = CGRect(x: 0, y: 0, width: 64, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.2"])
+        XCTAssertEqual(bar.visibleButtons.first?.accessibilityHint, "Applied on space")
     }
 
     @MainActor
@@ -7008,6 +7029,28 @@ final class KeyboardToolsTests: XCTestCase {
             XCTAssertEqual(blockedMove, .failed)
             XCTAssertFalse(keyboard.handleToolbarSwipe(state: blockedMove, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, modeWhenSettingsOpened)
+
+            // A second finger before recognition fails; a second finger after recognition cancels cleanly.
+            keyboard.startEditing()
+            keyboard.setOneHanded(.off)
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 9.00)
+            XCTAssertEqual(recognizer.processAdditionalTouch(), .failed)
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 9.50)
+            let beganForMulti = recognizer.processMoved(to: CGPoint(x: 144, y: 18), time: 9.55)
+            XCTAssertEqual(beganForMulti, .began)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: beganForMulti, direction: recognizer.direction))
+            let cancelledBySecondFinger = recognizer.processAdditionalTouch()
+            XCTAssertEqual(cancelledBySecondFinger, .cancelled)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: cancelledBySecondFinger, direction: recognizer.direction))
+            // Next swipe works cleanly (toolbarSwipeHandled was reset on .cancelled).
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 200, y: 18), time: 10.00)
+            let quickReturn = recognizer.processEnded(at: CGPoint(x: 170, y: 18), time: 10.05)
+            XCTAssertEqual(quickReturn, .recognized)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: quickReturn, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
         }
     }
 
