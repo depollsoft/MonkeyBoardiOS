@@ -1786,6 +1786,10 @@ final class SuggestionBar: UIView {
         updateTask?.cancel()
         updateTask = nil
         pendingDisplay = nil
+        context = nil
+        lastTapPoints = nil
+        lastKeyMap = nil
+        lastDictionaryVersion = -1
     }
 
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
@@ -1834,11 +1838,17 @@ final class SuggestionBar: UIView {
             // Load the lexicon and context model off the main actor on cold launch
             // or after a memory-warning purge instead of blocking the UI synchronously.
             if !SwipeLexicon.isLoaded || !ContextLanguageModel.isSharedLoaded {
-                await Task.detached(priority: .utility) {
+                let loader = Task.detached(priority: .utility) {
+                    guard !Task.isCancelled else { return }
                     _ = SwipeLexicon.shared
                     guard !Task.isCancelled else { return }
                     _ = ContextLanguageModel.shared
-                }.value
+                }
+                await withTaskCancellationHandler {
+                    await loader.value
+                } onCancel: {
+                    loader.cancel()
+                }
                 guard !Task.isCancelled else { return }
             }
             let result = completions.suggestions(for: newContext, autoCorrect: autoCorrect,

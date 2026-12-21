@@ -64,7 +64,9 @@ struct SwipeLexicon: Sendable {
         }
 
         var isLoaded: Bool {
-            lock.withLock { loaded != nil }
+            guard lock.try() else { return false }
+            defer { lock.unlock() }
+            return loaded != nil
         }
 
         func clear() {
