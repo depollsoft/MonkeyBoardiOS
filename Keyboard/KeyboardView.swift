@@ -75,9 +75,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var swipeInsertion: SwipeInsertion?
     private struct DictationInsertion {
         let inserted: String
-        let alternate: String?
+        var alternate: String?
         let showingCleaned: Bool
-        let promptRaw: String?
+        var promptRaw: String?
         let promptPreset: PromptContextPreset
         let replacedSelection: String?
         let beforeInsertion: String
@@ -408,8 +408,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else if panel is DictationPanel || panel is ClipboardPanel || panel is KeyboardSettings {
             dismissPanel()
         }
-        pendingRewrite = nil
-        dictationInsertion = nil
+        if !hasProAccess {
+            // A cancelled rewrite leaves the previous draft in the field.
+            // Keep its Undo record, but discard the paid follow-up actions.
+            cancelPendingRewrite()
+            dictationInsertion?.promptRaw = nil
+            dictationInsertion?.alternate = nil
+        }
+        if dictationInsertion != nil {
+            sync()
+            showDictationPostActions()
+        }
         lastLayout = nil
         setNeedsLayout()
         syncClipboard(forceRefresh: true)

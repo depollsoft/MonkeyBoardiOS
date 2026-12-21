@@ -118,6 +118,50 @@ final class ProTests: XCTestCase {
     }
 
     @MainActor
+    func testDictationUndoSurvivesProChangesWithoutExposingPaidActions() throws {
+        func button(_ label: String, in view: UIView) -> UIButton? {
+            guard !view.isHidden else { return nil }
+            if let control = view as? UIButton, control.accessibilityLabel == label { return control }
+            for child in view.subviews {
+                if let match = button(label, in: child) { return match }
+            }
+            return nil
+        }
+        for mode in [DictationCleanupMode.verbatim, .smart, .prompt] {
+            for useBackspace in [false, true] {
+                let host = MockKeyboardHost()
+                host.isPreview = false
+                host.hasProAccess = mode != .verbatim || !useBackspace
+                host.beforeCursor = "Hello "
+                host.afterCursor = "!"
+                host.selectedText = "original"
+                host.hasSelection = true
+                let controller = DictationController()
+                let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                            userDictionary: .shared, dictation: controller)
+                keyboard.host = host
+                keyboard.layoutIfNeeded()
+                controller.onDeliver?(.init(cleanedText: "new words", rawText: mode == .verbatim ? "new words" : "other",
+                                            mode: mode, usedLocalLLM: false, replacedSelection: "original"))
+                XCTAssertNotEqual(host.beforeCursor, "Hello ")
+                host.hasProAccess.toggle()
+                keyboard.proAccessDidChange()
+                keyboard.layoutIfNeeded()
+                XCTAssertNil(button("Rewrite with model", in: keyboard))
+                XCTAssertNil(button("Use raw transcript", in: keyboard))
+                if useBackspace {
+                    let keys = keyboard.subviews.compactMap { $0 as? KeyButton }
+                    try XCTUnwrap(keys.first { $0.key == .backspace }).onPress?(.backspace, nil)
+                } else {
+                    try XCTUnwrap(button("Undo dictation", in: keyboard)).sendActions(for: .touchUpInside)
+                }
+                XCTAssertEqual(host.beforeCursor, "Hello original", "\(mode), backspace = \(useBackspace)")
+                XCTAssertEqual(host.afterCursor, "!")
+            }
+        }
+    }
+
+    @MainActor
     func testInstalledKeyboardUsesRawUntilProIsActive() throws {
         let host = MockKeyboardHost()
         host.isPreview = false
