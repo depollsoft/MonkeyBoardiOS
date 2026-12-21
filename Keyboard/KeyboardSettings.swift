@@ -346,6 +346,7 @@ final class KeyboardSettings: UIView {
     private var themedSecondaryLabels = [UILabel]()
     private var themedSwitches = [UISwitch]()
     private var themedSegmentedControls = [UISegmentedControl]()
+    private var selectedThemeSlot: UIUserInterfaceStyle?
     private var lastThemeGridColumns = 0
 
     init(
@@ -434,8 +435,11 @@ final class KeyboardSettings: UIView {
         ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) {
             (view: KeyboardSettings, previous: UITraitCollection) in
-            if previous.userInterfaceStyle != view.traitCollection.userInterfaceStyle && view.tabs.selectedSegmentIndex == 3 {
-                view.buildThemesPage()
+            if previous.userInterfaceStyle != view.traitCollection.userInterfaceStyle {
+                view.selectedThemeSlot = nil
+                if view.tabs.selectedSegmentIndex == 3 {
+                    view.buildThemesPage()
+                }
             }
             view.setNeedsLayout()
         }
@@ -555,6 +559,7 @@ final class KeyboardSettings: UIView {
         themedSecondaryLabels.removeAll()
         themedSwitches.removeAll()
         themedSegmentedControls.removeAll()
+        selectedThemeSlot = nil
         lastThemeGridColumns = 0
         scroll.setContentOffset(.zero, animated: false)
         let isThemesTab = tabs.selectedSegmentIndex == 3
@@ -595,31 +600,48 @@ final class KeyboardSettings: UIView {
             : traitCollection.userInterfaceStyle
     }
 
+    private var activeThemeSlot: UIUserInterfaceStyle {
+        selectedThemeSlot ?? effectiveUserInterfaceStyle
+    }
+
     private func buildThemesPage(columnCount: Int? = nil) {
         themesContainer.arrangedSubviews.forEach { $0.removeFromSuperview() }
         themedPrimaryLabels.removeAll()
         themedSecondaryLabels.removeAll()
+        themedSegmentedControls.removeAll()
         let safeWidth = max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right)
         let contentWidth = min(704, max(0, safeWidth - 32))
         let cols = columnCount ?? themeGridColumnCount(for: contentWidth > 0 ? contentWidth : 340)
         lastThemeGridColumns = cols
 
-        let activeStyle = effectiveUserInterfaceStyle
-        let isDarkMode = activeStyle == .dark
-        let activeID = preferences.colorThemeID(for: activeStyle)
+        let currentStyle = effectiveUserInterfaceStyle
+        let slotStyle = activeThemeSlot
+        let isDarkSlot = slotStyle == .dark
+        let activeID = preferences.colorThemeID(for: slotStyle)
         let resolvedActiveID = activeID.map(ColorThemes.resolveThemeID)
 
-        let modeLabel = UILabel()
-        modeLabel.text = isDarkMode ? "Dark mode palette" : "Light mode palette"
-        modeLabel.font = .preferredFont(forTextStyle: .footnote)
-        modeLabel.adjustsFontForContentSizeCategory = true
-        modeLabel.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
-        themedSecondaryLabels.append(modeLabel)
+        let slotControl = UISegmentedControl(items: ["Light", "Dark"])
+        slotControl.selectedSegmentIndex = isDarkSlot ? 1 : 0
+        slotControl.accessibilityLabel = "Theme mode"
+        slotControl.accessibilityIdentifier = "settings.themes.slot"
+        slotControl.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        slotControl.addAction(UIAction { [weak self, weak slotControl] _ in
+            guard let self, let slotControl else { return }
+            self.selectedThemeSlot = slotControl.selectedSegmentIndex == 1 ? .dark : .light
+            self.buildThemesPage(columnCount: cols)
+        }, for: .valueChanged)
+        themedSegmentedControls.append(slotControl)
 
-        let headerRow = UIStackView(arrangedSubviews: [modeLabel])
-        headerRow.axis = .horizontal
-        headerRow.alignment = .center
+        let isAccessibilitySize = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let headerRow = UIStackView(arrangedSubviews: [slotControl])
+        headerRow.axis = isAccessibilitySize ? .vertical : .horizontal
+        headerRow.alignment = isAccessibilitySize ? .fill : .center
         headerRow.spacing = 8
+        if !isAccessibilitySize {
+            let spacer = UIView()
+            spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+            headerRow.addArrangedSubview(spacer)
+        }
         if let onOpenThemeBrowser {
             let more = UIButton(type: .system)
             var config = UIButton.Configuration.plain()
@@ -637,11 +659,31 @@ final class KeyboardSettings: UIView {
         }
         themesContainer.addArrangedSubview(headerRow)
 
+        if slotStyle != currentStyle {
+            let hint = UILabel()
+            hint.text = isDarkSlot
+                ? "Applies automatically in Dark Mode."
+                : "Applies automatically in Light Mode."
+            hint.font = .preferredFont(forTextStyle: .footnote)
+            hint.adjustsFontForContentSizeCategory = true
+            hint.numberOfLines = 0
+            hint.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
+            hint.accessibilityIdentifier = "settings.themes.slotHint"
+            themedSecondaryLabels.append(hint)
+            themesContainer.addArrangedSubview(hint)
+        }
+
         themeStore.reload()
-        let matchingBuiltIns = isDarkMode ? ColorThemes.darkThemes : ColorThemes.lightThemes
-        let otherBuiltIns = isDarkMode ? ColorThemes.lightThemes : ColorThemes.darkThemes
-        let customThemes = themeStore.customThemes
-        let orderedItems: [ColorThemeData?] = [nil] + customThemes + matchingBuiltIns + otherBuiltIns
+        let matchingCustom = themeStore.customThemes.filter { $0.isDark == isDarkSlot }
+        let matchingBuiltIns = isDarkSlot ? ColorThemes.darkThemes : ColorThemes.lightThemes
+        var orderedItems: [ColorThemeData?] = [nil]
+        if let resolvedActiveID,
+           let currentTheme = themeStore.theme(id: resolvedActiveID),
+           currentTheme.isDark != isDarkSlot {
+            orderedItems.append(currentTheme)
+        }
+        orderedItems.append(contentsOf: matchingCustom)
+        orderedItems.append(contentsOf: matchingBuiltIns)
         for start in stride(from: 0, to: orderedItems.count, by: cols) {
             let row = UIStackView()
             row.axis = .horizontal
@@ -656,13 +698,14 @@ final class KeyboardSettings: UIView {
                         : (theme?.id == resolvedActiveID)
                     let card = ThemeSwatchButton(
                         theme: theme,
+                        darkSlot: isDarkSlot,
                         isSelected: isSelected,
                         accentColor: appearance.palette?.accent ?? .monkeyTeal,
                         chromePalette: appearance.palette
                     )
                     card.addAction(UIAction { [weak self] _ in
                         guard let self else { return }
-                        self.preferences.setColorThemeID(theme?.id, for: activeStyle)
+                        self.preferences.setColorThemeID(theme?.id, for: slotStyle)
                         self.onChange?(self.preferences)
                         self.buildThemesPage(columnCount: cols)
                     }, for: .touchUpInside)
@@ -675,6 +718,7 @@ final class KeyboardSettings: UIView {
             }
             themesContainer.addArrangedSubview(row)
         }
+        applyControlPalette()
     }
 
     private func label(_ text: String) -> UILabel {
@@ -789,6 +833,7 @@ final class KeyboardSettings: UIView {
 private final class ThemeSwatchButton: UIControl {
     init(
         theme: ColorThemeData?,
+        darkSlot: Bool,
         isSelected: Bool,
         accentColor: UIColor,
         chromePalette: KeyboardPalette?
@@ -829,8 +874,10 @@ private final class ThemeSwatchButton: UIControl {
                 theme.green.uiColor,
                 theme.magenta.uiColor
             ]
+        } else if darkSlot {
+            previewColors = [UIColor(white: 0.36, alpha: 1), .monkeyTeal, .systemBlue, UIColor(white: 0.18, alpha: 1)]
         } else {
-            previewColors = [.white, .monkeyTeal, .systemBlue, UIColor(white: 0.33, alpha: 1)]
+            previewColors = [.white, .monkeyTeal, .systemBlue, UIColor(white: 0.85, alpha: 1)]
         }
         for color in previewColors {
             let dot = UIView()

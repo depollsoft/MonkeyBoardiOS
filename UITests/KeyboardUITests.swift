@@ -999,21 +999,29 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(darkSlot.exists)
 
         lightSlot.tap()
+        let lightFilter = app.buttons["themes.filter.light"]
+        XCTAssertTrue(waitFor(lightFilter, timeout: 4))
+        XCTAssertTrue(lightFilter.isSelected)
         let monkeyLightCard = app.buttons["themes.card.monkey-light"]
         XCTAssertTrue(waitFor(monkeyLightCard, timeout: 4))
+        XCTAssertFalse(app.buttons["themes.card.iterm2-dracula"].exists)
         monkeyLightCard.tap()
         XCTAssertTrue(monkeyLightCard.isSelected)
 
         darkSlot.tap()
+        let darkFilter = app.buttons["themes.filter.dark"]
+        XCTAssertTrue(waitFor(darkFilter, timeout: 4))
+        XCTAssertTrue(darkFilter.isSelected)
         let draculaCard = app.buttons["themes.card.iterm2-dracula"]
         XCTAssertTrue(waitFor(draculaCard, timeout: 4))
+        XCTAssertFalse(app.buttons["themes.card.monkey-light"].exists)
         draculaCard.tap()
         XCTAssertTrue(draculaCard.isSelected)
 
         app.buttons["themes.done"].tap()
         XCTAssertTrue(waitFor(app.buttons["Keyboard settings"], timeout: 4))
 
-        // Typing continues to work with a color theme active, and the in-keyboard Themes tab can reset to System.
+        // Typing continues to work with a color theme active, and the in-keyboard Themes tab switches Light/Dark slots.
         kb.invalidateFrames()
         kb.tapKey("q")
         kb.assertEditor("Q")
@@ -1024,9 +1032,21 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let themesTab = settingsTabs.buttons["Themes"]
         XCTAssertTrue(waitFor(themesTab, timeout: 4))
         themesTab.tap()
+
+        let slotSwitcher = app.segmentedControls["settings.themes.slot"]
+        XCTAssertTrue(waitFor(slotSwitcher, timeout: 4))
+        slotSwitcher.buttons["Light"].tap()
+        XCTAssertTrue(waitFor(app.buttons["settings.theme.monkey-light"], timeout: 4))
+        XCTAssertFalse(app.buttons["settings.theme.iterm2-dracula"].exists)
         let systemOption = app.buttons["settings.theme.system"]
         XCTAssertTrue(waitFor(systemOption, timeout: 4))
         systemOption.tap()
+
+        slotSwitcher.buttons["Dark"].tap()
+        XCTAssertTrue(waitFor(app.buttons["settings.theme.iterm2-dracula"], timeout: 4))
+        XCTAssertFalse(app.buttons["settings.theme.monkey-light"].exists)
+        systemOption.tap()
+
         app.buttons["Done"].tap()
         kb.tapKey("a")
         kb.assertEditor("Qa")

@@ -112,6 +112,14 @@ struct ThemeBrowserView: View {
             || "default".localizedCaseInsensitiveContains(trimmedSearch)
     }
 
+    private var hiddenOppositeBrightnessMatchCount: Int {
+        guard !trimmedSearch.isEmpty, filter != .all else { return 0 }
+        let oppositeDark = (filter == .light)
+        return themeStore.allThemes.filter { theme in
+            theme.isDark == oppositeDark && theme.name.localizedCaseInsensitiveContains(trimmedSearch)
+        }.count
+    }
+
     private var bannerTheme: ColorThemeData? {
         if let previewedTheme, previewingScheme != nil {
             return previewedTheme
@@ -156,6 +164,7 @@ struct ThemeBrowserView: View {
                 themeStore.reload()
                 if !didInitializeSlot {
                     editingDarkSlot = colorScheme == .dark
+                    filter = editingDarkSlot ? .dark : .light
                     didInitializeSlot = true
                 }
             }
@@ -290,6 +299,7 @@ struct ThemeBrowserView: View {
                 ) {
                     clearLivePreview()
                     editingDarkSlot = false
+                    filter = .light
                 }
                 slotCard(
                     title: "Dark Mode",
@@ -300,6 +310,7 @@ struct ThemeBrowserView: View {
                 ) {
                     clearLivePreview()
                     editingDarkSlot = true
+                    filter = .dark
                 }
             }
 
@@ -504,6 +515,23 @@ struct ThemeBrowserView: View {
                     }
                 }
             }
+        }
+
+        if hiddenOppositeBrightnessMatchCount > 0 {
+            let oppositeLabel = filter == .dark ? "light" : "dark"
+            HStack(spacing: 10) {
+                Text("\(hiddenOppositeBrightnessMatchCount) matching \(oppositeLabel) \(hiddenOppositeBrightnessMatchCount == 1 ? "theme" : "themes") hidden by filter")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button("Show All") {
+                    filter = .all
+                }
+                .font(.footnote.weight(.semibold))
+                .accessibilityIdentifier("themes.filter.showAll")
+            }
+            .padding(12)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -831,6 +859,9 @@ struct ThemeBrowserView: View {
                 let saved = themeStore.saveCustomTheme(loaded)
                 clearLivePreview()
                 preferences.setColorThemeID(saved.id, for: activeSlotStyle)
+                if (filter == .dark && !saved.isDark) || (filter == .light && saved.isDark) {
+                    filter = .all
+                }
                 persistAndNotify()
             } catch {
                 importError = error.localizedDescription

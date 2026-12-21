@@ -11018,6 +11018,14 @@ final class ThemePackTests: XCTestCase {
         tabBar.sendActions(for: .valueChanged)
         settings.layoutIfNeeded()
 
+        let slotControl = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.themes.slot"
+        })
+        XCTAssertEqual(slotControl.selectedSegmentIndex, 1)
+        XCTAssertNil(findViews(of: UIControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.theme.monkey-light"
+        })
+
         let draculaCard = try XCTUnwrap(findViews(of: UIControl.self, in: settings).first {
             $0.accessibilityIdentifier == "settings.theme.iterm2-dracula"
         })
@@ -11025,11 +11033,83 @@ final class ThemePackTests: XCTestCase {
         XCTAssertEqual(prefs.darkThemeID, ColorThemes.dracula.id)
         XCTAssertNil(prefs.lightThemeID)
 
+        // Switch the in-keyboard slot to Light while still in Dark Mode and pick a Light palette independently.
+        let reloadedSlot = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.themes.slot"
+        })
+        reloadedSlot.selectedSegmentIndex = 0
+        reloadedSlot.sendActions(for: .valueChanged)
+        settings.layoutIfNeeded()
+
+        XCTAssertNotNil(findViews(of: UILabel.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.themes.slotHint"
+        })
+        XCTAssertNil(findViews(of: UIControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.theme.iterm2-dracula"
+        })
+        let monkeyLightCard = try XCTUnwrap(findViews(of: UIControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.theme.monkey-light"
+        })
+        monkeyLightCard.sendActions(for: .touchUpInside)
+        XCTAssertEqual(prefs.lightThemeID, ColorThemes.monkeyLight.id)
+        XCTAssertEqual(prefs.darkThemeID, ColorThemes.dracula.id)
+
+        // Switch back to Dark and reset to System without clearing the Light slot.
+        let darkSlot = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.themes.slot"
+        })
+        darkSlot.selectedSegmentIndex = 1
+        darkSlot.sendActions(for: .valueChanged)
+        settings.layoutIfNeeded()
+
         let systemCard = try XCTUnwrap(findViews(of: UIControl.self, in: settings).first {
             $0.accessibilityIdentifier == "settings.theme.system"
         })
         systemCard.sendActions(for: .touchUpInside)
         XCTAssertNil(prefs.darkThemeID)
+        XCTAssertEqual(prefs.lightThemeID, ColorThemes.monkeyLight.id)
+    }
+
+    @MainActor
+    func testKeyboardSettingsThemesTabKeepsOppositeModeSelectionVisible() throws {
+        let suite = "SettingsThemesOpposite.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ThemeStore(defaults: defaults, syncShared: false)
+        var prefs = KeyboardPreferences(defaults: defaults)
+        prefs.lightThemeID = ColorThemes.dracula.id
+        let settings = KeyboardSettings(
+            preferences: prefs,
+            preview: true,
+            fullAccess: true,
+            themeStore: store
+        )
+        settings.overrideUserInterfaceStyle = .light
+        settings.frame = CGRect(x: 0, y: 0, width: 390, height: 255)
+        settings.layoutIfNeeded()
+
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews { matches.append(contentsOf: findViews(of: type, in: subview)) }
+            return matches
+        }
+
+        let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+            $0.numberOfSegments == 4 && $0.titleForSegment(at: 3) == "Themes"
+        })
+        tabBar.selectedSegmentIndex = 3
+        tabBar.sendActions(for: .valueChanged)
+        settings.layoutIfNeeded()
+
+        let controls = findViews(of: UIControl.self, in: settings)
+        let activeDracula = try XCTUnwrap(controls.first {
+            $0.accessibilityIdentifier == "settings.theme.iterm2-dracula"
+        })
+        XCTAssertTrue(activeDracula.accessibilityTraits.contains(.selected))
+        XCTAssertNotNil(controls.first { $0.accessibilityIdentifier == "settings.theme.monkey-light" })
+        XCTAssertNil(controls.first { $0.accessibilityIdentifier == "settings.theme.iterm2-nord" })
     }
 
     private func sampleItermPlist() -> String {
