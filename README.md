@@ -14,6 +14,7 @@ A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English 
 2. For a physical phone, select your signing team for both **MonkeyBoard** and **KeyboardExtension**. If you change the bundle IDs, keep the extension ID prefixed by the app ID. Build and run.
 3. Try typing in the app. It uses the same keys and gestures as the extension.
 4. For other apps, go to **Settings → General → Keyboard → Keyboards → Add New Keyboard**. Choose **MonkeyBoard**. In a text field, hold the globe and select it.
+5. Tap the globe in the playground to switch to the current system keyboard. If needed, hold the system globe and choose **MonkeyBoard** to try the installed extension in the same text field. Tap **Back** to return to practice with your text intact.
 
 ## Keyboard settings
 

@@ -20,6 +20,29 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    func testPlaygroundMatchesInstalledKeyboardBoundsAndSafeArea() {
+        // iOS 27.1 Duo and iOS 27.0 iPhone 18 Pro, with the standard height.
+        let cases: [(display: CGSize, compact: Bool, globe: Bool, safeBottom: CGFloat,
+                     installed: CGRect, panelHeight: CGFloat, innerBottom: CGFloat)] = [
+            (CGSize(width: 951, height: 669), false, true, 34, CGRect(x: 75, y: 398, width: 801, height: 255), 278, 18),
+            (CGSize(width: 466, height: 678), false, true, 34, CGRect(x: 7, y: 391, width: 452, height: 255), 292, 2),
+            (CGSize(width: 669, height: 951), false, true, 34, CGRect(x: 7, y: 626, width: 655, height: 255), 330, 0),
+            (CGSize(width: 402, height: 874), false, false, 34, CGRect(x: 0, y: 544, width: 402, height: 255), 347, 0),
+            (CGSize(width: 874, height: 402), true, false, 20, CGRect(x: 75, y: 174, width: 724, height: 208), 228, 0)
+        ]
+        for sample in cases {
+            let safe = UIEdgeInsets(top: 0, left: 0, bottom: sample.safeBottom, right: 0)
+            let insets = KeyboardLayout.playgroundInsets(display: sample.display, compactHeight: sample.compact,
+                                                        showsGlobe: sample.globe, safeArea: safe)
+            let height = KeyboardLayout.preferredHeight(width: sample.installed.width, compactHeight: sample.compact)
+                + insets.top + insets.bottom
+            let panel = CGRect(x: 0, y: sample.display.height - height, width: sample.display.width, height: height)
+            XCTAssertEqual(panel.height, sample.panelHeight)
+            XCTAssertEqual(panel.inset(by: insets), sample.installed)
+            XCTAssertEqual(max(0, safe.bottom - insets.bottom), sample.innerBottom)
+        }
+    }
+
     func testWideKeyboardUsesTheSystemWidthOnce() {
         for width in [640.0, 669, 801, 951, 1024] {
             for page in [Layer.letters, .symbols, .more] {
@@ -3896,6 +3919,32 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(recognizer.direction, -1)
         XCTAssertTrue(keyboard.handleToolbarSwipe(state: gutterState, direction: recognizer.direction))
         XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+    }
+
+    @MainActor
+    func testSwipeUsesDeliveredTouchWhenCoalescedSamplesAreEmpty() {
+        final class EmptySamplesEvent: UIEvent {
+            override func coalescedTouches(for touch: UITouch) -> [UITouch]? { [] }
+        }
+
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 801, height: 237, host: host)
+        keyboard.startEditing()
+        let t = button(.text("t"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let touch = StubTouch(view: keyboard, point: CGPoint(x: t.frame.midX, y: t.frame.midY))
+        let event = EmptySamplesEvent()
+        touch.stubPhase = .began
+        t.touchesBegan([touch], with: event)
+        touch.stubPhase = .moved
+        touch.pointInReference.x = keyboard.bounds.midX
+        t.touchesMoved([touch], with: event)
+        touch.stubPhase = .ended
+        touch.pointInReference.x = o.frame.midX
+        t.touchesEnded([touch], with: event)
+        XCTAssertEqual(host.beforeCursor, "to")
     }
 
     @MainActor
