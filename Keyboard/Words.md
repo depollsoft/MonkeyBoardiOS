@@ -19,13 +19,19 @@ Tap correction uses a smaller frequency penalty when a word fits the phrase well
 
 The prefix index stores every ordered three-letter subsequence of the first four letters. One slip can change the first key and still leave a match. The keyboard verifies each match against the full input before ranking it. With only three taps this lookup requires a single missing letter. For full-word corrections, a touch near an edge gives extra evidence for a neighboring key. The cost of landing squarely on the wrong key is bounded only for immediate QWERTY neighbors within reach on the current layout.
 
-For a two-letter misspelling, a substitution needs an ambiguous touch, strong phrase support and exactly one matching common word among the three next-word predictions. This path skips uppercase, saved, recently used and dictionary-recognized spellings. The existing explicit substitutions, such as “im” to “I'm”, still take precedence.
+For a two-letter misspelling, the keyboard first finds the direct neighbors close to the actual tap on the active layout. It only commits a unique, common spelling with strong support from the phrase and sentence models. A valid spelling can still get an alternative in the bar. For example, a tap on Y near T in “I want yo” can offer “to” while keeping “yo” on Space. The existing substitution from “im” to “I'm” gives way to “in” only with a tap near N and substantially stronger evidence for the preposition.
+
+During typing, the keyboard can use up to two nearby keys to finish a prefix. If another letter lands before the bar refreshes, the previous suggestion can still be tapped when the original touch evidence holds and the new letters match. An edit or cursor move breaks that continuity.
+
+Longer words can have more than one slip. A wider automatic correction requires a complete tap trace at the end of the field, a misspelling with no single-edit match or confident split, and an input outside the full swipe vocabulary. The keyboard checks at most eight neighboring key alternatives, with up to two positions changed, or three for words of seven or more letters. Repeated keys and transpositions can also qualify for a longer word if the edit cost is low and the word clearly outranks the next candidate. Close calls and wider guesses without that trace remain manual.
+
+The same first- and last-letter index used for swipes protects less common spellings against weak replacements. When a prefix has at least four letters and few common completions, the bar can offer longer matches from that index. After two letters it can also prioritize a matching content word mentioned nearby. This uses the text around the cursor and the bundled vocabulary. It adds no history or new dictionary entries.
 
 ## English tap predictions
 
 `EnglishPredictor.bin` is an offline neural word model. It scores a vocabulary of 10,452 English words plus four internal tokens. Its input is up to eight tokens from the current sentence, with markers for the beginning, unknown words, numbers and clause breaks. It can distinguish similar short phrases using earlier words in the sentence. It uses only the live cursor context for each request. It never records typing history or trains on your text.
 
-Short completions and next words mix the neural distribution with the phrase model. Longer prefixes and spelling alternatives also use word frequency, the type of edit and available touch positions. A word can appear as a suggestion even when the scores are too close for Space to choose it. For longer misspellings, the keyboard checks letter counts before searching for two edits. A strong two-edit match can block a weak single-edit replacement. Choosing the wider match requires a tap. If the predictor is unavailable, the keyboard keeps the original dictionary and phrase ranking. A known following word still uses two-sided phrase scoring when editing existing text.
+Short completions and next words mix the neural distribution with the phrase model. Longer prefixes and spelling alternatives also use word frequency, the type of edit and available touch positions. A word can appear as a suggestion even when the scores are too close for Space to choose it. For longer misspellings, the keyboard checks letter counts before searching for two edits. A strong two-edit match can block a weak single-edit replacement. If the predictor is unavailable, the keyboard keeps the original dictionary and phrase ranking. A known following word still uses two-sided phrase scoring when editing existing text.
 
 The network concatenates eight 64-value embeddings, then applies a 384-unit ReLU layer, a 96-unit tanh layer and a vocabulary projection. All weight matrices use signed 8-bit values with a floating-point scale per row. They stay in mapped storage, and clearing the swipe lexicon also releases the predictor. The Swift reader checks the format and uses Accelerate to multiply the weights in small blocks. The app and keyboard extension each bundle a copy of the 2.16 MB file.
 
@@ -115,7 +121,7 @@ A correction counts as recovered only if pressing Space would produce the intend
 
 Compare timings on the same idle Mac and OS version. Median and p95 cover synchronous suggestion and correction calls after dropping the first call, excluding cursor extraction, the display delay and UIKit rendering. System dictionary results and timing can vary by OS. The keyboard tests separately exercise field restrictions, letter case, delayed corrections, accepting a suggestion while typing and undo.
 
-### Reference results for tap typing
+### First-round results for tap typing
 
 Both builds used an M4 Pro and Xcode 27.3 with the same English vocabulary and weights. The baseline was `f936ce0`. We used the offline messages and `valid_freq` to tune the ranking. The phone replay exposed a gap for two-letter words, so it also informed development. We tested a boundary rule on additional simulated taps in the validation conversations. We reserved both Topical-Chat test splits for evaluation in this change.
 

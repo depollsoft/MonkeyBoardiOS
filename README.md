@@ -55,6 +55,8 @@ Swipe typing runs locally and is enabled by default. It combines the shape of th
 
 Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. At the start of a sentence, typing “Lets” and pressing Space gives you “Let's”. In “she lets me”, the verb stays unchanged. For more ambiguous words, the keyboard can wait one word for context. Typing “Ill be” and pressing Space gives you “I'll be”, while “I feel ill” stays as typed. In “I think its a” the next word helps the keyboard restore “it's”. It keeps “its” in “its own”. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
 
+When typing quickly, two slips in the same word can still be recoverable. For example, a swap and a repeated key in “I made a misatkee” can give you “I made a mistake” on Space. The bold suggestion shows what Space will insert.
+
 ## Learn phrases
 
 **Learn phrases** is on by default. To change it, tap the gear on the keyboard and choose **Typing**. The practice keyboard and installed keyboard have separate switches and learn independently.
@@ -68,6 +70,7 @@ The keyboard learns from completed words you tap, swipe or accept at the end of 
 ## Type and edit
 
 - A small typo needn’t stop completion. For example, type “see you tomro” and tap “tomorrow”, or type “a cup of ocff” and tap “coffee”. If an existing word looks out of place, check the bar for a nearby spelling. In “did you now”, the keyboard offers “know” and leaves “now” alone when you press Space.
+- The bar can offer uncommon words such as “newsletter” from “newsle”. It also recognizes familiar words in the current draft sooner. If you just mentioned “cheesecake”, try typing “ch” again.
 - Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling, and when the keyboard assumed that word was misspelled, adds it to your local dictionary for future autocompletion. Manage saved words from the Dictionary button in the companion app. Typing punctuation after a completed word removes the space the keyboard just added.
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
