@@ -9,6 +9,39 @@ extension UITouch {
     }
 }
 
+/// When and where a tracked touch last reported, used to spot touches whose lift never
+/// arrived. iOS can keep such a touch "down" and append later taps to it as moves.
+struct TouchActivity {
+    /// A swipe silent for this long is abandoned once another finger lands.
+    static let abandonedSwipeAge: TimeInterval = 1.5
+    private static let restartPause: TimeInterval = 0.2
+
+    private(set) var point: CGPoint
+    private(set) var time: TimeInterval
+
+    @MainActor
+    init(_ touch: UITouch, in view: UIView?) {
+        point = touch.location(in: view)
+        time = touch.timestamp
+    }
+
+    /// Records a move. Returns false when the touch paused and then teleported: a resting
+    /// finger speeds up through nearby samples, so a distant one is a different contact.
+    @MainActor
+    mutating func follow(_ touch: UITouch, event: UIEvent?, in view: UIView?, keyPitch: CGFloat) -> Bool {
+        let first = touch.keyboardSamples(in: event)[0]
+        let next = first.location(in: view)
+        let restarted = first.timestamp - time >= Self.restartPause
+            && hypot(next.x - point.x, next.y - point.y) >= max(48, keyPitch * 1.25)
+        self = TouchActivity(touch, in: view)
+        return !restarted
+    }
+
+    func isAbandoned(at now: TimeInterval) -> Bool {
+        now - time >= Self.abandonedSwipeAge
+    }
+}
+
 /// A swipe inserts one word. Alternatives and whole-word delete are valid only
 /// while that insertion is still immediately before the unchanged cursor.
 struct SwipeInsertion {
