@@ -12237,6 +12237,11 @@ final class ThemePackTests: XCTestCase {
                     "Accent text contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
                 )
                 XCTAssertGreaterThanOrEqual(
+                    palette.accentRGB.contrastRatio(with: palette.panelPillFillRGB),
+                    4.5,
+                    "Accent contrast against pill/banner fill failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
                     palette.swipeTrailRGB.composited(over: backdrop).contrastRatio(with: backdrop),
                     3.0,
                     "Swipe trail composited contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"

@@ -405,7 +405,6 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         if let systemSurface, !backdropMatchesTheme {
             let systemDark = systemBackdropIsDark == true
             let systemInk = fg.legible(on: systemSurface, minimumContrast: 4.5)
-            accent = rawAccent.legible(on: systemSurface, minimumContrast: 4.5)
             toolbarIcon = systemSurface.blended(toward: systemInk, amount: 0.78)
                 .legible(on: systemSurface, minimumContrast: 3.5)
             toolbarHighlight = systemInk.withAlpha(systemDark ? 0.16 : 0.12)
@@ -419,6 +418,9 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
             panelPillText = systemInk.legible(on: panelPillFill, minimumContrast: 4.5)
             panelPillSecondaryText = panelPillFill.blended(toward: systemInk, amount: 0.72)
                 .legible(on: panelPillFill, minimumContrast: 4.5)
+            accent = rawAccent
+                .legible(on: systemSurface, minimumContrast: 4.5)
+                .legible(on: panelPillFill, minimumContrast: 4.5)
         } else {
             let baseToolbarIcon = canvas.blended(toward: fg, amount: 0.74).legible(on: canvas, minimumContrast: 3.5)
             let baseSuggestionText = fg.legible(on: canvas, minimumContrast: 4.5)
@@ -427,12 +429,20 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
             let basePanelSecondary = canvas.blended(toward: fg, amount: 0.68).legible(on: canvas, minimumContrast: 4.5)
 
             if let systemSurface {
-                accent = themeAccent.legible(on: systemSurface, minimumContrast: 4.5)
+                let systemDark = systemBackdropIsDark == true
+                let systemInk = fg.legible(on: systemSurface, minimumContrast: 4.5)
                 toolbarIcon = baseToolbarIcon.legible(on: systemSurface, minimumContrast: 3.5)
                 suggestionText = baseSuggestionText.legible(on: systemSurface, minimumContrast: 4.5)
                 suggestionSelected = baseSuggestionSelected.legible(on: systemSurface, minimumContrast: 4.5)
                 swipeTrail = baseSwipeTrail.legible(on: systemSurface, minimumContrast: 3.0)
                 panelSecondaryText = basePanelSecondary.legible(on: systemSurface, minimumContrast: 4.5)
+                panelPillFill = systemSurface.blended(toward: systemInk, amount: systemDark ? 0.14 : 0.09)
+                panelPillText = systemInk.legible(on: panelPillFill, minimumContrast: 4.5)
+                panelPillSecondaryText = panelPillFill.blended(toward: systemInk, amount: 0.72)
+                    .legible(on: panelPillFill, minimumContrast: 4.5)
+                accent = themeAccent
+                    .legible(on: systemSurface, minimumContrast: 4.5)
+                    .legible(on: panelPillFill, minimumContrast: 4.5)
             } else {
                 accent = themeAccent
                 toolbarIcon = baseToolbarIcon
@@ -440,13 +450,13 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
                 suggestionSelected = baseSuggestionSelected
                 swipeTrail = baseSwipeTrail
                 panelSecondaryText = basePanelSecondary
+                panelPillFill = canvas.blended(toward: fg, amount: theme.isDark ? 0.14 : 0.09)
+                panelPillText = fg.legible(on: panelPillFill, minimumContrast: 4.5)
+                panelPillSecondaryText = panelPillFill.blended(toward: fg, amount: 0.72)
+                    .legible(on: panelPillFill, minimumContrast: 4.5)
             }
             toolbarHighlight = fg.withAlpha(theme.isDark ? 0.16 : 0.12)
             suggestionDivider = fg.withAlpha(0.24)
-            panelPillFill = canvas.blended(toward: fg, amount: theme.isDark ? 0.14 : 0.09)
-            panelPillText = fg.legible(on: panelPillFill, minimumContrast: 4.5)
-            panelPillSecondaryText = panelPillFill.blended(toward: fg, amount: 0.72)
-                .legible(on: panelPillFill, minimumContrast: 4.5)
         }
 
         let swipeTraySurface = systemSurface ?? canvas
