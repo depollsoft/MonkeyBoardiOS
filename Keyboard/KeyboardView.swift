@@ -1176,6 +1176,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var hasActiveSwipeBlockingPinch: Bool {
         let minSwipeTravel = max(32, keyPitch * 0.60)
         return activeSwipeStrokes.values.contains { stroke in
+            if let touch = stroke.touch, touch.phase == .ended || touch.phase == .cancelled {
+                return false
+            }
             guard let first = stroke.points.first else { return false }
             return stroke.points.dropFirst().contains {
                 hypot($0.x - first.x, $0.y - first.y) >= minSwipeTravel

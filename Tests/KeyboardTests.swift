@@ -9511,6 +9511,17 @@ final class KeyboardToolsTests: XCTestCase {
             .failed,
             "Active mid-word swipe must block pinch when second finger lands"
         )
+        // Once the swipe touch enters .ended (e.g. same UIEvent as a fresh pinch), it must not block.
+        rollTouch.stubPhase = .ended
+        recognizer.reset()
+        XCTAssertEqual(
+            recognizer.processPairBegan(
+                first: CGPoint(x: rollT.frame.midX, y: rollT.frame.midY),
+                second: CGPoint(x: rollH.frame.midX, y: rollH.frame.midY)
+            ),
+            .possible,
+            "An already-ended swipe touch awaiting touchesEnded must not block a fresh pinch pair"
+        )
         rollT.cancelAllTracking()
         recognizer.reset()
 
