@@ -485,7 +485,7 @@ final class Completions {
             return nil
         }
         if lower.count == 2 {
-            return shortWordFix(for: request, tapPoints: activeTaps, keyMap: keyMap)
+            return shortWordFix(for: request, tapPoints: activeTaps, keyMap: keyMap).map(context.styled)
         }
         guard lower.count > 3 || word == lower || context.surrounding.atSentenceStart else { return nil }
         guard let best = bestSpellingFix(for: request, ranks: ranks, tapPoints: activeTaps, keyMap: keyMap)

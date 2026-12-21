@@ -4402,6 +4402,16 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertNil(manual.autoCorrectIndex)
         XCTAssertNil(engine.correction(for: typo))
         XCTAssertNil(engine.correction(for: typo, tapPoints: centered, keyMap: map))
+
+        // Locking Shift after the last letter should style the Space
+        // replacement exactly like the suggestion a person can tap.
+        let locked = try XCTUnwrap(WordContext(before: "I want tp", after: "", selected: false, shift: .locked))
+        XCTAssertEqual(engine.correction(for: locked, tapPoints: edge, keyMap: map), "TO")
+        let lockedStrip = engine.suggestions(for: locked, autoCorrect: true, tapPoints: edge, keyMap: map)
+        XCTAssertEqual(lockedStrip.autoCorrectIndex.map { lockedStrip.words[$0] }, "TO")
+        let lockedManual = engine.suggestions(for: locked, autoCorrect: false, tapPoints: edge, keyMap: map)
+        XCTAssertTrue(lockedManual.words.contains("TO"))
+
         for before in ["tp", "I want TP", "I want Tp", "tp is my abbreviation. I want tp"] {
             XCTAssertNil(engine.correction(for: try context(before), tapPoints: edge, keyMap: map), before)
         }
