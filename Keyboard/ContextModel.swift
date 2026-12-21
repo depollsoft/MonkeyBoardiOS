@@ -331,7 +331,7 @@ struct ContextLanguageModel: Sendable {
     private let trigramCount: Int
     private let predecessorCache = PredecessorCache()
     private var backoffByHistory = [UInt32: Double]()
-    private let logMin: Double
+    let logMin: Double
     private let logMax: Double
 
     init() {
