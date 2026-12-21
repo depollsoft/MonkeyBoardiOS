@@ -983,4 +983,52 @@ final class KeyboardFeaturesUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [expandGoneAgain], timeout: 4), .completed)
     }
+
+    func testThemeBrowserAndKeyboardSettingsThemes() {
+        let kb = makeDriver()
+        let app = kb.app
+
+        // Open the companion app's Theme Pack browser and pick Light and Dark palettes.
+        let themesButton = app.buttons["openThemes"]
+        XCTAssertTrue(waitFor(themesButton, timeout: 4))
+        themesButton.tap()
+
+        let lightSlot = app.buttons["themes.slot.light"]
+        let darkSlot = app.buttons["themes.slot.dark"]
+        XCTAssertTrue(waitFor(lightSlot, timeout: 4))
+        XCTAssertTrue(darkSlot.exists)
+
+        lightSlot.tap()
+        let monkeyLightCard = app.buttons["themes.card.monkey-light"]
+        XCTAssertTrue(waitFor(monkeyLightCard, timeout: 4))
+        monkeyLightCard.tap()
+        XCTAssertTrue(monkeyLightCard.isSelected)
+
+        darkSlot.tap()
+        let draculaCard = app.buttons["themes.card.iterm2-dracula"]
+        XCTAssertTrue(waitFor(draculaCard, timeout: 4))
+        draculaCard.tap()
+        XCTAssertTrue(draculaCard.isSelected)
+
+        app.buttons["themes.done"].tap()
+        XCTAssertTrue(waitFor(app.buttons["Keyboard settings"], timeout: 4))
+
+        // Typing continues to work with a color theme active, and the in-keyboard Themes tab can reset to System.
+        kb.invalidateFrames()
+        kb.tapKey("q")
+        kb.assertEditor("Q")
+
+        app.buttons["Keyboard settings"].tap()
+        let settingsTabs = app.segmentedControls["settings.tabs"]
+        XCTAssertTrue(waitFor(settingsTabs, timeout: 4))
+        let themesTab = settingsTabs.buttons["Themes"]
+        XCTAssertTrue(waitFor(themesTab, timeout: 4))
+        themesTab.tap()
+        let systemOption = app.buttons["settings.theme.system"]
+        XCTAssertTrue(waitFor(systemOption, timeout: 4))
+        systemOption.tap()
+        app.buttons["Done"].tap()
+        kb.tapKey("a")
+        kb.assertEditor("Qa")
+    }
 }

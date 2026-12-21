@@ -15,6 +15,7 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
     private let message = UILabel()
     private let explanation = UIScrollView()
     private var clips = [String]()
+    private var appearance: KeyboardAppearance = .defaultAdaptive
 
     init(history: ClipboardHistory, allowed: Bool, fullAccess: Bool, preview: Bool) {
         self.history = history
@@ -63,6 +64,20 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        self.appearance = appearance
+        let palette = appearance.palette
+        let accent = palette?.accent ?? .monkeyTeal
+        tintColor = accent
+        back.tintColor = accent
+        clear.tintColor = palette?.toolbarIcon ?? accent
+        toggle.onTintColor = accent
+        title.textColor = palette?.suggestionText ?? .label
+        message.textColor = palette?.panelSecondaryText ?? .label
+        table.separatorColor = palette?.suggestionDivider ?? .separator
+        table.reloadData()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -125,6 +140,9 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         content.text = text
         content.textProperties.numberOfLines = 2
         content.textProperties.font = .preferredFont(forTextStyle: .body)
+        if let palette = appearance.palette {
+            content.textProperties.color = palette.suggestionText
+        }
         content.directionalLayoutMargins = .init(top: 12, leading: 12, bottom: 12, trailing: 4)
         cell.contentConfiguration = content
         cell.accessibilityIdentifier = "clipboard.item.\(indexPath.row)"
@@ -132,7 +150,7 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         let remove = UIButton(type: .system)
         remove.frame.size = CGSize(width: 44, height: 44)
         remove.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-        remove.tintColor = .secondaryLabel
+        remove.tintColor = appearance.palette?.toolbarIcon ?? .secondaryLabel
         remove.accessibilityLabel = "Remove clip"
         remove.addAction(UIAction { [weak self] _ in self?.update { try $0.remove(text) } }, for: .touchUpInside)
         cell.accessoryView = remove

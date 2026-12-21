@@ -37,6 +37,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     var typingState: TypingState { query?.state ?? TypingState() }
     private var layoutSize: CGSize = .zero
     private var previousOffset: CGPoint = .zero
+    private var appearance: KeyboardAppearance = .defaultAdaptive
 
     init(preferences: KeyboardPreferences) {
         self.preferences = preferences
@@ -126,6 +127,19 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        self.appearance = appearance
+        let palette = appearance.palette
+        let accent = palette?.accent ?? .monkeyTeal
+        tintColor = accent
+        back.tintColor = accent
+        clear.tintColor = palette?.toolbarIcon ?? accent
+        trailing.tintColor = palette?.toolbarIcon ?? accent
+        caret.backgroundColor = accent
+        empty.textColor = palette?.panelSecondaryText ?? .secondaryLabel
+        refresh()
+    }
+
     func press(_ key: Key) {
         guard searching else { return }
         if key == .enter {
@@ -166,8 +180,13 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             config.title = choosing ? "Choose skin tone" : text.isEmpty ? "Search emoji" : text
         }
         config.titleLineBreakMode = .byTruncatingHead
-        config.baseForegroundColor = searching || choosing ? .label : UIColor.label.withAlphaComponent(0.76)
-        config.background.backgroundColor = choosing ? .clear : .tertiarySystemFill
+        let palette = appearance.palette
+        let accent = palette?.accent ?? .monkeyTeal
+        let primaryInk = palette?.suggestionText ?? .label
+        let secondaryInk = palette?.panelSecondaryText ?? UIColor.label.withAlphaComponent(0.76)
+        let fieldFill = palette?.panelPillFill ?? .tertiarySystemFill
+        config.baseForegroundColor = searching || choosing ? primaryInk : secondaryInk
+        config.background.backgroundColor = choosing ? .clear : fieldFill
         config.background.cornerRadius = 10
         let padding: CGFloat = searching ? 3 : 6
         config.background.backgroundInsets = .init(top: padding, leading: 0, bottom: padding, trailing: 0)
@@ -176,17 +195,17 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         search.accessibilityValue = searching ? text : nil
         queryText.isHidden = !searching
         queryText.text = text.isEmpty ? "Search" : text
-        queryText.textColor = text.isEmpty ? UIColor.label.withAlphaComponent(0.7) : .label
+        queryText.textColor = text.isEmpty ? secondaryInk : primaryInk
         caret.isHidden = !searching
         search.isUserInteractionEnabled = !searching && !choosing
         search.accessibilityTraits = search.isUserInteractionEnabled ? .button : .staticText
         tabs.isHidden = hasQuery || choosing
         for (index, button) in categories.enumerated() where !tabs.isHidden {
             let active = index == category
-            button.tintColor = active ? .monkeyTeal : .secondaryLabel
+            button.tintColor = active ? accent : (palette?.toolbarIcon ?? .secondaryLabel)
             button.accessibilityTraits = active ? [.button, .selected] : .button
             button.setPreferredSymbolConfiguration(.init(weight: active ? .bold : .regular), forImageIn: .normal)
-            button.backgroundColor = active ? UIColor.monkeyTeal.withAlphaComponent(0.13) : .clear
+            button.backgroundColor = active ? accent.withAlphaComponent(0.16) : .clear
             button.layer.cornerRadius = 12
         }
         if let variants {

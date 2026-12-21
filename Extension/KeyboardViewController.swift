@@ -22,7 +22,6 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         // runs. Cover the entire input view, including toolbar gaps and the split,
         // with one alpha step so the system material still shows through.
         view.backgroundColor = UIColor(white: 0.5, alpha: 1.0 / 255)
-        keyboard.backgroundColor = .clear
         hasDictationKey = false
         keyboard.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(keyboard)
@@ -128,6 +127,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         case .light: keyboard.overrideUserInterfaceStyle = .light
         default: keyboard.overrideUserInterfaceStyle = .unspecified
         }
+        keyboard.updateTraitsIfNeeded()
+        keyboard.applyTheme()
     }
 
     var documentIdentifier: UUID? {

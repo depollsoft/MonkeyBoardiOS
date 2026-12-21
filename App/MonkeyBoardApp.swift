@@ -9,7 +9,7 @@ private enum UITestSupport {
     static func resetPersistedState() -> KeyboardPreferences {
         let defaults = UserDefaults.standard
         for key in [
-            "keyboardHeight", "toolPlacement", "keyboardTheme", "oneHandedMode",
+            "keyboardHeight", "toolPlacement", "keyboardTheme", "lightColorTheme", "darkColorTheme", "oneHandedMode",
             "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
             "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",
             "keyHaptics", "keyClicks", "keyPreview", "symbolHold",
@@ -23,6 +23,7 @@ private enum UITestSupport {
             ?? KeyboardPreferences(defaults: defaults)
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
+        ThemeStore.shared.removeAllCustomThemes()
         try? ClipboardHistory().setEnabled(false)
         // Erase learned phrases between scenarios and restore the default.
         try? PhraseLearning.shared.setEnabled(false)
@@ -85,8 +86,16 @@ private struct Playground: View {
     let sample: SampleDocument
     @State private var showSetup = false
     @State private var showDictionary = false
+    @State private var showThemes = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var activeTint: Color {
+        guard let palette = sample.activeAppearance.palette else { return Color.tealInk }
+        let appSurface = colorScheme == .dark ? RGBColor(argb: 0xFF1C1C1E) : RGBColor(argb: 0xFFF2F2F7)
+        return Color(uiColor: palette.accentRGB.legible(on: appSurface, minimumContrast: 4.5).uiColor)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -107,6 +116,7 @@ private struct Playground: View {
                             Button {
                                 showSetup = false
                                 showDictionary = false
+                                showThemes = false
                                 sample.resetForUITest()
                             } label: {
                                 Color.black.opacity(0.001)
@@ -127,6 +137,14 @@ private struct Playground: View {
                         .layoutPriority(1)
                     Spacer(minLength: 0)
                     HStack(spacing: 4) {
+                        Button("Themes", systemImage: "paintpalette") {
+                            sample.keyboard.cancelDictation()
+                            sample.editor.resignFirstResponder()
+                            showThemes = true
+                        }
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .accessibilityIdentifier("openThemes")
                         Button("Dictionary", systemImage: "text.book.closed") {
                             sample.keyboard.cancelDictation()
                             sample.editor.resignFirstResponder()
@@ -204,12 +222,25 @@ private struct Playground: View {
             .padding(.vertical, compact ? 10 : 22)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .tint(activeTint)
         .onAppear {
+            sample.keyboard.onOpenThemeBrowser = {
+                sample.keyboard.cancelDictation()
+                sample.editor.resignFirstResponder()
+                showThemes = true
+            }
             sample.reloadPreferences()
             sample.focus()
         }
-        .onChange(of: scenePhase == .active && !showSetup && !showDictionary, initial: true) { _, active in
-            sample.setSceneClipboardActive(active, coveredBySheet: showSetup || showDictionary)
+        .onOpenURL { url in
+            if url.scheme?.lowercased() == "monkeyboard", url.host?.lowercased() == "themes" {
+                sample.keyboard.cancelDictation()
+                sample.editor.resignFirstResponder()
+                showThemes = true
+            }
+        }
+        .onChange(of: scenePhase == .active && !showSetup && !showDictionary && !showThemes, initial: true) { _, active in
+            sample.setSceneClipboardActive(active, coveredBySheet: showSetup || showDictionary || showThemes)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }
@@ -224,6 +255,17 @@ private struct Playground: View {
             sample.focus()
         }) {
             UserDictionaryView(dictionary: UserDictionary.shared)
+        }
+        .sheet(isPresented: $showThemes, onDismiss: {
+            sample.reloadPreferences()
+            sample.focus()
+        }) {
+            ThemeBrowserView(
+                themeStore: ThemeStore.shared,
+                initialPreferences: sample.keyboard.preferences
+            ) { _ in
+                sample.reloadPreferences()
+            }
         }
     }
 }
@@ -443,7 +485,8 @@ private struct SetupGuide: View {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
-                    Label("Tap the gear or hold ?123 for layout, typing and feedback.", systemImage: "slider.horizontal.3")
+                    Label("Tap the gear or hold ?123 for layout, typing, feedback and themes.", systemImage: "slider.horizontal.3")
+                    Label("Tap the palette button in this app to pick Light and Dark themes or import palettes from iTerm2ColorSchemes.com.", systemImage: "paintpalette")
                     Label("Tap the microphone to dictate with automatic cleanup, or hold it to prompt the on-device model to write for you.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
@@ -538,6 +581,16 @@ private final class KeyboardInputView: UIInputView {
         updateHeight()
     }
 
+    func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {
+        if let palette = appearance.palette {
+            backgroundColor = appearance.usesAdaptiveMaterial ? palette.adaptiveCanvas : palette.canvas
+            dockGlobe.tintColor = palette.toolbarIcon
+        } else {
+            backgroundColor = .clear
+            dockGlobe.tintColor = .label
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
@@ -609,6 +662,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private let inputController = UIInputViewController()
     private(set) var usingSystemKeyboard = false
     private(set) var needsHeaderGlobe = false
+    private(set) var activeAppearance: KeyboardAppearance = .defaultAdaptive
     let writingArea = UIView()
     private let placeholder = UILabel()
     private let actions = UIStackView()
@@ -833,9 +887,17 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         inputView.applyKeyboardSize(preferences)
     }
 
+    func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {
+        if activeAppearance != appearance {
+            activeAppearance = appearance
+        }
+        inputView.applyKeyboardAppearance(appearance)
+    }
+
     func reloadPreferences() {
         keyboard.reloadPreferences()
         inputView.applyKeyboardSize(keyboard.preferences)
+        applyKeyboardAppearance(keyboard.currentAppearance)
     }
 
     func reloadUserDictionary() {

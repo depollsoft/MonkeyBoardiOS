@@ -893,7 +893,7 @@ final class KeyboardTests: XCTestCase {
                 XCTAssertEqual(changedTheme, .classic)
 
                 // Verify Typing and Feedback tabs also fit inside the scroll viewport at wide Standard size.
-                let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first { $0 !== themeControl && $0.numberOfSegments == 3 && $0.titleForSegment(at: 0) == "Layout" })
+                let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first { $0 !== themeControl && $0.numberOfSegments == 4 && $0.titleForSegment(at: 0) == "Layout" })
                 for tabIndex in [1, 2] {
                     tabBar.selectedSegmentIndex = tabIndex
                     tabBar.sendActions(for: .valueChanged)
@@ -1070,7 +1070,7 @@ final class KeyboardTests: XCTestCase {
 
         // Feedback tab: Key preview exists, Firm haptics, Fast hold (200ms).
         let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
-            $0.numberOfSegments == 3 && $0.titleForSegment(at: 0) == "Layout"
+            $0.numberOfSegments == 4 && $0.titleForSegment(at: 0) == "Layout"
         })
         try selectSegment("Feedback", in: tabBar)
         settings.layoutIfNeeded()
@@ -1125,7 +1125,7 @@ final class KeyboardTests: XCTestCase {
         reopenedNumbers.sendActions(for: .valueChanged)
 
         let reopenedTabs = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: reopened).first {
-            $0.numberOfSegments == 3 && $0.titleForSegment(at: 0) == "Layout"
+            $0.numberOfSegments == 4 && $0.titleForSegment(at: 0) == "Layout"
         })
         try selectSegment("Feedback", in: reopenedTabs)
         reopened.layoutIfNeeded()
@@ -10717,5 +10717,348 @@ final class PhraseLearningTests: XCTestCase {
         }
         XCTAssertEqual(f.learning.suggestions(for: try context("try ")), ["the"])
         XCTAssertEqual(f.learning.suggestions(for: try context("go ")), ["to"])
+    }
+}
+
+final class ThemePackTests: XCTestCase {
+    private final class InMemoryThemeSharedStore: ThemeSharedStore {
+        var stored: ThemeStore.StoredState?
+        func read() -> ThemeStore.StoredState? { stored }
+        func write(_ state: ThemeStore.StoredState) { stored = state }
+    }
+
+    private actor MockItermTransport: ItermColorSchemeTransport {
+        typealias Handler = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
+        private let handler: Handler
+        private(set) var requestCount = 0
+
+        init(handler: @escaping Handler) {
+            self.handler = handler
+        }
+
+        func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            requestCount += 1
+            return try await handler(request)
+        }
+    }
+
+    func testBuiltInThemePackMatchesMonkeySSHAndMeetsContrastThresholds() {
+        XCTAssertEqual(ColorThemes.darkThemes.count, 12)
+        XCTAssertEqual(ColorThemes.lightThemes.count, 11)
+        XCTAssertEqual(ColorThemes.all.count, 23)
+        XCTAssertEqual(Set(ColorThemes.all.map(\.id)).count, ColorThemes.all.count)
+
+        // MonkeySSH IDs and legacy aliases resolve to built-in themes.
+        XCTAssertEqual(ColorThemes.theme(id: "monkeyssh-dark")?.id, ColorThemes.monkeyDark.id)
+        XCTAssertEqual(ColorThemes.theme(id: "monkeyssh-light")?.id, ColorThemes.monkeyLight.id)
+        XCTAssertEqual(ColorThemes.theme(id: "dracula")?.id, ColorThemes.dracula.id)
+        XCTAssertEqual(ColorThemes.theme(id: "ocean-dark")?.id, ColorThemes.solarizedDark.id)
+        XCTAssertNil(ColorThemes.theme(id: "nonexistent-theme"))
+
+        for theme in ColorThemes.all {
+            let palette = theme.keyboardPalette
+            XCTAssertGreaterThanOrEqual(
+                palette.keyTextRGB.contrastRatio(with: palette.keyCapRGB),
+                4.5,
+                "Key text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.modifierTextRGB.contrastRatio(with: palette.modifierCapRGB),
+                4.5,
+                "Modifier text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.actionTextRGB.contrastRatio(with: palette.actionCapRGB),
+                4.5,
+                "Action text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.onAccentRGB.contrastRatio(with: palette.accentRGB),
+                4.5,
+                "On-accent contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.suggestionTextRGB.contrastRatio(with: palette.canvasRGB),
+                4.5,
+                "Suggestion text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.pressPopupTextRGB.contrastRatio(with: palette.pressPopupFillRGB),
+                4.5,
+                "Popup text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThan(
+                palette.keyCapRGB.contrastRatio(with: palette.canvasRGB),
+                1.05,
+                "Keycap must separate visually from canvas for \(theme.name)"
+            )
+        }
+    }
+
+    func testItermColorSchemeMetadataBuildsIDAndEncodedURL() {
+        let scheme = ItermColorSchemeMetadata.fromPath("schemes/GitHub Light Default.itermcolors")
+        XCTAssertEqual(scheme.id, "iterm2-github-light-default")
+        XCTAssertEqual(scheme.name, "GitHub Light Default")
+        XCTAssertEqual(
+            scheme.rawURL.absoluteString,
+            "https://raw.githubusercontent.com/mbadolato/iTerm2-Color-Schemes/master/schemes/GitHub%20Light%20Default.itermcolors"
+        )
+
+        let plusScheme = ItermColorSchemeMetadata.fromPath("schemes/Monokai+ Pro.itermcolors")
+        XCTAssertEqual(plusScheme.id, "iterm2-monokai-plus-pro")
+    }
+
+    func testItermColorSchemeParserParsesValidAndRejectsInvalidPlists() throws {
+        let scheme = ItermColorSchemeMetadata.fromPath("schemes/Test Dark.itermcolors")
+        let theme = try ItermColorSchemeParser.parse(scheme: scheme, data: Data(sampleItermPlist().utf8))
+
+        XCTAssertEqual(theme.id, "iterm2-test-dark")
+        XCTAssertEqual(theme.name, "Test Dark")
+        XCTAssertTrue(theme.isDark)
+        XCTAssertTrue(theme.isCustom)
+        XCTAssertEqual(theme.foreground, RGBColor(argb: 0xFFFFFFFF))
+        XCTAssertEqual(theme.background, RGBColor(argb: 0xFF000000))
+        XCTAssertEqual(theme.cursor, RGBColor(argb: 0xFF808080))
+
+        XCTAssertThrowsError(
+            try ItermColorSchemeParser.parse(scheme: scheme, data: Data("<plist><dict></dict></plist>".utf8))
+        )
+    }
+
+    func testItermColorSchemeServiceSearchesDeduplicatesAndCaches() async throws {
+        let plistData = Data(sampleItermPlist().utf8)
+        let treeJSON = try JSONSerialization.data(withJSONObject: [
+            "tree": [
+                ["type": "blob", "path": "Dracula.itermcolors"],
+                ["type": "blob", "path": "Solarized Dark.itermcolors"],
+                ["type": "blob", "path": "README.md"],
+                ["type": "tree", "path": "extras"]
+            ]
+        ])
+
+        let transport = MockItermTransport { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.host == "api.github.com" {
+                XCTAssertTrue(url.path.hasSuffix("/git/trees/master:schemes"))
+                try await Task.sleep(for: .milliseconds(25))
+                return (treeJSON, response)
+            }
+            XCTAssertEqual(url.host, "raw.githubusercontent.com")
+            try await Task.sleep(for: .milliseconds(25))
+            return (plistData, response)
+        }
+
+        let service = ItermColorSchemeService(transport: transport)
+        async let firstSearch = service.searchSchemes("solar dark")
+        async let secondSearch = service.searchSchemes("dracula")
+        let (solarResults, draculaResults) = try await (firstSearch, secondSearch)
+
+        XCTAssertEqual(solarResults.map(\.name), ["Solarized Dark"])
+        XCTAssertEqual(solarResults.first?.id, "iterm2-solarized-dark")
+        XCTAssertEqual(draculaResults.map(\.name), ["Dracula"])
+        let countAfterSearches = await transport.requestCount
+        XCTAssertEqual(countAfterSearches, 1)
+
+        let scheme = try XCTUnwrap(solarResults.first)
+        async let firstLoad = service.loadTheme(for: scheme)
+        async let secondLoad = service.loadTheme(for: scheme)
+        let (loadedA, loadedB) = try await (firstLoad, secondLoad)
+        let loadedCached = try await service.loadTheme(for: scheme)
+
+        XCTAssertEqual(loadedA, loadedB)
+        XCTAssertEqual(loadedA, loadedCached)
+        let countAfterLoads = await transport.requestCount
+        XCTAssertEqual(countAfterLoads, 2)
+    }
+
+    @MainActor
+    func testThemeStoreSyncsSavesAndDeletesAcrossProcesses() throws {
+        let appSuite = "ThemeStoreApp.\(UUID().uuidString)"
+        let extSuite = "ThemeStoreExt.\(UUID().uuidString)"
+        let appDefaults = try XCTUnwrap(UserDefaults(suiteName: appSuite))
+        let extDefaults = try XCTUnwrap(UserDefaults(suiteName: extSuite))
+        defer {
+            appDefaults.removePersistentDomain(forName: appSuite)
+            extDefaults.removePersistentDomain(forName: extSuite)
+        }
+
+        let shared = InMemoryThemeSharedStore()
+        let appStore = ThemeStore(defaults: appDefaults, syncShared: true, sharedStore: shared)
+        let extStore = ThemeStore(defaults: extDefaults, syncShared: true, sharedStore: shared)
+
+        let imported = ColorThemes.dracula.withCustom(true)
+        let custom = ColorThemeData(
+            id: "iterm2-cyberdream",
+            name: "Cyberdream",
+            isDark: true,
+            isCustom: true,
+            foreground: imported.foreground,
+            background: imported.background,
+            cursor: imported.cursor,
+            selection: imported.selection,
+            black: imported.black,
+            red: imported.red,
+            green: imported.green,
+            yellow: imported.yellow,
+            blue: imported.blue,
+            magenta: imported.magenta,
+            cyan: imported.cyan,
+            white: imported.white,
+            brightBlack: imported.brightBlack,
+            brightRed: imported.brightRed,
+            brightGreen: imported.brightGreen,
+            brightYellow: imported.brightYellow,
+            brightBlue: imported.brightBlue,
+            brightMagenta: imported.brightMagenta,
+            brightCyan: imported.brightCyan,
+            brightWhite: imported.brightWhite
+        )
+
+        // Built-in IDs are not duplicated as custom themes.
+        _ = appStore.saveCustomTheme(imported)
+        XCTAssertTrue(appStore.customThemes.isEmpty)
+
+        // Custom imported themes sync to the extension store.
+        _ = appStore.saveCustomTheme(custom)
+        XCTAssertEqual(appStore.customThemes.map(\.id), ["iterm2-cyberdream"])
+
+        extStore.reload()
+        XCTAssertEqual(extStore.theme(id: "iterm2-cyberdream")?.name, "Cyberdream")
+
+        // Deletions propagate via tombstones.
+        appStore.deleteCustomTheme(id: "iterm2-cyberdream")
+        extStore.reload()
+        XCTAssertNil(extStore.theme(id: "iterm2-cyberdream"))
+        XCTAssertTrue(extStore.customThemes.isEmpty)
+    }
+
+    @MainActor
+    func testKeyboardPreferencesColorThemesPersistDecodeAndApplyByInterfaceStyle() throws {
+        let suite = "ColorThemePreferences.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        XCTAssertNil(prefs.lightThemeID)
+        XCTAssertNil(prefs.darkThemeID)
+
+        prefs.lightThemeID = ColorThemes.solarizedLight.id
+        prefs.darkThemeID = ColorThemes.dracula.id
+        prefs.save(to: defaults)
+
+        let reloaded = KeyboardPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.lightThemeID, ColorThemes.solarizedLight.id)
+        XCTAssertEqual(reloaded.darkThemeID, ColorThemes.dracula.id)
+
+        // Launch-argument overrides take precedence over saved themes.
+        let overridden = KeyboardPreferences.load(
+            defaults: defaults,
+            arguments: ["lightColorTheme": "monkey-light", "darkColorTheme": "system"]
+        )
+        XCTAssertEqual(overridden.lightThemeID, "monkey-light")
+        XCTAssertNil(overridden.darkThemeID)
+
+        // Legacy JSON without lightThemeID/darkThemeID decodes cleanly with nil defaults.
+        let legacyJSON = Data("{\"height\":\"Standard\",\"tools\":\"Toolbar\",\"theme\":\"Classic\"}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.theme, .classic)
+        XCTAssertNil(decodedLegacy.lightThemeID)
+        XCTAssertNil(decodedLegacy.darkThemeID)
+
+        // KeyboardView switches automatically between light and dark color themes.
+        let store = ThemeStore(defaults: defaults, syncShared: false)
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            themeStore: store,
+            loadPreferences: { reloaded }
+        )
+        keyboard.overrideUserInterfaceStyle = .light
+        keyboard.applyTheme(.classic)
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.solarizedLight.id)
+        XCTAssertEqual(keyboard.backgroundColor, ColorThemes.solarizedLight.keyboardPalette.canvas)
+
+        keyboard.overrideUserInterfaceStyle = .dark
+        keyboard.applyTheme(.classic)
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.dracula.id)
+        XCTAssertEqual(keyboard.backgroundColor, ColorThemes.dracula.keyboardPalette.canvas)
+    }
+
+    @MainActor
+    func testKeyboardSettingsThemesTabSelectsAndPersistsPalette() throws {
+        let suite = "SettingsThemesTab.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ThemeStore(defaults: defaults, syncShared: false)
+        var prefs = KeyboardPreferences(defaults: defaults)
+        let settings = KeyboardSettings(
+            preferences: prefs,
+            preview: true,
+            fullAccess: true,
+            themeStore: store
+        )
+        settings.overrideUserInterfaceStyle = .dark
+        settings.frame = CGRect(x: 0, y: 0, width: 390, height: 255)
+        settings.onChange = { prefs = $0 }
+        settings.layoutIfNeeded()
+
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            var matches = [T]()
+            if let match = view as? T { matches.append(match) }
+            for subview in view.subviews { matches.append(contentsOf: findViews(of: type, in: subview)) }
+            return matches
+        }
+
+        let tabBar = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+            $0.numberOfSegments == 4 && $0.titleForSegment(at: 3) == "Themes"
+        })
+        tabBar.selectedSegmentIndex = 3
+        tabBar.sendActions(for: .valueChanged)
+        settings.layoutIfNeeded()
+
+        let draculaCard = try XCTUnwrap(findViews(of: UIControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.theme.iterm2-dracula"
+        })
+        draculaCard.sendActions(for: .touchUpInside)
+        XCTAssertEqual(prefs.darkThemeID, ColorThemes.dracula.id)
+        XCTAssertNil(prefs.lightThemeID)
+
+        let systemCard = try XCTUnwrap(findViews(of: UIControl.self, in: settings).first {
+            $0.accessibilityIdentifier == "settings.theme.system"
+        })
+        systemCard.sendActions(for: .touchUpInside)
+        XCTAssertNil(prefs.darkThemeID)
+    }
+
+    private func sampleItermPlist() -> String {
+        func colorDict(_ r: Double, _ g: Double, _ b: Double) -> String {
+            """
+            <dict>
+              <key>Alpha Component</key><real>1</real>
+              <key>Red Component</key><real>\(r)</real>
+              <key>Green Component</key><real>\(g)</real>
+              <key>Blue Component</key><real>\(b)</real>
+            </dict>
+            """
+        }
+        var ansi = ""
+        for index in 0..<16 {
+            let component = Double(index) / 15.0
+            ansi += "<key>Ansi \(index) Color</key>\(colorDict(component, component, component))"
+        }
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+          <key>Foreground Color</key>\(colorDict(1, 1, 1))
+          <key>Background Color</key>\(colorDict(0, 0, 0))
+          <key>Cursor Color</key>\(colorDict(0.5, 0.5, 0.5))
+          <key>Selection Color</key>\(colorDict(0.25, 0.25, 0.25))
+          \(ansi)
+        </dict>
+        </plist>
+        """
     }
 }
