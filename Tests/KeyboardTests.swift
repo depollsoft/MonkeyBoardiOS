@@ -10645,6 +10645,37 @@ final class KeyboardToolsTests: XCTestCase {
 
     #if !targetEnvironment(macCatalyst)
     @MainActor
+    func testInstalledKeyboardRestoresPreferredHeightAfterSwitching() throws {
+        let controller = KeyboardViewController()
+        controller.loadViewIfNeeded()
+        let input = try XCTUnwrap(controller.inputView)
+        let keyboard = try XCTUnwrap(input.subviews.compactMap { $0 as? KeyboardView }.first)
+        let width: CGFloat = 801
+        let target = KeyboardLayout.preferredHeight(
+            width: width, compactHeight: controller.traitCollection.verticalSizeClass == .compact,
+            height: keyboard.preferences.height, numberRow: keyboard.preferences.numbers
+        )
+        // Reattach the same controller with room left over for a prediction strip.
+        for extra: CGFloat in [0, 37] {
+            let incoming = CGSize(width: width, height: target + extra)
+            input.frame = CGRect(origin: .zero, size: incoming)
+            controller.preferredContentSize = incoming
+            controller.beginAppearanceTransition(true, animated: false)
+            controller.endAppearanceTransition()
+
+            let fitting = input.systemLayoutSizeFitting(
+                CGSize(width: width, height: 0),
+                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+            )
+            XCTAssertEqual(fitting.height, target)
+            XCTAssertEqual(controller.preferredContentSize.height, target)
+            XCTAssertEqual(controller.preferredContentSize.width, width)
+            controller.beginAppearanceTransition(false, animated: false)
+            controller.endAppearanceTransition()
+        }
+    }
+
+    @MainActor
     func testKeyboardViewControllerStartupAndTextDidChangeHandleNilDocumentIdentifier() {
         let controller = KeyboardViewController()
         controller.loadViewIfNeeded()

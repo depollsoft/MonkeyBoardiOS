@@ -4,6 +4,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private lazy var keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
     private var height: NSLayoutConstraint?
     private var hasAppeared = false
+    private var sizedDocumentID: UUID?
     private var access: ProAccess?
     private var expirationTask: Task<Void, Never>?
 
@@ -45,11 +46,14 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         // with one alpha step so the system material still shows through.
         view.backgroundColor = UIColor(white: 0.5, alpha: 1.0 / 255)
         hasDictationKey = false
+        // The system supplies the remote view's width and outer keyboard margins.
+        inputView?.allowsSelfSizing = true
         keyboard.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(keyboard)
-        let heightConstraint = view.heightAnchor.constraint(equalToConstant: 255)
+        let heightConstraint = view.heightAnchor.constraint(equalToConstant: targetHeight(keyboard.preferences))
         heightConstraint.priority = UILayoutPriority(999)
         height = heightConstraint
+        preferredContentSize.height = heightConstraint.constant
         NSLayoutConstraint.activate([
             heightConstraint,
             keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -64,7 +68,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         refreshProAccess()
         updateAppearance()
         keyboard.startEditing()
-        applyKeyboardSize(keyboard.preferences)
+        refreshInputSize(for: documentIdentifier)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -79,7 +83,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         refreshProAccess()
         updateAppearance()
         keyboard.reloadPreferences()
-        applyKeyboardSize(keyboard.preferences)
+        refreshInputSize(for: documentIdentifier)
         keyboard.setClipboardActive(true)
         keyboard.setNeedsLayout()
     }
@@ -114,19 +118,38 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
     }
 
-    func applyKeyboardSize(_ preferences: KeyboardPreferences) {
-        guard let height else { return }
-        let target = KeyboardLayout.preferredHeight(
+    // A keyboard or field switch can leave the old panel measurement in place
+    // even when our own height constraint hasn't changed.
+    private func refreshInputSize(for documentID: UUID?) {
+        sizedDocumentID = documentID
+        applyKeyboardSize(keyboard.preferences)
+        inputView?.invalidateIntrinsicContentSize()
+    }
+
+    private func targetHeight(_ preferences: KeyboardPreferences) -> CGFloat {
+        KeyboardLayout.preferredHeight(
             width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact,
             height: preferences.height, numberRow: preferences.numbers
         )
+    }
+
+    func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+        guard let height else { return }
+        let target = targetHeight(preferences)
         if height.constant != target {
             height.constant = target
+        }
+        if preferredContentSize.height != target {
+            preferredContentSize.height = target
         }
     }
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
-        if cachedConversation?.docID != documentIdentifier {
+        let documentID = documentIdentifier
+        if sizedDocumentID != documentID {
+            refreshInputSize(for: documentID)
+        }
+        if cachedConversation?.docID != documentID {
             cachedConversation = nil
         }
         updateAppearance()
