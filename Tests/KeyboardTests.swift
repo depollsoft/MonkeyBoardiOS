@@ -6768,6 +6768,337 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(TypingState.allowsClipboardHistory(contentType: nil, isSecure: false))
     }
 
+    func testOneHandedPreferencePersistenceAndLegacyDecode() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.oneHanded, .off)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.off.shifted(by: -1), .left)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.left.shifted(by: -1), .left)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.left.shifted(by: 1), .off)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.off.shifted(by: 1), .right)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.right.shifted(by: 1), .right)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.right.shifted(by: -1), .off)
+
+        prefs.oneHanded = .right
+        prefs.save(to: defaults)
+        XCTAssertEqual(KeyboardPreferences(defaults: defaults).oneHanded, .right)
+
+        prefs.oneHanded = .left
+        prefs.save(to: defaults)
+        XCTAssertEqual(KeyboardPreferences(defaults: defaults).oneHanded, .left)
+
+        let legacyJSON = """
+        {"height":"Standard","tools":"Toolbar","theme":"Adaptive","swipe":true,"autoCorrect":true,
+         "autoCapitalize":true,"doubleSpace":true,"numbers":true,"hints":true,"split":true,
+         "haptics":"Light","clicks":true,"keyPreview":true,"hold":"Normal"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertEqual(decoded.oneHanded, .off)
+    }
+
+    func testOneHandedLayoutGeometryAcrossWidthsAndTools() throws {
+        for width in [320.0, 375, 390, 402, 430, 466, 640, 669, 801, 951, 1024] {
+            let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
+            for tools in ToolPlacement.allCases {
+                for layer in [Layer.letters, .symbols, .more] {
+                    for mode in [KeyboardPreferences.OneHanded.left, .right] {
+                        let layout = KeyboardLayout(
+                            size: CGSize(width: width, height: height),
+                            layer: layer,
+                            showsGlobe: true,
+                            tools: tools,
+                            splitEnabled: true,
+                            oneHanded: mode
+                        )
+                        XCTAssertEqual(layout.activeOneHanded, mode)
+                        XCTAssertFalse(layout.split, "One-handed mode must not split at width \(width)")
+                        XCTAssertFalse(layout.atEdges, "One-handed mode must not place outer-edge tools at width \(width)")
+                        let content = layout.contentFrame
+                        XCTAssertLessThan(content.width, width)
+                        XCTAssertGreaterThanOrEqual(content.width, 264)
+                        if mode == .left {
+                            XCTAssertLessThanOrEqual(content.minX, 5.01)
+                        } else {
+                            XCTAssertGreaterThanOrEqual(content.maxX, width - 5.01)
+                        }
+
+                        let placements = layout.placements()
+                        XCTAssertEqual(placements.filter { $0.key == .space }.count, 1)
+                        XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 90,
+                                                    "Suggestions too narrow (\(layout.suggestionFrame.width)) at width \(width), tools \(tools), mode \(mode)")
+                        if width == 320 && tools == .toolbar {
+                            XCTAssertFalse(layout.usesToolbarTools, "320pt one-handed toolbar should move Paste/Voice inline to preserve suggestions")
+                            XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 106)
+                        }
+                        for item in placements {
+                            XCTAssertGreaterThanOrEqual(item.frame.minX, content.minX - 0.01)
+                            XCTAssertLessThanOrEqual(item.frame.maxX, content.maxX + 0.01)
+                            XCTAssertFalse(item.frame.intersects(layout.suggestionFrame))
+                        }
+
+                        let toolbarFrames = [
+                            layout.settingsFrame,
+                            layout.clipboardFrame,
+                            layout.emojiFrame,
+                            layout.suggestionFrame,
+                            layout.dismissFrame
+                        ]
+                        for frame in toolbarFrames {
+                            XCTAssertGreaterThanOrEqual(frame.minX, content.minX - 0.01)
+                            XCTAssertLessThanOrEqual(frame.maxX, content.maxX + 0.01)
+                        }
+                        for i in 0..<toolbarFrames.count {
+                            for j in (i + 1)..<toolbarFrames.count {
+                                XCTAssertFalse(toolbarFrames[i].intersects(toolbarFrames[j]),
+                                               "Toolbar overlap at width \(width), tools \(tools), mode \(mode)")
+                            }
+                        }
+
+                        let rail = try XCTUnwrap(layout.oneHandedRailFrames, "Missing side rail at width \(width)")
+                        let gutter = layout.oneHandedGutterFrame
+                        XCTAssertTrue(gutter.contains(rail.expand))
+                        XCTAssertTrue(gutter.contains(rail.switchSide))
+                        XCTAssertFalse(rail.expand.intersects(rail.switchSide))
+                        XCTAssertFalse(rail.expand.intersects(content))
+                        XCTAssertFalse(rail.switchSide.intersects(content))
+                        XCTAssertGreaterThanOrEqual(rail.expand.width, 44)
+                        XCTAssertGreaterThanOrEqual(rail.expand.height, 44)
+                        XCTAssertGreaterThanOrEqual(rail.switchSide.width, 44)
+                        XCTAssertGreaterThanOrEqual(rail.switchSide.height, 44)
+
+                        // On the unfolded iPhone Duo (801pt), both keyboard and side rail stay clear of the center fold.
+                        if width == 801 {
+                            let foldX = width / 2
+                            if mode == .left {
+                                XCTAssertLessThan(content.maxX, foldX)
+                                XCTAssertLessThan(rail.expand.maxX, foldX)
+                            } else {
+                                XCTAssertGreaterThan(content.minX, foldX)
+                                XCTAssertGreaterThan(rail.expand.minX, foldX)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSuggestionBarAdaptsVisibleSlotsToCompactWidth() async {
+        let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 140, height: 34))
+        var chosenIndex: Int?
+        var swipe = SwipeInsertion(words: ["hello", "helps", "heels"], before: nil, after: nil, shift: .off, selected: false)!
+        swipe.select(2)
+        bar.showSwipe(swipe) { chosenIndex = $0 }
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 3)
+
+        // Compact one-handed width (< 108 pt) caps at 2 readable slots while keeping selected index 2 visible.
+        bar.frame = CGRect(x: 0, y: 0, width: 96, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.0", "completion.2"])
+        bar.visibleButtons.last?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(chosenIndex, 2)
+
+        // Very narrow width (< 72 pt) shows 1 slot and keeps the selected item.
+        bar.frame = CGRect(x: 0, y: 0, width: 64, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.2"])
+
+        // Expanding back restores all 3 slots.
+        bar.frame = CGRect(x: 0, y: 0, width: 140, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 3)
+
+        // Pending autocorrection placed at index 2 stays visible in compact 2-slot and 1-slot modes
+        // while preserving its choice index and "Applied on space" hint.
+        var autoChoice: Int?
+        bar.frame = CGRect(x: 0, y: 0, width: 96, height: 34)
+        bar.display(["teh", "te", "the"], quoteFirst: true, autoCorrect: 2) { autoChoice = $0 }
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.0", "completion.2"])
+        XCTAssertEqual(bar.visibleButtons.last?.accessibilityHint, "Applied on space")
+        bar.visibleButtons.last?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(autoChoice, 2)
+
+        bar.frame = CGRect(x: 0, y: 0, width: 64, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.2"])
+        XCTAssertEqual(bar.visibleButtons.first?.accessibilityHint, "Applied on space")
+    }
+
+    @MainActor
+    func testToolbarSwipeShiftsOneHandedOneNotchAtATime() throws {
+        for width in [390.0, 801.0] {
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.persistsPreferences = false
+            keyboard.applyTheme(.classic)
+            keyboard.layoutIfNeeded()
+            let recognizer = try XCTUnwrap(keyboard.toolbarSwipeRecognizer)
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Slow 18 pt horizontal thumb roll stays .possible while moving (never cancelling
+            // underlying toolbar/suggestion taps) and fails cleanly on release.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 1.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 118, y: 18), time: 1.25), .possible)
+            let shortEnd = recognizer.processEnded(at: CGPoint(x: 118, y: 18), time: 1.30)
+            XCTAssertEqual(shortEnd, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: shortEnd, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Slow 28 pt horizontal thumb roll (still inside buttons' 36 pt tracking tolerance)
+            // also stays .possible while moving and fails on release without cancelling taps.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 2.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 128, y: 19), time: 2.30), .possible)
+            let mediumEnd = recognizer.processEnded(at: CGPoint(x: 128, y: 19), time: 2.36)
+            XCTAssertEqual(mediumEnd, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: mediumEnd, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Diagonal / vertical-leaning drag fails without shifting.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 3.00)
+            let diagonalMove = recognizer.processMoved(to: CGPoint(x: 118, y: 38), time: 3.08)
+            XCTAssertEqual(diagonalMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: diagonalMove, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Deliberate drag right from center -> right-handed, and continuing the same gesture stays one notch.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 4.00)
+            let rightBegan = recognizer.processMoved(to: CGPoint(x: 144, y: 20), time: 4.10)
+            XCTAssertEqual(rightBegan, .began)
+            XCTAssertEqual(recognizer.direction, 1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: rightBegan, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+            let rightChanged = recognizer.processMoved(to: CGPoint(x: 220, y: 20), time: 4.20)
+            XCTAssertEqual(rightChanged, .changed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: rightChanged, direction: recognizer.direction))
+            let rightEnded = recognizer.processEnded(at: CGPoint(x: 220, y: 20), time: 4.25)
+            XCTAssertEqual(rightEnded, .ended)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: rightEnded, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+
+            // Swiping right again at the right edge fails without shifting.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 5.00)
+            let edgeMove = recognizer.processMoved(to: CGPoint(x: 150, y: 18), time: 5.10)
+            XCTAssertEqual(edgeMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: edgeMove, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+
+            // Deliberate drag left from right-handed -> back to center (one notch, never skipping to left).
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 220, y: 18), time: 6.00)
+            let centerBegan = recognizer.processMoved(to: CGPoint(x: 170, y: 18), time: 6.10)
+            XCTAssertEqual(centerBegan, .began)
+            XCTAssertEqual(recognizer.direction, -1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: centerBegan, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+            let centerChanged = recognizer.processMoved(to: CGPoint(x: 80, y: 18), time: 6.20)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: centerChanged, direction: recognizer.direction))
+            let centerEnded = recognizer.processEnded(at: CGPoint(x: 80, y: 18), time: 6.25)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: centerEnded, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Quick flick left from center -> left-handed on release.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 140, y: 18), time: 7.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 126, y: 19), time: 7.03), .possible)
+            let flickEnd = recognizer.processEnded(at: CGPoint(x: 114, y: 20), time: 7.06)
+            XCTAssertEqual(flickEnd, .recognized)
+            XCTAssertEqual(recognizer.direction, -1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: flickEnd, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .left)
+
+            // While a modal panel (Settings) is open, toolbar swipes fail without shifting.
+            keyboard.showSettings()
+            let modeWhenSettingsOpened = keyboard.preferences.oneHanded
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 8.00)
+            let blockedMove = recognizer.processMoved(to: CGPoint(x: 160, y: 18), time: 8.10)
+            XCTAssertEqual(blockedMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: blockedMove, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, modeWhenSettingsOpened)
+
+            // A second finger before recognition fails; a second finger after recognition cancels cleanly.
+            keyboard.startEditing()
+            keyboard.setOneHanded(.off)
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 9.00)
+            XCTAssertEqual(recognizer.processAdditionalTouch(), .failed)
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 9.50)
+            let beganForMulti = recognizer.processMoved(to: CGPoint(x: 144, y: 18), time: 9.55)
+            XCTAssertEqual(beganForMulti, .began)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: beganForMulti, direction: recognizer.direction))
+            let cancelledBySecondFinger = recognizer.processAdditionalTouch()
+            XCTAssertEqual(cancelledBySecondFinger, .cancelled)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: cancelledBySecondFinger, direction: recognizer.direction))
+            // Next swipe works cleanly (toolbarSwipeHandled was reset on .cancelled).
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 200, y: 18), time: 10.00)
+            let quickReturn = recognizer.processEnded(at: CGPoint(x: 170, y: 18), time: 10.05)
+            XCTAssertEqual(quickReturn, .recognized)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: quickReturn, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+        }
+    }
+
+    @MainActor
+    func testOneHandedSideRailControlsHitTestingAndPinchExit() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
+        keyboard.layoutIfNeeded()
+
+        let expandButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.expand" })
+        let switchButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.switch" })
+        XCTAssertTrue(expandButton.isHidden)
+        XCTAssertTrue(switchButton.isHidden)
+
+        // Dock to the right side.
+        keyboard.setOneHanded(.right)
+        keyboard.layoutIfNeeded()
+        XCTAssertFalse(expandButton.isHidden)
+        XCTAssertFalse(switchButton.isHidden)
+        XCTAssertEqual(switchButton.accessibilityLabel, "Move keyboard to left")
+
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let qButton = try XCTUnwrap(buttons.first { $0.key == .text("q") })
+        let pButton = try XCTUnwrap(buttons.first { $0.key == .text("p") })
+        XCTAssertGreaterThan(qButton.frame.minX, 400)
+
+        // Empty gutter taps at toolbar height, key-grid height, and bottom padding stay inert on keyboard.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: 18), with: nil) === keyboard)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: qButton.frame.midY), with: nil) === keyboard)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: keyboard.bounds.maxY - 2), with: nil) === keyboard)
+
+        // Side-rail buttons receive direct hits cleanly.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: expandButton.frame.midX, y: expandButton.frame.midY), with: nil) === expandButton)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: switchButton.frame.midX, y: switchButton.frame.midY), with: nil) === switchButton)
+
+        // Outer docked bezel beside P still rescues to P.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: pButton.frame.maxX + 3, y: pButton.frame.midY), with: nil) === pButton)
+
+        // Two-finger spread on wide screen exits one-handed mode back to split mode.
+        XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+        XCTAssertTrue(keyboard.preferences.split)
+        XCTAssertTrue(expandButton.isHidden)
+        XCTAssertTrue(switchButton.isHidden)
+    }
+
     @MainActor
     func testKeyboardReusesKeyButtonsAcrossStartEditingAndResizes() throws {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))

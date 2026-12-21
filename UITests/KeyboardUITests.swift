@@ -722,4 +722,77 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertEqual(settingsVersion.label, "Version \(versionText) (\(buildText))")
         app.buttons["Done"].tap()
     }
+
+    func testOneHandedToolbarSwipeAndSideRailControls() {
+        let kb = makeDriver()
+        let app = kb.app
+
+        let initialQ = kb.frame(for: "q")
+        let initialP = kb.frame(for: "p")
+        let expand = app.buttons["key.oneHanded.expand"]
+        let switchSide = app.buttons["key.oneHanded.switch"]
+        XCTAssertFalse(expand.exists)
+
+        // A short slow horizontal thumb roll (~18 pt) on a toolbar button still triggers its tap
+        // instead of being cancelled by the toolbar swipe recognizer.
+        let settings = app.buttons["Keyboard settings"]
+        XCTAssertTrue(waitFor(settings, timeout: 4))
+        let settingsStart = settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let shortRollEnd = settingsStart.withOffset(CGVector(dx: 18, dy: 0))
+        settingsStart.press(forDuration: 0.01, thenDragTo: shortRollEnd, withVelocity: .slow, thenHoldForDuration: 0.02)
+        XCTAssertTrue(waitFor(app.buttons["Done"], timeout: 4))
+        app.buttons["Done"].tap()
+        XCTAssertFalse(expand.exists)
+
+        // Swipe right across the toolbar to dock one notch to the right.
+        let leftToolbar = kb.coordinate(for: "clipboard")
+        let rightToolbar = kb.coordinate(for: "dismiss")
+        leftToolbar.press(forDuration: 0.01, thenDragTo: rightToolbar, withVelocity: .fast, thenHoldForDuration: 0.02)
+
+        XCTAssertTrue(waitFor(expand, timeout: 4))
+        XCTAssertTrue(waitFor(switchSide, timeout: 4))
+        kb.invalidateFrames()
+        let rightDockedQ = kb.frame(for: "q")
+        XCTAssertGreaterThan(rightDockedQ.minX, initialQ.minX + 40)
+
+        // Typing works normally while docked right.
+        kb.tapKey("a")
+        kb.assertEditor("A")
+
+        // Tap the side-rail switch button to jump to left-handed mode.
+        switchSide.tap()
+        kb.invalidateFrames()
+        let leftDockedP = kb.frame(for: "p")
+        XCTAssertLessThan(leftDockedP.maxX, initialP.maxX - 40)
+        kb.tapKey("b")
+        kb.assertEditor("Ab")
+
+        // Swipe right across the toolbar to move one notch back to full width.
+        let dockedLeftToolbar = kb.coordinate(for: "clipboard")
+        let dockedRightToolbar = kb.coordinate(for: "dismiss")
+        dockedLeftToolbar.press(forDuration: 0.01, thenDragTo: dockedRightToolbar, withVelocity: .fast, thenHoldForDuration: 0.02)
+        let expandGone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: expand
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expandGone], timeout: 4), .completed)
+        kb.invalidateFrames()
+        XCTAssertEqual(kb.frame(for: "q").minX, initialQ.minX, accuracy: 2)
+        XCTAssertEqual(kb.frame(for: "p").maxX, initialP.maxX, accuracy: 2)
+
+        // Swipe left across the toolbar to dock one notch to the left, then tap expand.
+        kb.coordinate(for: "dismiss").press(
+            forDuration: 0.01,
+            thenDragTo: kb.coordinate(for: "clipboard"),
+            withVelocity: .fast,
+            thenHoldForDuration: 0.02
+        )
+        XCTAssertTrue(waitFor(expand, timeout: 4))
+        expand.tap()
+        let expandGoneAgain = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: expand
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expandGoneAgain], timeout: 4), .completed)
+    }
 }

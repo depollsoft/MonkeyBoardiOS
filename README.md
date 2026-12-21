@@ -19,7 +19,7 @@ A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English 
 
 In any app where MonkeyBoard is active, tap the gear or hold **?123**, then tap **Done** to return to typing. These choices persist across apps. The companion app has separate preview settings for trying changes.
 
-- **Layout** controls keyboard height (Short, Standard or Tall), tool placement, the number row, corner hints, split typing and theme (Adaptive or Classic). Adaptive uses Liquid Glass on iOS 26 and newer (translucent material on iOS 18) so keycaps pick up colors from content behind the keyboard, falling back to solid keys when Reduce Transparency is on. Classic keeps solid opaque keycaps. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
+- **Layout** controls keyboard height (Short, Standard or Tall), tool placement, one-handed mode (Left, Off or Right), the number row, corner hints, split typing and theme (Adaptive or Classic). Adaptive uses Liquid Glass on iOS 26 and newer (translucent material on iOS 18) so keycaps pick up colors from content behind the keyboard, falling back to solid keys when Reduce Transparency is on. Classic keeps solid opaque keycaps. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
 - **Typing** controls automatic correction, capitalization, smart dictation cleanup, swipe typing and the double-space period shortcut.
 - **Feedback** controls the haptic strength (Off, Light, Medium or Firm), key previews, keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
 
@@ -49,7 +49,7 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 - Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling, and when the keyboard assumed that word was misspelled, adds it to your local dictionary for future autocompletion. Manage saved words from the Dictionary button in the companion app. Typing punctuation after a completed word removes the space the keyboard just added.
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
-- Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Double-tap Shift for Caps Lock. Hold Delete to repeat.
+- Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Swipe left or right across the toolbar to shift the keyboard one notch into left- or right-handed mode, and swipe back or tap the side controls to return to full width. Double-tap Shift for Caps Lock. Hold Delete to repeat.
 - Tap **Paste** to insert plain text. The app also lets you copy your practice text.
 - Tap the microphone for on-device dictation. The preview shows what the keyboard heard. Lighter words can still change as you speak. Tap **Insert** to finish.
 
