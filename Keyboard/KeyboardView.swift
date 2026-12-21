@@ -21,6 +21,7 @@ protocol KeyboardHost: AnyObject {
     var hasFullAccess: Bool { get }
     var allowsClipboardHistory: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
+    func refreshProAccess()
     func openURL(_ url: URL) -> Bool
     func dismissKeyboard()
     func apply(_ edit: TypingState.Edit)
@@ -37,6 +38,7 @@ extension KeyboardHost {
     var hasProAccess: Bool { isPreview }
     var usesSystemKeyboardBackdrop: Bool { !isPreview }
     var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
+    func refreshProAccess() {}
     func openURL(_ url: URL) -> Bool { false }
 }
 
@@ -511,7 +513,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
             || layout.emojiSearch != lastLayout?.emojiSearch
         guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding
-            || lastLayout?.activeOneHanded != layout.activeOneHanded else { return }
+            || lastLayout?.activeOneHanded != layout.activeOneHanded
+            || lastLayout?.showsHistory != layout.showsHistory else { return }
         lastLayout = layout
         let placements = layout.placements()
         toolbarBottom = layout.suggestionFrame.maxY
@@ -2537,7 +2540,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func showClipboard() {
-        guard let host, showsHistory else { return }
+        guard let host else { return }
+        host.refreshProAccess()
+        guard showsHistory else { return }
         dismissPanel()
         toolDocumentID = host.documentIdentifier
         refreshClipboard()
@@ -2639,6 +2644,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func showSettings() {
+        host?.refreshProAccess()
         reloadPreferences()
         dismissPanel()
         let settings = KeyboardSettings(preferences: preferences, preview: host?.isPreview == true,
@@ -2727,6 +2733,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func startDictation(mode: DictationCleanupMode? = nil) {
         guard let host else { return }
+        host.refreshProAccess()
         reloadPreferences()
         promptPreset = .auto
         pendingRewrite = nil
@@ -2844,6 +2851,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             case .retry:
                 self.startDictation(mode: self.dictation.mode)
             case .retryPrompt:
+                guard self.hasProAccess else { return }
                 self.dictation.retryPrompt()
             case .openSettings:
                 if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -2997,19 +3005,37 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func showDictationPostActions() {
         guard let active = dictationInsertion else { return }
         var actions = [(title: String, accessibilityLabel: String)]()
-        if active.promptRaw != nil {
-            actions.append(("Rewrite", "Rewrite with model"))
-        } else if active.alternate != nil {
-            actions.append(active.showingCleaned
-                ? ("Use raw", "Use raw transcript")
-                : ("Use cleaned", "Use cleaned transcript"))
+        if hasProAccess {
+            if active.promptRaw != nil {
+                actions.append(("Rewrite", "Rewrite with model"))
+            } else if active.alternate != nil {
+                actions.append(active.showingCleaned
+                    ? ("Use raw", "Use raw transcript")
+                    : ("Use cleaned", "Use cleaned transcript"))
+            }
         }
         actions.append(("Undo", "Undo dictation"))
+        let undoIndex = actions.count - 1
         suggestions.showDictationActions(actions) { [weak self] index in
             guard let self, let host = self.host, let current = self.dictationInsertion else { return }
             self.keyFeedback()
+            if index == undoIndex {
+                // Undo the entire dictated insertion and restore any replaced selection.
+                let before = host.beforeCursor ?? ""
+                let after = host.afterCursor ?? ""
+                self.dictationInsertion = nil
+                if !host.hasSelection, before.hasSuffix(current.context),
+                   String(after.prefix(20)) == current.following {
+                    for _ in current.inserted { host.apply(.delete) }
+                    if let originalSelection = current.replacedSelection {
+                        host.apply(.insert(originalSelection))
+                    }
+                }
+                self.sync(cursorMoved: true)
+                return
+            }
+            guard self.hasProAccess else { return }
             if let promptRaw = current.promptRaw, index == 0 {
-                guard self.hasProAccess else { return }
                 let before = host.beforeCursor ?? ""
                 let after = host.afterCursor ?? ""
                 self.dictationInsertion = nil
@@ -3064,19 +3090,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 )
                 self.sync(cursorMoved: true)
                 self.showDictationPostActions()
-            } else {
-                // Undo the entire dictated insertion and restore any replaced selection.
-                let before = host.beforeCursor ?? ""
-                let after = host.afterCursor ?? ""
-                self.dictationInsertion = nil
-                if !host.hasSelection, before.hasSuffix(current.context),
-                   String(after.prefix(20)) == current.following {
-                    for _ in current.inserted { host.apply(.delete) }
-                    if let originalSelection = current.replacedSelection {
-                        host.apply(.insert(originalSelection))
-                    }
-                }
-                self.sync(cursorMoved: true)
             }
         }
     }

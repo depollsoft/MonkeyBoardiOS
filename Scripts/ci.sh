@@ -126,6 +126,7 @@ run_delivery_checks() {
   ruby Scripts/test-delivery.rb
   python3 -m unittest Scripts/test-fetch-pr-commits.py
   python3 -m unittest Scripts/test-report-xcresult.py
+  python3 -m unittest Scripts/test-archive-entitlements.py
   plutil -lint \
     App/Info.plist \
     Extension/Info.plist \
