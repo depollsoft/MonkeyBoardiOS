@@ -759,6 +759,8 @@ CONVERSATIONAL_TRIGRAMS: list[tuple[str, str, str, int]] = [
     (BOS, "good", "morning", 550_000_000),
     (BOS, "good", "night", 450_000_000),
     (BOS, "how", "are", 600_000_000),
+    (BOS, "what", "time", 800_000_000),
+    (BOS, "is", "there", 700_000_000),
     (BOS, "see", "you", 550_000_000),
     (BOS, "let", "me", 550_000_000),
     (BOS, "let's", "go", 500_000_000),
@@ -1097,7 +1099,12 @@ def add_dialogue_counts(path: Path, allowed: set[str], bigrams: dict, trigrams: 
     # recurring conversation prompts. Sort ties for reproducible pruning.
     for counts, target in ((pairs, bigrams), (triples, trigrams)):
         for key in sorted(k for k, n in counts.items() if n >= 6):
-            target[key] += min(counts[key], 1_000) * 1_000_000
+            # Pairs need the cap to limit topic-specific vocabulary. A triple
+            # already contributes at most once per conversation and has a more
+            # specific history. Capping it again erased distinctions among the
+            # most frequent continuations (e.g. twenty options after BOS + I).
+            support = min(counts[key], 1_000) if len(key) == 2 else counts[key]
+            target[key] += support * 1_000_000
 
 
 def build_model(

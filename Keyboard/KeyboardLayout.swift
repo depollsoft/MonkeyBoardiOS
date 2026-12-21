@@ -169,9 +169,9 @@ struct KeyboardLayout {
         return inset + (atEdges ? pitch : 0)
     }
     var toolbarInset: CGFloat { usesWideToolbar ? left : (contentFrame.width >= 360 ? 8 : 4) }
-    private var toolbarTop: CGFloat { 2 }
-    private var toolbarHeight: CGFloat { 34 }
-    var keyGridTop: CGFloat { toolbarTop + toolbarHeight + 1 }
+    private var toolbarTop: CGFloat { 0 }
+    private var toolbarHeight: CGFloat { 40 }
+    var keyGridTop: CGFloat { toolbarTop + toolbarHeight }
     private var toolbarButtonWidth: CGFloat {
         usesWideToolbar ? 44 : min(40, max(32, floor((contentFrame.width - 210) / 5)))
     }

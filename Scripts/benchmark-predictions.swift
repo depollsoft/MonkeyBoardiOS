@@ -21,6 +21,7 @@ struct PredictionBenchmark {
         let engine = Completions(userDictionary: UserDictionary(defaults: defaults, syncShared: false))
         var words = 0, nextHits = 0, prefixHits = 0, prefixes = 0
         var typos = 0, recovered = 0, wrong = 0, changed = 0, knownWords = 0
+        var partials = 0, cleanHits = 0, typoHits = 0, available = 0
         var position = 0
         let known = SwipeLexicon.shared.commonWords
         for key in conversations.keys.sorted() {
@@ -47,6 +48,20 @@ struct PredictionBenchmark {
                         prefixes += 1
                         if suggestions(String(bare.prefix(1))).dropFirst().contains(word) { prefixHits += 1 }
                     }
+                    // Compare exactly the same four-letter prefixes, with and
+                    // without transposing the last two taps. Leave at least
+                    // two letters to complete, and skip unchanged swaps.
+                    // Use actual letters from the source, without first
+                    // introducing an apostrophe omission into both samples.
+                    if bare.count >= 6, word.prefix(4).allSatisfy(\.isLetter) {
+                        var prefix = Array(word.prefix(4))
+                        if prefix[2] != prefix[3] {
+                            partials += 1
+                            if suggestions(String(prefix)).dropFirst().contains(word) { cleanHits += 1 }
+                            prefix.swapAt(2, 3)
+                            if suggestions(String(prefix)).dropFirst().contains(word) { typoHits += 1 }
+                        }
+                    }
                     // For known words, report miscorrections separately from missed corrections.
                     guard known[word] != nil else { continue }
                     knownWords += 1
@@ -69,6 +84,7 @@ struct PredictionBenchmark {
                         guard String(typo) != word else { continue }
                     }
                     typos += 1
+                    if suggestions(String(typo)).dropFirst().contains(word) { available += 1 }
                     if let fix = engine.correction(for: context(String(typo))) {
                         if fix.lowercased() == word { recovered += 1 } else { wrong += 1 }
                     }
@@ -76,6 +92,8 @@ struct PredictionBenchmark {
             }
         }
         print("Next word in top 3 \(nextHits)/\(words), one-letter completion in top 2 \(prefixHits)/\(prefixes)")
+        print("Four-letter completion in top 2, clean \(cleanHits)/\(partials), transposed \(typoHits)/\(partials)")
+        print("Intended correction in the strip \(available)/\(typos)")
         print("Synthetic typos \(typos), recovered \(recovered), wrong replacement \(wrong), changed known words \(changed)/\(knownWords)")
     }
 }

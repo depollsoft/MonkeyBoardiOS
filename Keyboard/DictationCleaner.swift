@@ -147,7 +147,8 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         Split run-on sentences. Fix commas, capitalization, question marks, contractions, and grammar.
         The speaker's edits have already been applied. Keep the same words in the same order.
         Preserve tone, meaning, every request, names, numbers, negations, technical terms and line breaks.
-        Make the smallest necessary edits. Never paraphrase, summarize, add content or introduce the result.
+        Keep contractions and deliberate punctuation, including semicolons. Make the smallest necessary edits.
+        Never paraphrase, summarize, add content or introduce the result.
         Examples:
         "I'm running late can you start without me." → "I'm running late. Can you start without me?"
         "There's a few things to do." → "There are a few things to do."
@@ -191,7 +192,11 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         let edited = output.components(separatedBy: "\n")
         guard lines.count == edited.count else { return false }
         for (before, after) in zip(lines, edited) {
-            for mark: Character in ["?", "!"] where before.filter({ $0 == mark }).count > after.filter({ $0 == mark }).count {
+            // The spoken ellipsis command renders three ASCII periods.
+            if before.components(separatedBy: "...").count > after.components(separatedBy: "...").count {
+                return false
+            }
+            for mark: Character in ["?", "!", ";", ":", "(", ")", "…"] where before.filter({ $0 == mark }).count > after.filter({ $0 == mark }).count {
                 return false
             }
             if !before.contains("?"), after.contains("?"), RuleBasedDictationCleaner.hasLimitingOpening(before) {
@@ -325,7 +330,9 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         let trimmed = DictationSpacing.normalize(input)
         guard !trimmed.isEmpty else { return "" }
 
-        let text = DictationRepairs.editOutsideQuotes(trimmed, using: cleanSpokenPhrase)
+        let paired = trimmed.range(of: "open ", options: .caseInsensitive) != nil
+            ? DictationRepairs.editOutsideQuotes(trimmed, using: spokenPairs) : trimmed
+        let text = DictationRepairs.editOutsideQuotes(paired, using: cleanSpokenPhrase)
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return text }
         return formatSentences(normalizeSpacingAndPunctuation(text), sentenceStart: sentenceStart, smart: true)
     }
@@ -343,6 +350,8 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         // Plural quantifiers disambiguate the recognizer's "there's".
         text = replaceRegex(text, pattern: #"(?i)\b(there)(?:['’]s| is) (?=(?:a few|several|many|multiple) \w+s\b)"#, with: "$1 are ")
         text = replaceRegex(text, pattern: #"(?i)\b(there)['’]s been (?=all sorts of |(?:a few|several|many|multiple) \w+s\b)"#, with: "$1 have been ")
+        // An abandoned request often restarts with a different auxiliary.
+        text = replaceRegex(text, pattern: #"(?im)^(?:can|could|would|will) (you|we),? ((?:can|could|would|will) \1 )"#, with: "$2")
         text = collapseRepeatedWords(text)
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return text.filter(\.isNewline) }
         return separateQuestions(text)
@@ -358,20 +367,62 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         return formatSentences(text, sentenceStart: sentenceStart, smart: true)
     }
 
-    private static func applySpokenBreaks(_ input: String) -> String {
-        var text = input
-        text = replaceRegex(text, pattern: #"(?i)[ \t]*\bnew paragraph\b(?! (?:in|of|about|to)\b)[ \t]*"#, with: "\n\n")
-        text = replaceRegex(text, pattern: #"(?i)[ \t]*\bnew line\b(?! (?:of|item|items)\b)[ \t]*"#, with: "\n")
+    /// Interpret paired commands only when both delimiters were spoken.
+    /// Turn spoken quotes into real spans before looking for editing cues.
+    private static func spokenPairs(_ input: String) -> String {
+        // "Type open quote" describes keys. Apply the same instruction
+        // guard to both kinds of delimiter, including their short forms.
+        let opening = #"(?i)(?<!\S)(?<!\b(?:the|an|press|type|use|say|insert|enter|write|tap|hit|select) )open "#
+        let paren = #"(?:paren|parenthesis)"#
+        var text = replaceRegex(
+            input, pattern: opening + paren + #"\h+(?!(?:and|or|then) close\b)(.+?)\h+close "# + paren + #"\b"#,
+            with: "($1)"
+        )
+        guard let quotes = try? NSRegularExpression(
+            pattern: opening + #"quote\h+(?!(?:and|or|then) (?:end|close) quote\b)(.+?)\h+(?:end|close) quote\b"#
+        ) else { return text }
+        for match in quotes.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: text), let contents = Range(match.range(at: 1), in: text) else { continue }
+            let suffix = text[range.upperBound...].prefix { !$0.isNewline }
+            let atEnd = suffix.allSatisfy { $0.isWhitespace || $0 == "." }
+            var value = formatSentences(applySpokenPunctuation(String(text[contents])), sentenceStart: true, smart: atEnd)
+            if atEnd, value.last?.isLetter == true { value += "." }
+            let end = atEnd ? suffix.endIndex : range.upperBound
+            text.replaceSubrange(range.lowerBound..<end, with: "“" + value + "”")
+        }
         return text
+    }
+
+    private static func applySpokenBreaks(_ input: String) -> String {
+        // Speech may put commas around a pause or attach a full stop to
+        // "new line". Consume the marks attached to the command itself.
+        var text = replaceRegex(input, pattern: #"(?i)(?<!\S)(?<!\b(?:the|a|an|my|your|our|each|does) )new paragraph\b(?! (?:in|of|about|to)\b)[,.;:]?\h*"#, with: "\n\n")
+        text = replaceRegex(text, pattern: #"(?i)(?<!\S)(?<!\b(?:the|a|an|my|your|our|each|does) )new line\b(?! (?:of|item|items)\b)[,.;:]?\h*"#, with: "\n")
+        return replaceRegex(text, pattern: #"[,;]\h*(?=\n)"#, with: "")
+    }
+
+    private static let determiners: Set<String> = [
+        "a", "an", "the", "this", "that", "another", "each", "every", "any", "some",
+        "my", "your", "his", "her", "its", "our", "their"
+    ]
+
+    private static func isLiteralColon(after words: [String], before next: String?) -> Bool {
+        guard let previous = words.last?.lowercased() else { return false }
+        if ["have", "has", "had", "with", "of", "from"].contains(previous) ||
+            ["is", "was", "cancer", "health", "surgery"].contains(next ?? "") { return true }
+        // "Symptoms colon pain and fatigue" introduces a list. Possessives
+        // and articles in "my swollen colon" instead introduce a noun.
+        if next != nil && ["symptoms", "note", "notes", "list", "plan", "update", "summary", "example", "items"].contains(previous) {
+            return false
+        }
+        if next == "pain" && words.count > 1 { return true }
+        return words.dropLast().reversed().prefix(2).prefix { !DictationSpacing.endsSentence($0) }
+            .contains { determiners.contains($0.lowercased()) }
     }
 
     /// In "her recovery period" or "a very difficult period", the determiner
     /// belongs to the noun even when one or more modifiers intervene.
     private static func isLiteralPeriod(after words: [String], before next: String?) -> Bool {
-        let determiners: Set<String> = [
-            "a", "an", "the", "this", "that", "another", "each", "every", "any", "some",
-            "my", "your", "his", "her", "its", "our", "their"
-        ]
         // A fresh sentence after "period" is evidence for a spoken command,
         // even if the preceding statement happens to end with a noun.
         if let next, questionPronounSubjects.contains(next) ||
@@ -389,7 +440,8 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     private static func applySpokenPunctuation(_ input: String) -> String {
         let commands = [
             "comma": ",", "period": ".", "full stop": ".", "question mark": "?",
-            "exclamation point": "!", "exclamation mark": "!"
+            "exclamation point": "!", "exclamation mark": "!",
+            "colon": ":", "semicolon": ";", "semi colon": ";", "ellipsis": "..."
         ]
         let literal: Set<String> = [
             "a", "an", "the", "this", "my", "your", "her", "his", "its", "our", "their",
@@ -403,12 +455,13 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
             while i < tokens.count {
                 let token = String(tokens[i])
                 let key = token.lowercased().trimmingCharacters(in: .punctuationCharacters)
-                let count = ["full", "question", "exclamation"].contains(key) && i + 1 < tokens.count ? 2 : 1
+                let count = ["full", "question", "exclamation", "semi"].contains(key) && i + 1 < tokens.count ? 2 : 1
                 let phrase = tokens[i..<(i + count)].joined(separator: " ").lowercased().trimmingCharacters(in: .punctuationCharacters)
                 let previous = output.last?.lowercased().trimmingCharacters(in: .punctuationCharacters) ?? ""
-                let next = tokens.dropFirst(i + count).first?.lowercased()
+                let next = tokens.dropFirst(i + count).first?.lowercased().trimmingCharacters(in: .punctuationCharacters)
                 let literalPeriod = phrase == "period" && isLiteralPeriod(after: output, before: next)
-                if let mark = commands[phrase], !literal.contains(previous), !literalPeriod,
+                let literalColon = phrase == "colon" && isLiteralColon(after: output, before: next)
+                if let mark = commands[phrase], !literal.contains(previous), !literalPeriod, !literalColon,
                    !DictationSpacing.isLiteralToken(token),
                    !token.hasPrefix("“"), !token.hasPrefix("\""),
                    (!output.isEmpty || i + count == tokens.count) {
@@ -431,7 +484,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     private static func removePureFillers(_ input: String) -> String {
         var text = input
         text = replaceRegex(text, pattern: #"(?i)(?:^|(?<=[.!?\n] ))(?:u+m+h*|u+h+m*|e+r+m*|h+m+)[.!?…]+[ \t]*"#, with: "")
-        text = replaceRegex(text, pattern: #"(?i)(?<!\bso)(?<!\bbasically),\h*(?:u+m+h*|u+h+m*|e+r+m*|h+m+),"#, with: " ")
+        text = replaceRegex(text, pattern: #"(?i)(?<!\bso)(?<!\bwell)(?<!\bbasically),\h*(?:u+m+h*|u+h+m*|e+r+m*|h+m+),"#, with: " ")
         let fillerPattern = #"(?i)(?:^|(?<=[\s,;:—–(]))(?:u+m+h*|u+h+m*|e+r+m*|h+m+m*|m+h+m+)(?:(?=$|[\s,.;:!?—–)]))[,;]?"#
         text = replaceRegex(text, pattern: fillerPattern, with: "")
         return text
@@ -440,12 +493,13 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     /// Removes comma-bracketed or clause-leading discourse fillers ("you know,", ", like,", "okay so").
     private static func removeDiscourseFillers(_ input: String) -> String {
         var text = input
-        text = replaceRegex(text, pattern: #"(?i)(^|[.!?] |\n)(?:okay|alright|all right) so (?=\S)"#, with: "$1")
-        text = replaceRegex(text, pattern: #"(?im)^you know (?=i (?:think|guess|was wondering)\b)"#, with: "")
-        // Mid-sentence comma-bracketed fillers: ", you know," / ", I mean," / ", like," / ", basically," / ", literally,"
+        text = replaceRegex(text, pattern: #"(?i)(^|[.!?] |\n)(?:ok|okay|alright|all right) so (?=\S)"#, with: "$1")
+        text = replaceRegex(text, pattern: #"(?im)^(?:oh,? )?(?:well,? )?you know,? (?=(?:i (?:think|guess|was wondering)|let['’]s)\b)"#, with: "")
+        // Remove comma-bracketed hesitations after processing corrections.
+        text = replaceRegex(text, pattern: #"(?i)(?<=\b(?:think|guess|hope|wonder)),\h*i mean,\h*"#, with: " ")
         text = replaceRegex(
             text,
-            pattern: #"(?i),\s*(?:you know|i mean|like|basically|literally|sort of|kind of)\s*,"#,
+            pattern: #"(?i),\s*(?:you know|like|basically|literally|sort of|kind of)\s*,"#,
             with: " "
         )
         // Trailing ", you know" / ", I mean" before punctuation or end of sentence
@@ -456,7 +510,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         )
         // Require a comma at the end of a leading filler chain. In ordinary
         // speech, "you know I mean no harm" needs both "you know" and "I mean".
-        let filler = "(?:okay|alright|all right|well|so|like|you know|i mean|basically|literally)"
+        let filler = #"(?:ok|okay|alright|all right|well|so|like|you know|i mean(?!, (?:every|it|this|that|no|what|well|business)\b)|basically|literally)"#
         text = replaceRegex(
             text,
             pattern: #"(?im)(?:^|(?<=[.!?] ))(?:\#(filler)(?:\h+\#(filler))*,\h*)+"#,
@@ -475,13 +529,13 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 let key = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
                 result.append((text, key))
                 guard !key.isEmpty, !key.contains(where: \.isNumber) else { continue }
-                for length in 1...4 where result.count >= 2 * length {
+                for length in 1...10 where result.count >= 2 * length {
                     if length == 1 && intentionalDoubles.contains(key) { continue }
                     let first = result.count - 2 * length
                     let second = first + length
+                    if result[first].key != result[second].key { continue }
                     if length > 1 && result[first..<second].allSatisfy({ $0.text.first?.isUppercase == true }) { continue }
-                    guard result[first].key == result[second].key,
-                          result[first..<second].elementsEqual(result[second...], by: { $0.key == $1.key }),
+                    guard result[first..<second].elementsEqual(result[second...], by: { $0.key == $1.key }),
                           !result[first..<(result.count - 1)].contains(where: { DictationSpacing.endsSentence($0.text) })
                     else { continue }
                     result.removeSubrange(first..<second)
@@ -526,6 +580,13 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
             for i in words.indices {
                 if DictationSpacing.endsSentence(words[i]) {
                     start = i + 1
+                    continue
+                }
+                if i - start >= 2, i + 1 < words.count, ["thanks", "thank"].contains(words[start].lowercased()),
+                   ["ill", "i'll", "i’ll"].contains(words[i].lowercased()), futureVerbs.contains(words[i + 1].lowercased()),
+                   words[i - 1].last?.isLetter == true {
+                    words[i - 1] += "."
+                    start = i
                     continue
                 }
                 guard i - start >= 3, i + 2 < words.count,
@@ -600,19 +661,27 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     /// Format one sentence at a time, including already-punctuated sentences.
     /// Don't end a line in a dictated list unless the speaker supplied a mark.
     private static func formatSentences(_ input: String, sentenceStart: Bool, smart: Bool) -> String {
-        let lines = input.components(separatedBy: "\n")
+        let lines = input.split(separator: "\n", omittingEmptySubsequences: false)
+        var quotes = DictationRepairs.quotations(in: input)[...]
         let lastLine = lines.lastIndex { !$0.isEmpty }
         let multipleWords = input.split(whereSeparator: \.isWhitespace).count > 1
         return lines.enumerated().map { lineIndex, line in
-            var words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            let tokens = line.split(whereSeparator: \.isWhitespace)
+            var words = tokens.map(String.init)
             var start = 0
             for i in words.indices {
                 let atStart = i == start && (sentenceStart || start > 0 || lineIndex > 0)
-                words[i] = formatWord(words[i], smart: smart, atStart: atStart)
+                while let quote = quotes.first, quote.endIndex <= tokens[i].startIndex { quotes = quotes.dropFirst() }
+                if quotes.first.map({ $0.startIndex >= tokens[i].endIndex }) ?? true {
+                    let previous = i > start ? words[i - 1].lowercased() : ""
+                    let next = i + 1 < words.count ? words[i + 1].lowercased().trimmingCharacters(in: .punctuationCharacters) : ""
+                    words[i] = formatWord(words[i], smart: smart, atStart: atStart, previous: previous, next: next)
+                }
                 let boundary = DictationSpacing.endsSentence(words[i])
                 guard boundary || i == words.count - 1 else { continue }
                 if smart {
-                    let final = i == words.count - 1 && lineIndex == lastLine
+                    let paragraphEnd = lineIndex + 1 < lines.count && lines[lineIndex + 1].isEmpty
+                    let final = i == words.count - 1 && (lineIndex == lastLine || (paragraphEnd && i - start >= 3))
                     let sentence = words[start...i].joined(separator: " ")
                     let question = isLikelyQuestion(sentence, hasPeriod: boundary && words[i].hasSuffix("."))
                     if question, boundary, words[i].hasSuffix("."), !words[i].hasSuffix("...") {
@@ -632,25 +701,42 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         }.joined(separator: "\n")
     }
 
-    private static let missingApostrophe: Set<String> = [
-        "dont", "doesnt", "didnt", "isnt", "arent", "wasnt", "werent", "havent", "hasnt", "hadnt",
-        "wouldnt", "couldnt", "shouldnt", "wont"
+    private static let contractions: [String: String] = [
+        "im": "I'm", "ive": "I've", "youre": "you're", "youve": "you've", "youll": "you'll",
+        "youd": "you'd", "weve": "we've", "theyre": "they're", "theyve": "they've", "theyll": "they'll",
+        "theyd": "they'd", "thats": "that's", "theres": "there's", "heres": "here's", "whats": "what's",
+        "whos": "who's", "hows": "how's", "wheres": "where's", "whens": "when's", "whys": "why's",
+        "dont": "don't", "doesnt": "doesn't", "didnt": "didn't", "isnt": "isn't", "arent": "aren't",
+        "wasnt": "wasn't", "werent": "weren't", "havent": "haven't", "hasnt": "hasn't", "hadnt": "hadn't",
+        "wouldnt": "wouldn't", "couldnt": "couldn't", "shouldnt": "shouldn't", "wont": "won't"
+    ]
+
+    private static let futureVerbs: Set<String> = [
+        "be", "meet", "call", "send", "try", "see", "do", "check", "get", "take", "bring", "text",
+        "go", "let", "make", "help", "have", "give", "pick", "ask", "talk", "tell", "follow"
     ]
 
     /// Require a whole word for case and apostrophe repairs. A URL, email
     /// address or identifier containing "i" or "dont" must survive verbatim.
-    private static func formatWord(_ token: String, smart: Bool, atStart: Bool) -> String {
-        guard !DictationSpacing.isLiteralToken(token) else { return token }
+    private static func formatWord(
+        _ token: String, smart: Bool, atStart: Bool, previous: String, next: String
+    ) -> String {
+        guard !DictationSpacing.isLiteralToken(token),
+              !["word", "named", "spelled", "type"].contains(previous) else { return token }
         let word = token.trimmingCharacters(in: .punctuationCharacters)
         guard !word.isEmpty, let range = token.range(of: word),
               word.allSatisfy({ $0.isLetter || "'’-".contains($0) }) else { return token }
         let lower = word.lowercased()
         var value = word
         if smart && !word.dropFirst().contains(where: \.isUppercase) {
-            if missingApostrophe.contains(lower) {
-                value = word.dropLast() + "'t"
-            } else if lower == "im" || lower == "ive" {
-                value = "I'" + lower.dropFirst()
+            if let contraction = contractions[lower] {
+                value = contraction
+            } else if lower == "cant" && questionPronounSubjects.contains(previous) {
+                value = "can't"
+            } else if lower == "its" && ["a", "an", "the"].contains(next) {
+                value = "it's"
+            } else if lower == "ill" && atStart && futureVerbs.contains(next) {
+                value = "I'll"
             } else if lower == "lets" && atStart {
                 value = "Let's"
             } else if ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].contains(lower) {

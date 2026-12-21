@@ -45,6 +45,7 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 
 ## Type and edit
 
+- A small typo needn’t stop completion. For example, type “see you tomro” and tap “tomorrow”. If an existing word looks out of place, check the bar for a nearby spelling. In “did you now”, the keyboard offers “know” and leaves “now” alone when you press Space.
 - Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling, and when the keyboard assumed that word was misspelled, adds it to your local dictionary for future autocompletion. Manage saved words from the Dictionary button in the companion app. Typing punctuation after a completed word removes the space the keyboard just added.
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
@@ -54,7 +55,20 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 
 ### Fix a mistake while dictating
 
-With **Clean** on, say “Can we meet on Friday, I mean Thursday at four?” to keep Thursday. Say “Buy apples. Scratch that. Buy oranges.” to replace the last thought. You can also say “comma”, “question mark”, “new line” or “new paragraph”.
+With **Clean** on, you can correct yourself as you speak.
+
+| Say | Inserted text |
+| --- | --- |
+| Can we meet on Friday, I mean Thursday at four? | Can we meet on Thursday at four? |
+| Email Nora the slides before lunch. Sorry, I meant Lena. | Email Lena the slides before lunch. |
+| Pick up bread and cheese. Replace cheese with milk. | Pick up bread and milk. |
+| Call Lee tonight. Change Lee to Sam. | Call Sam tonight. |
+| I can help tomorrow afternoon. Delete the last two words. | I can help. |
+| Buy apples. Scratch that. Buy oranges. | Buy oranges. |
+
+Pause before an editing command. **Change** and **replace** look for one matching word or short phrase in the most recent sentence. **Delete the last sentence** needs a clear sentence boundary. Edits stay within the current recording and stop at quotes and line breaks. If the wording is ambiguous, you may still see the command in the result.
+
+You can also say “comma”, “question mark”, “colon”, “semicolon”, “new line” or “new paragraph”. Say “open parenthesis” and “close parenthesis” around an aside, or “open quote” and “close quote” around reported speech.
 
 Cleanup runs when you tap **Insert**. Local rules handle common corrections, fillers, repeated words and punctuation. On iOS 26 and later, Apple’s on-device language model also proofreads the result when available. If the model takes too long or changes details such as a name or number, the keyboard uses the rule-based version.
 
@@ -105,6 +119,22 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 - Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, emoji search and skin tones, clipboard history, paste, layout selection and dictation cleanup in the playground.
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and inline dictation. After setup, quit MonkeyBoard. In another app, dictate twice, cancel once, and hide the keyboard mid-sentence. Check that the host stays in front and the microphone indicator clears between recordings.
+
+### Measure dictation cleanup
+
+On a Mac with Xcode, compare the same examples on two revisions without switching branches.
+
+```bash
+Scripts/benchmark-dictation.sh --revision ff6dccc
+Scripts/benchmark-dictation.sh
+```
+
+Add `--verbose` to see mismatches. The default runs the production cleanup rules in Mac Catalyst. Add `--model` on a Mac with Apple Intelligence to include optional proofreading and its normal timeout. Model results can vary by device, software version and system load.
+
+- [Text examples](Tests/DictationExamples.tsv) cover 104 edits and 24 sentences to preserve. The examples were written before this change and used during development.
+- [Speech replay](Tests/DictationSpeech.tsv) contains 50 cleanup prompts and 10 ordinary sentences. Each was spoken with the built-in Samantha and Daniel voices at 165 words per minute. The last two columns are the English on-device DictationTranscriber results on macOS 27.0.1. The benchmark feeds those fixed transcripts to the cleaner. No audio, microphone or network is needed. This set also informed follow-up fixes.
+
+An exact match includes capitalization, punctuation and line breaks. Word edits count insertions, deletions and substitutions against the intended text after folding case and ignoring punctuation except apostrophes and underscores. Speech replay scores include recognition errors. They measure these synthetic examples only.
 
 ## License
 

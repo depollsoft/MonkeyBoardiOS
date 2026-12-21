@@ -75,6 +75,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
     private var typedRun: TypedRun?
+
+    // A visible suggestion can outlive a text or focus change. Preserve its
+    // identity only across verified keystrokes in the same editing session.
+    private struct CompletionRun {
+        let id: UUID
+        let document: UUID?
+        var beforeHash: Int
+        let afterHash: Int
+
+        func matches(before: String?, after: String?, document: UUID?) -> Bool {
+            self.document == document && beforeHash == (before ?? "").hashValue &&
+                afterHash == (after ?? "").hashValue
+        }
+    }
+    private var completionRun: CompletionRun?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -426,9 +441,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                         search.moveCursor(by: offset)
                         return
                     }
-                    self?.clearTapTrace()
                     self?.host?.moveCursor(by: offset)
-                    self?.sync(cursorMoved: true)
+                    self?.cursorDidMove()
                 }
                 if placement.key == .globe { host?.configureGlobe(button) }
                 addSubview(button)
@@ -904,7 +918,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard gestureRecognizer === toolbarSwipeRecognizer else { return true }
         guard panel == nil, bounds.width >= 300 else { return false }
-        let maxY = (lastLayout?.keyGridTop ?? 37) + 4
+        let maxY = (lastLayout?.keyGridTop ?? 40) + 4
         return touch.location(in: self).y <= maxY
     }
 
@@ -1099,12 +1113,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         dictationInsertion = nil
         clearTapTrace()
         state = TypingState()
+        completionRun = nil
         typedRun = nil
         correction = nil
         keepSpellingContext = nil
         setNeedsLayout()
         sync(cursorMoved: true)
         refreshKeys()
+    }
+
+    // A host can attribute a notification only while it applies our edit.
+    // Never carry an unused callback allowance into the next cursor move.
+    func selectionDidChange(duringKeyboardEdit: Bool) {
+        if !duringKeyboardEdit { cursorDidMove() }
+    }
+
+    func cursorDidMove() {
+        typedRun = nil
+        clearTapTrace()
+        sync(cursorMoved: true)
     }
 
     func sync(cursorMoved: Bool = false) {
@@ -1117,6 +1144,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         validateTypedRun(in: host)
         let previous = state.shift
         if cursorMoved {
+            completionRun = nil
             state.movedCursor()
             autoSpaceContext = nil
             let sameEditLocation = !host.hasSelection
@@ -1578,8 +1606,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private var wordContext: WordContext? {
-        guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
-        return makeWordContext(before: host.beforeCursor, after: host.afterCursor, in: host)
+        guard let host, host.allowsCorrection, state.layer == .letters else {
+            completionRun = nil
+            return nil
+        }
+        let before = host.beforeCursor
+        let after = host.afterCursor
+        guard var context = makeWordContext(before: before, after: after, in: host) else {
+            completionRun = nil
+            return nil
+        }
+        let document = host.documentIdentifier
+        if completionRun?.matches(before: before, after: after, document: document) != true {
+            completionRun = CompletionRun(id: UUID(), document: document,
+                                          beforeHash: (before ?? "").hashValue, afterHash: (after ?? "").hashValue)
+        }
+        context.completionRunID = completionRun?.id
+        return context
     }
 
     // The strip, an explicit tap, and a delimiter must agree on both the
@@ -1597,16 +1640,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
-        guard let host, let liveContext = wordContext else { return }
+        guard let host, let liveContext = wordContext,
+              let runID = context.completionRunID, liveContext.completionRunID == runID else { return }
         let effectiveContext: WordContext
         if liveContext == context {
             effectiveContext = liveContext
         } else if !isLiteral, word != context.phraseCorrection?.replacement,
-                  liveContext.previous == context.previous,
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
-                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix) {
+                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix, extending: context.prefix) {
+            // The verified run proves continuity even if the visible window
+            // dropped a word on its left as the prefix grew.
             effectiveContext = liveContext
         } else {
             return
@@ -1622,8 +1667,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
     }
 
-    static func completionMatchesTypedPrefix(_ completion: String, typed: String) -> Bool {
-        Completions.matchesTypedPrefix(completion, typed: typed)
+    static func completionMatchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
+        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous)
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {
@@ -1722,6 +1767,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
+            let extendsPrefix = key.isLetter || key.isNumber || key == .text("'") || key == .text("’")
+            let continuing = extendsPrefix && !host.hasSelection &&
+                completionRun?.matches(before: before, after: host.afterCursor, document: host.documentIdentifier) == true
             var pendingRun: (text: String, document: UUID?, inserted: String)?
             if case let .insert(value) = edit, key.isLetter || key == .space,
                preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
@@ -1741,6 +1789,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             autoSpaceContext = nil
             host.apply(edit)
             let updatedBefore = host.beforeCursor
+            if continuing, case let .insert(value) = edit, let updatedBefore,
+               updatedBefore.hasSuffix(value), ((before ?? "") + value).hasSuffix(updatedBefore) {
+                completionRun?.beforeHash = updatedBefore.hashValue
+            } else {
+                completionRun = nil
+            }
             // Hosts can slide their visible window on insertion. Accept only
             // the expected edit, possibly clipped on the left, then validate
             // future events against the whole window actually returned.
@@ -2257,6 +2311,7 @@ private final class ToolbarActionButton: UIControl {
     private let iconView = UIImageView()
     private let maxIconPointSize: CGFloat
     private var theme: KeyboardPreferences.Theme = .adaptive
+    private var activeTouch: UITouch?
     private var localOrigin: CGPoint?
     private var cancelled = false
 
@@ -2292,16 +2347,25 @@ private final class ToolbarActionButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let gap = min(5.5, max(bounds.height < 26 ? 1.8 : 2.2, (bounds.height - 29) * 0.22))
-        let side: CGFloat = bounds.width < 44 ? 3 : 5
-        let capRect = CGRect(x: side, y: gap,
+        let topGap: CGFloat = 1
+        let bottomGap: CGFloat = 3
+        let side: CGFloat = bounds.width < 44 ? 2 : 3
+        let capRect = CGRect(x: side, y: topGap,
                              width: max(0, bounds.width - 2 * side),
-                             height: max(0, bounds.height - 2 * gap))
+                             height: max(0, bounds.height - topGap - bottomGap))
         highlightView.frame = capRect
         highlightView.layer.cornerRadius = min(capRect.height * 0.31, capRect.width * 0.31)
         let pointSize = min(maxIconPointSize, max(13, bounds.height * 0.48))
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-        iconView.frame = bounds
+        iconView.frame = capRect
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden, activeTouch != nil {
+                cancelTracking(with: nil)
+            }
+        }
     }
 
     override var isHighlighted: Bool {
@@ -2323,6 +2387,42 @@ private final class ToolbarActionButton: UIControl {
         onFeedback?()
         onTap?()
         return true
+    }
+
+    // Handle touches directly so hits routed by KeyboardView.hitTest from inter-button
+    // gaps, side reach, or outer margins are never dropped by UIControl's bounds check.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, activeTouch == nil, let touch = touches.first else { return }
+        if beginTracking(touch, with: event) {
+            activeTouch = touch
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        if !continueTracking(activeTouch, with: event) {
+            self.activeTouch = nil
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        endTracking(activeTouch, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        cancelTracking(with: event)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil, activeTouch != nil {
+            activeTouch = nil
+            cancelTracking(with: nil)
+        }
+        super.willMove(toWindow: newWindow)
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -2358,6 +2458,7 @@ private final class ToolbarActionButton: UIControl {
     }
 
     override func cancelTracking(with event: UIEvent?) {
+        activeTouch = nil
         cancelled = true
         localOrigin = nil
         isHighlighted = false
