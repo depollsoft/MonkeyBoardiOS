@@ -86,7 +86,7 @@ The benchmark lowercases the source and compares suggestions without regard to c
 
 ## Swipe gesture model
 
-`SwipeModel.bin` contains 377,712 bytes of weights and a format tag. The app, extension and tests share the same Swift implementation. It runs locally with Accelerate. The lexicon loads the weights during warm-up and can release them with the word predictor under memory pressure. Geometry and the phrase model still work when the gesture model is unavailable.
+`SwipeModel.bin` is 377,712 bytes including its format tag. The app, extension and tests share the same Swift implementation. It runs locally with Accelerate. The lexicon loads the weights during warm-up and can release them with the word predictor under memory pressure. Geometry and the phrase model still work when the gesture model is unavailable.
 
 The decoder maps a stroke onto ten columns and three rows. It samples 48 evenly spaced positions along the path. At each position it measures proximity to each key, position, movement, relative sampling density and average step length. The empty split gap compresses to a single column for the model, so several successive touches can have similar coordinates. The model uses neutral density on that layout. The geometric scorer still compares routes through both copies of G and V.
 
@@ -137,3 +137,20 @@ The main collection uses Wikipedia sentences. For tuning, use `dev` and the info
 - Replay maps normalized coordinates to a continuous ten-column, three-row QWERTY layout. The decoder receives the original sequence of positions. Only the preceding words of a matching prompt are available as context. This assumes a correct prefix and does not simulate errors carrying over between words.
 - Matching ignores case and surrounding punctuation, keeps internal apostrophes and skips unsupported characters. Single-letter prompts are controls. All other prompts count, including strokes returning nothing. The overall rate includes unknown words. The length, doubled-letter and layout rates use only the revision's swipe vocabulary, with no personal dictionary.
 - Compare median and 95th percentile timings on the same idle Mac. They cover the warm decoder call, excluding file parsing, extracting surrounding words and inserting text. These measurements do not capture gesture activation, device latency or human typing speed.
+
+### Reference results
+
+Both runs used the same vocabulary, an M4 Pro and Xcode 27.3. The baseline was `d71b8b2`. We reserved the recorded sets below until the weights and scoring rules were fixed. The main training, development and test splits have no session IDs in common. We used the two synthetic sets during development. The table counts prompts in the swipe vocabulary, including those with no prediction.
+
+| Input | Strokes | First choice before → after | Top three before → after |
+| --- | ---: | ---: | ---: |
+| FUTO test | 45,908 | 86.60% → 92.84% | 94.56% → 97.01% |
+| FUTO test, no context | 45,908 | 83.29% → 90.56% | 93.33% → 96.44% |
+| Informal (swipe2) | 26,004 | 77.79% → 82.13% | 84.55% → 86.75% |
+| Confusable (swipe4, no context) | 42,112 | 60.04% → 75.99% | 78.68% → 85.80% |
+| Synthetic messages | 888 | 92.57% → 96.62% | 98.99% → 99.55% |
+| Synthetic vocabulary | 23,922 | 75.22% → 90.82% | 91.11% → 98.42% |
+
+Including 2,493 out-of-vocabulary prompts on the main test, first-choice accuracy rose from 82.14% to 88.06% with context. The decoder gained 3,314 correct first choices and lost 451. The two versions each returned a word for 20 of 1,260 single-letter prompts and zero of 108 synthetic thumb rolls.
+
+On the main test with context, median and p95 decode times went from 312 and 1,211 µs to 273 and 742 µs. Timing varies with the workload. Without context, median time increased from 178 to 212 µs on the main test and from 238 to 270 µs on the confusable set.
