@@ -841,7 +841,8 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.tapKey("a")
         kb.assertEditor("A")
 
-        // Emoji keyboard follows one-handed mode and keeps side-rail controls accessible.
+        // Emoji keyboard follows one-handed mode, keeps side-rail controls accessible,
+        // and allows swiping right across the Emoji search bar to shift back one notch.
         kb.tapKey("emoji")
         let emojiSearch = app.buttons["emoji.search"]
         XCTAssertTrue(waitFor(emojiSearch, timeout: 4))
@@ -851,6 +852,20 @@ final class KeyboardFeaturesUITests: XCTestCase {
         switchSide.tap()
         let leftEmojiSearchX = emojiSearch.frame.minX
         XCTAssertLessThan(leftEmojiSearchX, rightEmojiSearchX - 30)
+        // Swipe right starting on the Emoji search bar itself -> returns to full width.
+        let searchStart = emojiSearch.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let searchEnd = searchStart.withOffset(CGVector(dx: 120, dy: 0))
+        searchStart.press(forDuration: 0.01, thenDragTo: searchEnd, withVelocity: .fast, thenHoldForDuration: 0.02)
+        let expandGoneInEmoji = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: expand
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expandGoneInEmoji], timeout: 4), .completed)
+        // Swipe left across the Emoji search bar -> docks left again.
+        let fullSearchStart = emojiSearch.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        let fullSearchEnd = fullSearchStart.withOffset(CGVector(dx: -120, dy: 0))
+        fullSearchStart.press(forDuration: 0.01, thenDragTo: fullSearchEnd, withVelocity: .fast, thenHoldForDuration: 0.02)
+        XCTAssertTrue(waitFor(expand, timeout: 4))
         app.buttons["Back to keyboard"].tap()
         kb.invalidateFrames()
         let leftDockedP = kb.frame(for: "p")
@@ -871,13 +886,16 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertEqual(kb.frame(for: "q").minX, initialQ.minX, accuracy: 2)
         XCTAssertEqual(kb.frame(for: "p").maxX, initialP.maxX, accuracy: 2)
 
-        // Swipe left across the toolbar to dock one notch to the left, then tap expand.
-        kb.coordinate(for: "dismiss").press(
-            forDuration: 0.01,
-            thenDragTo: kb.coordinate(for: "clipboard"),
-            withVelocity: .fast,
-            thenHoldForDuration: 0.02
-        )
+        // Swipe left from the center toolbar area (above the split gap on wide split layouts)
+        // to dock one notch to the left, then tap expand.
+        let key5 = kb.frame(for: "5")
+        let key6 = kb.frame(for: "6")
+        let emojiFrame = kb.frame(for: "emoji")
+        let centerToolbarX = (key5.maxX + key6.minX) / 2
+        let centerToolbarStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: centerToolbarX + 40, dy: emojiFrame.midY))
+        let centerToolbarEnd = centerToolbarStart.withOffset(CGVector(dx: -120, dy: 0))
+        centerToolbarStart.press(forDuration: 0.01, thenDragTo: centerToolbarEnd, withVelocity: .fast, thenHoldForDuration: 0.02)
         XCTAssertTrue(waitFor(expand, timeout: 4))
         expand.tap()
         let expandGoneAgain = XCTNSPredicateExpectation(
@@ -885,5 +903,19 @@ final class KeyboardFeaturesUITests: XCTestCase {
             object: expand
         )
         XCTAssertEqual(XCTWaiter.wait(for: [expandGoneAgain], timeout: 4), .completed)
+
+        // Swipe right starting directly on the Paste control to confirm UIPasteControl
+        // does not veto the toolbar swipe gesture.
+        kb.invalidateFrames()
+        let pasteStart = kb.coordinate(for: "pasteText")
+        let pasteEnd = pasteStart.withOffset(CGVector(dx: 120, dy: 0))
+        pasteStart.press(forDuration: 0.01, thenDragTo: pasteEnd, withVelocity: .fast, thenHoldForDuration: 0.02)
+        XCTAssertTrue(waitFor(expand, timeout: 4))
+        expand.tap()
+        let expandGoneFinal = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: expand
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expandGoneFinal], timeout: 4), .completed)
     }
 }

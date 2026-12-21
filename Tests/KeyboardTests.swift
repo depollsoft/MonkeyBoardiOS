@@ -9454,6 +9454,173 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(emojiPanel.frame.width, 801, accuracy: 0.5)
         XCTAssertTrue(expandButton.isHidden)
         XCTAssertTrue(emojiPanel.accessibilityViewIsModal)
+
+        // EmojiPanel header buttons must allow ToolbarSwipeGestureRecognizer to begin.
+        let headerButtons = emojiPanel.subviews.compactMap { $0 as? UIButton }
+        XCTAssertGreaterThanOrEqual(headerButtons.count, 4)
+        for headerButton in headerButtons {
+            XCTAssertTrue(
+                headerButton.gestureRecognizerShouldBegin(keyboard.toolbarSwipeRecognizer),
+                "Emoji header button \(headerButton.accessibilityLabel ?? "") must allow ToolbarSwipeGestureRecognizer"
+            )
+        }
+    }
+
+    @MainActor
+    func testToolbarSwipeOverSplitGapPasteNumberRowAndSystemBackdropHitSurface() throws {
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        let duo = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        duo.persistsPreferences = false
+        duo.host = host
+        duo.layoutIfNeeded()
+        let recognizer = try XCTUnwrap(duo.toolbarSwipeRecognizer)
+
+        // 1. Extension/system-backdrop view keeps .clear backgroundColor while installing
+        //    a full-bounds non-zero-alpha backing hit surface for remote CALayerHost hit testing.
+        XCTAssertEqual(duo.backgroundColor, .clear)
+        let hitSurface = try XCTUnwrap(duo.subviews.first)
+        XCTAssertFalse(hitSurface.isUserInteractionEnabled)
+        XCTAssertEqual(hitSurface.frame, duo.bounds)
+        var alpha: CGFloat = 0
+        XCTAssertTrue(hitSurface.backgroundColor?.getWhite(nil, alpha: &alpha) == true)
+        XCTAssertGreaterThan(alpha, 0)
+        XCTAssertLessThan(alpha, 0.02)
+
+        func keyButton(_ key: Key, in view: KeyboardView) throws -> KeyButton {
+            try XCTUnwrap(view.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+        }
+
+        // 2. UIPasteControl in the toolbar allows ToolbarSwipeGestureRecognizer to begin.
+        let pasteKey = try keyButton(.paste, in: duo)
+        let pasteControl = try XCTUnwrap(pasteKey.subviews.compactMap { $0 as? UIPasteControl }.first)
+        XCTAssertTrue(pasteControl.gestureRecognizerShouldBegin(recognizer))
+
+        // 3. Toolbar area above the split gap (both middle y=18 and lower lip y=37) stays
+        //    on KeyboardView (never stolen by 5/6) and triggers one-handed shift cleanly.
+        let key5 = try keyButton(.text("5"), in: duo)
+        let key6 = try keyButton(.text("6"), in: duo)
+        let splitMidX = (key5.frame.maxX + key6.frame.minX) / 2
+        for y in [CGFloat(18), CGFloat(37)] {
+            let point = CGPoint(x: splitMidX, y: y)
+            XCTAssertTrue(duo.hitTest(point, with: nil) === duo, "Toolbar above split at y=\(y) should hit keyboard")
+            XCTAssertTrue(duo.gestureRecognizer(recognizer, shouldReceive: StubTouch(view: duo, point: point)))
+            recognizer.reset()
+            recognizer.processBegan(at: point, time: 1.0)
+            let state: UIGestureRecognizer.State = recognizer.processMoved(to: CGPoint(x: point.x + 34, y: point.y + 4), time: 1.08)
+            XCTAssertEqual(state, .began)
+            XCTAssertTrue(duo.handleToolbarSwipe(state: state, direction: recognizer.direction))
+            XCTAssertEqual(duo.preferences.oneHanded, .right)
+            duo.setOneHanded(.off)
+            duo.layoutIfNeeded()
+        }
+
+        // 4. Upper empty split corridor between thumb clusters accepts horizontal swipes
+        //    and still yields immediately when a stroke enters letter keys.
+        let keyY = try keyButton(.text("y"), in: duo)
+        let corridorPoint = CGPoint(x: splitMidX, y: keyY.frame.midY)
+        XCTAssertTrue(duo.gestureRecognizer(recognizer, shouldReceive: StubTouch(view: duo, point: corridorPoint)))
+        recognizer.reset()
+        recognizer.processBegan(at: corridorPoint, time: 2.0)
+        let corridorShift: UIGestureRecognizer.State = recognizer.processMoved(to: CGPoint(x: corridorPoint.x - 34, y: corridorPoint.y), time: 2.08)
+        XCTAssertEqual(corridorShift, .began)
+        XCTAssertTrue(duo.handleToolbarSwipe(state: corridorShift, direction: recognizer.direction))
+        XCTAssertEqual(duo.preferences.oneHanded, .left)
+        duo.setOneHanded(.off)
+        duo.layoutIfNeeded()
+
+        recognizer.reset()
+        recognizer.processBegan(at: corridorPoint, time: 3.0)
+        XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: keyY.frame.midX, y: keyY.frame.midY), time: 3.05), .failed)
+        XCTAssertEqual(duo.preferences.oneHanded, .off)
+
+        // 5. Full number row accepts horizontal toolbar swipes (below the old +10 lip)
+        //    while yielding to letter swipes and tolerating curved downward thumb arcs.
+        let phone = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        phone.persistsPreferences = false
+        phone.applyTheme(.classic)
+        phone.layoutIfNeeded()
+        let phoneRec = try XCTUnwrap(phone.toolbarSwipeRecognizer)
+        let key2 = try keyButton(.text("2"), in: phone)
+        let lowerNumberPoint = CGPoint(x: key2.frame.midX, y: key2.frame.maxY - 2)
+        XCTAssertTrue(phone.gestureRecognizer(phoneRec, shouldReceive: StubTouch(view: phone, point: lowerNumberPoint)))
+        phoneRec.reset()
+        phoneRec.processBegan(at: lowerNumberPoint, time: 4.0)
+        let numberShift: UIGestureRecognizer.State = phoneRec.processMoved(to: CGPoint(x: lowerNumberPoint.x + 36, y: lowerNumberPoint.y), time: 4.08)
+        XCTAssertEqual(numberShift, .began)
+        XCTAssertTrue(phone.handleToolbarSwipe(state: numberShift, direction: phoneRec.direction))
+        XCTAssertEqual(phone.preferences.oneHanded, .right)
+
+        // Curved thumb arc (dx = -34, dy = +38 -> ratio ~0.89 >= 0.75) shifts back cleanly.
+        phone.layoutIfNeeded()
+        phoneRec.reset()
+        phoneRec.processBegan(at: CGPoint(x: 240, y: 18), time: 5.0)
+        XCTAssertEqual(phoneRec.processMoved(to: CGPoint(x: 222, y: 40), time: 5.04), .possible)
+        let curvedShift: UIGestureRecognizer.State = phoneRec.processMoved(to: CGPoint(x: 206, y: 56), time: 5.08)
+        XCTAssertEqual(curvedShift, .began)
+        XCTAssertEqual(phoneRec.direction, -1)
+        XCTAssertTrue(phone.handleToolbarSwipe(state: curvedShift, direction: phoneRec.direction))
+        XCTAssertEqual(phone.preferences.oneHanded, .off)
+    }
+
+    @MainActor
+    func testOneHandedAlternateHintsClearMainLetters() throws {
+        func keyButton(_ key: Key, in view: KeyboardView) throws -> KeyButton {
+            try XCTUnwrap(view.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+        }
+
+        // Compare wide Duo caps against narrow one-handed iPhone and 320pt caps.
+        let duo = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        duo.persistsPreferences = false
+        duo.applyTheme(.classic)
+        duo.layoutIfNeeded()
+        let duoQ = try keyButton(.text("q"), in: duo)
+        let duoLabels = duoQ.subviews.flatMap(\.subviews).compactMap { $0 as? UILabel }
+        let duoHint = try XCTUnwrap(duoLabels.first { $0.text == "%" })
+
+        for (width, heightPref) in [(390.0, KeyboardPreferences.Height.standard),
+                                    (390.0, KeyboardPreferences.Height.short),
+                                    (320.0, KeyboardPreferences.Height.standard)] {
+            var prefs = KeyboardPreferences()
+            prefs.height = heightPref
+            prefs.oneHanded = .right
+            let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false, height: heightPref, numberRow: true)
+            let keyboard = KeyboardView(
+                frame: CGRect(x: 0, y: 0, width: width, height: height),
+                userDictionary: UserDictionary(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!),
+                loadPreferences: { prefs }
+            )
+            keyboard.persistsPreferences = false
+            keyboard.applyTheme(.classic)
+            keyboard.layoutIfNeeded()
+
+            for letter in ["q", "w", "o", "p", "a", "g", "m"] {
+                let key = try keyButton(.text(letter), in: keyboard)
+                key.layoutIfNeeded()
+                let cap = try XCTUnwrap(key.subviews.first)
+                let labels = cap.subviews.compactMap { $0 as? UILabel }
+                let alternate = try XCTUnwrap(Key.text(letter).alternate)
+                let hint = try XCTUnwrap(labels.first { $0.text == alternate })
+                let title = try XCTUnwrap(labels.first { $0 !== hint })
+
+                XCTAssertLessThan(hint.font.pointSize, duoHint.font.pointSize,
+                                  "width=\(width) height=\(heightPref) key=\(letter) hint must shrink on narrow caps")
+                XCTAssertGreaterThanOrEqual(hint.frame.minX, cap.bounds.midX - 1.5,
+                                            "width=\(width) key=\(letter) hint must stay in right half of cap")
+                XCTAssertLessThanOrEqual(hint.frame.maxX, cap.bounds.maxX - 0.5)
+
+                // Approximate rendered cap-height box of the centered main letter inside title.frame.
+                let letterCapHeight = title.font.capHeight
+                let letterTopY = title.frame.midY - letterCapHeight / 2
+                let letterBottomY = title.frame.midY + letterCapHeight / 2
+                XCTAssertGreaterThanOrEqual(
+                    letterTopY - hint.frame.maxY, 1.5,
+                    "width=\(width) height=\(heightPref) key=\(letter) hint bottom \(hint.frame.maxY) too close to letter top \(letterTopY)"
+                )
+                XCTAssertLessThanOrEqual(letterBottomY, cap.bounds.maxY - 1.0,
+                                         "width=\(width) height=\(heightPref) key=\(letter) letter clips cap bottom")
+            }
+        }
     }
 
     @MainActor

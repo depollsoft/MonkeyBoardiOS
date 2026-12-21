@@ -61,6 +61,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let loadPreferences: () -> KeyboardPreferences
     private let userDictionary: UserDictionary
     private(set) var backdropView: UIVisualEffectView?
+    private var hitSurfaceView: UIView?
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
     private var decoder: SwipeDecoder?
@@ -260,6 +261,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             if layout.activeOneHanded != .off, layout.oneHandedGutterFrame.contains(first) {
                 return self.strokeEnteredLetters(points)
             }
+            if layout.split, self.isInSplitCorridor(first) {
+                return self.strokeEnteredLetters(points)
+            }
             return self.isSwipeEligible(points) || self.strokeEnteredLetters(points)
         }
         addGestureRecognizer(toolbarSwipe)
@@ -320,7 +324,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             backdropView?.removeFromSuperview()
             backdropView = nil
             backgroundColor = .clear
+            // Keep a virtually invisible non-zero-alpha backing surface when hosted out-of-process
+            // so transparent toolbar gaps, the area above the split, and the one-handed gutter
+            // always receive touches from the remote keyboard host.
+            if hitSurfaceView == nil {
+                let surface = UIView(frame: bounds)
+                surface.isUserInteractionEnabled = false
+                surface.backgroundColor = UIColor(white: 0, alpha: 0.005)
+                insertSubview(surface, at: 0)
+                hitSurfaceView = surface
+            }
         } else if preferences.theme.usesAdaptiveMaterial {
+            hitSurfaceView?.removeFromSuperview()
+            hitSurfaceView = nil
             backgroundColor = .clear
             if backdropView == nil {
                 let effectView: UIVisualEffectView
@@ -340,6 +356,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 backdropView = effectView
             }
         } else {
+            hitSurfaceView?.removeFromSuperview()
+            hitSurfaceView = nil
             backdropView?.removeFromSuperview()
             backdropView = nil
             backgroundColor = Self.classicBackgroundColor
@@ -394,6 +412,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView?.frame = bounds
+        if let hitSurfaceView {
+            hitSurfaceView.frame = bounds
+            sendSubviewToBack(hitSurfaceView)
+        }
         guard bounds.width > 0, bounds.height > 10 else { return }
         let layout = makeLayout()
         if let panel {
@@ -753,8 +775,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return dLeft <= dRight ? spaces[0] : spaces[1]
         }
 
-        // Keep empty toolbar area above the first key row inert.
-        if point.y < keyGridMinY - 6 {
+        // Keep empty toolbar area above the first key row inert, including the full
+        // toolbar strip above the split gap between the two thumb clusters.
+        if point.y < keyGridMinY - 6
+            || (point.y < keyGridMinY && spaces.count == 2
+                && point.x > leftClusterMaxX && point.x < rightClusterMinX) {
             return direct ?? self
         }
 
@@ -1059,6 +1084,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         bounds.width >= 300 && (panel == nil || (panel is EmojiPanel && emojiSearch == nil))
     }
 
+    private func isInSplitCorridor(_ point: CGPoint) -> Bool {
+        if hitTestGrid == nil && !buttons.isEmpty {
+            rebuildHitTestGrid()
+        }
+        guard let grid = hitTestGrid, grid.spaces.count == 2 else { return false }
+        return point.x > grid.leftClusterMaxX + 12
+            && point.x < grid.rightClusterMinX - 12
+            && point.y < grid.bottomRowMinY - 8
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === pinchRecognizer {
             return bounds.width >= 640 && panel == nil
@@ -1070,13 +1105,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if layout.activeOneHanded != .off, layout.oneHandedGutterFrame.contains(point) {
             return true
         }
+        if panel == nil, layout.split, isInSplitCorridor(point) {
+            return true
+        }
         let maxY: CGFloat
         if panel is EmojiPanel {
-            maxY = 48
+            maxY = 52
         } else if layout.numberRow && gridState.layer == .letters {
-            // Extend slightly into the top lip of the number row (where horizontal drags
-            // never swipe-type) so real-app toolbar swipes below the host compose bar catch reliably.
-            maxY = layout.keyGridTop + 10
+            // Cover the full number row (where horizontal drags never swipe-type and
+            // downward entry into letters yields immediately) so real-app swipes below
+            // a host compose bar catch consistently.
+            maxY = letterTop > layout.keyGridTop ? letterTop : layout.keyGridTop + 10
         } else {
             maxY = layout.keyGridTop
         }
@@ -1562,7 +1601,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
               let maxY = gridButtons.map(\.frame.maxY).max() else { return }
         for touch in touches where touch.view === self {
             let origin = touch.location(in: self)
-            guard origin.y >= minY - 6 && origin.y <= maxY else { continue }
+            guard origin.y >= minY && origin.y <= maxY else { continue }
             if let layout = lastLayout, layout.activeOneHanded != .off {
                 guard origin.x >= layout.contentFrame.minX - 16 && origin.x <= layout.contentFrame.maxX + 16 else { continue }
             }
@@ -2924,13 +2963,13 @@ private final class ToolbarActionButton: UIControl {
 /// until a qualifying notch swipe occurs, so short thumb rolls never cancel toolbar or
 /// suggestion taps within their forgiving tracking bounds.
 final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
-    private static let liveCommitDistance: CGFloat = 32
-    private static let endCommitDistance: CGFloat = 28
+    private static let liveCommitDistance: CGFloat = 26
+    private static let endCommitDistance: CGFloat = 25
     private static let flickMinDistance: CGFloat = 20
     private static let flickMinVelocity: CGFloat = 150
-    private static let horizontalRatio: CGFloat = 1.0
-    private static let verticalFailDistance: CGFloat = 34
-    private static let verticalFailRatio: CGFloat = 0.65
+    private static let horizontalRatio: CGFloat = 0.75
+    private static let verticalFailDistance: CGFloat = 36
+    private static let verticalFailRatio: CGFloat = 0.50
 
     var canShift: ((Int) -> Bool)?
     var shouldYieldToSwipe: (([CGPoint]) -> Bool)?

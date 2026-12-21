@@ -18,10 +18,10 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     private let preferences: KeyboardPreferences
     private let recent = RecentEmoji()
     private let catalog = EmojiCatalog.shared
-    private let back = UIButton(type: .system)
-    private let search = UIButton(type: .system)
-    private let clear = UIButton(type: .system)
-    private let trailing = UIButton(type: .system)
+    private let back = EmojiHeaderButton(type: .system)
+    private let search = EmojiHeaderButton(type: .system)
+    private let clear = EmojiHeaderButton(type: .system)
+    private let trailing = EmojiHeaderButton(type: .system)
     private let tabs = UIScrollView()
     private var categories = [UIButton]()
     private let grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
@@ -433,5 +433,13 @@ private struct EmojiQuery {
         after = String(value.dropFirst(position))
         swipeLength = 0
         state.movedCursor()
+    }
+}
+
+/// Header button in the Emoji panel that allows KeyboardView's toolbar swipe recognizer to begin.
+private final class EmojiHeaderButton: UIButton {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 }

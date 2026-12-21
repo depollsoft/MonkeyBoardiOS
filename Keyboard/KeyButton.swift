@@ -152,7 +152,7 @@ final class KeyButton: UIControl {
             config.baseForegroundColor = .label
             config.baseBackgroundColor = theme.usesAdaptiveMaterial ? Self.adaptivePasteColor : Self.classicCapColor
             config.cornerRadius = inToolbar ? 9 : 12
-            let control = UIPasteControl(configuration: config)
+            let control = ToolbarPasteControl(configuration: config)
             // Keep the icon-only control compact and independent of Dynamic Type.
             control.traitOverrides.preferredContentSizeCategory = inToolbar ? .small : .large
             control.target = self
@@ -303,9 +303,15 @@ final class KeyButton: UIControl {
             capHighlightView.frame = cap.bounds
             capHighlightView.layer.cornerRadius = radius
         }
-        let letterSize: CGFloat = min(22, min(height * 0.56, width * 0.63))
+        let hasHint = hint.text != nil && !hint.isHidden
+        let compactHint = hasHint && width < 34
+        let letterSize: CGFloat = compactHint
+            ? min(22, min(height * 0.50, width * 0.54))
+            : min(22, min(height * 0.56, width * 0.63))
         let numberSize: CGFloat = min(16, min(height * 0.58, width * 0.58))
-        let symbolSize: CGFloat = min(22, min(height * 0.62, width * 0.66))
+        let symbolSize: CGFloat = compactHint
+            ? min(22, min(height * 0.54, width * 0.58))
+            : min(22, min(height * 0.62, width * 0.66))
         let size: CGFloat
         if case .text = key {
             size = key.isLetter ? letterSize : (isNumber ? numberSize : symbolSize)
@@ -313,10 +319,20 @@ final class KeyButton: UIControl {
             size = 16
         }
         title.font = .systemFont(ofSize: size, weight: key.isLetter ? .regular : .medium)
-        let offset: CGFloat = hint.text == nil || hint.isHidden ? 0 : (width < 34 ? 2.5 : 1.5)
-        title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
-        hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
-        hint.frame = CGRect(x: width - 16, y: height > 34 ? 1 : 0, width: 14, height: 14)
+        let hintSize: CGFloat = max(7.5, min(12, min(height * 0.30, width * 0.31)))
+        hint.font = .systemFont(ofSize: hintSize, weight: .semibold)
+        let hintSide: CGFloat = min(14, max(9.0, ceil(hintSize * 1.15)))
+        let hintRightPad: CGFloat = width < 34 ? 1.5 : 2.0
+        let hintTopPad: CGFloat = height > 34 ? 1.0 : 0.5
+        hint.frame = CGRect(x: width - hintSide - hintRightPad, y: hintTopPad, width: hintSide, height: hintSide)
+        if compactHint {
+            let offsetY = min(5.5, max(3.5, hintSide * 0.45))
+            let offsetX = -min(2.5, max(1.5, width * 0.08))
+            title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: offsetX, dy: offsetY)
+        } else {
+            let offset: CGFloat = hasHint ? 1.5 : 0
+            title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
+        }
         if inToolbar {
             let pointSize = min(15.5, max(13, bounds.height * 0.48))
             icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
@@ -1539,5 +1555,14 @@ private final class PunctuationPickerView: UIView {
                 label.font = .systemFont(ofSize: isSelected ? 22 : 20, weight: isSelected ? .semibold : .regular)
             }
         }
+    }
+}
+
+/// UIPasteControl subclass that lets KeyboardView's toolbar swipe recognizer begin
+/// when a horizontal one-handed swipe starts on or beside the Paste button.
+private final class ToolbarPasteControl: UIPasteControl {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 }
