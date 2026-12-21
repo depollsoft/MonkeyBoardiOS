@@ -737,7 +737,7 @@ struct ContextLanguageModel: Sendable {
                 let rightTriQ = trigramScore(w1: id1, w2: w2ID, w3: nextID)
                 if rightTriQ > 0 { score += 0.45 * max(0, dequantize(rightTriQ) - logMin) }
             }
-            scored.append((displayWord(word), score))
+            scored.append((SwipeLexicon.displayWord(word), score))
         }
         scored.sort { lhs, rhs in
             if abs(lhs.gain - rhs.gain) > 0.0001 { return lhs.gain > rhs.gain }
@@ -949,7 +949,7 @@ struct ContextLanguageModel: Sendable {
             }
             if best.count == limit, score < best[limit - 1].score { continue }
             guard !SwipeLexicon.isExcludedCompletion(word) else { continue }
-            let display = displayWord(word)
+            let display = SwipeLexicon.displayWord(word)
             let position = best.firstIndex {
                 score > $0.score || (score == $0.score && display < $0.word)
             } ?? best.count
@@ -1020,7 +1020,7 @@ struct ContextLanguageModel: Sendable {
             guard !SwipeLexicon.isExcludedCompletion(word) else { continue }
             let fit = contextualFit(for: word, in: context, matchingPrefixLength: lowerPrefix.count)
             if fit > 0.5 {
-                scored.append((displayWord(word), fit))
+                scored.append((SwipeLexicon.displayWord(word), fit))
             }
         }
         scored.sort { lhs, rhs in
@@ -1031,13 +1031,6 @@ struct ContextLanguageModel: Sendable {
             return Array(scored.prefix(limit))
         }
         return scored
-    }
-
-    private func displayWord(_ lower: String) -> String {
-        if lower == "i" { return "I" }
-        if lower.hasPrefix("i'") { return "I" + lower.dropFirst() }
-        if let canonical = SwipeLexicon.canonicalCompletions[lower] { return canonical }
-        return lower
     }
 
     private func predecessors(of id: UInt16) -> [UInt16] {

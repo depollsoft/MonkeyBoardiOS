@@ -3,8 +3,8 @@ import Foundation
 
 private final class EnglishPredictorResource: NSObject {}
 
-/// A small, fixed-window English word model. Input rows and output weights
-/// stay in signed bytes. Neither past requests nor their predictions are cached.
+/// Fixed-window word model. All four matrices stay in signed bytes in
+/// the mapped resource. Neither input text nor predictions are cached.
 final class EnglishPredictor: Sendable {
     static func load() -> EnglishPredictor? {
         guard let url = Bundle(for: EnglishPredictorResource.self)
@@ -22,8 +22,8 @@ final class EnglishPredictor: Sendable {
     private let embeddings: ByteMatrix
     private let first: Dense
     private let second: Dense
-    private let output: ByteMatrix
-    private let bias: [Float]
+    private let output: Dense
+    private let storage: Data
 
     // IDs 0...3 encode a sentence boundary, unknown word, number and
     // clause break respectively. Never offer these as words.
@@ -31,7 +31,7 @@ final class EnglishPredictor: Sendable {
 
     init?(data: Data) {
         var reader = Reader(data: data)
-        guard reader.string(4) == "MKWP", reader.integer() == 1,
+        guard reader.string(4) == "MKWP", reader.integer() == 2,
               let history = reader.integer(), (1...8).contains(history),
               let embedding = reader.integer(), (1...128).contains(embedding),
               let hidden = reader.integer(), (1...512).contains(hidden),
@@ -57,8 +57,7 @@ final class EnglishPredictor: Sendable {
               let embeddings = reader.matrix(count, embedding),
               let first = reader.dense(hidden, history * embedding),
               let second = reader.dense(features, hidden),
-              let output = reader.matrix(count, features),
-              let bias = reader.floats(count), reader.offset == data.count else { return nil }
+              let output = reader.dense(count, features), reader.offset == data.count else { return nil }
         self.historySize = history
         self.words = words
         self.index = index
@@ -67,7 +66,7 @@ final class EnglishPredictor: Sendable {
         self.first = first
         self.second = second
         self.output = output
-        self.bias = bias
+        self.storage = data
 
         var aliases = [String: Int]()
         var buckets = Array(repeating: [Int](), count: 26)
@@ -96,7 +95,8 @@ final class EnglishPredictor: Sendable {
             let word = String(token.reversed()).trimmingCharacters(in: CharacterSet(charactersIn: "'"))
             token.removeAll(keepingCapacity: true)
             if !word.isEmpty {
-                if word.allSatisfy(\.isNumber) { result.append("<num>") }
+                let numeric = word.trimmingCharacters(in: CharacterSet(charactersIn: "$£€%"))
+                if !numeric.isEmpty, numeric.allSatisfy(\.isNumber) { result.append("<num>") }
                 else if word.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) {
                     result.append(word.lowercased())
                 } else { result.append("<unk>") }
@@ -105,7 +105,7 @@ final class EnglishPredictor: Sendable {
         for ch in before.suffix(160).reversed() {
             // Treat periods inside addresses as part of an unknown token.
             if ch.isNewline || "!?…".contains(ch) || (ch == "." && token.isEmpty) { break }
-            if ch.isWhitespace || "[](){}“”\"".contains(ch) {
+            if ch.isWhitespace || "[](){}“”\"-".contains(ch) {
                 finish()
             } else if ",:;—–".contains(ch) {
                 finish()
@@ -119,12 +119,28 @@ final class EnglishPredictor: Sendable {
         return result.prefix(8).reversed()
     }
 
+    /// The number token deliberately loses magnitude. Only favor
+    /// clock and duration units for short, plain numbers in messages
+    /// about timing. A year, a price or a percentage is different.
+    static func timeSuggestions(in before: String, history: [String]) -> [String] {
+        guard history.count >= 3, history.last == "<num>",
+              let preposition = history.dropLast().last, preposition == "in" || preposition == "at" else { return [] }
+        let digits = before.suffix(8).reversed().drop(while: \.isWhitespace).prefix(while: { !$0.isWhitespace })
+        guard (1...2).contains(digits.count), let n = Int(String(digits.reversed())), n > 0 else { return [] }
+        let cues = ["meet", "meeting", "see", "start", "starts", "come", "arrive", "leave", "leaving",
+                    "finish", "call", "back", "ready", "there", "here", "home", "open", "opens"]
+        let clause = history.dropLast(2).reversed().prefix(while: { $0 != "<comma>" })
+        guard clause.contains(where: cues.contains) else { return [] }
+        if preposition == "at" { return n <= 12 ? ["pm", "am", "on"] : [] }
+        return n == 1 ? ["minute", "hour", "day"] : ["minutes", "hours", "days"]
+    }
+
     func recognizes(_ token: String) -> Bool { index[token] != nil || aliases[token] != nil }
 
     var unconditioned: Prediction { Prediction(model: self, scores: prior, contracted: nil) }
 
     // The short phrase model can only see "will be" in "I will be".
-    // When the subject is explicit, also consult its "I'll be" evidence.
+    // Also consult everyday equivalents like "I'll be" and "don't know".
     // This changes the lookup only, never the text around the cursor.
     private static func contractedPair(_ history: [String]) -> (String, String)? {
         guard history.count >= 3 else { return nil }
@@ -136,6 +152,19 @@ final class EnglishPredictor: Sendable {
             suffix = "'m"
         case ("you", "are"), ("we", "are"), ("they", "are"):
             suffix = "'re"
+        case ("i", "would"), ("we", "would"), ("you", "would"), ("they", "would"),
+             ("he", "would"), ("she", "would"), ("it", "would"):
+            suffix = "'d"
+        case ("it", "is"), ("there", "is"), ("that", "is"):
+            suffix = "'s"
+        case ("do", "not"), ("does", "not"), ("did", "not"), ("is", "not"), ("was", "not"),
+             ("have", "not"), ("has", "not"), ("had", "not"), ("are", "not"), ("were", "not"),
+             ("should", "not"), ("could", "not"), ("would", "not"):
+            suffix = "n't"
+        case ("can", "not"):
+            suffix = "'t"
+        case ("will", "not"):
+            return ("won't", history[start + 2])
         case ("i", "have"), ("you", "have"), ("we", "have"), ("they", "have"):
             suffix = "'ve"
         case ("i", "will"), ("you", "will"), ("we", "will"), ("they", "will"),
@@ -147,23 +176,27 @@ final class EnglishPredictor: Sendable {
         return (subject + suffix, history[start + 2])
     }
 
-    struct Prediction {
+    struct Prediction: Sendable {
         fileprivate let model: EnglishPredictor
         fileprivate let scores: [Float]
         fileprivate let contracted: (String, String)?
 
-        func probabilities(for lower: String) -> (context: Double, prior: Double)? {
+        func logProbabilities(for lower: String) -> (context: Double, prior: Double)? {
             guard let i = model.index[lower] else { return nil }
             return (Double(scores[i]), Double(model.prior[i]))
+        }
+
+        private func logFrequency(_ lower: String, rank: Int?) -> Double {
+            let position = rank ?? (lower == "i" || lower == "a" ? 1 : 45_000)
+            return -log(Double(position + 6) * 10)
         }
 
         // Log scores let the caller compare a spelling, an incomplete word
         // and a neighboring key using the same units. A word outside the
         // learned vocabulary falls back to the bundled frequency list.
         func languageScore(_ lower: String, rank: Int?, fit: Double) -> Double {
-            let position = rank ?? (lower == "i" || lower == "a" ? 1 : 45_000)
-            let frequency = -log(Double(position + 6) * 10)
-            let evidence = probabilities(for: lower)
+            let frequency = logFrequency(lower, rank: rank)
+            let evidence = logProbabilities(for: lower)
             let prior = evidence?.prior ?? (frequency - 1.2)
             let contextual = evidence?.context ?? prior
             return 0.60 * contextual + 0.10 * prior + 0.20 * frequency + 0.20 * fit
@@ -173,14 +206,15 @@ final class EnglishPredictor: Sendable {
         // evidence. Mix their probabilities before taking a logarithm.
         func continuationScore(_ lower: String, rank: Int?, fit: Double,
                                contextModel: ContextLanguageModel) -> Double {
-            var phraseLogProbability = fit + contextModel.logMin
+            // Fit can include an extra point for a recently used word.
+            // Keep phrase evidence within the log-probability range.
+            var phraseLogProbability = min(0, fit + contextModel.logMin)
             if let contracted,
                let alternative = contextModel.trigramLogProbability(contracted.0, contracted.1, lower) {
                 phraseLogProbability = max(phraseLogProbability, alternative)
             }
-            let position = rank ?? (lower == "i" || lower == "a" ? 1 : 45_000)
-            let frequency = -log(Double(position + 6) * 10)
-            let neural = probabilities(for: lower)?.context ?? (frequency - 1.2)
+            let frequency = logFrequency(lower, rank: rank)
+            let neural = logProbabilities(for: lower)?.context ?? (frequency - 1.2)
             return log(0.65 * exp(neural) + 0.35 * exp(phraseLogProbability)) + 0.04 * frequency
         }
 
@@ -208,6 +242,25 @@ final class EnglishPredictor: Sendable {
     }
 
     func predict(history: [String]) -> Prediction {
+        var scores = storage.withUnsafeBytes { raw in
+            logits(history: history, using: raw.bindMemory(to: Int8.self))
+        }
+        // Subtract log(sum(exp(logit))) for comparable probabilities.
+        let peak = vDSP.maximum(scores)
+        var n = Int32(scores.count)
+        var exponentials = [Float](repeating: 0, count: scores.count)
+        scores.withUnsafeMutableBufferPointer { buffer in
+            let values = buffer.baseAddress!
+            var offset = -peak
+            vDSP_vsadd(values, 1, &offset, values, 1, vDSP_Length(n))
+            vvexpf(&exponentials, values, &n)
+            offset = -log(vDSP.sum(exponentials))
+            vDSP_vsadd(values, 1, &offset, values, 1, vDSP_Length(n))
+        }
+        return Prediction(model: self, scores: scores, contracted: Self.contractedPair(history))
+    }
+
+    private func logits(history: [String], using bytes: UnsafeBufferPointer<Int8>) -> [Float] {
         var x = [Float](repeating: 0, count: historySize * embeddings.columns)
         let prefix = history.suffix(historySize)
         for i in 0..<historySize {
@@ -219,60 +272,49 @@ final class EnglishPredictor: Sendable {
                 let token = prefix[prefix.startIndex + pos]
                 id = aliases[token] ?? index[token] ?? 1
             }
-            let offset = id * embeddings.columns
+            let offset = embeddings.offset + id * embeddings.columns
             for j in 0..<embeddings.columns {
-                x[i * embeddings.columns + j] = Float(embeddings.values[offset + j]) * embeddings.scales[id]
+                x[i * embeddings.columns + j] = Float(bytes[offset + j]) * embeddings.scales[id]
             }
         }
-        var h = first.apply(x)
+        // One scratch tile is reused by all three layers of this request.
+        var tile = [Float](repeating: 0, count: 24_576)
+        var h = first.apply(x, using: bytes, tile: &tile)
         for i in h.indices { h[i] = max(h[i], 0) }
-        var z = second.apply(h)
+        var z = second.apply(h, using: bytes, tile: &tile)
         for i in z.indices { z[i] = tanh(z[i]) }
-        var scores = output.apply(z, bias: bias)
-        // Subtract log(sum(exp(logit))) for comparable probabilities.
-        let peak = vDSP.maximum(scores)
-        var normalized = vDSP.add(-peak, scores)
-        var n = Int32(normalized.count)
-        var exponentials = [Float](repeating: 0, count: normalized.count)
-        vvexpf(&exponentials, &normalized, &n)
-        let partition = peak + log(vDSP.sum(exponentials))
-        for i in scores.indices { scores[i] -= partition }
-        return Prediction(model: self, scores: scores, contracted: Self.contractedPair(history))
-    }
-
-    private struct Dense {
-        let weights: [Float]
-        let bias: [Float]
-        func apply(_ x: [Float]) -> [Float] {
-            var y = [Float](repeating: 0, count: bias.count)
-            vDSP_mmul(weights, 1, x, 1, &y, 1, vDSP_Length(bias.count), 1, vDSP_Length(x.count))
-            for i in y.indices { y[i] += bias[i] }
-            return y
-        }
+        return output.apply(z, using: bytes, tile: &tile)
     }
 
     private struct ByteMatrix {
         let columns: Int
-        let values: [Int8]
+        let offset: Int
         let scales: [Float]
+    }
 
-        // Decode a small tile at a time instead of allocating a second
-        // full-size floating-point word matrix inside the extension.
-        func apply(_ x: [Float], bias: [Float]) -> [Float] {
-            var y = [Float](repeating: 0, count: scales.count)
-            let rows = 256
-            var tile = [Float](repeating: 0, count: rows * columns)
-            values.withUnsafeBufferPointer { source in
-                y.withUnsafeMutableBufferPointer { destination in
-                    for row in stride(from: 0, to: scales.count, by: rows) {
-                        let count = min(rows, scales.count - row)
-                        vDSP_vflt8(source.baseAddress! + row * columns, 1, &tile, 1, vDSP_Length(count * columns))
-                        vDSP_mmul(tile, 1, x, 1, destination.baseAddress! + row, 1,
-                                  vDSP_Length(count), 1, vDSP_Length(columns))
-                    }
+    private struct Dense {
+        let weights: ByteMatrix
+        let bias: [Float]
+
+        // Decode at most 96 KiB at a time. Matrix ranges were validated
+        // when reading the model. All pointers stay inside the Data access.
+        func apply(_ x: [Float], using bytes: UnsafeBufferPointer<Int8>, tile: inout [Float]) -> [Float] {
+            let columns = weights.columns
+            let rows = min(bias.count, tile.count / columns)
+            var y = [Float](repeating: 0, count: bias.count)
+            let source = bytes.baseAddress! + weights.offset
+            y.withUnsafeMutableBufferPointer { destination in
+                for row in stride(from: 0, to: bias.count, by: rows) {
+                    let count = min(rows, bias.count - row)
+                    vDSP_vflt8(source + row * columns, 1, &tile, 1, vDSP_Length(count * columns))
+                    vDSP_mmul(tile, 1, x, 1, destination.baseAddress! + row, 1,
+                              vDSP_Length(count), 1, vDSP_Length(columns))
                 }
             }
-            for i in y.indices { y[i] = y[i] * scales[i] + bias[i] }
+            y.withUnsafeMutableBufferPointer { buffer in
+                let values = buffer.baseAddress!
+                vDSP_vma(values, 1, weights.scales, 1, bias, 1, values, 1, vDSP_Length(buffer.count))
+            }
             return y
         }
     }
@@ -313,7 +355,7 @@ final class EnglishPredictor: Sendable {
         }
 
         mutating func dense(_ rows: Int, _ columns: Int) -> Dense? {
-            guard let weights = floats(rows * columns), let bias = floats(rows) else { return nil }
+            guard let weights = matrix(rows, columns), let bias = floats(rows) else { return nil }
             return Dense(weights: weights, bias: bias)
         }
 
@@ -321,11 +363,8 @@ final class EnglishPredictor: Sendable {
             let count = rows * columns
             guard let scales = floats(rows), scales.allSatisfy({ $0 > 0 }),
                   count <= data.count - offset else { return nil }
-            var values = [Int8](repeating: 0, count: count)
-            let start = data.startIndex + offset
-            _ = values.withUnsafeMutableBytes { data.copyBytes(to: $0, from: start..<(start + count)) }
-            offset += count
-            return ByteMatrix(columns: columns, values: values, scales: scales)
+            defer { offset += count }
+            return ByteMatrix(columns: columns, offset: offset, scales: scales)
         }
     }
 }

@@ -26,7 +26,13 @@ from torch import nn
 TRAIN_SHA256 = "39a079d8464ea5f44f0fd78dbc85fd4eed96303347cbf4f9301f823e3c0f437f"
 SPECIAL = ["<bos>", "<unk>", "<num>", "<comma>"]
 BOS, UNKNOWN, NUMBER, CLAUSE = range(len(SPECIAL))
-TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)*|[0-9]+|[.,!?:;\n]+")
+TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)*|[0-9]+|[.,!?:;…—–\n]+")
+RULES = run_path(str(Path(__file__).with_name("prepare-context-model.py")))
+CONTRACTIONS = set(RULES["CONTRACTION_JOINS"].values()) | set(
+    "it'd where's when's that'll it'll there'll what'll who'll y'all would've could've "
+    "should've might've must've needn't mustn't ain't".split()
+)
+LITERALS = set("ill id lets its well were wed hell shell shed".split())
 SEED = 36
 HISTORY = 8
 EMBEDDING = 64
@@ -39,6 +45,14 @@ BATCH = 1024
 # Short, original examples for everyday messages. Each line lists a
 # history followed by equally weighted choices for the next word.
 MESSAGE_EXAMPLES = """
+she'll -> be get have see call
+he'll -> be get have see call
+he'd -> like love rather
+she'd -> like love rather
+it'd -> be make take
+in <num> -> minutes days hours years
+for <num> -> years days months hours
+at <num> -> pm am
 i will be -> there home late back at
 i'll be there -> in soon at
 i will be there -> in soon at
@@ -172,7 +186,10 @@ def messages(conversation):
 def vocabulary(lexicon, conversations):
     # Count support by conversation, including a small set of common
     # lexicon entries even when absent from the article discussions.
-    allowed = set(lexicon) | {"i", "a"}
+    # Keep the same ranks as the keyboard. Exclude subtitle fragments
+    # and use the supported apostrophized form for "wont".
+    excluded = RULES["EXCLUDED_WORDS"] | {"wont", "ofthe", "forthe", "foryou", "ifyou", "thankyou"}
+    allowed = (set(lexicon) | CONTRACTIONS | {"i", "a"}) - excluded
     frequency, support = Counter(), Counter()
     for conversation in conversations.values():
         seen = set()
@@ -183,17 +200,20 @@ def vocabulary(lexicon, conversations):
                     frequency[token] += 1
         support.update(seen)
     words = SPECIAL + ["i", "a"] + [
-        w for i, w in enumerate(lexicon) if support[w] >= 6 or i < 1500
+        w for i, w in enumerate(lexicon)
+        if w in allowed and (support[w] >= 6 or i < 1500 or w in LITERALS)
     ]
+    words.extend(sorted(CONTRACTIONS.difference(words)))
     ranks = {word: i for i, word in enumerate(lexicon)}
+    ranks["a"] = ranks["i"] = 1
     # Mix token frequency, conversation coverage and a rank-based fallback.
     # Normalize each source first so the weights don't depend on corpus size.
     token_total = sum(frequency.values())
     support_total = sum(support.values())
-    rank_total = sum(1 / (rank + 6) for rank in range(len(lexicon))) + 2 / 7
+    rank_total = sum(1 / (ranks.get(w, 1500) + 6) for w in words)
     priors = [
         math.log(0.60 * frequency[w] / token_total + 0.15 * support[w] / support_total +
-                 0.25 / (rank_total * (ranks.get(w, 1) + 6)))
+                 0.25 / (rank_total * (ranks.get(w, 1500) + 6)))
         for w in words
     ]
     return words, frequency, priors
@@ -208,16 +228,17 @@ def examples(words, conversations):
     for word in words:
         if "'" in word:
             ids.setdefault(word.replace("'", ""), ids[word])
-    ids["wont"] = ids["won't"]
     rows = []
     for conversation in conversations.values():
         for message in messages(conversation):
             history = [BOS] * HISTORY
             for token in TOKEN.findall(message):
-                if token[0] in ".!?\n":
-                    history = [BOS] * HISTORY
-                    continue
-                if token[0] in ",:;":
+                if token[0] in ".,!?:;…—–\n":
+                    if any(char in ".!?…\n" for char in token):
+                        history = [BOS] * HISTORY
+                        continue
+                    if history[-1] == CLAUSE:
+                        continue
                     index = CLAUSE
                 elif token[0].isdigit():
                     index = NUMBER
@@ -237,12 +258,11 @@ def examples(words, conversations):
 def message_examples(ids):
     # Sample short message contexts from the hand-authored text priors
     # already used by the n-gram model. They offset topic-heavy conversations.
-    rules = run_path(str(Path(__file__).with_name("prepare-context-model.py")))
     pairs, triples = Counter(), Counter()
-    rules["add_message_counts"](pairs, triples)
-    for left, right, weight in rules["CONVERSATIONAL_BIGRAMS"]:
+    RULES["add_message_counts"](pairs, triples)
+    for left, right, weight in RULES["CONVERSATIONAL_BIGRAMS"]:
         pairs[left, right] = max(weight, pairs[left, right])
-    for first, second, word, weight in rules["CONVERSATIONAL_TRIGRAMS"]:
+    for first, second, word, weight in RULES["CONVERSATIONAL_TRIGRAMS"]:
         triples[first, second, word] = max(weight, triples[first, second, word])
     rows = []
     for phrase, count in [*pairs.items(), *triples.items()]:
@@ -250,15 +270,21 @@ def message_examples(ids):
             continue
         repeats = min(800, count // (3_000_000 if len(phrase) == 2 else 1_200_000))
         example = [BOS] * (HISTORY + 1 - len(phrase)) + [ids[word] for word in phrase]
-        rows.extend([example] * repeats)
+        # A short phrase can occur mid-sentence as well as at the start.
+        interior = repeats // 4
+        rows.extend([example] * (repeats - interior))
+        example = example.copy()
+        example[-len(phrase) - 1] = UNKNOWN
+        rows.extend([example] * interior)
     for line in MESSAGE_EXAMPLES.strip().splitlines():
         history, choices = line.split(" -> ")
         context = [ids.get(w, UNKNOWN) for w in history.split()]
         prefix = ([BOS] * HISTORY + context)[-HISTORY:]
-        for word in choices.split():
+        continuations = choices.split()
+        for word in continuations:
             if word not in ids:
                 raise ValueError(f"Unknown message completion {word}")
-            rows.extend([prefix + [ids[word]]] * 100)
+            rows.extend([prefix + [ids[word]]] * (300 // len(continuations)))
     return np.array(rows, dtype=np.int32)
 
 
@@ -311,7 +337,7 @@ def train(words, frequency, conversations, device):
 def export(model, words, priors, output):
     # Little endian, row-major. A per-row scale keeps small word vectors
     # precise when the largest weights are quantized to signed bytes.
-    data = bytearray(struct.pack("<4s6H", b"MKWP", 1, HISTORY, EMBEDDING, HIDDEN, FEATURES, len(words)))
+    data = bytearray(struct.pack("<4s6H", b"MKWP", 2, HISTORY, EMBEDDING, HIDDEN, FEATURES, len(words)))
 
     def floats(array):
         data.extend(np.asarray(array, dtype="<f4").tobytes())
@@ -330,11 +356,9 @@ def export(model, words, priors, output):
         data.extend(raw)
     floats(priors)
     quantized(model.emb.weight)
-    for layer in (model.n[1], model.n[4]):
-        floats(layer.weight.detach().numpy())
+    for layer in (model.n[1], model.n[4], model.out):
+        quantized(layer.weight)
         floats(layer.bias.detach().numpy())
-    quantized(model.out.weight)
-    floats(model.out.bias.detach().numpy())
     output.write_bytes(data)
     print(f"Wrote {output}, {len(data):,} bytes, SHA256 {hashlib.sha256(data).hexdigest()}")
 
