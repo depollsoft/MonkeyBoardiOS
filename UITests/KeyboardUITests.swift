@@ -327,15 +327,33 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("Hello!")
     }
 
-    func testPlaygroundGlobePreservesTextAndRestoresPracticeKeyboard() throws {
+    private func switchToSystemKeyboard(in app: XCUIApplication) {
+        let inline = app.keys["key.next keyboard"].firstMatch
+        let globe = inline.exists ? inline : app.buttons["Use system keyboard"]
+        // During rotation the switch can move from the dock to the header.
+        XCTAssertTrue(globe.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        globe.tap()
+    }
+
+    func testPlaygroundSwitchRemainsReachableInLandscape() {
+        let kb = makeDriver()
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original == .unknown ? .portrait : original }
+        device.orientation = .landscapeLeft
+        switchToSystemKeyboard(in: kb.app)
+        let back = kb.app.buttons["Back to playground"]
+        XCTAssertTrue(waitFor(back))
+        back.tap()
+        XCTAssertTrue(waitFor(kb.app.keys["key.q"].firstMatch))
+    }
+
+    func testPlaygroundGlobePreservesTextAndRestoresPracticeKeyboard() {
         let kb = makeDriver()
         let app = kb.app
-        let globe = app.keys["key.next keyboard"].firstMatch
-        let dockGlobe = app.buttons["Use system keyboard"]
-        try XCTSkipUnless(globe.exists || dockGlobe.exists, "This layout has no switch key")
         let initial = kb.frame(for: "q")
         kb.tapKey("q")
-        (globe.exists ? globe : dockGlobe).tap()
+        switchToSystemKeyboard(in: app)
         let back = app.buttons["Back to playground"]
         XCTAssertTrue(waitFor(back))
         kb.assertEditor("Q")

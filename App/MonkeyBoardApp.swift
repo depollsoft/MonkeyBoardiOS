@@ -138,6 +138,14 @@ private struct Playground: View {
                                 .frame(minWidth: 44, minHeight: 44)
                                 .accessibilityLabel("Back to playground")
                         } else {
+                            if sample.needsHeaderGlobe {
+                                Button(action: sample.useSystemKeyboard) {
+                                    Label("Use system keyboard", systemImage: "globe")
+                                        .labelStyle(.iconOnly)
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                            }
                             Button("Settings", systemImage: "slider.horizontal.3") {
                                 sample.focus()
                                 sample.keyboard.showSettings()
@@ -492,6 +500,7 @@ private final class PlaygroundTextView: UITextView {
 private final class KeyboardInputView: UIInputView {
     let keyboard: KeyboardView
     var onAttachToWindow: (() -> Void)?
+    var onHeaderGlobeChange: ((Bool) -> Void)?
     let dockGlobe = UIButton(type: .system)
     private var heightConstraint: NSLayoutConstraint!
     private var preferences: KeyboardPreferences
@@ -551,7 +560,11 @@ private final class KeyboardInputView: UIInputView {
         let insets = panelInsets
         // UIKit propagates any remaining bottom safe area into KeyboardView.
         keyboard.frame = bounds.inset(by: insets)
-        dockGlobe.isHidden = keyboard.showsGlobe || insets.bottom <= safeAreaInsets.bottom
+        // Compact landscape and fallback layouts have no separate system dock.
+        // Keep the switch in the app header there without moving any keys.
+        let hasDock = insets.bottom > safeAreaInsets.bottom
+        dockGlobe.isHidden = keyboard.showsGlobe || !hasDock
+        onHeaderGlobeChange?(!keyboard.showsGlobe && !hasDock)
         dockGlobe.frame = CGRect(x: 8, y: keyboard.frame.maxY, width: 68, height: insets.bottom)
     }
 
@@ -592,6 +605,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     let editor = PlaygroundTextView()
     private let inputController = UIInputViewController()
     private(set) var usingSystemKeyboard = false
+    private(set) var needsHeaderGlobe = false
     let writingArea = UIView()
     private let placeholder = UILabel()
     private let actions = UIStackView()
@@ -615,6 +629,9 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
             guard let self else { return }
             self.keyboard.showsGlobe = self.inputController.needsInputModeSwitchKey
             self.syncClipboardActivation()
+        }
+        inputView.onHeaderGlobeChange = { [weak self] needed in
+            if self?.needsHeaderGlobe != needed { self?.needsHeaderGlobe = needed }
         }
         configureGlobe(inputView.dockGlobe)
         editor.accessibilityIdentifier = "sample"
@@ -843,18 +860,19 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     }
 
     func configureGlobe(_ button: UIControl) {
-        button.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.keyboard.cancelDictation()
-            self.keyboard.setClipboardActive(false)
-            // Begin a fresh system input session so the document proxy gets
-            // the text and selection that are already in the practice editor.
-            self.editor.resignFirstResponder()
-            self.usingSystemKeyboard = true
-            self.editor.practiceController = nil
-            self.editor.autocorrectionType = .default
-            self.focus()
-        }, for: .touchUpInside)
+        button.addAction(UIAction { [weak self] _ in self?.useSystemKeyboard() }, for: .touchUpInside)
+    }
+
+    func useSystemKeyboard() {
+        keyboard.cancelDictation()
+        keyboard.setClipboardActive(false)
+        // Begin a fresh system input session so the document proxy gets
+        // the text and selection that are already in the practice editor.
+        editor.resignFirstResponder()
+        usingSystemKeyboard = true
+        editor.practiceController = nil
+        editor.autocorrectionType = .default
+        focus()
     }
 
     func returnToPlayground() {
