@@ -83,3 +83,28 @@ swiftc -O -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi
 ```
 
 The benchmark lowercases the source and compares suggestions without regard to case. Changing a typo only by capitalizing it still counts as a wrong replacement if the resulting word differs from the intended word. The clean-word count ignores changes in capitalization. These are synthetic errors on real sentences. They do not measure a person’s typing speed or intent. The simulator tests separately exercise actual key presses, capitalization, correction after the next word, cursor changes and undo.
+
+## Measure swipe recognition
+
+`Scripts/benchmark-swipes.sh` builds the Swift decoder with optimization on macOS. With no input file, it traces 20 original messages on two idealized QWERTY keyboards. A centered stroke and three variations on each word exercise aim errors, rounded turns, repeated letters, both copies of G and V and a five-key split gap. The controls are out-and-back movements on individual keys. The XCTest and UI suites cover actual keyboard placements, touch routing, spacing, alternatives and undo.
+
+For real gestures use the public [FUTO swipe dataset](https://huggingface.co/datasets/futo-org/swipe.futo.org) (MIT). Download only the sets you want to replay. Keep the recordings outside the repository. The app does not download data or record gestures.
+
+```bash
+data=$(mktemp -d)
+base=https://huggingface.co/datasets/futo-org/swipe.futo.org/resolve/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566
+curl -fsSL "$base/dev.jsonl" -o "$data/dev.jsonl"
+curl -fsSL "$base/test.jsonl" -o "$data/test.jsonl"
+curl -fsSL "$base/swipe-2/swipe2.jsonl" -o "$data/swipe2.jsonl"
+curl -fsSL "$base/swipe-3/swipe3.jsonl" -o "$data/swipe3.jsonl"
+curl -fsSL "$base/swipe-4/swipe4.jsonl" -o "$data/swipe4.jsonl"
+Scripts/benchmark-swipes.sh --revision d71b8b2 "$data/dev.jsonl"
+Scripts/benchmark-swipes.sh "$data/dev.jsonl"
+Scripts/benchmark-swipes.sh --no-context "$data/swipe4.jsonl"
+```
+
+The main collection uses Wikipedia sentences. For tuning, use `dev` and the informal and random words in `swipe3`. Reserve `test` and the conversational `swipe2` for evaluation. Use `--no-context` on both revisions for `swipe4`, where adjacent words were chosen to be confusable. The later collections include unfiltered input.
+
+- Replay maps normalized coordinates to a continuous ten-column, three-row QWERTY layout. The decoder receives the original sequence of positions. Only the preceding words of a matching prompt are available as context. This assumes a correct prefix and does not simulate errors carrying over between words.
+- Matching ignores case and surrounding punctuation, keeps internal apostrophes and skips unsupported characters. Single-letter prompts are controls. All other prompts count, including strokes returning nothing. The overall rate includes unknown words. The length, doubled-letter and layout rates use only the revision's swipe vocabulary, with no personal dictionary.
+- Compare median and 95th percentile timings on the same idle Mac. They cover the warm decoder call, excluding file parsing, extracting surrounding words and inserting text. These measurements do not capture gesture activation, device latency or human typing speed.

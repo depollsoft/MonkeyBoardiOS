@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Use one harness but each revision's own decoder, vocabulary and weights.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+revision=""
+if [[ "${1:-}" == --revision ]]; then
+    revision="$(git -C "$root" rev-parse --verify --end-of-options "${2:?Supply a Git revision}^{commit}")"
+    shift 2
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/monkeyboard-swipes.XXXXXX")"
+files=("$work/benchmark")
+cleanup() {
+    rm -f -- "${files[@]}"
+    rmdir "$work"
+}
+trap cleanup EXIT
+
+sources=(SwipeDecoder.swift EnglishPredictor.swift ContextModel.swift)
+resources=(English.txt ContextModel.bin EnglishPredictor.bin)
+if [[ -z "$revision" && -f "$root/Keyboard/SwipeModel.swift" ]] ||
+    { [[ -n "$revision" ]] && git -C "$root" cat-file -e "$revision:Keyboard/SwipeModel.swift" 2>/dev/null; }; then
+    sources+=(SwipeModel.swift)
+    resources+=(SwipeModel.bin)
+fi
+
+for name in "${sources[@]}" "${resources[@]}"; do
+    files+=("$work/$name")
+    if [[ -n "$revision" ]]; then
+        git -C "$root" show "$revision:Keyboard/$name" > "$work/$name"
+    else
+        cp "$root/Keyboard/$name" "$work/$name"
+    fi
+done
+
+swiftc -O -swift-version 6 "${sources[@]/#/$work/}" "$root/Scripts/benchmark-swipes.swift" -o "$work/benchmark"
+"$work/benchmark" "$@"

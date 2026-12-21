@@ -147,6 +147,17 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and inline dictation. After setup, quit MonkeyBoard. In another app, dictate twice, cancel once, and hide the keyboard mid-sentence. Check that the host stays in front and the microphone indicator clears between recordings.
 
+### Measure swipe typing
+
+On a Mac with Xcode, compare the current decoder with an earlier revision on the same gestures. The default run needs no downloads.
+
+```bash
+Scripts/benchmark-swipes.sh --revision d71b8b2
+Scripts/benchmark-swipes.sh
+```
+
+The benchmark reports the first choice, inclusion in the three suggestions, strokes returning no word, and decoder latency. It covers centered and imprecise gestures on continuous and split keyboards, plus short thumb rolls that should stay taps. Use `--verbose` for misses or `--no-context` for recognition without surrounding words. For [replay of recorded swipes](Keyboard/Words.md#measure-swipe-recognition), pass a local JSONL file.
+
 ### Measure dictation cleanup
 
 On a Mac with Xcode, compare the same examples on two revisions without switching branches.
