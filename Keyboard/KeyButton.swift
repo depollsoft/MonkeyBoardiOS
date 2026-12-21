@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 final class KeyButton: UIControl {
     let key: Key
@@ -46,7 +47,9 @@ final class KeyButton: UIControl {
     var holdMilliseconds = 300
     var showsPressPopup = true
     var onPaste: ((String) -> Void)?
-    private var pasteControl: UIPasteControl?
+    private(set) var pasteControl: UIPasteControl?
+    private(set) var allowsPaste = true
+    private var pasteControlNeedsWindowRefresh = false
     let inToolbar: Bool
     var onMoveCursor: ((Int) -> Void)?
 
@@ -94,8 +97,96 @@ final class KeyButton: UIControl {
 
     /// Preferred view to receive toolbar-strip touches routed to this button.
     var preferredToolbarHitTarget: UIView {
-        if let pasteControl, pasteControl.isEnabled { return pasteControl }
+        if let pasteControl, allowsPaste, pasteControl.isEnabled { return pasteControl }
         return self
+    }
+
+    static func makePasteConfiguration() -> UIPasteConfiguration {
+        var types = [String]()
+        var seen = Set<String>()
+        func append(_ identifiers: [String]) {
+            for identifier in identifiers where seen.insert(identifier).inserted {
+                types.append(identifier)
+            }
+        }
+        append(NSString.readableTypeIdentifiersForItemProvider)
+        append(NSURL.readableTypeIdentifiersForItemProvider)
+        append(NSAttributedString.readableTypeIdentifiersForItemProvider)
+        append([UTType.text.identifier, UTType.url.identifier])
+        return UIPasteConfiguration(acceptableTypeIdentifiers: types)
+    }
+
+    static func canLoadText(from provider: NSItemProvider) -> Bool {
+        provider.canLoadObject(ofClass: NSString.self)
+            || provider.canLoadObject(ofClass: NSURL.self)
+            || provider.canLoadObject(ofClass: NSAttributedString.self)
+            || provider.hasItemConformingToTypeIdentifier(UTType.text.identifier)
+            || provider.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+    }
+
+    private func makePasteControl() -> UIPasteControl {
+        let config = UIPasteControl.Configuration()
+        config.displayMode = .iconOnly
+        config.baseForegroundColor = .label
+        config.baseBackgroundColor = theme.usesAdaptiveMaterial ? Self.adaptivePasteColor : Self.classicCapColor
+        config.cornerRadius = inToolbar ? 9 : 12
+        let control = UIPasteControl(configuration: config)
+        // Keep the icon-only control compact and independent of Dynamic Type.
+        control.traitOverrides.preferredContentSizeCategory = inToolbar ? .small : .large
+        control.target = allowsPaste ? self : nil
+        control.isEnabled = allowsPaste
+        control.accessibilityLabel = "Paste"
+        control.accessibilityIdentifier = "pasteText"
+        return control
+    }
+
+    private func layoutPasteControl(_ control: UIPasteControl) {
+        if inToolbar {
+            let width = max(40, bounds.width)
+            let height = max(34, bounds.height)
+            control.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                   width: width, height: height)
+        } else {
+            let width = min(bounds.width, max(36, cap.bounds.width))
+            let height = min(bounds.height, max(36, cap.bounds.height))
+            control.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                   width: width, height: height)
+        }
+    }
+
+    /// Keeps UIPasteControl's enabled/lit-up state in sync with Full Access and external pasteboard updates.
+    func refreshPasteControl(allowsPaste: Bool, rebuildControl: Bool = false) {
+        guard key == .paste else { return }
+        let availabilityChanged = self.allowsPaste != allowsPaste
+        self.allowsPaste = allowsPaste
+        guard let existing = pasteControl else { return }
+        if !allowsPaste {
+            pasteControlNeedsWindowRefresh = false
+            existing.target = nil
+            existing.isEnabled = false
+            return
+        }
+        if rebuildControl || availabilityChanged {
+            if window == nil {
+                pasteControlNeedsWindowRefresh = true
+                existing.target = self
+                existing.isEnabled = true
+                return
+            }
+            guard !existing.isTracking else { return }
+            pasteControlNeedsWindowRefresh = false
+            existing.removeFromSuperview()
+            let replacement = makePasteControl()
+            addSubview(replacement)
+            pasteControl = replacement
+            if !bounds.isEmpty {
+                layoutPasteControl(replacement)
+            }
+            setNeedsLayout()
+        } else {
+            if existing.target !== self { existing.target = self }
+            if !existing.isEnabled { existing.isEnabled = true }
+        }
     }
 
     static func horizontalInset(forPitch pitch: CGFloat) -> CGFloat {
@@ -146,18 +237,8 @@ final class KeyButton: UIControl {
         icon.contentMode = .center
         cap.addSubview(icon)
         if key == .paste {
-            pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
-            let config = UIPasteControl.Configuration()
-            config.displayMode = .iconOnly
-            config.baseForegroundColor = .label
-            config.baseBackgroundColor = theme.usesAdaptiveMaterial ? Self.adaptivePasteColor : Self.classicCapColor
-            config.cornerRadius = inToolbar ? 9 : 12
-            let control = UIPasteControl(configuration: config)
-            // Keep the icon-only control compact and independent of Dynamic Type.
-            control.traitOverrides.preferredContentSizeCategory = inToolbar ? .small : .large
-            control.target = self
-            control.accessibilityLabel = "Paste"
-            control.accessibilityIdentifier = "pasteText"
+            pasteConfiguration = Self.makePasteConfiguration()
+            let control = makePasteControl()
             addSubview(control)
             pasteControl = control
             isAccessibilityElement = false
@@ -272,17 +353,7 @@ final class KeyButton: UIControl {
         // Match Apple's wider breathing gap between Shift and Z, and between M and Delete.
         cap.frame = computedCapRect(for: bounds)
         if let pasteControl {
-            if inToolbar {
-                let width = max(40, bounds.width)
-                let height = max(34, bounds.height)
-                pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
-                                            width: width, height: height)
-            } else {
-                let width = min(bounds.width, max(36, cap.bounds.width))
-                let height = min(bounds.height, max(36, cap.bounds.height))
-                pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
-                                            width: width, height: height)
-            }
+            layoutPasteControl(pasteControl)
         }
         let width = cap.bounds.width
         let height = cap.bounds.height
@@ -440,15 +511,122 @@ final class KeyButton: UIControl {
         }
     }
 
-    override func paste(itemProviders: [NSItemProvider]) {
-        guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return }
-        provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
-            let value = object as? String
-            Task { @MainActor in
-                guard let self, self.window != nil, let value, !value.isEmpty else { return }
-                self.onFeedback?()
-                self.onPaste?(value)
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha >= 0.01, self.point(inside: point, with: event) else {
+            return nil
+        }
+        if key == .paste, let pasteControl, allowsPaste, pasteControl.isEnabled {
+            return pasteControl
+        }
+        return super.hitTest(point, with: event)
+    }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        allowsPaste && itemProviders.contains(where: Self.canLoadText(from:))
+    }
+
+    static func loadPasteText(from itemProviders: [NSItemProvider]) async -> String? {
+        var parts = [String]()
+        parts.reserveCapacity(itemProviders.count)
+        for provider in itemProviders {
+            if let text = await loadText(from: provider), !text.isEmpty {
+                parts.append(text)
             }
+        }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: "\n")
+    }
+
+    private static func loadText(from provider: NSItemProvider) async -> String? {
+        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
+           provider.canLoadObject(ofClass: NSString.self),
+           let plain = await loadNSString(from: provider), !plain.isEmpty {
+            return plain
+        }
+        if provider.canLoadObject(ofClass: NSURL.self),
+           let url = await loadNSURLString(from: provider), !url.isEmpty {
+            return url
+        }
+        if provider.canLoadObject(ofClass: NSString.self),
+           let string = await loadNSString(from: provider), !string.isEmpty {
+            return string
+        }
+        if provider.canLoadObject(ofClass: NSAttributedString.self),
+           let attributed = await loadAttributedString(from: provider), !attributed.isEmpty {
+            return attributed
+        }
+        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
+           let url = await loadDataString(from: provider, typeIdentifier: UTType.url.identifier, asURL: true),
+           !url.isEmpty {
+            return url
+        }
+        if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier),
+           let text = await loadDataString(from: provider, typeIdentifier: UTType.text.identifier, asURL: false),
+           !text.isEmpty {
+            return text
+        }
+        return nil
+    }
+
+    private static func loadNSString(from provider: NSItemProvider) async -> String? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+                continuation.resume(returning: object as? String)
+            }
+        }
+    }
+
+    private static func loadNSURLString(from provider: NSItemProvider) async -> String? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                continuation.resume(returning: (object as? URL)?.absoluteString)
+            }
+        }
+    }
+
+    private static func loadAttributedString(from provider: NSItemProvider) async -> String? {
+        let raw: String? = await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSAttributedString.self) { object, _ in
+                continuation.resume(returning: (object as? NSAttributedString)?.string)
+            }
+        }
+        // Strip inline attachment placeholder characters (\u{FFFC}) when inserting into plain text.
+        return raw?.replacingOccurrences(of: "\u{FFFC}", with: "")
+    }
+
+    private static func loadDataString(from provider: NSItemProvider, typeIdentifier: String, asURL: Bool) async -> String? {
+        let data: Data? = await withCheckedContinuation { continuation in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+                continuation.resume(returning: data)
+            }
+        }
+        guard let data, !data.isEmpty else { return nil }
+        if asURL {
+            if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) {
+                if let list = plist as? [String], let first = list.first, !first.isEmpty {
+                    return first
+                }
+                if let text = plist as? String, !text.isEmpty {
+                    return text
+                }
+            }
+            if let url = URL(dataRepresentation: data, relativeTo: nil), !url.absoluteString.isEmpty {
+                return url.absoluteString
+            }
+        }
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8
+        }
+        return String(data: data, encoding: .utf16)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard allowsPaste, !itemProviders.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let value = await Self.loadPasteText(from: itemProviders),
+                  let self, self.window != nil, self.allowsPaste, !value.isEmpty else { return }
+            self.onFeedback?()
+            self.onPaste?(value)
         }
     }
 
@@ -503,6 +681,7 @@ final class KeyButton: UIControl {
             super.touchesBegan(touches, with: event)
             return
         }
+        if key == .paste && allowsPaste { return }
         guard isEnabled else { return }
         pruneStaleTracking(for: event)
         if inToolbar {
@@ -1123,17 +1302,32 @@ final class KeyButton: UIControl {
         super.willMove(toSuperview: newSuperview)
     }
 
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if key == .paste && window == nil {
+            pasteControlNeedsWindowRefresh = true
+        }
+    }
+
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
             cancelAllSecondaryStrokes()
             resetTracking()
+            if key == .paste {
+                pasteControlNeedsWindowRefresh = true
+            }
         }
         super.willMove(toWindow: newWindow)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { updateColor() }
+        if window != nil {
+            updateColor()
+            if key == .paste && pasteControlNeedsWindowRefresh {
+                refreshPasteControl(allowsPaste: allowsPaste, rebuildControl: true)
+            }
+        }
     }
 
     private func resetTracking(keepPressPopup: Bool = false) {
