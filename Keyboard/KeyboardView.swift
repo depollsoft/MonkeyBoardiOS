@@ -1185,8 +1185,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func cancelActiveTouchesForGesture() {
         resetStrokes()
-        pinchHandled = false
-        pinchBlockedByActiveSwipe = false
         buttons.forEach { $0.cancelAllTracking() }
         toolbarButtons.forEach { $0.cancelTracking(with: nil) }
         oneHandedButtons.forEach { $0.cancelTracking(with: nil) }
@@ -3304,7 +3302,7 @@ final class SplitPinchGestureRecognizer: UIGestureRecognizer {
 
     @discardableResult
     func handleTouchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) -> UIGestureRecognizer.State {
-        guard let view else { return .possible }
+        guard let view, trackedTouches.contains(where: { touches.contains($0) }) else { return .possible }
         for touch in trackedTouches where touches.contains(touch) {
             currentPoints[ObjectIdentifier(touch)] = touch.location(in: view)
         }
@@ -3339,6 +3337,7 @@ final class SplitPinchGestureRecognizer: UIGestureRecognizer {
 
     @discardableResult
     func handleTouchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) -> UIGestureRecognizer.State {
+        guard trackedTouches.contains(where: { touches.contains($0) }) else { return .possible }
         for touch in touches {
             trackedTouches.removeAll { $0 === touch }
             currentPoints.removeValue(forKey: ObjectIdentifier(touch))

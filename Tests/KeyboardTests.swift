@@ -9595,6 +9595,8 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(keyboard.handleSplitPinch(state: exitBegan, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
         XCTAssertEqual(keyboard.preferences.oneHanded, .off)
         XCTAssertTrue(keyboard.preferences.split)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
 
         // Narrow iPhone layout rejects pinch touches and never splits.
         let narrow = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
@@ -9625,10 +9627,18 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(recognizer.handleTouchesMoved([t1, t2], with: nil), .began)
         XCTAssertTrue(keyboard.handleSplitPinch(state: .began, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
         XCTAssertFalse(keyboard.preferences.split)
+        // Reversing outward within the same gesture must not flip split back on at .ended.
+        t1.pointInReference = CGPoint(x: 120, y: 150)
+        t2.pointInReference = CGPoint(x: 680, y: 150)
+        XCTAssertEqual(recognizer.handleTouchesMoved([t1, t2], with: nil), .changed)
         t1.stubPhase = .ended
         t2.stubPhase = .ended
         XCTAssertEqual(recognizer.handleTouchesEnded([t1, t2], with: nil), .ended)
-        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        XCTAssertFalse(
+            keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta),
+            "Pinch already applied at .began must not reverse on .ended"
+        )
+        XCTAssertFalse(keyboard.preferences.split)
         recognizer.reset()
 
         // Three fingers before commit yield to system multi-finger gestures.
@@ -9642,7 +9652,8 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(recognizer.handleTouchesBegan([g3], with: nil), .failed)
         recognizer.reset()
 
-        // Stale ended rollover touch is pruned so a new pinch pair still begins cleanly.
+        // Stale ended rollover touch is pruned so a new pinch pair begins cleanly, and delayed
+        // end/cancel callbacks for the pruned touch do not reset the replacement pair.
         let r1 = StubTouch(view: keyboard, point: CGPoint(x: 200, y: 150))
         let r2 = StubTouch(view: keyboard, point: CGPoint(x: 350, y: 150))
         let r3 = StubTouch(view: keyboard, point: CGPoint(x: 550, y: 150))
@@ -9652,6 +9663,8 @@ final class KeyboardToolsTests: XCTestCase {
         r1.stubPhase = .ended
         r3.stubPhase = .began
         XCTAssertEqual(recognizer.handleTouchesBegan([r3], with: nil), .possible)
+        XCTAssertEqual(recognizer.handleTouchesEnded([r1], with: nil), .possible)
+        XCTAssertEqual(recognizer.handleTouchesCancelled([r1], with: nil), .possible)
         r2.stubPhase = .moved
         r3.stubPhase = .moved
         r2.pointInReference = CGPoint(x: 320, y: 150)
@@ -9659,6 +9672,7 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(recognizer.handleTouchesMoved([r2, r3], with: nil), .began)
         XCTAssertTrue(keyboard.handleSplitPinch(state: .began, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
         XCTAssertTrue(keyboard.preferences.split)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
         recognizer.reset()
     }
 
