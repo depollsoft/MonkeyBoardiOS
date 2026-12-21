@@ -2089,6 +2089,72 @@ final class SwipeTests: XCTestCase {
         return trace
     }
 
+    func testOffCenterSwipesAcrossKeyboardWidths() throws {
+        for width in [390.0, 801.0, 951.0] {
+            let keys = geometry(width)
+            let decoder = SwipeDecoder(keys: keys)
+            let pitch = keys[0].1.width
+            var misses = [String]()
+            // Touch down or lift just across the border with a neighbor.
+            // For example, "hello" ends nearer P than O, also plausible for "help".
+            for (target, start, end) in [
+                ("as", 0.0, 0.64), ("hello", 0, 0.64), ("words", 0, 0.64),
+                ("of", -0.58, 0), ("have", -0.58, 0)
+            ] {
+                var path = [CGPoint]()
+                for letter in target {
+                    let frame = try XCTUnwrap(keys.first { $0.0 == String(letter) }).1
+                    let point = CGPoint(x: frame.midX, y: frame.midY)
+                    if let last = path.last {
+                        if last == point { continue }
+                        for fraction in [0.25, 0.5, 0.75] {
+                            path.append(CGPoint(x: last.x + fraction * (point.x - last.x),
+                                                y: last.y + fraction * (point.y - last.y)))
+                        }
+                    }
+                    path.append(point)
+                }
+                path[0].x += pitch * start
+                path[path.count - 1].x += pitch * end
+                let matches = decoder.candidates(for: path)
+                XCTAssertTrue(matches.contains(target), "\(width) \(target) -> \(matches)")
+                if matches.first != target { misses.append(target) }
+            }
+            XCTAssertLessThanOrEqual(misses.count, 1, "Off-center misses on \(width): \(misses)")
+        }
+    }
+
+    func testSwipeModelCanBeShedWithoutLosingGeometryOrReloadingOnTouch() {
+        let keys = geometry(390)
+        let decoder = SwipeDecoder(keys: keys)
+        let path = gesture("hello", keys: keys)
+        weak var previous: SwipeModel?
+        previous = SwipeLexicon.shared.swipeModel
+        XCTAssertNotNil(previous)
+        SwipeLexicon.dropPredictor()
+        XCTAssertNil(previous)
+        XCTAssertEqual(decoder.candidates(for: path).first, "hello")
+        XCTAssertNil(SwipeLexicon.shared.swipeModel)
+        SwipeLexicon.warmUp()
+        XCTAssertNotNil(SwipeLexicon.shared.swipeModel)
+        XCTAssertEqual(decoder.candidates(for: path).first, "hello")
+    }
+
+    func testSwipeModelAlignmentAndInvalidInput() throws {
+        XCTAssertNil(SwipeModel(data: Data("MKS1".utf8)))
+        let model = try XCTUnwrap(SwipeLexicon.shared.swipeModel)
+        XCTAssertNil(model.predict([], split: false))
+        XCTAssertNil(model.predict([.zero, .zero], split: false))
+        let path = [CGPoint(x: 6, y: 1.5), CGPoint(x: 2.5, y: 0.5),
+                    CGPoint(x: 9, y: 1.5), CGPoint(x: 8.5, y: 0.5)]
+        let prediction = try XCTUnwrap(model.predict(path, split: false))
+        // Independent forward sum on the exported PyTorch weights.
+        XCTAssertEqual(prediction.cost(for: "hello"), 0.05245, accuracy: 0.001)
+        XCTAssertEqual(prediction.cost(for: "hello"), prediction.cost(for: "helo"))
+        XCTAssertLessThan(prediction.cost(for: "hello"), prediction.cost(for: "help"))
+        XCTAssertEqual(prediction.likelyEnd, Int(Character("o").asciiValue! - 97))
+    }
+
     func testRecognitionAcrossDisplays() {
         XCTAssertGreaterThan(SwipeLexicon.shared.buckets.reduce(0) { $0 + $1.count }, 45_000)
         for width in [390.0, 466, 669, 951, 1194] {

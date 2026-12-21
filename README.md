@@ -50,7 +50,7 @@ Toolbar is the default for new installs. Existing choices are preserved. Outer e
 2. Lift to insert the best match. Swipe again to start a new word with a space between them. Tap punctuation to attach it directly to the word.
 3. Tap an alternative above the digits to replace the word. Immediately tap Delete to undo the whole swipe. Once you move the cursor or type more, Delete returns to normal.
 
-Swipe typing runs locally and is enabled by default. It matches the path against a [frequency-ranked English word list](Keyboard/Words.md) and scores candidates against the surrounding words before and after the cursor using an on-device context model. Words with identical paths, such as “to” and “too”, use sentence context first and keep alternatives in the suggestion bar. Type unusual names, code and unlisted words with regular taps.
+Swipe typing runs locally and is enabled by default. It combines the shape of the path with an [on-device model of finger movement](Keyboard/Words.md#swipe-gesture-model). When the field allows correction, words before and after the cursor help rank the matches. Words with identical paths, such as “to” and “too”, use sentence context first and keep alternatives in the suggestion bar. Type unusual names, code and unlisted words with regular taps.
 
 Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. At the start of a sentence, typing “Lets” and pressing Space gives you “Let's”. In “she lets me”, the verb stays unchanged. For more ambiguous words, the keyboard can wait one word for context. Typing “Ill be” and pressing Space gives you “I'll be”, while “I feel ill” stays as typed. In “I think its a” the next word helps the keyboard restore “it's”. It keeps “its” in “its own”. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
 
@@ -147,6 +147,17 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and inline dictation. After setup, quit MonkeyBoard. In another app, dictate twice, cancel once, and hide the keyboard mid-sentence. Check that the host stays in front and the microphone indicator clears between recordings.
 
+### Measure swipe typing
+
+On a Mac with Xcode, compare the current decoder with an earlier revision on the same gestures. The default run needs no downloads.
+
+```bash
+Scripts/benchmark-swipes.sh --revision d71b8b2
+Scripts/benchmark-swipes.sh
+```
+
+The benchmark reports the first choice, inclusion in the three suggestions, strokes returning no word, and decoder latency. It covers centered and imprecise gestures on continuous and split keyboards, plus short thumb rolls that should stay taps. Use `--vocabulary` for 24,000 gestures, `--verbose` for misses or `--no-context` for recognition without surrounding words. For [replay of recorded swipes](Keyboard/Words.md#measure-swipe-recognition), pass a local JSONL file.
+
 ### Measure dictation cleanup
 
 On a Mac with Xcode, compare the same examples on two revisions without switching branches.
@@ -167,6 +178,6 @@ An exact match includes capitalization, punctuation and line breaks. Word edits 
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
-The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. The bundled context model in `Keyboard/ContextModel.bin` combines Google Books Ngram data (CC BY 3.0), SymSpell's bigram dictionary (MIT) and frequency estimates from English conversations in Topical-Chat. The compact word predictor in `Keyboard/EnglishPredictor.bin` uses the same English vocabulary and Topical-Chat training split, plus original short message examples. See [Keyboard/Words.md](Keyboard/Words.md) for sources, rebuild instructions and benchmarks.
+The English word list in `Keyboard/English.txt` is adapted from FrequencyWords and stays under CC BY-SA 4.0. The bundled context model in `Keyboard/ContextModel.bin` combines Google Books Ngram data (CC BY 3.0), SymSpell's bigram dictionary (MIT) and frequency estimates from English conversations in Topical-Chat. The compact word predictor in `Keyboard/EnglishPredictor.bin` uses the same English vocabulary and Topical-Chat training split, plus original short message examples. The swipe model trains on [FUTO swipe recordings](https://huggingface.co/datasets/futo-org/swipe.futo.org) (MIT) and simulated paths through the English vocabulary. See [Keyboard/Words.md](Keyboard/Words.md) for sources, rebuild instructions and benchmarks.
 
 The offline picker uses [Unicode Emoji 17.0](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt) and [CLDR 48 English annotations](https://raw.githubusercontent.com/unicode-org/cldr-json/48.0.0/cldr-json/cldr-annotations-full/annotations/en/annotations.json). To rebuild `Keyboard/Emoji.txt`, download those files and the [Unicode license](https://www.unicode.org/license.txt) as `emoji-test.txt`, `annotations.json` and `license.txt` in one folder. Run `python3 Scripts/prepare-emoji.py path/to/folder`. The generated resource includes the license.
