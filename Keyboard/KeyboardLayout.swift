@@ -82,6 +82,27 @@ struct KeyboardLayout {
         return numberRow ? base : base - (compactHeight ? 26 : 34)
     }
 
+    // A local UIInputView covers the whole panel. The keyboard service gives an
+    // extension only the inner rectangle. Keep iOS's outer margins out of the
+    // keyboard's bounds, so hit testing and swipe coordinates match as well.
+    static func playgroundInsets(display: CGSize, compactHeight: Bool, showsGlobe: Bool,
+                                  safeArea: UIEdgeInsets) -> UIEdgeInsets {
+        // Measured on iOS 27. The landscape keyboard is centered between the
+        // side controls, even on the wide Duo where the height class is regular.
+        if display.width > display.height {
+            let side = max(75, safeArea.left, safeArea.right)
+            return UIEdgeInsets(top: compactHeight ? 0 : 7, left: side,
+                                bottom: compactHeight ? safeArea.bottom : 16, right: side)
+        }
+        if showsGlobe {
+            // Both Duo displays carry the globe in the bottom key row. The
+            // upright inner display also leaves room below it for the home bar.
+            return UIEdgeInsets(top: 5, left: 7, bottom: display.width >= 640 ? 70 : 32, right: 7)
+        }
+        // A regular phone puts the system switcher in a separate dock.
+        return UIEdgeInsets(top: 17, left: 0, bottom: safeArea.bottom + 41, right: 0)
+    }
+
     let size: CGSize
     let layer: Layer
     let showsGlobe: Bool

@@ -21,6 +21,29 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    func testPlaygroundMatchesInstalledKeyboardBoundsAndSafeArea() {
+        // iOS 27.1 Duo and iOS 27.0 iPhone 18 Pro, with the standard height.
+        let cases: [(display: CGSize, compact: Bool, globe: Bool, safeBottom: CGFloat,
+                     installed: CGRect, panelHeight: CGFloat, innerBottom: CGFloat)] = [
+            (CGSize(width: 951, height: 669), false, true, 34, CGRect(x: 75, y: 398, width: 801, height: 255), 278, 18),
+            (CGSize(width: 466, height: 678), false, true, 34, CGRect(x: 7, y: 391, width: 452, height: 255), 292, 2),
+            (CGSize(width: 669, height: 951), false, true, 34, CGRect(x: 7, y: 626, width: 655, height: 255), 330, 0),
+            (CGSize(width: 402, height: 874), false, false, 34, CGRect(x: 0, y: 544, width: 402, height: 255), 347, 0),
+            (CGSize(width: 874, height: 402), true, false, 20, CGRect(x: 75, y: 174, width: 724, height: 208), 228, 0)
+        ]
+        for sample in cases {
+            let safe = UIEdgeInsets(top: 0, left: 0, bottom: sample.safeBottom, right: 0)
+            let insets = KeyboardLayout.playgroundInsets(display: sample.display, compactHeight: sample.compact,
+                                                        showsGlobe: sample.globe, safeArea: safe)
+            let height = KeyboardLayout.preferredHeight(width: sample.installed.width, compactHeight: sample.compact)
+                + insets.top + insets.bottom
+            let panel = CGRect(x: 0, y: sample.display.height - height, width: sample.display.width, height: height)
+            XCTAssertEqual(panel.height, sample.panelHeight)
+            XCTAssertEqual(panel.inset(by: insets), sample.installed)
+            XCTAssertEqual(max(0, safe.bottom - insets.bottom), sample.innerBottom)
+        }
+    }
+
     func testWideKeyboardUsesTheSystemWidthOnce() {
         for width in [640.0, 669, 801, 951, 1024] {
             for page in [Layer.letters, .symbols, .more] {
@@ -3897,6 +3920,32 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(recognizer.direction, -1)
         XCTAssertTrue(keyboard.handleToolbarSwipe(state: gutterState, direction: recognizer.direction))
         XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+    }
+
+    @MainActor
+    func testSwipeUsesDeliveredTouchWhenCoalescedSamplesAreEmpty() {
+        final class EmptySamplesEvent: UIEvent {
+            override func coalescedTouches(for touch: UITouch) -> [UITouch]? { [] }
+        }
+
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 801, height: 237, host: host)
+        keyboard.startEditing()
+        let t = button(.text("t"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let touch = StubTouch(view: keyboard, point: CGPoint(x: t.frame.midX, y: t.frame.midY))
+        let event = EmptySamplesEvent()
+        touch.stubPhase = .began
+        t.touchesBegan([touch], with: event)
+        touch.stubPhase = .moved
+        touch.pointInReference.x = keyboard.bounds.midX
+        t.touchesMoved([touch], with: event)
+        touch.stubPhase = .ended
+        touch.pointInReference.x = o.frame.midX
+        t.touchesEnded([touch], with: event)
+        XCTAssertEqual(host.beforeCursor, "to")
     }
 
     @MainActor
@@ -9647,6 +9696,341 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(switchButton.isHidden)
     }
 
+    @MainActor
+    func testSplitPinchGestureOverLetterKeysWithSwipeEnabled() async throws {
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.showsGlobe = true
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+
+        if !keyboard.preferences.split {
+            XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+            keyboard.layoutIfNeeded()
+        }
+        XCTAssertTrue(keyboard.preferences.split)
+        XCTAssertTrue(keyboard.preferences.swipe)
+
+        let recognizer = try XCTUnwrap(keyboard.pinchRecognizer)
+        XCTAssertTrue(recognizer.cancelsTouchesInView)
+
+        // 1. Wide split pinch over letter keys (F and J, ~395pt span): both thumbs cross KeyButton's
+        //    swipe activation threshold (~16pt each) BEFORE the pinch crosses its merge threshold (~28pt each).
+        //    The gesture must still merge cleanly without inserting any swiped word or tapped key.
+        let splitButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let splitF = try XCTUnwrap(splitButtons.first { $0.key == .text("f") })
+        let splitJ = try XCTUnwrap(splitButtons.first { $0.key == .text("j") })
+        let startF = CGPoint(x: splitF.frame.midX, y: splitF.frame.midY)
+        let startJ = CGPoint(x: splitJ.frame.midX, y: splitJ.frame.midY)
+        let touchF = StubTouch(view: keyboard, point: startF)
+        let touchJ = StubTouch(view: keyboard, point: startJ)
+        touchF.stubPhase = .began
+        touchJ.stubPhase = .began
+
+        splitF.touchesBegan([touchF], with: nil)
+        splitJ.touchesBegan([touchJ], with: nil)
+        XCTAssertEqual(recognizer.processPairBegan(first: startF, second: startJ), .possible)
+
+        // Both fingers move 18pt inward (past KeyButton's 11-14pt swipe start threshold).
+        let midF = CGPoint(x: startF.x + 18, y: startF.y)
+        let midJ = CGPoint(x: startJ.x - 18, y: startJ.y)
+        touchF.stubPhase = .moved
+        touchJ.stubPhase = .moved
+        touchF.pointInReference = midF
+        touchJ.pointInReference = midJ
+        splitF.touchesMoved([touchF], with: nil)
+        splitJ.touchesMoved([touchJ], with: nil)
+        XCTAssertEqual(recognizer.processPairMoved(first: midF, second: midJ), .possible)
+
+        // Continue inward to 28pt per thumb (delta = -56pt, scale ~= 0.86 on 801pt split keyboard).
+        let endF = CGPoint(x: startF.x + 28, y: startF.y)
+        let endJ = CGPoint(x: startJ.x - 28, y: startJ.y)
+        touchF.pointInReference = endF
+        touchJ.pointInReference = endJ
+        splitF.touchesMoved([touchF], with: nil)
+        splitJ.touchesMoved([touchJ], with: nil)
+        let mergeBegan = recognizer.processPairMoved(first: endF, second: endJ)
+        XCTAssertEqual(mergeBegan, .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: mergeBegan, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertFalse(keyboard.preferences.split, "Two-thumb pinch over letter keys must merge split keyboard")
+        touchF.stubPhase = .cancelled
+        touchJ.stubPhase = .cancelled
+        splitF.touchesCancelled([touchF], with: nil)
+        splitJ.touchesCancelled([touchJ], with: nil)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.beforeCursor, "", "Pinch merge must cancel active key/swipe touches without typing")
+
+        // 2. Wide unsplit spread over letter keys (D and K, ~395pt span): both thumbs activate swipe
+        //    on the way out, then cross the spread threshold (~28pt each, scale ~= 1.14) and split.
+        let mergedButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let mergedD = try XCTUnwrap(mergedButtons.first { $0.key == .text("d") })
+        let mergedK = try XCTUnwrap(mergedButtons.first { $0.key == .text("k") })
+        let startD = CGPoint(x: mergedD.frame.midX, y: mergedD.frame.midY)
+        let startK = CGPoint(x: mergedK.frame.midX, y: mergedK.frame.midY)
+        let touchD = StubTouch(view: keyboard, point: startD)
+        let touchK = StubTouch(view: keyboard, point: startK)
+        touchD.stubPhase = .began
+        touchK.stubPhase = .began
+
+        mergedD.touchesBegan([touchD], with: nil)
+        mergedK.touchesBegan([touchK], with: nil)
+        XCTAssertEqual(recognizer.processPairBegan(first: startD, second: startK), .possible)
+
+        let midD = CGPoint(x: startD.x - 18, y: startD.y)
+        let midK = CGPoint(x: startK.x + 18, y: startK.y)
+        touchD.stubPhase = .moved
+        touchK.stubPhase = .moved
+        touchD.pointInReference = midD
+        touchK.pointInReference = midK
+        mergedD.touchesMoved([touchD], with: nil)
+        mergedK.touchesMoved([touchK], with: nil)
+        XCTAssertEqual(recognizer.processPairMoved(first: midD, second: midK), .possible)
+
+        let endD = CGPoint(x: startD.x - 28, y: startD.y)
+        let endK = CGPoint(x: startK.x + 28, y: startK.y)
+        touchD.pointInReference = endD
+        touchK.pointInReference = endK
+        mergedD.touchesMoved([touchD], with: nil)
+        mergedK.touchesMoved([touchK], with: nil)
+        let splitBegan = recognizer.processPairMoved(first: endD, second: endK)
+        XCTAssertEqual(splitBegan, .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: splitBegan, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertTrue(keyboard.preferences.split, "Two-thumb spread over letter keys must split merged keyboard")
+        touchD.stubPhase = .cancelled
+        touchK.stubPhase = .cancelled
+        mergedD.touchesCancelled([touchD], with: nil)
+        mergedK.touchesCancelled([touchK], with: nil)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.beforeCursor, "", "Spread split must cancel active key/swipe touches without typing")
+
+        // 3. Staggered pinch start: thumb 1 lands early and drifts 16pt (just past swipe threshold
+        //    but under full word-swipe travel) before thumb 2 lands -> pinch still merges cleanly.
+        let staggeredButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let stagF = try XCTUnwrap(staggeredButtons.first { $0.key == .text("f") })
+        let stagJ = try XCTUnwrap(staggeredButtons.first { $0.key == .text("j") })
+        let stagStartJ = CGPoint(x: stagJ.frame.midX, y: stagJ.frame.midY)
+        let stagStartF = CGPoint(x: stagF.frame.midX, y: stagF.frame.midY)
+        let stagTouchJ = StubTouch(view: keyboard, point: stagStartJ)
+        stagTouchJ.stubPhase = .began
+        stagJ.touchesBegan([stagTouchJ], with: nil)
+        let stagDriftJ = CGPoint(x: stagStartJ.x - 16, y: stagStartJ.y)
+        stagTouchJ.stubPhase = .moved
+        stagTouchJ.pointInReference = stagDriftJ
+        stagJ.touchesMoved([stagTouchJ], with: nil)
+        XCTAssertEqual(recognizer.processPairBegan(first: stagDriftJ, second: stagStartF), .possible)
+        let stagEnded = recognizer.processPairEnded(
+            first: CGPoint(x: stagDriftJ.x - 28, y: stagDriftJ.y),
+            second: CGPoint(x: stagStartF.x + 28, y: stagStartF.y)
+        )
+        XCTAssertEqual(stagEnded, .recognized, "Fast pinch reaching threshold on lift must recognize")
+        XCTAssertTrue(keyboard.handleSplitPinch(state: stagEnded, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertFalse(keyboard.preferences.split)
+        recognizer.reset()
+        keyboard.layoutIfNeeded()
+
+        // 4. Genuine active word swipe blocks pinch when second finger lands for rollover typing.
+        XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        keyboard.layoutIfNeeded()
+        let rolloverButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let rollT = try XCTUnwrap(rolloverButtons.first { $0.key == .text("t") })
+        let rollH = try XCTUnwrap(rolloverButtons.first { $0.key == .text("h") })
+        let rollTouch = StubTouch(view: keyboard, point: CGPoint(x: rollT.frame.midX, y: rollT.frame.midY))
+        rollTouch.stubPhase = .began
+        rollT.touchesBegan([rollTouch], with: nil)
+        rollTouch.stubPhase = .moved
+        rollTouch.pointInReference = CGPoint(x: rollH.frame.midX, y: rollH.frame.midY)
+        rollT.touchesMoved([rollTouch], with: nil)
+        XCTAssertEqual(
+            recognizer.processPairBegan(
+                first: CGPoint(x: rollH.frame.midX, y: rollH.frame.midY),
+                second: CGPoint(x: rollT.frame.midX, y: rollT.frame.midY)
+            ),
+            .failed,
+            "Active mid-word swipe must block pinch when second finger lands"
+        )
+        // Once the swipe touch enters .ended (e.g. same UIEvent as a fresh pinch), it must not block.
+        rollTouch.stubPhase = .ended
+        recognizer.reset()
+        XCTAssertEqual(
+            recognizer.processPairBegan(
+                first: CGPoint(x: rollT.frame.midX, y: rollT.frame.midY),
+                second: CGPoint(x: rollH.frame.midX, y: rollH.frame.midY)
+            ),
+            .possible,
+            "An already-ended swipe touch awaiting touchesEnded must not block a fresh pinch pair"
+        )
+        rollT.cancelAllTracking()
+        recognizer.reset()
+
+        // 5. False-positive guards: stationary anchor + one-finger drag, parallel drag, small drift,
+        //    and wrong direction must all stay .possible.
+        XCTAssertEqual(recognizer.processPairBegan(first: CGPoint(x: 150, y: 150), second: CGPoint(x: 550, y: 150)), .possible)
+        // Stationary left thumb while right thumb drags 90pt inward.
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 150, y: 150), second: CGPoint(x: 460, y: 150)), .possible)
+        // Parallel two-finger drag (both moving right, shrinking span by 60pt).
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 240, y: 150), second: CGPoint(x: 580, y: 150)), .possible)
+        // Small rollover drift (10pt each).
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 160, y: 150), second: CGPoint(x: 540, y: 150)), .possible)
+        // Wrong direction (spreading when already split).
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 110, y: 150), second: CGPoint(x: 590, y: 150)), .possible)
+        XCTAssertTrue(keyboard.preferences.split)
+        recognizer.reset()
+
+        // 6. External recognizers cannot prevent SplitPinchGestureRecognizer; subview controls
+        //    (grid key, toolbar key, globe, toolbar action, one-handed rail, suggestion) allow it.
+        let externalRecognizer = UIPinchGestureRecognizer()
+        let externalView = UIView()
+        externalView.addGestureRecognizer(externalRecognizer)
+        XCTAssertFalse(recognizer.canBePrevented(by: externalRecognizer))
+        XCTAssertTrue(recognizer.canPrevent(externalRecognizer))
+        XCTAssertTrue(recognizer.canBePrevented(by: keyboard.toolbarSwipeRecognizer))
+        XCTAssertFalse(recognizer.canPrevent(keyboard.toolbarSwipeRecognizer))
+        XCTAssertTrue(keyboard.gestureRecognizer(recognizer, shouldRecognizeSimultaneouslyWith: externalRecognizer))
+        XCTAssertFalse(keyboard.gestureRecognizer(recognizer, shouldRecognizeSimultaneouslyWith: keyboard.toolbarSwipeRecognizer))
+
+        let settingsControl = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityLabel == "Keyboard settings" } as? UIControl)
+        let voiceButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .voice })
+        let globeButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .globe })
+        let gridQ = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("q") })
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+
+        let activeSettingsTouch = StubTouch(view: keyboard, point: CGPoint(x: settingsControl.frame.midX, y: settingsControl.frame.midY))
+        activeSettingsTouch.stubPhase = .began
+        settingsControl.touchesBegan([activeSettingsTouch], with: nil)
+        XCTAssertTrue(settingsControl.gestureRecognizerShouldBegin(recognizer))
+        settingsControl.touchesCancelled([activeSettingsTouch], with: nil)
+
+        let activeVoiceTouch = StubTouch(view: keyboard, point: CGPoint(x: voiceButton.frame.midX, y: voiceButton.frame.midY))
+        activeVoiceTouch.stubPhase = .began
+        voiceButton.touchesBegan([activeVoiceTouch], with: nil)
+        XCTAssertTrue(voiceButton.gestureRecognizerShouldBegin(recognizer))
+        voiceButton.touchesCancelled([activeVoiceTouch], with: nil)
+
+        XCTAssertTrue(globeButton.gestureRecognizerShouldBegin(recognizer))
+
+        let activeQTouch = StubTouch(view: keyboard, point: CGPoint(x: gridQ.frame.midX, y: gridQ.frame.midY))
+        activeQTouch.stubPhase = .began
+        gridQ.touchesBegan([activeQTouch], with: nil)
+        XCTAssertTrue(gridQ.gestureRecognizerShouldBegin(recognizer))
+        gridQ.touchesCancelled([activeQTouch], with: nil)
+
+        host.beforeCursor = "hel"
+        keyboard.sync(cursorMoved: true)
+        await bar.pendingUpdate()
+        let suggestionButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "hello" })
+        let sugFrame = keyboard.convert(suggestionButton.bounds, from: suggestionButton)
+        let activeSugTouch = StubTouch(view: keyboard, point: CGPoint(x: sugFrame.midX, y: sugFrame.midY))
+        activeSugTouch.stubPhase = .began
+        suggestionButton.touchesBegan([activeSugTouch], with: nil)
+        XCTAssertTrue(suggestionButton.gestureRecognizerShouldBegin(recognizer))
+        suggestionButton.touchesCancelled([activeSugTouch], with: nil)
+
+        // One-handed wide mode: side-rail controls allow spread recognizer, spread exits to split,
+        // while pinch-in stays ignored.
+        keyboard.setOneHanded(.right)
+        keyboard.layoutIfNeeded()
+        let expandButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.expand" } as? UIControl)
+        let activeExpandTouch = StubTouch(view: keyboard, point: CGPoint(x: expandButton.frame.midX, y: expandButton.frame.midY))
+        activeExpandTouch.stubPhase = .began
+        expandButton.touchesBegan([activeExpandTouch], with: nil)
+        XCTAssertTrue(expandButton.gestureRecognizerShouldBegin(recognizer))
+        expandButton.touchesCancelled([activeExpandTouch], with: nil)
+
+        XCTAssertEqual(recognizer.processPairBegan(first: CGPoint(x: 520, y: 150), second: CGPoint(x: 700, y: 150)), .possible)
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 560, y: 150), second: CGPoint(x: 660, y: 150)), .possible)
+        let exitBegan = recognizer.processPairMoved(first: CGPoint(x: 495, y: 150), second: CGPoint(x: 725, y: 150))
+        XCTAssertEqual(exitBegan, .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: exitBegan, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+        XCTAssertTrue(keyboard.preferences.split)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
+
+        // Narrow iPhone layout rejects pinch touches and never splits.
+        let narrow = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        narrow.persistsPreferences = false
+        narrow.layoutIfNeeded()
+        let narrowTouch = StubTouch(view: narrow, point: CGPoint(x: 100, y: 150))
+        XCTAssertFalse(narrow.gestureRecognizer(narrow.pinchRecognizer, shouldReceive: narrowTouch))
+        XCTAssertFalse(narrow.canApplyPinch(scale: 1.5, distanceDelta: 80))
+
+        // 7. Direct touch lifecycle on SplitPinchGestureRecognizer:
+        //    rollover ending touch is pruned when a fresh pinch begins, 3-finger touch fails cleanly,
+        //    and handleTouchesBegan/Moved/Ended drive state transitions end-to-end.
+        keyboard.setOneHanded(.off)
+        if !keyboard.preferences.split {
+            XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        }
+        keyboard.layoutIfNeeded()
+        recognizer.reset()
+        let t1 = StubTouch(view: keyboard, point: CGPoint(x: 200, y: 150))
+        let t2 = StubTouch(view: keyboard, point: CGPoint(x: 600, y: 150))
+        t1.stubPhase = .began
+        t2.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([t1, t2], with: nil), .possible)
+        t1.stubPhase = .moved
+        t2.stubPhase = .moved
+        t1.pointInReference = CGPoint(x: 230, y: 150)
+        t2.pointInReference = CGPoint(x: 570, y: 150)
+        XCTAssertEqual(recognizer.handleTouchesMoved([t1, t2], with: nil), .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: .began, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertFalse(keyboard.preferences.split)
+        // Reversing outward within the same gesture must not flip split back on at .ended.
+        t1.pointInReference = CGPoint(x: 120, y: 150)
+        t2.pointInReference = CGPoint(x: 680, y: 150)
+        XCTAssertEqual(recognizer.handleTouchesMoved([t1, t2], with: nil), .changed)
+        t1.stubPhase = .ended
+        t2.stubPhase = .ended
+        XCTAssertEqual(recognizer.handleTouchesEnded([t1, t2], with: nil), .ended)
+        XCTAssertFalse(
+            keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta),
+            "Pinch already applied at .began must not reverse on .ended"
+        )
+        XCTAssertFalse(keyboard.preferences.split)
+        recognizer.reset()
+
+        // Three fingers before commit yield to system multi-finger gestures.
+        let g1 = StubTouch(view: keyboard, point: CGPoint(x: 200, y: 150))
+        let g2 = StubTouch(view: keyboard, point: CGPoint(x: 400, y: 150))
+        let g3 = StubTouch(view: keyboard, point: CGPoint(x: 600, y: 150))
+        g1.stubPhase = .began
+        g2.stubPhase = .began
+        g3.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([g1, g2], with: nil), .possible)
+        XCTAssertEqual(recognizer.handleTouchesBegan([g3], with: nil), .failed)
+        recognizer.reset()
+
+        // Stale ended rollover touch is pruned so a new pinch pair begins cleanly, and delayed
+        // end/cancel callbacks for the pruned touch do not reset the replacement pair.
+        let r1 = StubTouch(view: keyboard, point: CGPoint(x: 200, y: 150))
+        let r2 = StubTouch(view: keyboard, point: CGPoint(x: 350, y: 150))
+        let r3 = StubTouch(view: keyboard, point: CGPoint(x: 550, y: 150))
+        r1.stubPhase = .began
+        r2.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([r1, r2], with: nil), .possible)
+        r1.stubPhase = .ended
+        r3.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([r3], with: nil), .possible)
+        XCTAssertEqual(recognizer.handleTouchesEnded([r1], with: nil), .possible)
+        XCTAssertEqual(recognizer.handleTouchesCancelled([r1], with: nil), .possible)
+        r2.stubPhase = .moved
+        r3.stubPhase = .moved
+        r2.pointInReference = CGPoint(x: 320, y: 150)
+        r3.pointInReference = CGPoint(x: 580, y: 150)
+        XCTAssertEqual(recognizer.handleTouchesMoved([r2, r3], with: nil), .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: .began, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertTrue(keyboard.preferences.split)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
+    }
+
     func testOneHandedClosedAndOpenDuoSafeAreaParity() throws {
         // On a closed Duo (466 pt), the companion app has a 84 pt right safe area for the top vertical bar
         // while the installed extension has 0. One-handed layout must be identical in both.
@@ -10022,5 +10406,316 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(ContextLanguageModel.shared.nextWordPredictions(in: contextBefore, limit: 5), nextBefore)
         XCTAssertEqual(SwipeLexicon.shared.completions(forPrefix: "th", limit: 5).map(\.word), swipeBefore.map(\.word))
         XCTAssertEqual(EmojiCatalog.shared.search("monkey"), emojiBefore)
+    }
+}
+
+@MainActor
+final class PhraseLearningTests: XCTestCase {
+    private func context(_ text: String, after: String = "") throws -> WordContext {
+        try XCTUnwrap(WordContext(before: text, after: after, selected: false, shift: .off))
+    }
+
+    private func makeLearning(at url: URL = URL.temporaryDirectory.appending(path: UUID().uuidString)) throws -> PhraseLearning {
+        let suite = "PhraseLearningTests." + url.lastPathComponent
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return PhraseLearning(url: url, defaults: defaults)
+    }
+
+    func testRepeatedPhrasesPredictWordsAndCompletionsInContext() throws {
+        let learning = try makeLearning()
+        defer { try? learning.setEnabled(false) }
+        let engine = Completions(phraseLearning: learning)
+        learning.edit(inserting: "Afternoon coffee break.")
+        XCTAssertEqual(learning.suggestions(for: try context("afternoon ")), [])
+        learning.edit(inserting: "afternoon coffee break ")
+        for _ in 0..<3 { learning.edit(inserting: "coffee shop ") }
+
+        XCTAssertEqual(engine.suggestions(for: try context("Afternoon ")).prefix(2), ["coffee", "coffee break"])
+        XCTAssertEqual(engine.suggestions(for: try context("afternoon co")), ["co", "coffee", "coffee break"])
+        XCTAssertEqual(engine.suggestions(for: try context("Aft")).prefix(2), ["Aft", "Afternoon coffee"])
+        XCTAssertEqual(engine.suggestions(for: try context("coffee ")).first, "shop")
+        XCTAssertEqual(engine.suggestions(for: try context("afternoon coffee ")).first, "break")
+        XCTAssertEqual(engine.suggestions(for: try context("coffee br"))[1], "break")
+        XCTAssertEqual(learning.suggestions(for: try context("coffee. ")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("coffee ", after: " later")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("coffee z")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("coffee break")), [])
+
+        // Literal, personal completion and pending correction all fit in three slots.
+        for _ in 0..<2 { learning.edit(inserting: "try tehran ") }
+        let typo = try context("try teh")
+        let result = engine.suggestions(for: typo, autoCorrect: true)
+        XCTAssertEqual(result.words, ["teh", "the", "tehran"])
+        XCTAssertEqual(result.autoCorrectIndex, 1)
+        XCTAssertEqual(engine.correction(for: typo), "the")
+
+        for _ in 0..<2 { learning.edit(inserting: "teh teh ") }
+        let opening = try context("Teh")
+        XCTAssertEqual(engine.suggestions(for: opening, autoCorrect: true).words, ["Teh", "The", "Teh teh"])
+        XCTAssertEqual(engine.suggestions(for: opening, autoCorrect: false).words, ["Teh", "The", "Teh teh"])
+    }
+
+    func testDefaultOnPersistenceAndErasureIncludingQueuedWrite() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let first = try makeLearning(at: url)
+        XCTAssertTrue(first.enabled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        defer { try? first.setEnabled(false) }
+        let prefix = try context("purple ")
+        first.edit(inserting: "purple kayak ")
+        XCTAssertEqual(first.suggestions(for: prefix), [])
+        first.flush()
+        let second = try makeLearning(at: url)
+        XCTAssertTrue(second.enabled)
+        XCTAssertNil(try Data(contentsOf: url).range(of: Data("kayak".utf8)))
+        second.edit(inserting: "Purple kayak!")
+        second.flush()
+        let third = try makeLearning(at: url)
+        XCTAssertEqual(third.suggestions(for: prefix), ["kayak"])
+        third.edit(inserting: "purple kayak ")
+        third.flush()
+        third.edit(inserting: "purple kayak ")
+        try third.setEnabled(false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(third.suggestions(for: prefix), [])
+
+        let disabled = try makeLearning(at: url)
+        XCTAssertFalse(disabled.enabled)
+        for _ in 0..<2 { disabled.edit(inserting: "purple kayak ") }
+        disabled.flush()
+        XCTAssertEqual(disabled.suggestions(for: prefix), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try disabled.setEnabled(true)
+        let restarted = try makeLearning(at: url)
+        XCTAssertTrue(restarted.enabled)
+        XCTAssertEqual(restarted.suggestions(for: prefix), [])
+    }
+
+    func testFrequentPhrasesSurviveCachePruning() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let learning = try makeLearning(at: url)
+        defer { try? learning.setEnabled(false) }
+        for _ in 0..<6 { learning.edit(inserting: "purple kayak ") }
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+        for index in 0..<520 {
+            let suffix = String([letters[index / 26], letters[index % 26]])
+            for _ in 0..<2 { learning.edit(inserting: "purple item" + suffix + " ") }
+        }
+        learning.flush()
+        let restored = try makeLearning(at: url)
+        XCTAssertEqual(restored.suggestions(for: try context("purple ")).first, "kayak")
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        let counts = try XCTUnwrap((saved as? [String: Any])?["counts"] as? [String: Int])
+        XCTAssertLessThanOrEqual(counts.count, 512)
+    }
+
+    func testBoundariesExclusionsAndUndo() throws {
+        let learning = try makeLearning()
+        defer { try? learning.setEnabled(false) }
+        for _ in 0..<2 {
+            for phrase in ["blue. boat ", "blue\nboat ", "blue, boat ", "blue boat@example.org ",
+                           "blue boat.name@example.org ", "blue boat.example ", "blue #boat ",
+                           "blue boat123 ", "blue boat_name ", "blue ofthe "] {
+                learning.edit(inserting: phrase)
+            }
+            learning.edit(inserting: "we’ll sail ")
+        }
+        XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("we'll ")), ["sail"])
+        for _ in 0..<2 {
+            let domain = PhraseLearning.Input()
+            learning.edit(domain, inserting: "blue boat.")
+            learning.edit(domain, deleting: 0, inserting: "org ")
+        }
+        XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
+        let run = PhraseLearning.Input()
+        learning.edit(run, inserting: "blue boat ")
+        learning.edit(run, deleting: 1, inserting: "")
+        learning.edit(run, inserting: ".")
+        XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
+    }
+
+    @MainActor
+    private final class Fixture {
+        let host = MockKeyboardHost()
+        let learning: PhraseLearning
+        let keyboard: KeyboardView
+        let bar: SuggestionBar
+
+        init(learning: PhraseLearning, autoCorrect: Bool = false) throws {
+            self.learning = learning
+            var settings = KeyboardPreferences()
+            settings.autoCorrect = autoCorrect
+            settings.swipe = true
+            settings.doubleSpace = true
+            settings.autoCapitalize = false
+            keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
+                                    userDictionary: .shared, phraseLearning: learning, loadPreferences: { settings })
+            keyboard.host = host
+            keyboard.layoutIfNeeded()
+            bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        }
+
+        func start(_ text: String = "") {
+            host.beforeCursor = text
+            keyboard.startEditing()
+        }
+
+        func button(_ key: Key) throws -> KeyButton {
+            try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+        }
+
+        func press(_ key: Key) throws {
+            try button(key).onPress?(key, nil)
+        }
+
+        func type(_ text: String) throws {
+            for ch in text { try press(ch == " " ? .space : .text(String(ch))) }
+        }
+    }
+
+    func testKeyboardLearnsOnlyItsOwnContinuousTypingAndAcceptsPhrase() async throws {
+        let f = try Fixture(learning: makeLearning())
+        defer { try? f.learning.setEnabled(false) }
+        for _ in 0..<2 {
+            f.start("purple ")
+            try f.type("kayak ")
+            f.start()
+            try f.button(.paste).onPaste?("purple kayak")
+            try f.press(.space)
+            f.start()
+            f.host.hasSelection = true
+            f.host.selectedText = "old"
+            try f.type("purple kayak ")
+            f.start()
+            try f.type("purple ")
+            f.host.documentIdentifier = UUID()
+            try f.type("kayak ")
+            f.start()
+            try f.type("purple ")
+            f.host.beforeCursor = "changed purple "
+            try f.type("kayak ")
+            f.start()
+            try f.type("purple ")
+            f.keyboard.cursorDidMove()
+            try f.type("kayak ")
+            f.start()
+            f.host.isSensitiveField = true
+            try f.type("purple kayak ")
+            f.host.isSensitiveField = false
+            f.host.allowsCorrection = false
+            f.start()
+            try f.type("purple kayak ")
+            f.host.allowsCorrection = true
+            f.start()
+            f.host.afterCursor = " later"
+            try f.type("purple kayak ")
+            f.host.afterCursor = ""
+        }
+        XCTAssertEqual(f.learning.suggestions(for: try context("purple ")), [])
+        f.host.contextLimit = 22
+        for _ in 0..<2 {
+            f.start()
+            try f.type("during the long purple kayak trip.")
+        }
+        f.host.contextLimit = nil
+        f.start()
+        try f.type("purple ka")
+        await f.bar.pendingUpdate()
+        let phrase = try XCTUnwrap(f.bar.visibleButtons.first { $0.title(for: .normal) == "kayak trip" })
+        phrase.sendActions(for: .touchUpInside)
+        XCTAssertEqual(f.host.beforeCursor, "purple kayak trip ")
+        try f.press(.text("."))
+        XCTAssertEqual(f.host.beforeCursor, "purple kayak trip.")
+        f.start("purple ")
+        await f.bar.pendingUpdate()
+        XCTAssertEqual(f.bar.visibleButtons.first?.title(for: .normal), "kayak")
+        f.host.isSensitiveField = true
+        f.keyboard.sync()
+        XCTAssertTrue(f.bar.visibleButtons.isEmpty)
+    }
+
+    func testUndoSurvivesSlidingWindowsLongRunsAndSettings() throws {
+        for (limit, text, visitSettings) in [
+            (22, "during the long purple kayak ", false),
+            (0, "purple kayak " + String(repeating: "small boats drift gently ", count: 6), false),
+            (0, "purple kayak ", true)
+        ] {
+            let f = try Fixture(learning: makeLearning())
+            defer { try? f.learning.setEnabled(false) }
+            if limit > 0 { f.host.contextLimit = limit }
+            f.start()
+            let prefix = try context("purple ")
+            for _ in 0..<2 {
+                try f.type(text)
+                if visitSettings {
+                    f.keyboard.showSettings()
+                    let settings = try XCTUnwrap(f.keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+                    settings.onDone?()
+                }
+                for _ in text { try f.press(.backspace) }
+                XCTAssertEqual(f.host.beforeCursor, "")
+            }
+            try f.type("purple kayak ")
+            XCTAssertEqual(f.learning.suggestions(for: prefix), [], text)
+            try f.type("purple kayak ")
+            XCTAssertEqual(f.learning.suggestions(for: prefix).first, "kayak", text)
+        }
+    }
+
+    func testSwitchingLearningOffAndOnBreaksTheCurrentRun() throws {
+        let f = try Fixture(learning: makeLearning())
+        defer { try? f.learning.setEnabled(false) }
+        f.start()
+        try f.type("purple ")
+        try f.learning.setEnabled(false)
+        try f.learning.setEnabled(true)
+        try f.type("kayak purple kayak ")
+        XCTAssertEqual(f.learning.suggestions(for: try context("purple ")), [])
+    }
+
+    func testDeletingDoubleSpacePeriodRetractsPhrase() throws {
+        let f = try Fixture(learning: makeLearning())
+        defer { try? f.learning.setEnabled(false) }
+        f.start()
+        let prefix = try context("purple ")
+        for _ in 0..<2 {
+            try f.type("purple kayak  ")
+            XCTAssertEqual(f.host.beforeCursor, "purple kayak. ")
+            for _ in "purple kayak. " { try f.press(.backspace) }
+            XCTAssertEqual(f.host.beforeCursor, "")
+        }
+        XCTAssertEqual(f.learning.suggestions(for: prefix), [])
+
+        try f.type("purple kayak  ")
+        XCTAssertEqual(f.learning.suggestions(for: prefix), [])
+        try f.type("purple kayak  ")
+        XCTAssertEqual(f.learning.suggestions(for: prefix), ["kayak"])
+    }
+
+    func testKeyboardCountsFinalCorrectionAndSwipeOnly() throws {
+        let f = try Fixture(learning: makeLearning(), autoCorrect: true)
+        defer { try? f.learning.setEnabled(false) }
+        for _ in 0..<2 {
+            f.start()
+            try f.type("try teh ")
+            XCTAssertEqual(f.host.beforeCursor, "try the ")
+            try f.press(.backspace)
+            XCTAssertEqual(f.host.beforeCursor, "try teh")
+        }
+        XCTAssertEqual(f.learning.suggestions(for: try context("try ")), [])
+        for _ in 0..<2 {
+            f.start()
+            try f.type("try teh ")
+            f.start()
+            try f.type("go ")
+            let t = try f.button(.text("t")).center, o = try f.button(.text("o")).center
+            XCTAssertTrue(f.keyboard.commitSwipe([t, CGPoint(x: (t.x + o.x) / 2, y: (t.y + o.y) / 2), o]))
+            try f.press(.space)
+            XCTAssertEqual(f.host.beforeCursor, "go to ")
+        }
+        XCTAssertEqual(f.learning.suggestions(for: try context("try ")), ["the"])
+        XCTAssertEqual(f.learning.suggestions(for: try context("go ")), ["to"])
     }
 }

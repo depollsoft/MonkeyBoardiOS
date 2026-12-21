@@ -76,7 +76,7 @@ sdk=$(xcrun --sdk macosx --show-sdk-path)
 cp Keyboard/{English.txt,ContextModel.bin,EnglishPredictor.bin} "$data/"
 swiftc -O -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
     -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
-    Keyboard/{Completions,ContextModel,EnglishPredictor,SwipeDecoder,SwipeInput,TypingState,UserDictionary,KeyboardLayout,KeyboardSettings,KeyButton}.swift \
+    Keyboard/{Completions,ContextModel,EnglishPredictor,SwipeDecoder,SwipeInput,TypingState,UserDictionary,PhraseLearning,KeyboardLayout,KeyboardSettings,KeyButton}.swift \
     Scripts/benchmark-predictions.swift -o "$data/benchmark"
 "$data/benchmark" "$data/test_rare.json"
 "$data/benchmark" "$data/test_rare.json" --varied --taps --show-changes

@@ -1,7 +1,7 @@
 import UIKit
 
 final class KeyboardViewController: UIInputViewController, KeyboardHost {
-    private lazy var keyboard = KeyboardView()
+    private lazy var keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
     private var height: NSLayoutConstraint?
     private var hasAppeared = false
     private var applyingEdit = false
@@ -18,7 +18,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
             self, selector: #selector(hostDidBecomeActive),
             name: .NSExtensionHostDidBecomeActive, object: nil
         )
-        // Keep the system material continuous beyond the extension's bounds.
+        // iOS skips fully transparent parts of the remote keyboard before hitTest
+        // runs. Cover the entire input view, including toolbar gaps and the split,
+        // with one alpha step so the system material still shows through.
+        view.backgroundColor = UIColor(white: 0.5, alpha: 1.0 / 255)
         keyboard.backgroundColor = .clear
         hasDictationKey = false
         keyboard.translatesAutoresizingMaskIntoConstraints = false

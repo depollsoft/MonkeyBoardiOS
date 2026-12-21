@@ -15,8 +15,11 @@
 		375773DFD483DFEB63C1EF36 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */; };
 		40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
+		40A1B2C3D4E5F60718293B01 /* PhraseLearning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */; };
 		40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
+		40A1B2C3D4E5F60718293B02 /* PhraseLearning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */; };
 		40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
+		40A1B2C3D4E5F60718293B03 /* PhraseLearning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */; };
 		C07E00010000000000000001 /* ContextModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07EF0010000000000000001 /* ContextModel.swift */; };
 		E92A00010000000000000001 /* EnglishPredictor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E92AF0010000000000000001 /* EnglishPredictor.swift */; };
 		E00100010000000000000001 /* EmojiCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E001F0010000000000000001 /* EmojiCatalog.swift */; };
@@ -169,6 +172,7 @@
 		BB9C49C9B567E8ED0F787E5D /* KeyboardTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KeyboardTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardSettings.swift; sourceTree = "<group>"; };
 		40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = UserDictionary.swift; sourceTree = "<group>"; };
+		40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PhraseLearning.swift; sourceTree = "<group>"; };
 		CFF45281CAE6ED14B450C3A9 /* KeyboardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardTests.swift; sourceTree = "<group>"; };
 		D377B68DC24BB871CFADFC07 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		E227CD36753A2D9438472498 /* KeyButton.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyButton.swift; sourceTree = "<group>"; };
@@ -259,6 +263,7 @@
 				50C12E6D32606AA9635AC1DE /* Words.md */,
 				BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */,
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
+				40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */,
 				D1C7F0010000000000000001 /* DictationCleaner.swift */,
 				D1C7F00C0000000000000001 /* DictationPromptContext.swift */,
 				D1C7F0090000000000000001 /* DictationRepairs.swift */,
@@ -510,6 +515,7 @@
 				4DB82FFDAA48C8CAA58B7DDA /* SwipeInput.swift in Sources */,
 				38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */,
+				40A1B2C3D4E5F60718293B01 /* PhraseLearning.swift in Sources */,
 				C07E00010000000000000001 /* ContextModel.swift in Sources */,
 				E92A00010000000000000001 /* EnglishPredictor.swift in Sources */,
 				E00100010000000000000001 /* EmojiCatalog.swift in Sources */,
@@ -543,6 +549,7 @@
 				587510428E9FD2812B3D0051 /* SwipeInput.swift in Sources */,
 				81ED621F054FF1CADED64D60 /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */,
+				40A1B2C3D4E5F60718293B02 /* PhraseLearning.swift in Sources */,
 				C07E00010000000000000002 /* ContextModel.swift in Sources */,
 				E92A00010000000000000002 /* EnglishPredictor.swift in Sources */,
 				E00100010000000000000002 /* EmojiCatalog.swift in Sources */,
@@ -583,6 +590,7 @@
 				73ABDEC6A3857550C4BBB9D4 /* SwipeInput.swift in Sources */,
 				D3735F460C3755BD78C42E2E /* KeyboardSettings.swift in Sources */,
 				40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */,
+				40A1B2C3D4E5F60718293B03 /* PhraseLearning.swift in Sources */,
 				C07E00010000000000000003 /* ContextModel.swift in Sources */,
 				E92A00010000000000000003 /* EnglishPredictor.swift in Sources */,
 				E00100010000000000000003 /* EmojiCatalog.swift in Sources */,
