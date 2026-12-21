@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// Match spoken repairs on words, before discarding discourse fillers. Speech
 /// often turns the same pause into a comma, a full stop, a dash or nothing.
@@ -30,6 +31,7 @@ enum DictationRepairs {
         }
         var beginsThought: Bool { ["i'll", "i'm", "we'll", "we're"].contains(key) }
         var isMeridiem: Bool { ["am", "pm", "a.m", "p.m", "o'clock"].contains(key) }
+        var isDayPart: Bool { ["morning", "afternoon", "evening", "night"].contains(key) }
 
         var numericMarker: Character? {
             if let first = text.first, "$£€¥".contains(first) { return first }
@@ -39,7 +41,7 @@ enum DictationRepairs {
 
         var value: Value? {
             if key.drop(while: { "$£€¥".contains($0) }).first?.isNumber == true || numbers.contains(key) { return .number }
-            if days.contains(key) { return .day }
+            if days.contains(key) || (key.hasSuffix("'s") && days.contains(String(key.dropLast(2)))) { return .day }
             if colors.contains(key) { return .color }
             if ["left", "right", "straight"].contains(key) { return .direction }
             if ["small", "medium", "large"].contains(key) { return .size }
@@ -360,6 +362,7 @@ enum DictationRepairs {
             guard let time = remaining.dropFirst().first, time.value == .day || time.value == .number else { return false }
             remaining = remaining.dropFirst()
         }
+        var sawDayPart = false
         while let word = remaining.first {
             if let edit = cue(in: remaining), remaining.dropFirst(edit.length).first?.value == head.value,
                head.value != nil { return true }
@@ -369,13 +372,58 @@ enum DictationRepairs {
             if let auxiliary = followup.first, ["can", "could", "will", "would"].contains(auxiliary.key) {
                 return ["you", "we"].contains(followup.dropFirst().first?.key ?? "")
             }
+            if word.isDayPart || word.key == "tonight" {
+                sawDayPart = true
+                if word.paused { return true }
+                remaining = remaining.dropFirst()
+                continue
+            }
             guard word.value == .day || word.value == .number || word.isMeridiem ||
-                ["instead", "please", "tonight", "morning", "afternoon", "evening"].contains(word.key)
-            else { return false }
+                ["instead", "please"].contains(word.key)
+            else {
+                // Mid-phrase day+day-part repair ("missing Tuesday, sorry Wednesday afternoon physical therapy")
+                // requires a recognized day-part followed strictly by a short nominal phrase (adjectives + nouns,
+                // verified with NLTagger) so independent clauses like "Wednesday afternoon conflicts with my appointment" stay intact.
+                if head.value == .day, allowUnit, sawDayPart,
+                   isNominalContinuation(remaining) {
+                    return true
+                }
+                return false
+            }
             if word.paused { return true }
             remaining = remaining.dropFirst()
         }
         return true
+    }
+
+    /// Confirms that the remainder of the current sentence after a day-part is a short
+    /// noun phrase (e.g. "physical therapy", "soccer practice") rather than a verb predicate.
+    private static func isNominalContinuation(_ words: ArraySlice<Word>) -> Bool {
+        var slice = [Word]()
+        for word in words {
+            if word.key.contains("'") { return false }
+            slice.append(word)
+            if slice.count > 4 { return false }
+            if word.paused { break }
+        }
+        guard !slice.isEmpty else { return false }
+        let phrase = slice.map(\.withoutMarks).joined(separator: " ")
+        let prefix = "Wednesday afternoon "
+        let carrier = prefix + phrase + "."
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        tagger.string = carrier
+        tagger.setLanguage(.english, range: carrier.startIndex..<carrier.endIndex)
+        let start = carrier.index(carrier.startIndex, offsetBy: prefix.count)
+        let end = carrier.index(start, offsetBy: phrase.count)
+        let tags = tagger.tags(
+            in: start..<end,
+            unit: .word,
+            scheme: .lexicalClass,
+            options: [.omitPunctuation, .omitWhitespace]
+        ).map(\.0)
+        return tags.count == slice.count
+            && tags.last == .noun
+            && tags.allSatisfy { $0 == .noun || $0 == .adjective }
     }
 
     /// Prefer a matching unit over mere proximity. In "5% for two
@@ -395,6 +443,9 @@ enum DictationRepairs {
                }) {
                 return match
             }
+        }
+        if kind == .day, first.key.hasSuffix("'s") {
+            return clause.suffix(7).lastIndex { $0.value == .day && $0.key.hasSuffix("'s") }
         }
         return clause.suffix(7).lastIndex { $0.value == kind }
     }
@@ -478,7 +529,8 @@ enum DictationRepairs {
                 // Combining two hesitant cues does not make a following
                 // predicate safe to splice into the preceding sentence.
                 if let start = anchor ?? value ?? (names ? nameStart : nil) {
-                    let allowUnit = cue == .chained && !DictationSpacing.endsSentence(last.text)
+                    let allowUnit = (cue == .chained || marker.key == "sorry" || (marker.key == "no" && first.value == .number))
+                        && !DictationSpacing.endsSentence(last.text)
                     guard isReplacementFragment(after, replacing: clause[start...], allowUnit: allowUnit) else { return nil }
                 } else if cue == .ambiguous || (next != nil && !first.paused) {
                     return nil
@@ -505,6 +557,9 @@ enum DictationRepairs {
             }
             let following = after[correctedNumber.endIndex...].first
             if value == end - 1 { return start..<end }
+            if first.value == .day && last.isDayPart && value == end - 2 {
+                return following?.isDayPart == true ? start..<end : start..<(value + 1)
+            }
             if following == nil || correctedNumber.last?.paused == true || following?.key == clause[value + 1].key {
                 return start..<(value + 1)
             }

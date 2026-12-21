@@ -10,21 +10,102 @@ enum DictationCleanupMode: String, Codable, Equatable, Sendable {
     case smart
     /// Minimal cleanup: keeps spoken words verbatim with only light spacing/capitalization.
     case verbatim
+    /// Prompts the on-device language model to author text from spoken instructions.
+    case prompt
+}
+
+enum LocalLanguageModelAvailability: Equatable, Sendable {
+    case available
+    case requiresNewerOS
+    case deviceNotEligible
+    case appleIntelligenceDisabled
+    case modelNotReady
+    case unavailable
+
+    var title: String {
+        switch self {
+        case .available:
+            "Ready"
+        case .appleIntelligenceDisabled:
+            "Turn on Apple Intelligence"
+        case .modelNotReady:
+            "Model preparing"
+        case .requiresNewerOS, .deviceNotEligible, .unavailable:
+            "On-device model unavailable"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .available:
+            ""
+        case .appleIntelligenceDisabled:
+            "Turn on Apple Intelligence in Settings to write text from voice prompts on device."
+        case .modelNotReady:
+            "Apple Intelligence is still preparing the on-device model. Try again in a moment."
+        case .requiresNewerOS, .deviceNotEligible, .unavailable:
+            "Prompt mode requires Apple Intelligence on a supported device with iOS 26 or later."
+        }
+    }
+}
+
+enum DictationPromptError: LocalizedError, Equatable, Sendable {
+    case modelUnavailable(LocalLanguageModelAvailability)
+    case sensitiveField
+    case selectionTooLong
+    case refused(String?)
+    case contextTooLong
+    case timedOut
+    case emptyOutput
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .modelUnavailable(let availability):
+            availability.message
+        case .sensitiveField:
+            "Prompt mode is turned off in password, code, and payment fields."
+        case .selectionTooLong:
+            "Select a shorter passage (under 2,400 characters) before editing with Prompt mode."
+        case .refused(let reason):
+            reason ?? "The on-device model declined this request. Try rephrasing your prompt."
+        case .contextTooLong:
+            "That request is too long for the on-device model. Try shortening it."
+        case .timedOut:
+            "The on-device model took too long to respond. Try again or shorten your request."
+        case .emptyOutput:
+            "The on-device model didn't return any text. Try again."
+        case .failed(let message):
+            message
+        }
+    }
 }
 
 struct DictationCleanupContext: Equatable, Sendable {
     let beforeCursor: String?
     let afterCursor: String?
     let capitalization: UITextAutocapitalizationType
+    let selectedText: String?
+    let fieldTraits: FieldTraitsSnapshot
+    let conversation: ConversationSnapshot?
+    let explicitPreset: PromptContextPreset
 
     init(
         beforeCursor: String? = nil,
         afterCursor: String? = nil,
-        capitalization: UITextAutocapitalizationType = .sentences
+        capitalization: UITextAutocapitalizationType = .sentences,
+        selectedText: String? = nil,
+        fieldTraits: FieldTraitsSnapshot = FieldTraitsSnapshot(),
+        conversation: ConversationSnapshot? = nil,
+        explicitPreset: PromptContextPreset = .auto
     ) {
         self.beforeCursor = beforeCursor
         self.afterCursor = afterCursor
         self.capitalization = capitalization
+        self.selectedText = selectedText
+        self.fieldTraits = fieldTraits
+        self.conversation = conversation
+        self.explicitPreset = explicitPreset
     }
 
     var isSentenceStart: Bool {
@@ -33,6 +114,18 @@ struct DictationCleanupContext: Equatable, Sendable {
         let trimmed = line.drop(while: { $0.isWhitespace }).drop(while: { "\"'”’)]".contains($0) })
         guard let end = trimmed.first else { return true }
         return ".!?…".contains(end)
+    }
+
+    func withPreset(_ preset: PromptContextPreset) -> DictationCleanupContext {
+        DictationCleanupContext(
+            beforeCursor: beforeCursor,
+            afterCursor: afterCursor,
+            capitalization: capitalization,
+            selectedText: selectedText,
+            fieldTraits: fieldTraits,
+            conversation: conversation,
+            explicitPreset: preset
+        )
     }
 }
 
@@ -44,13 +137,34 @@ struct DictationCleanupResult: Equatable, Sendable {
 
 protocol DictationTextRefining: Sendable {
     var supportsLocalLLM: Bool { get }
+    var promptModelAvailability: LocalLanguageModelAvailability { get }
     func prewarm()
+    func prewarm(for mode: DictationCleanupMode)
+    func prewarm(for mode: DictationCleanupMode, context: DictationCleanupContext)
     func releasePrewarmedSession()
     func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult
+    func generate(
+        fromPrompt rawPrompt: String,
+        context: DictationCleanupContext,
+        variation: Bool,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> DictationCleanupResult
 }
 
 extension DictationTextRefining {
+    var promptModelAvailability: LocalLanguageModelAvailability { .unavailable }
+    func prewarm() { prewarm(for: .smart) }
+    func prewarm(for mode: DictationCleanupMode) {}
+    func prewarm(for mode: DictationCleanupMode, context: DictationCleanupContext) { prewarm(for: mode) }
     func releasePrewarmedSession() {}
+    func generate(
+        fromPrompt rawPrompt: String,
+        context: DictationCleanupContext,
+        variation: Bool = false,
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> DictationCleanupResult {
+        throw DictationPromptError.modelUnavailable(promptModelAvailability)
+    }
 }
 
 /// Cleans spoken transcripts using Apple's on-device FoundationModels when available,
@@ -59,8 +173,15 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     static let shared = DictationCleaner()
 
     #if canImport(FoundationModels)
+    private struct PrewarmedPromptEntry {
+        let key: ResolvedPromptPlan.ProfileKey
+        let permissiveGuardrails: Bool
+        let session: AnyObject
+    }
+
     private let lock = NSLock()
     private var prewarmedSession: AnyObject?
+    private var prewarmedPrompt: PrewarmedPromptEntry?
     private var prewarmGeneration: UInt64 = 0
     private var prewarmTask: Task<Void, Never>?
     #endif
@@ -75,11 +196,32 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         return false
     }
 
+    var promptModelAvailability: LocalLanguageModelAvailability {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return .available
+            case .unavailable(.deviceNotEligible):
+                return .deviceNotEligible
+            case .unavailable(.appleIntelligenceNotEnabled):
+                return .appleIntelligenceDisabled
+            case .unavailable(.modelNotReady):
+                return .modelNotReady
+            @unknown default:
+                return .unavailable
+            }
+        }
+        #endif
+        return .requiresNewerOS
+    }
+
     func releasePrewarmedSession() {
         #if canImport(FoundationModels)
         let task: Task<Void, Never>? = lock.withLock {
             prewarmGeneration &+= 1
             prewarmedSession = nil
+            prewarmedPrompt = nil
             let active = prewarmTask
             prewarmTask = nil
             return active
@@ -89,8 +231,24 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     }
 
     func prewarm() {
+        prewarm(for: .smart)
+    }
+
+    func prewarm(for mode: DictationCleanupMode) {
+        prewarm(for: mode, context: DictationCleanupContext())
+    }
+
+    /// Single source of truth for Prompt guardrail selection so prewarmed sessions
+    /// always match `generateWithFoundationModels`.
+    static func usesPermissiveGuardrails(plan: ResolvedPromptPlan, context: DictationCleanupContext) -> Bool {
+        plan.operation == .editSelection || context.conversation != nil
+    }
+
+    func prewarm(for mode: DictationCleanupMode, context: DictationCleanupContext) {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
+            guard mode != .verbatim else { return }
+            if mode == .prompt && context.fieldTraits.isSensitive { return }
             let (generation, previousTask): (UInt64, Task<Void, Never>?) = lock.withLock {
                 prewarmGeneration &+= 1
                 let previous = prewarmTask
@@ -98,18 +256,53 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
                 return (prewarmGeneration, previous)
             }
             previousTask?.cancel()
-            let task = Task.detached(priority: .utility) { [weak self] in
-                guard !Task.isCancelled, let self else { return }
-                let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-                guard !Task.isCancelled, model.isAvailable else { return }
-                let session = LanguageModelSession(model: model, instructions: Self.llmInstructions)
-                guard !Task.isCancelled else { return }
-                session.prewarm()
-                self.lock.withLock {
-                    guard !Task.isCancelled, self.prewarmGeneration == generation else { return }
-                    self.prewarmedSession = session
-                    self.prewarmTask = nil
+            let task: Task<Void, Never>
+            switch mode {
+            case .smart:
+                task = Task.detached(priority: .utility) { [weak self] in
+                    guard !Task.isCancelled, let self else { return }
+                    let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+                    guard !Task.isCancelled, model.isAvailable else { return }
+                    let session = LanguageModelSession(model: model, instructions: Self.llmInstructions)
+                    guard !Task.isCancelled else { return }
+                    session.prewarm()
+                    self.lock.withLock {
+                        guard !Task.isCancelled, self.prewarmGeneration == generation else { return }
+                        self.prewarmedSession = session
+                        self.prewarmTask = nil
+                    }
                 }
+            case .prompt:
+                let previewPlan = PromptContextResolver.resolve(rawPrompt: "", context: context)
+                let instructions = PromptContextResolver.systemInstructions(for: previewPlan)
+                let passivePrefix = PromptContextResolver.buildPassiveContextPrefix(plan: previewPlan, context: context)
+                let key = previewPlan.profileKey
+                let usePermissive = Self.usesPermissiveGuardrails(plan: previewPlan, context: context)
+                task = Task.detached(priority: .utility) { [weak self] in
+                    guard !Task.isCancelled, let self else { return }
+                    let model = usePermissive
+                        ? SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+                        : SystemLanguageModel.default
+                    guard !Task.isCancelled, model.isAvailable else { return }
+                    let session = LanguageModelSession(model: model, instructions: instructions)
+                    guard !Task.isCancelled else { return }
+                    if passivePrefix.isEmpty {
+                        session.prewarm()
+                    } else {
+                        session.prewarm(promptPrefix: Prompt(passivePrefix))
+                    }
+                    self.lock.withLock {
+                        guard !Task.isCancelled, self.prewarmGeneration == generation else { return }
+                        self.prewarmedPrompt = PrewarmedPromptEntry(
+                            key: key,
+                            permissiveGuardrails: usePermissive,
+                            session: session
+                        )
+                        self.prewarmTask = nil
+                    }
+                }
+            case .verbatim:
+                return
             }
             let cancelled = lock.withLock { () -> Bool in
                 guard prewarmGeneration == generation else { return true }
@@ -149,6 +342,105 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         }
         #endif
         return DictationCleanupResult(text: draft, raw: trimmed, usedLocalLLM: false)
+    }
+
+    func generate(
+        fromPrompt rawPrompt: String,
+        context: DictationCleanupContext = DictationCleanupContext(),
+        variation: Bool = false,
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> DictationCleanupResult {
+        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return DictationCleanupResult(text: "", raw: "", usedLocalLLM: false)
+        }
+        guard !context.fieldTraits.isSensitive else {
+            throw DictationPromptError.sensitiveField
+        }
+        let availability = promptModelAvailability
+        guard availability == .available else {
+            throw DictationPromptError.modelUnavailable(availability)
+        }
+        let plan = PromptContextResolver.resolve(rawPrompt: trimmed, context: context)
+        if plan.operation == .editSelection,
+           (context.selectedText?.count ?? 0) > PromptContextResolver.maxEditableSelectionCharacters {
+            throw DictationPromptError.selectionTooLong
+        }
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let prompt = PromptContextResolver.buildFullPrompt(plan: plan, context: context, variation: variation)
+            let generated = try await Self.runPromptGeneration(timeout: .seconds(18)) { [self] in
+                try await generateWithFoundationModels(
+                    plan: plan,
+                    prompt: prompt,
+                    context: context,
+                    variation: variation,
+                    onPartial: onPartial
+                )
+            }
+            let formatted = PromptResponseFormatter.format(generated, plan: plan, context: context)
+            guard !formatted.isEmpty else {
+                throw DictationPromptError.emptyOutput
+            }
+            return DictationCleanupResult(text: formatted, raw: trimmed, usedLocalLLM: true)
+        }
+        #endif
+        throw DictationPromptError.modelUnavailable(.requiresNewerOS)
+    }
+
+    /// Resolves target context and builds the bounded authoring prompt for a spoken request.
+    static func buildAuthoringPrompt(
+        _ rawPrompt: String,
+        context: DictationCleanupContext = DictationCleanupContext(),
+        variation: Bool = false
+    ) -> String {
+        let plan = PromptContextResolver.resolve(rawPrompt: rawPrompt, context: context)
+        return PromptContextResolver.buildFullPrompt(plan: plan, context: context, variation: variation)
+    }
+
+    /// Bounds on-device authoring latency so a stalled model session fails promptly
+    /// and never leaves the keyboard locked in a generating state.
+    static func runPromptGeneration(
+        timeout: Duration = .seconds(25),
+        using generate: @escaping @Sendable () async throws -> String
+    ) async throws -> String {
+        enum Outcome: Sendable {
+            case success(String)
+            case failure(Error)
+            case timedOut
+        }
+        let (outcomes, continuation) = AsyncStream<Outcome>.makeStream()
+        let work = Task {
+            defer { continuation.finish() }
+            do {
+                let text = try await generate()
+                continuation.yield(.success(text))
+            } catch {
+                continuation.yield(.failure(error))
+            }
+        }
+        let deadline = Task {
+            try await Task.sleep(for: timeout)
+            continuation.yield(.timedOut)
+            continuation.finish()
+        }
+        defer {
+            deadline.cancel()
+            work.cancel()
+        }
+        for await outcome in outcomes {
+            try Task.checkCancellation()
+            switch outcome {
+            case .success(let text):
+                return text
+            case .failure(let error):
+                throw error
+            case .timedOut:
+                throw DictationPromptError.timedOut
+            }
+        }
+        try Task.checkCancellation()
+        throw DictationPromptError.emptyOutput
     }
 
     /// Return the rule draft to the keyboard promptly even if a model request
@@ -216,6 +508,102 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             options: options
         )
         return response.content.text
+    }
+
+    @available(iOS 26.0, *)
+    private func generateWithFoundationModels(
+        plan: ResolvedPromptPlan,
+        prompt: String,
+        context: DictationCleanupContext,
+        variation: Bool,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> String {
+        // Use permissiveContentTransformations when editing user-selected text or replying to
+        // existing thread text so harsh drafts or quoted security examples are not falsely refused.
+        let usePermissive = Self.usesPermissiveGuardrails(plan: plan, context: context)
+        let model = usePermissive
+            ? SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+            : SystemLanguageModel.default
+        guard model.isAvailable else {
+            throw DictationPromptError.modelUnavailable(promptModelAvailability)
+        }
+
+        let targetKey = plan.profileKey
+        let cached: LanguageModelSession? = lock.withLock {
+            guard let existing = prewarmedPrompt else { return nil }
+            prewarmedPrompt = nil
+            guard existing.key == targetKey, existing.permissiveGuardrails == usePermissive else { return nil }
+            return existing.session as? LanguageModelSession
+        }
+        let instructions = PromptContextResolver.systemInstructions(for: plan)
+        let session = cached ?? LanguageModelSession(model: model, instructions: instructions)
+        let temperature = variation ? plan.rewriteTemperature : plan.initialTemperature
+        let requestWords = plan.cleanedRequest.split(whereSeparator: \.isWhitespace).count
+        let maxTokens = plan.maximumResponseTokens(
+            selectedTextCount: context.selectedText?.count ?? 0,
+            requestWordCount: requestWords
+        )
+        let options = GenerationOptions(
+            samplingMode: .random(probabilityThreshold: 0.9),
+            temperature: temperature,
+            maximumResponseTokens: maxTokens
+        )
+
+        do {
+            var latest = ""
+            let stream = session.streamResponse(to: prompt, options: options)
+            for try await snapshot in stream {
+                try Task.checkCancellation()
+                latest = snapshot.content
+                let preview = PromptResponseFormatter.formatStreaming(latest, plan: plan, context: context)
+                if !preview.isEmpty {
+                    onPartial?(preview)
+                }
+            }
+            return latest
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Self.mapPromptError(error)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private static func mapPromptError(_ error: Error) -> DictationPromptError {
+        if let promptError = error as? DictationPromptError {
+            return promptError
+        }
+        if #available(iOS 27.0, *) {
+            if let modelError = error as? LanguageModelError {
+                switch modelError {
+                case .contextSizeExceeded:
+                    return .contextTooLong
+                case .guardrailViolation, .refusal:
+                    return .refused(nil)
+                case .timeout:
+                    return .timedOut
+                case .rateLimited:
+                    return .failed("The on-device model is busy right now. Try again in a moment.")
+                default:
+                    return .failed(modelError.localizedDescription)
+                }
+            }
+            if error is SystemLanguageModel.Error {
+                return .modelUnavailable(.modelNotReady)
+            }
+        }
+        let description = error.localizedDescription
+        let lowered = description.lowercased()
+        if lowered.contains("context") && (lowered.contains("window") || lowered.contains("length") || lowered.contains("size")) {
+            return .contextTooLong
+        }
+        if lowered.contains("guardrail") || lowered.contains("refus") || lowered.contains("safety") {
+            return .refused(nil)
+        }
+        if lowered.contains("asset") || lowered.contains("not ready") {
+            return .modelUnavailable(.modelNotReady)
+        }
+        return .failed(description.isEmpty ? "The on-device model couldn't finish writing." : description)
     }
     #endif
 
@@ -310,16 +698,495 @@ private struct CleanedDictationOutput {
 }
 #endif
 
+/// Normalizes model-authored text for direct insertion by removing accidental
+/// assistant preambles, leaked markup, Subject lines, wrapping fences/quotes,
+/// unsolicited email envelopes, bracket placeholders, and boundary overlaps.
+enum PromptResponseFormatter {
+    private static let explicitAcknowledgementPrefixes = [
+        "sure", "certainly", "of course", "absolutely", "got it",
+        "draft", "option 1", "revised", "rewritten"
+    ]
+
+    private static let presenterPreamblePrefixes = [
+        "here is", "here's", "here’s", "here are", "below is"
+    ]
+
+    private static let metaArtifactWords = [
+        "draft", "letter", "email", "e-mail", "message", "text", "prompt", "note",
+        "response", "reply", "version", "rewrite", "post", "apology", "summary",
+        "update", "revised", "rewritten", "option", "options", "suggested",
+        "suggestion", "one", "what you asked", "your "
+    ]
+
+    private static let trailingChatterPrefixes = [
+        "let me know if you'd like", "let me know if you would like",
+        "let me know if you want me to", "hope this helps", "feel free to adjust"
+    ]
+
+    private static let leakedTags = [
+        "<before_cursor>", "</before_cursor>", "<after_cursor>", "</after_cursor>",
+        "<selected_text>", "</selected_text>", "<thread>", "</thread>",
+        "<request>", "</request>", "<goal>", "</goal>", "<instruction>", "</instruction>",
+        "<text>", "</text>", "<output>", "</output>", "<replacement>", "</replacement>",
+        "<draft>", "</draft>", "<response>", "</response>", "<message>", "</message>"
+    ]
+
+    static func formatStreaming(
+        _ input: String,
+        beforeCursor: String? = nil,
+        plan: ResolvedPromptPlan? = nil,
+        context: DictationCleanupContext? = nil
+    ) -> String {
+        var text = normalizeLineEndings(input)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        text = stripLeakedTags(text)
+        text = stripLeadingFence(text)
+        text = stripLeadingPreamble(text)
+        text = stripLeadingFence(text)
+        text = stripLeadingPreamble(text)
+        text = stripSubjectHeader(text)
+        text = stripRepeatedBeforeCursor(text, beforeCursor: context?.beforeCursor ?? beforeCursor)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func format(
+        _ input: String,
+        beforeCursor: String? = nil,
+        plan: ResolvedPromptPlan? = nil,
+        context: DictationCleanupContext? = nil
+    ) -> String {
+        var text = normalizeLineEndings(input)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        text = stripLeakedTags(text)
+        text = stripCodeFence(text)
+        text = stripLeadingPreamble(text)
+        text = stripCodeFence(text)
+        text = stripLeadingPreamble(text)
+        text = stripSubjectHeader(text)
+        text = stripTrailingChatter(text, userRequest: plan?.cleanedRequest)
+        let preserveSelectedQuotes = plan?.operation == .editSelection && isWrappedInQuotes(context?.selectedText ?? "")
+        if !preserveSelectedQuotes {
+            text = stripWrappingQuotes(text)
+        }
+        text = stripRepeatedBeforeCursor(text, beforeCursor: context?.beforeCursor ?? beforeCursor)
+        text = stripRepeatedAfterCursor(text, afterCursor: context?.afterCursor)
+        if let plan {
+            text = applyRegisterEnvelopeRules(text, plan: plan, selectedText: context?.selectedText)
+            if plan.register != .aiPrompt && plan.operation != .editSelection {
+                text = fixLeadingImperativeEcho(text)
+            }
+            if plan.register == .email && !plan.isMidSentence, let first = text.first, first.isLowercase {
+                text = first.uppercased() + text.dropFirst()
+            }
+        }
+        text = stripBracketPlaceholders(text, register: plan?.register)
+        text = trimTrailingSpacesPerLine(text)
+        text = collapseExcessBlankLines(text)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let plan, plan.prefersNoEndingPeriod {
+            text = dropSingleSentenceTrailingPeriod(text)
+        }
+        if context?.fieldTraits.returnKeyType == .send {
+            while text.last?.isNewline == true { text.removeLast() }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripLeakedTags(_ input: String) -> String {
+        var text = input
+        for tag in leakedTags {
+            text = text.replacingOccurrences(of: tag, with: "", options: .caseInsensitive)
+        }
+        return text
+    }
+
+    private static func fixLeadingImperativeEcho(_ input: String) -> String {
+        // Guard against a 3B model echoing a bare sentence-initial "Apologize for..." instead of "I apologize for...".
+        replaceRegex(
+            input,
+            pattern: #"(?m)(^|(?<=[.!?]\s))Apologize for\b"#,
+            with: "$1I apologize for"
+        )
+    }
+
+    private static func stripSubjectHeader(_ input: String) -> String {
+        guard let newline = input.firstIndex(of: "\n") else { return input }
+        let firstLine = input[..<newline].trimmingCharacters(in: .whitespaces)
+        guard firstLine.lowercased().hasPrefix("subject:") else { return input }
+        let remainder = input[input.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? input : remainder
+    }
+
+    private static func stripTrailingChatter(_ input: String, userRequest: String?) -> String {
+        let paragraphs = input.components(separatedBy: "\n\n")
+        guard paragraphs.count >= 2, let last = paragraphs.last else { return input }
+        let lowerLast = last.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerReq = (userRequest ?? "").lowercased()
+        if trailingChatterPrefixes.contains(where: { lowerLast.hasPrefix($0) && !lowerReq.contains($0) }) {
+            return paragraphs.dropLast().joined(separator: "\n\n")
+        }
+        return input
+    }
+
+    private static func applyRegisterEnvelopeRules(
+        _ input: String,
+        plan: ResolvedPromptPlan,
+        selectedText: String? = nil
+    ) -> String {
+        var text = input
+        if plan.operation == .editSelection {
+            // Preserve greetings and sign-offs that already existed inside the user's selection,
+            // while still stripping unsolicited email wrappers added by the model around a clause edit.
+            let selected = selectedText ?? ""
+            if !PromptContextResolver.detectGreetingBeforeCursor(selected) {
+                text = stripLeadingGreetingLine(text, onlyPlaceholderOrFormal: false)
+            }
+            if !hasTrailingSignOffBlock(selected) {
+                text = stripTrailingSignOffBlock(text)
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let stripAllEnvelopes = plan.register != .email
+        if stripAllEnvelopes || plan.hasGreetingBeforeCursor {
+            text = stripLeadingGreetingLine(text, onlyPlaceholderOrFormal: false)
+        }
+        if stripAllEnvelopes || plan.hasCustomSignature {
+            text = stripTrailingSignOffBlock(text)
+        } else if plan.register == .email {
+            text = stripTrailingPlaceholderNameOnly(text)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func hasTrailingSignOffBlock(_ input: String) -> Bool {
+        let trimmed = normalizeLineEndings(input).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return stripTrailingSignOffBlock(trimmed) != trimmed
+    }
+
+    private static func isWrappedInQuotes(_ input: String) -> Bool {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return false }
+        return (trimmed.first == "\"" && trimmed.last == "\"")
+            || (trimmed.first == "“" && trimmed.last == "”")
+    }
+
+    private static func stripLeadingGreetingLine(_ input: String, onlyPlaceholderOrFormal: Bool) -> String {
+        guard let newline = input.firstIndex(of: "\n") else { return input }
+        let firstLine = input[..<newline].trimmingCharacters(in: .whitespaces)
+        let pattern = onlyPlaceholderOrFormal
+            ? #"^(?:Dear\b[^.!?\n]{0,40}[,:]|(?:Hi|Hey|Hello)\s+\[[^\]]+\][,:])\s*$"#
+            : #"^(?:Dear|Hi|Hey|Hello|Good (?:morning|afternoon|evening))\b[^.!?\n]{0,40}[,:!]\s*$"#
+        guard matchesRegex(firstLine, pattern: pattern) else { return input }
+        let remainder = input[input.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? input : remainder
+    }
+
+    private static func stripTrailingSignOffBlock(_ input: String) -> String {
+        var lines = input.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        // Strip trailing standalone signature separator lines (e.g. "—", "--", "-").
+        while lines.count >= 2,
+              matchesRegex(lines[lines.count - 1].trimmingCharacters(in: .whitespaces), pattern: #"^(?:—|–|--|-)+\s*$"#) {
+            lines.removeLast()
+            while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.removeLast()
+            }
+        }
+        guard lines.count >= 2 else {
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let closingPattern = #"(?i)^(?:best|best regards|kind regards|warm regards|regards|sincerely|cheers|thanks|thank you|warmly|talk soon|take care|yours truly|respectfully)[,!]?\s*$"#
+        let nameLinePattern = #"^(?:\[[^\]]+\]|[A-Z][a-zA-Z.'-]{1,24}(?: [A-Z][a-zA-Z.'-]{1,24})?)\s*$"#
+
+        // Pattern A: closing line followed by name/placeholder line (2 trailing lines)
+        if lines.count >= 3 {
+            let lastTrim = lines[lines.count - 1].trimmingCharacters(in: .whitespaces)
+            let prevTrim = lines[lines.count - 2].trimmingCharacters(in: .whitespaces)
+            if matchesRegex(prevTrim, pattern: closingPattern) && matchesRegex(lastTrim, pattern: nameLinePattern) {
+                lines.removeLast(2)
+                return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        // Pattern B: bare closing line at end
+        let lastTrim = lines[lines.count - 1].trimmingCharacters(in: .whitespaces)
+        if matchesRegex(lastTrim, pattern: closingPattern) {
+            lines.removeLast()
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripTrailingPlaceholderNameOnly(_ input: String) -> String {
+        var lines = input.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        guard lines.count >= 2 else { return input }
+        let lastTrim = lines[lines.count - 1].trimmingCharacters(in: .whitespaces)
+        if matchesRegex(lastTrim, pattern: #"(?i)^\[(?:your name|name|sender|signature)\]\s*$"#) {
+            lines.removeLast()
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return input
+    }
+
+    private static func stripBracketPlaceholders(_ input: String, register: PromptRegister?) -> String {
+        var text = input
+        // Replace greeting placeholders like "Dear [Name]," or "Hi [Name]," cleanly.
+        let greetingPlaceholder = #"(?im)^(?:Dear|Hi|Hey|Hello)\s+\[(?:name|recipient|recipient'?s name|coach name|manager|hiring manager|recruiter|team)\][,:]\s*"#
+        if register == .email {
+            text = replaceRegex(text, pattern: greetingPlaceholder, with: "Hi,\n\n")
+        } else {
+            text = replaceRegex(text, pattern: greetingPlaceholder, with: "")
+        }
+        // Remove any remaining common identity/date placeholders (including stray @Name mentions).
+        text = replaceRegex(text, pattern: #"(?i)^@name[,:]?\s*"#, with: "")
+        text = replaceRegex(
+            text,
+            pattern: #"(?i)\s*\[(?:your name|name|recipient|sender|company|company name|date|time|child'?s name|coach name|project|signature)\]"#,
+            with: ""
+        )
+        return text
+    }
+
+    private static func hasBoundaryAfterPrefix(_ text: String, prefixLength: Int) -> Bool {
+        guard prefixLength > 0, prefixLength < text.count else { return false }
+        let cutIndex = text.index(text.startIndex, offsetBy: prefixLength)
+        let lastMatched = text[text.index(before: cutIndex)]
+        let firstNext = text[cutIndex]
+        if lastMatched.isLetter || lastMatched.isNumber {
+            return !(firstNext.isLetter || firstNext.isNumber)
+        }
+        return true
+    }
+
+    private static func hasBoundaryBeforeSuffix(_ text: String, suffixLength: Int) -> Bool {
+        guard suffixLength > 0, suffixLength < text.count else { return false }
+        let cutIndex = text.index(text.endIndex, offsetBy: -suffixLength)
+        let prevChar = text[text.index(before: cutIndex)]
+        let firstMatched = text[cutIndex]
+        if firstMatched.isLetter || firstMatched.isNumber {
+            return !(prevChar.isLetter || prevChar.isNumber)
+        }
+        return true
+    }
+
+    private static func stripRepeatedBeforeCursor(_ input: String, beforeCursor: String?) -> String {
+        guard let before = beforeCursor?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !before.isEmpty else { return input }
+        let normalizedBefore = normalizeLineEndings(before)
+        if input.count > normalizedBefore.count,
+           input.prefix(normalizedBefore.count).caseInsensitiveCompare(normalizedBefore) == .orderedSame,
+           hasBoundaryAfterPrefix(input, prefixLength: normalizedBefore.count) {
+            let remainder = input.dropFirst(normalizedBefore.count)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remainder.isEmpty { return remainder }
+        }
+        // Also catch repeated final line of beforeCursor (single-line or multi-line).
+        if let lastLine = normalizedBefore.components(separatedBy: "\n").last?.trimmingCharacters(in: .whitespaces),
+           lastLine.count >= 3 {
+            if input.count > lastLine.count,
+               input.prefix(lastLine.count).caseInsensitiveCompare(lastLine) == .orderedSame,
+               hasBoundaryAfterPrefix(input, prefixLength: lastLine.count) {
+                let remainder = input.dropFirst(lastLine.count)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !remainder.isEmpty { return remainder }
+            }
+            if let firstNewline = input.firstIndex(of: "\n") {
+                let firstLine = input[..<firstNewline].trimmingCharacters(in: .whitespaces)
+                if firstLine.caseInsensitiveCompare(lastLine) == .orderedSame {
+                    let remainder = input[input.index(after: firstNewline)...]
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !remainder.isEmpty { return remainder }
+                }
+            }
+        }
+        // Catch trailing clause overlap (last 2..6 words of beforeCursor echoed at start of output).
+        let beforeWords = normalizedBefore.split(whereSeparator: \.isWhitespace).map(String.init)
+        if beforeWords.count >= 2 {
+            for count in stride(from: min(6, beforeWords.count), through: 2, by: -1) {
+                let tail = beforeWords.suffix(count).joined(separator: " ")
+                guard tail.count >= 8, input.count > tail.count else { continue }
+                if input.prefix(tail.count).caseInsensitiveCompare(tail) == .orderedSame,
+                   hasBoundaryAfterPrefix(input, prefixLength: tail.count) {
+                    let remainder = input.dropFirst(tail.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !remainder.isEmpty { return remainder }
+                }
+            }
+        }
+        return input
+    }
+
+    private static func stripRepeatedAfterCursor(_ input: String, afterCursor: String?) -> String {
+        guard let after = afterCursor?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !after.isEmpty else { return input }
+        let normalizedAfter = normalizeLineEndings(after)
+        var text = input
+
+        // Full suffix or leading-line echo of afterCursor.
+        let candidates = [
+            normalizedAfter,
+            normalizedAfter.components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        ].filter { $0.count >= 6 }
+
+        for candidate in candidates {
+            // Trailing echo
+            if text.count > candidate.count,
+               text.suffix(candidate.count).caseInsensitiveCompare(candidate) == .orderedSame,
+               hasBoundaryBeforeSuffix(text, suffixLength: candidate.count) {
+                let trimmed = text.dropLast(candidate.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { text = trimmed }
+            }
+            // Leading echo (model occasionally copied afterCursor to the start of its output!)
+            if text.count > candidate.count,
+               text.prefix(candidate.count).caseInsensitiveCompare(candidate) == .orderedSame,
+               hasBoundaryAfterPrefix(text, prefixLength: candidate.count) {
+                let trimmed = text.dropFirst(candidate.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { text = trimmed }
+            }
+        }
+
+        // Trailing clause overlap (first 2..6 words of afterCursor echoed at end of output).
+        let afterWords = normalizedAfter.split(whereSeparator: \.isWhitespace).map(String.init)
+        if afterWords.count >= 2 {
+            for count in stride(from: min(6, afterWords.count), through: 2, by: -1) {
+                let head = afterWords.prefix(count).joined(separator: " ")
+                guard head.count >= 8, text.count > head.count else { continue }
+                if text.suffix(head.count).caseInsensitiveCompare(head) == .orderedSame,
+                   hasBoundaryBeforeSuffix(text, suffixLength: head.count) {
+                    let remainder = text.dropLast(head.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !remainder.isEmpty { return remainder }
+                }
+            }
+        }
+        return text
+    }
+
+    private static func dropSingleSentenceTrailingPeriod(_ input: String) -> String {
+        guard !input.contains("\n"), input.hasSuffix("."), !input.hasSuffix("...") else { return input }
+        let words = input.split(whereSeparator: \.isWhitespace)
+        guard words.count <= 22 else { return input }
+        let internalBreaks = input.dropLast().filter { ".!?".contains($0) }.count
+        guard internalBreaks == 0 else { return input }
+        return String(input.dropLast())
+    }
+
+    private static func trimTrailingSpacesPerLine(_ input: String) -> String {
+        input.components(separatedBy: "\n")
+            .map { $0.replacingOccurrences(of: #"[ \t]+$"#, with: "", options: .regularExpression) }
+            .joined(separator: "\n")
+    }
+
+    private static func normalizeLineEndings(_ input: String) -> String {
+        input
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    private static func stripLeadingFence(_ input: String) -> String {
+        guard input.hasPrefix("```"), let newline = input.firstIndex(of: "\n") else { return input }
+        return String(input[input.index(after: newline)...])
+    }
+
+    private static func stripCodeFence(_ input: String) -> String {
+        guard input.hasPrefix("```"), input.hasSuffix("```") else { return input }
+        guard let firstNewline = input.firstIndex(of: "\n") else { return input }
+        let bodyStart = input.index(after: firstNewline)
+        let bodyEnd = input.index(input.endIndex, offsetBy: -3)
+        guard bodyStart <= bodyEnd else { return input }
+        return String(input[bodyStart..<bodyEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripLeadingPreamble(_ input: String) -> String {
+        guard let newline = input.firstIndex(of: "\n") else { return input }
+        let firstLine = input[..<newline].trimmingCharacters(in: .whitespaces)
+        guard firstLine.hasSuffix(":") || firstLine.hasSuffix("!") else { return input }
+        let lower = firstLine.lowercased()
+        let isExplicitAck = explicitAcknowledgementPrefixes.contains(where: { prefix in
+            guard lower.hasPrefix(prefix) else { return false }
+            let rest = lower.dropFirst(prefix.count)
+            return rest.isEmpty || rest.first.map { !$0.isLetter } == true
+        })
+        let isPresenterMeta = presenterPreamblePrefixes.contains(where: { lower.hasPrefix($0) })
+            && metaArtifactWords.contains(where: { lower.contains($0) })
+        guard isExplicitAck || isPresenterMeta else { return input }
+        let remainder = input[input.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? input : remainder
+    }
+
+    private static func stripWrappingQuotes(_ input: String) -> String {
+        guard input.count >= 2 else { return input }
+        if input.first == "“" && input.last == "”" {
+            let inner = input.dropFirst().dropLast()
+            var depth = 0
+            var balancedOutside = true
+            for ch in inner {
+                if ch == "“" { depth += 1 }
+                else if ch == "”" {
+                    depth -= 1
+                    if depth < 0 { balancedOutside = false; break }
+                }
+            }
+            if balancedOutside && depth == 0 {
+                return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return input
+        }
+        if input.first == "\"" && input.last == "\"" {
+            let inner = input.dropFirst().dropLast()
+            if !inner.contains("\"") {
+                return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            // Strip outer straight quotes if every internal quote appears in paired quotes around words/phrases
+            // rather than splitting `"First" and "second"`.
+            if !matchesRegex(String(inner), pattern: #"^[^"]+"\s+(?:and|or|vs\.?|then)\s+""#) {
+                let quoteCount = inner.filter { $0 == "\"" }.count
+                if quoteCount % 2 == 0,
+                   let firstInternal = inner.firstIndex(of: "\""),
+                   firstInternal > inner.startIndex,
+                   inner[inner.index(before: firstInternal)].isWhitespace {
+                    return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        return input
+    }
+
+    private static func collapseExcessBlankLines(_ input: String) -> String {
+        replaceRegex(input, pattern: #"\n{3,}"#, with: "\n\n")
+    }
+
+    private static func matchesRegex(_ text: String, pattern: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    private static func replaceRegex(_ input: String, pattern: String, with template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return input }
+        let range = NSRange(input.startIndex..., in: input)
+        return regex.stringByReplacingMatches(in: input, range: range, withTemplate: template)
+    }
+}
+
 /// Deterministic Rambler-style transcript cleaner: removes fillers, resolves common
 /// self-corrections, collapses stutters, and restores punctuation and capitalization.
 struct RuleBasedDictationCleaner: DictationTextRefining {
     var supportsLocalLLM: Bool { false }
-    func prewarm() {}
+    var promptModelAvailability: LocalLanguageModelAvailability { .unavailable }
+    func prewarm(for mode: DictationCleanupMode) {}
 
     func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
-        let text = mode == .smart
-            ? Self.cleanSmart(raw, sentenceStart: context.isSentenceStart)
-            : Self.cleanVerbatim(raw, sentenceStart: context.isSentenceStart)
+        let text = mode == .verbatim
+            ? Self.cleanVerbatim(raw, sentenceStart: context.isSentenceStart)
+            : Self.cleanSmart(raw, sentenceStart: context.isSentenceStart)
         return DictationCleanupResult(text: text, raw: raw, usedLocalLLM: false)
     }
 
@@ -343,6 +1210,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
 
     private static let imperativeNonQuestions: [String] = [
         "have a ", "have an ", "have fun", "have some ", "have good ",
+        "have it ", "have them ", "have him ", "have her ",
         "do it", "do this", "do that", "do me a ", "don't you ever forget "
     ]
 
@@ -862,16 +1730,25 @@ enum DictationInsertionFormatter {
         "August", "September", "October", "November", "December"
     ]
 
-    static func format(_ text: String, context: DictationCleanupContext) -> String {
+    static func format(
+        _ text: String,
+        context: DictationCleanupContext,
+        preserveLeadingCase: Bool = false,
+        isReplacingSelection: Bool = false
+    ) -> String {
         var value = text.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else { return "" }
 
         let before = context.beforeCursor ?? ""
         let after = context.afterCursor ?? ""
-        let continuingSentence = !context.isSentenceStart && !before.isEmpty
+        let greetingWithoutNewline = !isReplacingSelection
+            && !before.hasSuffix("\n")
+            && PromptContextResolver.isCursorImmediatelyAfterStandaloneGreeting(before)
+        let continuingSentence = !context.isSentenceStart && !before.isEmpty && !greetingWithoutNewline
         let nextNonSpaceAfter = after.drop(while: { $0 == " " || $0 == "\t" }).first
 
-        if continuingSentence && !value.hasPrefix("\n") {
+        let selectionStartsUpper = isReplacingSelection && (context.selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).first?.isUppercase == true)
+        if continuingSentence && !value.hasPrefix("\n") && !preserveLeadingCase && !selectionStartsUpper {
             value = adjustLeadingCaseForMidSentence(value)
         }
 
@@ -884,6 +1761,10 @@ enum DictationInsertionFormatter {
         }
 
         guard !value.isEmpty else { return "" }
+        if greetingWithoutNewline && !value.hasPrefix("\n") {
+            return "\n\n" + value
+        }
+
         let needsLeadingSpace = DictationSpacing.needsSpace(between: before, and: value)
             && before.last.map { !"/-—".contains($0) } == true
 

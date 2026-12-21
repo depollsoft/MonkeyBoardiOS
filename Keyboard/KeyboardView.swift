@@ -6,11 +6,15 @@ protocol KeyboardHost: AnyObject {
     var documentIdentifier: UUID? { get }
     var beforeCursor: String? { get }
     var afterCursor: String? { get }
+    var selectedText: String? { get }
     var hasSelection: Bool { get }
     var capitalization: UITextAutocapitalizationType { get }
     var smartPeriod: Bool { get }
     var allowsCorrection: Bool { get }
     var returnType: UIReturnKeyType { get }
+    var keyboardType: UIKeyboardType { get }
+    var isSensitiveField: Bool { get }
+    var conversationContext: ConversationSnapshot? { get }
     var isPreview: Bool { get }
     var hasFullAccess: Bool { get }
     var allowsClipboardHistory: Bool { get }
@@ -24,13 +28,20 @@ protocol KeyboardHost: AnyObject {
 
 extension KeyboardHost {
     var documentIdentifier: UUID? { nil }
+    var selectedText: String? { nil }
+    var keyboardType: UIKeyboardType { .default }
+    var isSensitiveField: Bool { false }
+    var conversationContext: ConversationSnapshot? { nil }
     var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
     func openURL(_ url: URL) -> Bool { false }
 }
 
 final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
     weak var host: KeyboardHost? {
-        didSet { applyTheme() }
+        didSet {
+            lastSyncedDocumentID = host?.documentIdentifier
+            applyTheme()
+        }
     }
     var enableInputClicksWhenVisible: Bool { preferences.clicks }
     var showsGlobe = false {
@@ -55,10 +66,24 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var tapTrace = [(character: Character, point: CGPoint)]()
     private var tapTraceContext: (before: String, after: String)?
     private var swipeInsertion: SwipeInsertion?
-    private var dictationInsertion: (inserted: String, alternate: String?, showingCleaned: Bool, context: String, following: String)?
+    private struct DictationInsertion {
+        let inserted: String
+        let alternate: String?
+        let showingCleaned: Bool
+        let promptRaw: String?
+        let promptPreset: PromptContextPreset
+        let replacedSelection: String?
+        let beforeInsertion: String
+        let context: String
+        let following: String
+    }
+    private var dictationInsertion: DictationInsertion?
     private var correction: (original: String, replacement: String, context: String, following: String)?
     private let dictation: DictationController
     private var dictationDocumentID: UUID?
+    private var lastSyncedDocumentID: UUID?
+    private var promptPreset: PromptContextPreset = .auto
+    private var pendingRewrite: DictationInsertion?
     private weak var dictationPanel: DictationPanel?
     // Only a continuous run of our own letter/space taps can revise an
     // earlier word. Never infer eligibility from text loaded from the host.
@@ -475,6 +500,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.showsPressPopup = preferences.keyPreview
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
+                button.onPromptDictation = { [weak self] in self?.startDictation(mode: .prompt) }
                 // An asynchronous paste may outlive the clipboard item and its
                 // concealment marker. Only capture history from the pasteboard itself.
                 button.onPaste = { [weak self] text in self?.insertToolText(text) }
@@ -1180,6 +1206,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         autoSpaceContext = nil
         swipeInsertion = nil
         dictationInsertion = nil
+        promptPreset = .auto
+        pendingRewrite = nil
+        lastSyncedDocumentID = host?.documentIdentifier
         clearTapTrace()
         state = TypingState()
         completionRun = nil
@@ -1206,7 +1235,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func sync(cursorMoved: Bool = false) {
         guard let host else { return }
         if dictationPanel != nil, dictationDocumentID != host.documentIdentifier {
+            pendingRewrite = nil
             cancelDictation()
+        }
+        if lastSyncedDocumentID != host.documentIdentifier {
+            lastSyncedDocumentID = host.documentIdentifier
+            promptPreset = .auto
+            pendingRewrite = nil
+            dictationInsertion = nil
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
         syncClipboard()
@@ -1796,6 +1832,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
            (host.afterCursor ?? "").prefix(20) == undoDictation.following,
            host.beforeCursor?.hasSuffix(undoDictation.context) == true {
             for _ in undoDictation.inserted { host.apply(.delete) }
+            if let originalSelection = undoDictation.replacedSelection {
+                host.apply(.insert(originalSelection))
+            }
             sync(cursorMoved: true)
             return
         }
@@ -1979,6 +2018,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         if dictationPanel != nil {
             dictationPanel = nil
+            promptPreset = .auto
             if dictation.state != .idle {
                 dictation.cancel()
             }
@@ -2214,6 +2254,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if unlessRequestingPermission, dictation.state == .starting, DictationPermissions.issue == .setupRequired {
             return
         }
+        pendingRewrite = nil
         if dictation.state != .idle {
             dictation.cancel()
         } else if dictationPanel != nil {
@@ -2252,57 +2293,132 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
-    func startDictation() {
+    func startDictation(mode: DictationCleanupMode? = nil) {
         guard let host else { return }
         reloadPreferences()
-        let view = presentDictationPanel()
+        promptPreset = .auto
+        pendingRewrite = nil
+        let initialMode = mode ?? (preferences.smartDictation ? .smart : .verbatim)
+        let context = dictationContext(for: host)
+        let view = presentDictationPanel(mode: initialMode, previewContext: context)
         dictationDocumentID = host.documentIdentifier
+        lastSyncedDocumentID = host.documentIdentifier
         view.microphoneView.isHidden = host.isPreview
         dictation.start(
             input: host.isPreview ? .app : .keyboard(microphoneView: view.microphoneView, hasFullAccess: host.hasFullAccess),
-            smartCleanup: preferences.smartDictation,
-            context: dictationContext(for: host)
+            mode: initialMode,
+            context: context
         )
     }
 
-    private func dictationContext(for host: KeyboardHost) -> DictationCleanupContext {
-        DictationCleanupContext(
-            beforeCursor: host.beforeCursor,
+    private func dictationContext(
+        for host: KeyboardHost,
+        preset: PromptContextPreset? = nil,
+        beforeCursorOverride: String?? = nil,
+        selectedTextOverride: String?? = nil
+    ) -> DictationCleanupContext {
+        let before = beforeCursorOverride ?? host.beforeCursor
+        let selected = selectedTextOverride ?? host.selectedText
+        return DictationCleanupContext(
+            beforeCursor: before,
             afterCursor: host.afterCursor,
-            capitalization: preferences.autoCapitalize ? host.capitalization : .none
+            capitalization: preferences.autoCapitalize ? host.capitalization : .none,
+            selectedText: selected,
+            fieldTraits: FieldTraitsSnapshot(
+                returnKeyType: host.returnType,
+                keyboardType: host.keyboardType,
+                isSensitive: host.isSensitiveField
+            ),
+            conversation: host.conversationContext,
+            explicitPreset: preset ?? promptPreset
         )
     }
 
-    private func presentDictationPanel() -> DictationPanel {
+    private func syncPromptPreview(on view: DictationPanel, context: DictationCleanupContext) {
+        view.updatePromptPreview(
+            preset: context.explicitPreset,
+            register: PromptContextResolver.previewRegister(for: context),
+            editingSelection: PromptContextResolver.previewOperation(for: context) == .editSelection
+        )
+    }
+
+    private func cancelPendingRewrite() {
+        guard let preserved = pendingRewrite else { return }
+        pendingRewrite = nil
+        guard let host,
+              dictationDocumentID == host.documentIdentifier,
+              !host.hasSelection,
+              host.beforeCursor?.hasSuffix(preserved.context) == true,
+              String((host.afterCursor ?? "").prefix(20)) == preserved.following else { return }
+        dictationInsertion = preserved
+        showDictationPostActions()
+    }
+
+    private func presentDictationPanel(
+        mode: DictationCleanupMode,
+        previewContext: DictationCleanupContext? = nil
+    ) -> DictationPanel {
         dismissPanel()
-        let view = DictationPanel(smartCleanup: preferences.smartDictation)
+        let view = DictationPanel(mode: mode)
+        if let previewContext {
+            promptPreset = previewContext.explicitPreset
+            syncPromptPreview(on: view, context: previewContext)
+        } else if let host {
+            syncPromptPreview(on: view, context: dictationContext(for: host))
+        }
         view.onCancel = { [weak self] in
-            self?.keyFeedback()
-            self?.dictation.cancel()
-        }
-        view.onInsert = { [weak self] in
-            self?.keyFeedback()
-            self?.dictation.finish()
-        }
-        view.onToggleSmartCleanup = { [weak self] enabled in
             guard let self else { return }
             self.keyFeedback()
-            self.preferences.smartDictation = enabled
-            self.preferences.save(syncShared: true)
-            self.dictation.setSmartCleanup(enabled)
+            self.dictation.cancel()
+            self.cancelPendingRewrite()
+        }
+        view.onInsert = { [weak self] in
+            guard let self else { return }
+            self.keyFeedback()
+            let liveContext = self.host.map { self.dictationContext(for: $0) }
+            self.dictation.finish(context: liveContext)
+        }
+        view.onSelectPreset = { [weak self, weak view] chosen in
+            guard let self, let host = self.host, let view else { return }
+            self.keyFeedback()
+            self.promptPreset = chosen
+            let updated = self.dictationContext(for: host, preset: chosen)
+            self.syncPromptPreview(on: view, context: updated)
+            self.dictation.setPromptContext(updated)
+        }
+        view.onSelectMode = { [weak self, weak view] selectedMode in
+            guard let self else { return }
+            self.keyFeedback()
+            if selectedMode != .prompt {
+                self.preferences.smartDictation = selectedMode == .smart
+                if self.persistsPreferences {
+                    self.preferences.save(syncShared: true)
+                }
+            }
+            if let host = self.host, let view {
+                self.syncPromptPreview(on: view, context: self.dictationContext(for: host))
+            }
+            if case .error = self.dictation.state {
+                self.startDictation(mode: selectedMode)
+            } else {
+                self.dictation.setMode(selectedMode)
+            }
         }
         view.onErrorAction = { [weak self] action in
             guard let self, let host = self.host else { return }
             self.keyFeedback()
             switch action {
             case .retry:
-                self.startDictation()
+                self.startDictation(mode: self.dictation.mode)
+            case .retryPrompt:
+                self.dictation.retryPrompt()
             case .openSettings:
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     _ = host.openURL(url)
                 }
             case .dismiss:
                 self.dictation.cancel()
+                self.cancelPendingRewrite()
             }
         }
         presentPanel(view)
@@ -2320,19 +2436,107 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func insertDictation(_ delivery: DictationController.Delivery) {
+        let rewriteTarget = pendingRewrite
+        pendingRewrite = nil
         guard let host, dictationDocumentID == host.documentIdentifier else { return }
+        lastSyncedDocumentID = host.documentIdentifier
+
+        let usedPreset = delivery.promptPreset
+        let hadSelection: Bool
+        let actuallyReplacedSelection: String?
+
+        if let target = rewriteTarget {
+            // Validate the preserved draft is still intact before replacing it atomically.
+            let currentBefore = host.beforeCursor ?? ""
+            guard !host.hasSelection,
+                  currentBefore.hasSuffix(target.context),
+                  String((host.afterCursor ?? "").prefix(20)) == target.following else {
+                sync(cursorMoved: true)
+                return
+            }
+            // Reuse the retained pre-insertion cursor context so drafts longer than the host's
+            // cursor window (e.g. 100 chars in SampleDocument) never corrupt spacing or Undo tracking.
+            let beforeWithoutDraft = target.beforeInsertion
+            let liveContext = dictationContext(
+                for: host,
+                preset: usedPreset,
+                beforeCursorOverride: .some(beforeWithoutDraft),
+                selectedTextOverride: .some(target.replacedSelection)
+            )
+            let formatted = delivery.formatted(
+                for: liveContext,
+                isReplacingSelection: target.replacedSelection != nil
+            )
+            guard !formatted.inserted.isEmpty else {
+                dictationInsertion = target
+                showDictationPostActions()
+                return
+            }
+            swipeInsertion = nil
+            correction = nil
+            keepSpellingContext = nil
+            let after = host.afterCursor ?? ""
+            for _ in target.inserted { host.apply(.delete) }
+            host.apply(.insert(formatted.inserted))
+            let leading = String(beforeWithoutDraft.suffix(20))
+            let promptRaw = delivery.usedPromptGeneration ? delivery.rawText : nil
+            dictationInsertion = DictationInsertion(
+                inserted: formatted.inserted,
+                alternate: nil,
+                showingCleaned: true,
+                promptRaw: promptRaw,
+                promptPreset: usedPreset,
+                replacedSelection: target.replacedSelection,
+                beforeInsertion: beforeWithoutDraft,
+                context: String((leading + formatted.inserted).suffix(40)),
+                following: String(after.prefix(20))
+            )
+            sync(cursorMoved: true)
+            showDictationPostActions()
+            return
+        }
+
+        hadSelection = host.hasSelection
+        let liveSelection = hadSelection ? host.selectedText.flatMap { $0.isEmpty ? nil : $0 } : nil
+        if delivery.usedPromptGeneration {
+            // Require both the selection (including nil vs non-nil) and the surrounding edit location
+            // to match what was captured before async generation, so moving the cursor or selecting
+            // another passage during generation never overwrites unintended text.
+            let liveBefore = String((host.beforeCursor ?? "").suffix(40))
+            let liveAfter = String((host.afterCursor ?? "").prefix(20))
+            let selectionMatches: Bool
+            if let expectedSelection = delivery.replacedSelection {
+                selectionMatches = hadSelection && liveSelection == expectedSelection
+            } else {
+                selectionMatches = !hadSelection
+            }
+            let locationMatches = (delivery.capturedBefore == nil || delivery.capturedBefore == liveBefore)
+                && (delivery.capturedAfter == nil || delivery.capturedAfter == liveAfter)
+            guard selectionMatches && locationMatches else {
+                sync(cursorMoved: true)
+                return
+            }
+        }
+        actuallyReplacedSelection = liveSelection
+
         // Format against the live cursor context right at insertion time in case the cursor moved while recording.
-        let liveContext = dictationContext(for: host)
-        let formatted = delivery.formatted(for: liveContext)
+        let liveContext = dictationContext(
+            for: host,
+            preset: usedPreset,
+            selectedTextOverride: .some(actuallyReplacedSelection)
+        )
+        let formatted = delivery.formatted(
+            for: liveContext,
+            isReplacingSelection: actuallyReplacedSelection != nil || hadSelection
+        )
         guard !formatted.inserted.isEmpty else { return }
         swipeInsertion = nil
         correction = nil
         keepSpellingContext = nil
-        let hadSelection = host.hasSelection
         let before = host.beforeCursor ?? ""
         let after = host.afterCursor ?? ""
         host.apply(.insert(formatted.inserted))
-        if hadSelection {
+        if hadSelection && actuallyReplacedSelection == nil {
             dictationInsertion = nil
             sync(cursorMoved: true)
             return
@@ -2341,10 +2545,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let alternate = delivery.usedSmartCleanup && formatted.raw != formatted.inserted
             ? formatted.raw
             : nil
-        dictationInsertion = (
+        let promptRaw = delivery.usedPromptGeneration ? delivery.rawText : nil
+        dictationInsertion = DictationInsertion(
             inserted: formatted.inserted,
             alternate: alternate,
             showingCleaned: true,
+            promptRaw: promptRaw,
+            promptPreset: usedPreset,
+            replacedSelection: actuallyReplacedSelection,
+            beforeInsertion: before,
             context: String((leading + formatted.inserted).suffix(40)),
             following: String(after.prefix(20))
         )
@@ -2355,7 +2564,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func showDictationPostActions() {
         guard let active = dictationInsertion else { return }
         var actions = [(title: String, accessibilityLabel: String)]()
-        if active.alternate != nil {
+        if active.promptRaw != nil {
+            actions.append(("Rewrite", "Rewrite with model"))
+        } else if active.alternate != nil {
             actions.append(active.showingCleaned
                 ? ("Use raw", "Use raw transcript")
                 : ("Use cleaned", "Use cleaned transcript"))
@@ -2364,8 +2575,36 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         suggestions.showDictationActions(actions) { [weak self] index in
             guard let self, let host = self.host, let current = self.dictationInsertion else { return }
             self.keyFeedback()
-            let hasToggle = current.alternate != nil
-            if hasToggle && index == 0, let alternate = current.alternate {
+            if let promptRaw = current.promptRaw, index == 0 {
+                let before = host.beforeCursor ?? ""
+                let after = host.afterCursor ?? ""
+                self.dictationInsertion = nil
+                guard !host.hasSelection,
+                      before.hasSuffix(current.context),
+                      String(after.prefix(20)) == current.following else {
+                    self.sync(cursorMoved: true)
+                    return
+                }
+                // Keep the existing draft intact until regeneration succeeds so failures,
+                // timeouts, and cancellations never lose user text, and reuse the retained
+                // pre-insertion cursor context even when the draft exceeds the host's cursor window.
+                let rewriteContext = self.dictationContext(
+                    for: host,
+                    preset: current.promptPreset,
+                    beforeCursorOverride: .some(current.beforeInsertion),
+                    selectedTextOverride: .some(current.replacedSelection)
+                )
+                self.pendingRewrite = current
+                let view = self.presentDictationPanel(mode: .prompt, previewContext: rewriteContext)
+                self.dictationDocumentID = host.documentIdentifier
+                view.microphoneView.isHidden = true
+                self.dictation.regenerate(
+                    rawPrompt: promptRaw,
+                    context: rewriteContext,
+                    isAppPreview: host.isPreview,
+                    variation: true
+                )
+            } else if current.promptRaw == nil, current.alternate != nil, index == 0, let alternate = current.alternate {
                 let before = host.beforeCursor ?? ""
                 let after = host.afterCursor ?? ""
                 guard !host.hasSelection,
@@ -2377,24 +2616,31 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 }
                 for _ in current.inserted { host.apply(.delete) }
                 host.apply(.insert(alternate))
-                let leading = String(before.dropLast(min(before.count, current.inserted.count)).suffix(20))
-                self.dictationInsertion = (
+                let leading = String(current.beforeInsertion.suffix(20))
+                self.dictationInsertion = DictationInsertion(
                     inserted: alternate,
                     alternate: current.inserted,
                     showingCleaned: !current.showingCleaned,
+                    promptRaw: nil,
+                    promptPreset: .auto,
+                    replacedSelection: current.replacedSelection,
+                    beforeInsertion: current.beforeInsertion,
                     context: String((leading + alternate).suffix(40)),
                     following: String(after.prefix(20))
                 )
                 self.sync(cursorMoved: true)
                 self.showDictationPostActions()
             } else {
-                // Undo the entire dictated insertion.
+                // Undo the entire dictated insertion and restore any replaced selection.
                 let before = host.beforeCursor ?? ""
                 let after = host.afterCursor ?? ""
                 self.dictationInsertion = nil
                 if !host.hasSelection, before.hasSuffix(current.context),
                    String(after.prefix(20)) == current.following {
                     for _ in current.inserted { host.apply(.delete) }
+                    if let originalSelection = current.replacedSelection {
+                        host.apply(.insert(originalSelection))
+                    }
                 }
                 self.sync(cursorMoved: true)
             }

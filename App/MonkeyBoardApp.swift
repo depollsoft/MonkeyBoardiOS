@@ -436,7 +436,7 @@ private struct SetupGuide: View {
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
                     Label("Tap the gear or hold ?123 for layout, typing and feedback.", systemImage: "slider.horizontal.3")
-                    Label("Tap the microphone for on-device dictation with automatic filler removal and punctuation.", systemImage: "mic")
+                    Label("Tap the microphone to dictate with automatic cleanup, or hold it to prompt the on-device model to write for you.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
                     Label("Swipe left or right across the toolbar for one-handed mode.", systemImage: "keyboard.onehanded.right")
@@ -643,8 +643,12 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
 
     var afterCursor: String? {
         guard let end = editor.selectedTextRange?.end else { return nil }
-        let to = editor.position(from: end, offset: 2) ?? editor.endOfDocument
+        let to = editor.position(from: end, offset: 140) ?? editor.endOfDocument
         return editor.textRange(from: end, to: to).flatMap { editor.text(in: $0) }
+    }
+    var selectedText: String? {
+        guard let range = editor.selectedTextRange, !range.isEmpty else { return nil }
+        return editor.text(in: range)
     }
     var hasSelection: Bool { editor.selectedRange.length > 0 }
 

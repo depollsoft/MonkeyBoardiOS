@@ -10,7 +10,9 @@ private enum SharedAppSession {
     static var app: XCUIApplication?
     static let defaultLaunchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES"]
     static let defaultLaunchEnvironment = [
-        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ? Replace Thursday with Monday."
+        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ? Replace Thursday with Monday.",
+        "MONKEY_DICTATION_TEST_PROMPT_RESPONSE": "Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex",
+        "MONKEY_DICTATION_TEST_PROMPT_REWRITE_RESPONSE": "Hi Coach,\n\nApologies for arriving late today. I'll be on time next session."
     ]
 
     static func launchOrReset(file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
@@ -522,7 +524,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         // Open dictation again, insert cleaned text, toggle raw/cleaned, then undo.
         mic.tap()
         XCTAssertTrue(waitFor(panel, timeout: 4))
-        XCTAssertTrue(app.buttons["dictation.mode"].exists)
+        XCTAssertTrue(app.segmentedControls["dictation.mode"].exists)
         app.buttons["dictation.action"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 20))
         let cleanedValue = "Can we meet on Monday at 4?"
@@ -545,6 +547,61 @@ final class KeyboardFeaturesUITests: XCTestCase {
 
         kb.tapKey("m")
         kb.assertEditor("M")
+    }
+
+    func testOnDeviceDictationPromptModeRewriteAndUndo() {
+        let kb = makeDriver()
+        let app = kb.app
+        let mic = app.keys["key.dictate"]
+        XCTAssertTrue(waitFor(mic, timeout: 8))
+
+        // Open dictation, switch to Prompt mode, pick a context preset, and generate an authored letter.
+        mic.tap()
+        let panel = app.otherElements["dictation.panel"]
+        XCTAssertTrue(waitFor(panel, timeout: 4))
+        let modeControl = app.segmentedControls["dictation.mode"]
+        XCTAssertTrue(modeControl.exists)
+        modeControl.buttons["Prompt"].tap()
+
+        // Inline context preset chip starts on Auto and switches inline without expanding keyboard height.
+        let contextChip = app.buttons["dictation.contextChip"]
+        XCTAssertTrue(waitFor(contextChip, timeout: 4))
+        XCTAssertTrue(contextChip.label.hasPrefix("Context: Auto"))
+        contextChip.tap()
+        let slackPreset = app.buttons["dictation.preset.slack"]
+        XCTAssertTrue(waitFor(slackPreset, timeout: 4))
+        slackPreset.tap()
+        XCTAssertTrue(waitFor(contextChip, timeout: 4))
+        XCTAssertEqual(contextChip.label, "Context: Slack message")
+
+        let action = app.buttons["dictation.action"]
+        XCTAssertEqual(action.label, "Write")
+        action.tap()
+        XCTAssertTrue(waitFor(mic, timeout: 20))
+        kb.assertEditor("Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex")
+
+        // Rewrite with model replaces the draft with a fresh take.
+        let rewrite = app.buttons["Rewrite with model"]
+        XCTAssertTrue(waitFor(rewrite, timeout: 4))
+        rewrite.tap()
+        XCTAssertTrue(waitFor(mic, timeout: 20))
+        kb.assertEditor("Hi Coach,\n\nApologies for arriving late today. I'll be on time next session.")
+
+        // Undo removes the whole generated letter cleanly.
+        let undo = app.buttons["Undo dictation"]
+        XCTAssertTrue(waitFor(undo, timeout: 4))
+        undo.tap()
+        kb.assertEditor("")
+
+        // Re-opening dictation with a normal tap returns to Clean mode and resets the context preset to Auto.
+        mic.tap()
+        XCTAssertTrue(waitFor(panel, timeout: 4))
+        XCTAssertEqual(app.buttons["dictation.action"].label, "Insert")
+        modeControl.buttons["Prompt"].tap()
+        XCTAssertTrue(waitFor(contextChip, timeout: 4))
+        XCTAssertTrue(contextChip.label.hasPrefix("Context: Auto"))
+        app.buttons["Cancel dictation"].tap()
+        XCTAssertTrue(waitFor(mic, timeout: 4))
     }
 
     func testLearnMisspelledWordAndEditInDictionary() {

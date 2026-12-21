@@ -12,16 +12,16 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/monkeyboard-dictation.XXXXXX")"
 cleanup() {
     rm -f -- "$work/benchmark" "$work/DictationCleaner.swift" "$work/DictationSpacing.swift" \
-        "$work/DictationRepairs.swift" "$work/DictationEdits.swift"
+        "$work/DictationRepairs.swift" "$work/DictationEdits.swift" "$work/DictationPromptContext.swift"
     rmdir "$work"
 }
 trap cleanup EXIT
 
 sources=()
-for file in DictationCleaner DictationSpacing DictationRepairs DictationEdits; do
+for file in DictationCleaner DictationSpacing DictationRepairs DictationEdits DictationPromptContext; do
     if [[ -n "$revision" ]]; then
-        # DictationEdits was added after the original cleaner shipped.
-        if [[ "$file" == DictationEdits ]] && ! git cat-file -e "$revision:Keyboard/$file.swift" 2>/dev/null; then
+        # DictationEdits and DictationPromptContext were added after the original cleaner shipped.
+        if [[ "$file" == DictationEdits || "$file" == DictationPromptContext ]] && ! git cat-file -e "$revision:Keyboard/$file.swift" 2>/dev/null; then
             continue
         fi
         git show "$revision:Keyboard/$file.swift" > "$work/$file.swift"
