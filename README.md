@@ -62,9 +62,9 @@ Choose **Raw** to keep the recognized words with light spacing and capitalizatio
 
 ### Prompt the on-device model to write
 
-Switch the dictation panel to **Prompt**, or hold the microphone key, to speak instructions instead of the literal words. For example, say “Write me a letter apologizing for being late to soccer practice” and tap **Write**. MonkeyBoard cleans up spoken fillers and self-corrections in your request, passes it with nearby cursor context to Apple’s on-device language model on iOS 26 and later, streams the draft, and inserts the finished text into the active field.
+Switch the dictation panel to **Prompt**, or hold the microphone key, to speak instructions instead of the literal words. For example, say "Write me a letter apologizing for being late to soccer practice" and tap **Write**. MonkeyBoard cleans up spoken fillers and self-corrections, adapts the register to the active field using iOS conversation context (`UIConversationContext`), field traits, and nearby text around the cursor, and streams the draft from Apple's on-device language model on iOS 26 and later.
 
-After insertion, tap **Rewrite** in the suggestion bar for another take or **Undo** (or Delete) to remove the whole draft. Prompt mode applies to the current dictation so normal microphone taps stay on **Clean** or **Raw**. Everything stays on device and requires Apple Intelligence to be enabled.
+Tap the inline context chip in the dictation header to switch between **Auto**, **Text**, **Slack**, **Email**, and **AI** for the current prompt. When text is selected in the field, Prompt mode switches to **Rewrite** to edit only the selection without repeating surrounding text. After insertion, tap **Rewrite** in the suggestion bar for another take, or tap **Undo** (or Delete) to remove the draft and restore any replaced selection. Prompt mode and manual context presets reset for the next dictation and are disabled in password, code, and payment fields. Everything stays on device and requires Apple Intelligence to be enabled.
 
 ### Emoji
 

@@ -542,13 +542,24 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let mic = app.keys["key.dictate"]
         XCTAssertTrue(waitFor(mic, timeout: 8))
 
-        // Open dictation, switch to Prompt mode, and generate an authored letter.
+        // Open dictation, switch to Prompt mode, pick a context preset, and generate an authored letter.
         mic.tap()
         let panel = app.otherElements["dictation.panel"]
         XCTAssertTrue(waitFor(panel, timeout: 4))
         let modeControl = app.segmentedControls["dictation.mode"]
         XCTAssertTrue(modeControl.exists)
         modeControl.buttons["Prompt"].tap()
+
+        // Inline context preset chip starts on Auto and switches inline without expanding keyboard height.
+        let contextChip = app.buttons["dictation.contextChip"]
+        XCTAssertTrue(waitFor(contextChip, timeout: 4))
+        XCTAssertTrue(contextChip.label.hasPrefix("Context: Auto"))
+        contextChip.tap()
+        let slackPreset = app.buttons["dictation.preset.slack"]
+        XCTAssertTrue(waitFor(slackPreset, timeout: 4))
+        slackPreset.tap()
+        XCTAssertTrue(waitFor(contextChip, timeout: 4))
+        XCTAssertEqual(contextChip.label, "Context: Slack message")
 
         let action = app.buttons["dictation.action"]
         XCTAssertEqual(action.label, "Write")
@@ -569,10 +580,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
         undo.tap()
         kb.assertEditor("")
 
-        // Re-opening dictation with a normal tap returns to Clean mode rather than sticking on Prompt.
+        // Re-opening dictation with a normal tap returns to Clean mode and resets the context preset to Auto.
         mic.tap()
         XCTAssertTrue(waitFor(panel, timeout: 4))
         XCTAssertEqual(app.buttons["dictation.action"].label, "Insert")
+        modeControl.buttons["Prompt"].tap()
+        XCTAssertTrue(waitFor(contextChip, timeout: 4))
+        XCTAssertTrue(contextChip.label.hasPrefix("Context: Auto"))
         app.buttons["Cancel dictation"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 4))
     }
