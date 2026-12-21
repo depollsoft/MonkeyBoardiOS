@@ -7,6 +7,7 @@ final class DictationPanel: UIView {
     var onCancel: (() -> Void)?
     var onInsert: (() -> Void)?
     var onSelectMode: ((DictationCleanupMode) -> Void)?
+    var onSelectPreset: ((PromptContextPreset) -> Void)?
     var onErrorAction: ((DictationController.ErrorAction) -> Void)?
 
     private static let tealAccent = UIColor.monkeyTeal
@@ -18,6 +19,10 @@ final class DictationPanel: UIView {
     }
 
     private(set) var mode: DictationCleanupMode
+    private(set) var preset: PromptContextPreset = .auto
+    private var previewRegister: PromptRegister = .text
+    private var isEditingSelection = false
+    private var showingPresetPicker = false
     private var currentErrorAction: DictationController.ErrorAction?
     private var lastState: DictationController.State = .starting
 
@@ -29,7 +34,10 @@ final class DictationPanel: UIView {
     private let transcriptCard = UIView()
     private let statusDot = UIView()
     private let statusLabel = UILabel()
+    private let contextChip = UIButton(type: .system)
     private let statusRow = UIStackView()
+    private let presetBar = UIStackView()
+    private var presetButtons = [PromptContextPreset: UIButton]()
     private let transcriptView = UITextView()
     private var displayedTranscript: SpeechTranscriptUpdate?
     private let placeholderLabel = UILabel()
@@ -127,6 +135,18 @@ final class DictationPanel: UIView {
         statusLabel.textColor = .secondaryLabel
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.accessibilityIdentifier = "dictation.status"
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let statusSpacer = UIView()
+        statusSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        statusSpacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
+
+        contextChip.accessibilityIdentifier = "dictation.contextChip"
+        contextChip.setContentHuggingPriority(.required, for: .horizontal)
+        contextChip.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contextChip.addAction(UIAction { [weak self] _ in
+            self?.setPresetPickerVisible(true)
+        }, for: .touchUpInside)
 
         statusRow.axis = .horizontal
         statusRow.alignment = .center
@@ -134,6 +154,30 @@ final class DictationPanel: UIView {
         statusRow.translatesAutoresizingMaskIntoConstraints = false
         statusRow.addArrangedSubview(statusDot)
         statusRow.addArrangedSubview(statusLabel)
+        statusRow.addArrangedSubview(statusSpacer)
+        statusRow.addArrangedSubview(contextChip)
+
+        presetBar.axis = .horizontal
+        presetBar.alignment = .center
+        presetBar.distribution = .fillEqually
+        presetBar.spacing = 4
+        presetBar.isHidden = true
+        presetBar.translatesAutoresizingMaskIntoConstraints = false
+        for item in PromptContextPreset.allCases {
+            let pill = UIButton(type: .system)
+            pill.accessibilityIdentifier = "dictation.preset.\(item.rawValue.lowercased())"
+            pill.accessibilityLabel = item.accessibilityName
+            pill.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.preset = item
+                self.setPresetPickerVisible(false)
+                self.refreshContextChip()
+                self.onSelectPreset?(item)
+            }, for: .touchUpInside)
+            presetButtons[item] = pill
+            presetBar.addArrangedSubview(pill)
+        }
+        refreshContextChip()
 
         transcriptView.backgroundColor = .clear
         transcriptView.isEditable = false
@@ -155,6 +199,7 @@ final class DictationPanel: UIView {
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
 
         transcriptCard.addSubview(statusRow)
+        transcriptCard.addSubview(presetBar)
         transcriptCard.addSubview(transcriptView)
         transcriptCard.addSubview(placeholderLabel)
 
@@ -215,9 +260,15 @@ final class DictationPanel: UIView {
             cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
             modeControl.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
 
-            statusRow.topAnchor.constraint(equalTo: transcriptCard.topAnchor, constant: 8),
+            statusRow.topAnchor.constraint(equalTo: transcriptCard.topAnchor, constant: 6),
             statusRow.leadingAnchor.constraint(equalTo: transcriptCard.leadingAnchor, constant: 12),
-            statusRow.trailingAnchor.constraint(lessThanOrEqualTo: transcriptCard.trailingAnchor, constant: -12),
+            statusRow.trailingAnchor.constraint(equalTo: transcriptCard.trailingAnchor, constant: -10),
+            statusRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
+
+            presetBar.centerYAnchor.constraint(equalTo: statusRow.centerYAnchor),
+            presetBar.leadingAnchor.constraint(equalTo: transcriptCard.leadingAnchor, constant: 10),
+            presetBar.trailingAnchor.constraint(equalTo: transcriptCard.trailingAnchor, constant: -10),
+            presetBar.heightAnchor.constraint(equalToConstant: 26),
 
             transcriptView.topAnchor.constraint(equalTo: statusRow.bottomAnchor, constant: 2),
             transcriptView.bottomAnchor.constraint(equalTo: transcriptCard.bottomAnchor),
@@ -238,6 +289,17 @@ final class DictationPanel: UIView {
         guard mode != newMode else { return }
         mode = newMode
         syncModeControl()
+        if newMode != .prompt {
+            setPresetPickerVisible(false)
+        }
+        refreshModeDependentCopy()
+    }
+
+    func updatePromptPreview(preset: PromptContextPreset, register: PromptRegister, editingSelection: Bool) {
+        self.preset = preset
+        self.previewRegister = register
+        self.isEditingSelection = editingSelection
+        refreshContextChip()
         refreshModeDependentCopy()
     }
 
@@ -249,6 +311,74 @@ final class DictationPanel: UIView {
         modeControl.selectedSegmentIndex = Self.modes.firstIndex(of: mode) ?? 0
     }
 
+    private var canShowContextChip: Bool {
+        guard mode == .prompt else { return false }
+        switch lastState {
+        case .starting, .listening: return true
+        default: return false
+        }
+    }
+
+    private func setPresetPickerVisible(_ visible: Bool) {
+        let show = visible && canShowContextChip
+        showingPresetPicker = show
+        statusRow.isHidden = show
+        presetBar.isHidden = !show
+        if show {
+            refreshPresetButtons()
+        }
+    }
+
+    private func refreshContextChip() {
+        contextChip.isHidden = !canShowContextChip
+        if !canShowContextChip, showingPresetPicker {
+            setPresetPickerVisible(false)
+        }
+        let isManual = preset != .auto
+        let title = isManual ? preset.shortLabel : "Auto · \(previewRegister.displayName)"
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = isManual
+            ? Self.tealAccent.withAlphaComponent(0.18)
+            : UIColor.tertiarySystemFill
+        config.baseForegroundColor = isManual ? Self.tealAccent : .secondaryLabel
+        config.image = UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        )
+        config.imagePlacement = .trailing
+        config.imagePadding = 3
+        config.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 7)
+        var attrs = AttributeContainer()
+        attrs.font = UIFont.systemFont(ofSize: 12, weight: isManual ? .semibold : .medium)
+        config.attributedTitle = AttributedString(title, attributes: attrs)
+        contextChip.configuration = config
+        contextChip.accessibilityLabel = isManual
+            ? "Context: \(preset.accessibilityName)"
+            : "Context: Auto, \(previewRegister.displayName)"
+        contextChip.accessibilityHint = "Double tap to choose writing style"
+        refreshPresetButtons()
+    }
+
+    private func refreshPresetButtons() {
+        for item in PromptContextPreset.allCases {
+            guard let pill = presetButtons[item] else { continue }
+            let selected = item == preset
+            var config = UIButton.Configuration.filled()
+            config.cornerStyle = .capsule
+            config.baseBackgroundColor = selected ? Self.tealAccent : UIColor.tertiarySystemFill
+            config.baseForegroundColor = selected
+                ? UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(white: 0.08, alpha: 1) : .white }
+                : .secondaryLabel
+            config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4)
+            var attrs = AttributeContainer()
+            attrs.font = UIFont.systemFont(ofSize: 12, weight: selected ? .semibold : .medium)
+            config.attributedTitle = AttributedString(item.shortLabel, attributes: attrs)
+            pill.configuration = config
+            pill.accessibilityTraits = selected ? [.button, .selected] : [.button]
+        }
+    }
+
     private func placeholderText(for mode: DictationCleanupMode) -> String {
         switch mode {
         case .smart:
@@ -256,26 +386,42 @@ final class DictationPanel: UIView {
         case .verbatim:
             "Speak naturally. Words stay as recognized."
         case .prompt:
-            "Describe what to write, e.g. \"Write an apology for being late.\""
+            if isEditingSelection {
+                "Describe how to edit the selected text, e.g. \"Make this shorter.\""
+            } else {
+                "Describe what to write, e.g. \"Write an apology for being late.\""
+            }
         }
     }
 
+    private func promptActionTitle() -> String {
+        isEditingSelection ? "Rewrite" : "Write"
+    }
+
+    private func listeningStatusText() -> String {
+        if mode == .prompt {
+            return isEditingSelection ? "Editing selection" : "Listening for prompt"
+        }
+        return "Listening on device"
+    }
+
     private func refreshModeDependentCopy() {
+        refreshContextChip()
         switch lastState {
         case .starting:
             configurePrimaryButton(
-                title: mode == .prompt ? "Write" : "Insert",
+                title: mode == .prompt ? promptActionTitle() : "Insert",
                 symbol: mode == .prompt ? "sparkles" : "checkmark",
                 enabled: false,
                 prominent: true
             )
         case let .listening(update):
-            statusLabel.text = mode == .prompt ? "Listening for prompt" : "Listening on device"
+            statusLabel.text = listeningStatusText()
             let hasText = !update.fullText.isEmpty
             placeholderLabel.text = placeholderText(for: mode)
             placeholderLabel.isHidden = hasText
             configurePrimaryButton(
-                title: hasText ? (mode == .prompt ? "Write" : "Insert") : "Done",
+                title: hasText ? (mode == .prompt ? promptActionTitle() : "Insert") : "Done",
                 symbol: hasText ? (mode == .prompt ? "sparkles" : "arrow.up.circle.fill") : "stop.fill",
                 enabled: true,
                 prominent: true
@@ -293,10 +439,13 @@ final class DictationPanel: UIView {
         case .error:
             modeControl.isEnabled = true
             microphoneView.isHidden = true
+            setPresetPickerVisible(false)
         default:
             modeControl.isEnabled = false
             microphoneView.isHidden = true
+            setPresetPickerVisible(false)
         }
+        refreshContextChip()
         currentErrorAction = nil
         switch state {
         case .idle:
@@ -318,7 +467,7 @@ final class DictationPanel: UIView {
             waveform.reset()
             spinner.startAnimating()
             configurePrimaryButton(
-                title: mode == .prompt ? "Write" : "Insert",
+                title: mode == .prompt ? promptActionTitle() : "Insert",
                 symbol: mode == .prompt ? "sparkles" : "checkmark",
                 enabled: false,
                 prominent: true
@@ -332,7 +481,7 @@ final class DictationPanel: UIView {
                 return
             }
             displayedTranscript = update
-            statusLabel.text = mode == .prompt ? "Listening for prompt" : "Listening on device"
+            statusLabel.text = listeningStatusText()
             statusDot.backgroundColor = Self.tealAccent
             statusDot.isHidden = false
             startPulse()
@@ -345,7 +494,7 @@ final class DictationPanel: UIView {
             placeholderLabel.isHidden = hasText
             displayTranscript(text, finalized: update.finalizedText)
             configurePrimaryButton(
-                title: hasText ? (mode == .prompt ? "Write" : "Insert") : "Done",
+                title: hasText ? (mode == .prompt ? promptActionTitle() : "Insert") : "Done",
                 symbol: hasText ? (mode == .prompt ? "sparkles" : "arrow.up.circle.fill") : "stop.fill",
                 enabled: true,
                 prominent: true
@@ -369,7 +518,7 @@ final class DictationPanel: UIView {
             )
 
         case let .generating(prompt, draft):
-            statusLabel.text = "Writing on device…"
+            statusLabel.text = isEditingSelection ? "Rewriting selection…" : "Writing on device…"
             statusDot.backgroundColor = Self.tealAccent
             statusDot.isHidden = false
             startPulse()

@@ -44,6 +44,8 @@ final class DictationController {
         let rawText: String
         let mode: DictationCleanupMode
         let usedLocalLLM: Bool
+        let replacedSelection: String?
+        let promptPreset: PromptContextPreset
 
         var usedSmartCleanup: Bool { mode == .smart }
         var usedPromptGeneration: Bool { mode == .prompt }
@@ -52,12 +54,16 @@ final class DictationController {
             cleanedText: String,
             rawText: String,
             mode: DictationCleanupMode,
-            usedLocalLLM: Bool
+            usedLocalLLM: Bool,
+            replacedSelection: String? = nil,
+            promptPreset: PromptContextPreset = .auto
         ) {
             self.cleanedText = cleanedText
             self.rawText = rawText
             self.mode = mode
             self.usedLocalLLM = usedLocalLLM
+            self.replacedSelection = replacedSelection
+            self.promptPreset = promptPreset
         }
 
         init(
@@ -77,14 +83,23 @@ final class DictationController {
         /// Formats cleaned and raw text against the live cursor context right at insertion time.
         @MainActor
         func formatted(for context: DictationCleanupContext) -> (inserted: String, raw: String) {
+            let preserveCase: Bool
+            if mode == .prompt {
+                let plan = PromptContextResolver.resolve(rawPrompt: rawText, context: context)
+                preserveCase = cleanedText.contains("\n") || plan.register == .aiPrompt
+            } else {
+                preserveCase = false
+            }
             let formattedCleaned = DictationInsertionFormatter.format(
                 cleanedText,
                 context: context,
-                preserveLeadingCase: mode == .prompt && cleanedText.contains("\n")
+                preserveLeadingCase: preserveCase,
+                isReplacingSelection: replacedSelection != nil
             )
             let formattedRaw = DictationInsertionFormatter.format(
                 RuleBasedDictationCleaner.cleanVerbatim(rawText, sentenceStart: context.isSentenceStart),
-                context: context
+                context: context,
+                isReplacingSelection: replacedSelection != nil
             )
             return (formattedCleaned, formattedRaw)
         }
@@ -138,17 +153,28 @@ final class DictationController {
         switch state {
         case .starting, .listening:
             if newMode == .prompt {
-                let availability = effectivePromptAvailability(isAppPreview: isAppPreview)
-                guard availability == .available else {
-                    failPrompt(.modelUnavailable(availability))
+                if let blocker = promptPrecheckError(for: context) {
+                    failPrompt(blocker)
                     return
                 }
-                cleaner.prewarm(for: .prompt)
+                cleaner.prewarm(for: .prompt, context: context)
             } else if newMode == .smart {
-                cleaner.prewarm(for: .smart)
+                cleaner.prewarm(for: .smart, context: context)
             }
         default:
             break
+        }
+    }
+
+    func setPromptContext(_ newContext: DictationCleanupContext) {
+        context = newContext
+        if mode == .prompt {
+            switch state {
+            case .starting, .listening:
+                cleaner.prewarm(for: .prompt, context: newContext)
+            default:
+                break
+            }
         }
     }
 
@@ -175,12 +201,9 @@ final class DictationController {
             return
         }
 
-        if mode == .prompt {
-            let availability = effectivePromptAvailability(isAppPreview: isAppPreview)
-            guard availability == .available else {
-                failPrompt(.modelUnavailable(availability))
-                return
-            }
+        if mode == .prompt, let blocker = promptPrecheckError(for: context) {
+            failPrompt(blocker)
+            return
         }
 
         if case .app = input,
@@ -200,7 +223,7 @@ final class DictationController {
                 if case .starting = self.state {
                     self.state = .listening(SpeechTranscriptUpdate())
                 }
-                self.cleaner.prewarm(for: self.mode)
+                self.cleaner.prewarm(for: self.mode, context: self.context)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.fail(error as? SpeechCaptureError ?? .failed(error.localizedDescription))
@@ -208,16 +231,20 @@ final class DictationController {
         }
     }
 
-    func finish() {
+    func finish(context liveContext: DictationCleanupContext? = nil) {
         guard case let .listening(update) = state else { return }
         let activeMode = mode
         let simulated = testTranscript
         testTranscript = nil
         work?.cancel()
+        let capturedContext = liveContext ?? context
 
         if activeMode == .prompt {
+            if let blocker = promptPrecheckError(for: capturedContext) {
+                failPrompt(blocker)
+                return
+            }
             state = .generating(prompt: update.fullText, draft: "")
-            let capturedContext = context
             work = Task { [weak self, engine] in
                 guard !Task.isCancelled else { return }
                 let raw: String
@@ -242,7 +269,7 @@ final class DictationController {
         state = .cleaning(raw: update.fullText)
         // An injected UI-test transcript should be repeatable regardless of installed model assets.
         let refiner: DictationTextRefining = simulated == nil ? cleaner : RuleBasedDictationCleaner()
-        work = Task { [weak self, engine, context] in
+        work = Task { [weak self, engine] in
             guard !Task.isCancelled else { return }
             let raw: String
             if let simulated {
@@ -259,7 +286,7 @@ final class DictationController {
             }
             // The final recognition pass can revise the last words and punctuation.
             self?.state = .cleaning(raw: trimmed)
-            let result = await refiner.clean(trimmed, mode: activeMode, context: context)
+            let result = await refiner.clean(trimmed, mode: activeMode, context: capturedContext)
             guard !Task.isCancelled, let self else { return }
             self.state = .idle
             let text = result.text.trimmingCharacters(in: .whitespaces)
@@ -293,9 +320,8 @@ final class DictationController {
         self.testTranscript = nil
         self.lastPrompt = (raw: trimmed, context: context)
 
-        let availability = effectivePromptAvailability(isAppPreview: isAppPreview)
-        guard availability == .available else {
-            failPrompt(.modelUnavailable(availability))
+        if let blocker = promptPrecheckError(for: context) {
+            failPrompt(blocker)
             return
         }
 
@@ -303,6 +329,21 @@ final class DictationController {
             guard let self else { return }
             await self.executePromptGeneration(raw: trimmed, context: context, variation: variation)
         }
+    }
+
+    private func promptPrecheckError(for context: DictationCleanupContext) -> DictationPromptError? {
+        if context.fieldTraits.isSensitive {
+            return .sensitiveField
+        }
+        if PromptContextResolver.previewOperation(for: context) == .editSelection,
+           (context.selectedText?.count ?? 0) > PromptContextResolver.maxEditableSelectionCharacters {
+            return .selectionTooLong
+        }
+        let availability = effectivePromptAvailability(isAppPreview: isAppPreview)
+        guard availability == .available else {
+            return .modelUnavailable(availability)
+        }
+        return nil
     }
 
     func cancel() {
@@ -343,6 +384,8 @@ final class DictationController {
         let token = generationToken
         state = .generating(prompt: raw, draft: "")
 
+        let replaced = context.selectedText.flatMap { $0.isEmpty ? nil : $0 }
+
         if isAppPreview, let simulated = simulatedPromptResponse(variation: variation) {
             let formatted = PromptResponseFormatter.format(simulated)
             guard !Task.isCancelled, generationToken == token else { return }
@@ -355,7 +398,9 @@ final class DictationController {
                 cleanedText: formatted,
                 rawText: raw,
                 mode: .prompt,
-                usedLocalLLM: true
+                usedLocalLLM: true,
+                replacedSelection: replaced,
+                promptPreset: context.explicitPreset
             ))
             return
         }
@@ -383,7 +428,9 @@ final class DictationController {
                 cleanedText: text,
                 rawText: result.raw,
                 mode: .prompt,
-                usedLocalLLM: result.usedLocalLLM
+                usedLocalLLM: result.usedLocalLLM,
+                replacedSelection: replaced,
+                promptPreset: context.explicitPreset
             ))
         } catch is CancellationError {
             return
@@ -443,6 +490,12 @@ final class DictationController {
             case .available, .requiresNewerOS, .deviceNotEligible, .unavailable:
                 action = .dismiss
             }
+        case .sensitiveField:
+            title = "Prompt mode unavailable"
+            action = .dismiss
+        case .selectionTooLong:
+            title = "Selection too long"
+            action = .dismiss
         case .refused:
             title = "Couldn't write that"
             action = .retry

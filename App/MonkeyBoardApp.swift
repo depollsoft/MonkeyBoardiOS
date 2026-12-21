@@ -642,8 +642,12 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
 
     var afterCursor: String? {
         guard let end = editor.selectedTextRange?.end else { return nil }
-        let to = editor.position(from: end, offset: 2) ?? editor.endOfDocument
+        let to = editor.position(from: end, offset: 140) ?? editor.endOfDocument
         return editor.textRange(from: end, to: to).flatMap { editor.text(in: $0) }
+    }
+    var selectedText: String? {
+        guard let range = editor.selectedTextRange, !range.isEmpty else { return nil }
+        return editor.text(in: range)
     }
     var hasSelection: Bool { editor.selectedRange.length > 0 }
 
