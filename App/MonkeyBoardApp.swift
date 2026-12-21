@@ -24,6 +24,7 @@ private enum UITestSupport {
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
         try? ClipboardHistory().setEnabled(false)
+        try? PhraseLearning.shared.setEnabled(false)
         RecentEmoji().clear()
         UIPasteboard.general.items = []
         return clean

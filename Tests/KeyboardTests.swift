@@ -10064,3 +10064,237 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(EmojiCatalog.shared.search("monkey"), emojiBefore)
     }
 }
+
+@MainActor
+final class PhraseLearningTests: XCTestCase {
+    private func context(_ text: String, after: String = "") throws -> WordContext {
+        try XCTUnwrap(WordContext(before: text, after: after, selected: false, shift: .off))
+    }
+
+    func testRepeatedPhrasesPredictWordsAndCompletionsInContext() throws {
+        let learning = PhraseLearning(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        try learning.setEnabled(true)
+        defer { try? learning.setEnabled(false) }
+        let engine = Completions(phraseLearning: learning)
+        learning.edit("", deleting: 0, inserting: "Afternoon coffee break.")
+        XCTAssertEqual(learning.suggestions(for: try context("afternoon ")), [])
+        learning.edit("", deleting: 0, inserting: "afternoon coffee break ")
+        for _ in 0..<3 { learning.edit("", deleting: 0, inserting: "coffee shop ") }
+
+        XCTAssertEqual(engine.suggestions(for: try context("Afternoon ")).prefix(2), ["coffee", "coffee break"])
+        XCTAssertEqual(engine.suggestions(for: try context("afternoon co")), ["co", "coffee", "coffee break"])
+        XCTAssertEqual(engine.suggestions(for: try context("Aft")).prefix(2), ["Aft", "Afternoon coffee"])
+        XCTAssertEqual(engine.suggestions(for: try context("coffee ")).first, "shop")
+        XCTAssertEqual(engine.suggestions(for: try context("afternoon coffee ")).first, "break")
+        XCTAssertEqual(engine.suggestions(for: try context("coffee br"))[1], "break")
+        XCTAssertEqual(learning.suggestions(for: try context("coffee. ")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("coffee ", after: " later")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("coffee z")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("coffee break")), [])
+
+        // Literal, personal completion and pending correction all fit in three slots.
+        for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "try tehran ") }
+        let typo = try context("try teh")
+        let result = engine.suggestions(for: typo, autoCorrect: true)
+        XCTAssertEqual(result.words, ["teh", "tehran", "the"])
+        XCTAssertEqual(result.autoCorrectIndex, 2)
+        XCTAssertEqual(engine.correction(for: typo), "the")
+    }
+
+    func testOptInPersistenceAndErasureIncludingQueuedWrite() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let first = PhraseLearning(url: url)
+        XCTAssertFalse(first.enabled)
+        first.edit("", deleting: 0, inserting: "purple kayak ")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try first.setEnabled(true)
+        defer { try? first.setEnabled(false) }
+        let prefix = try context("purple ")
+        first.edit("", deleting: 0, inserting: "purple kayak ")
+        XCTAssertEqual(first.suggestions(for: prefix), [])
+        first.flush()
+        let second = PhraseLearning(url: url)
+        XCTAssertTrue(second.enabled)
+        XCTAssertNil(try Data(contentsOf: url).range(of: Data("kayak".utf8)))
+        second.edit("", deleting: 0, inserting: "Purple kayak!")
+        second.flush()
+        let third = PhraseLearning(url: url)
+        XCTAssertEqual(third.suggestions(for: prefix), ["kayak"])
+        third.edit("", deleting: 0, inserting: "purple kayak ")
+        third.flush()
+        third.edit("", deleting: 0, inserting: "purple kayak ")
+        try third.setEnabled(false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(third.suggestions(for: prefix), [])
+        try third.setEnabled(true)
+        XCTAssertEqual(third.suggestions(for: prefix), [])
+    }
+
+    func testFrequentPhrasesSurviveCachePruning() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let learning = PhraseLearning(url: url)
+        try learning.setEnabled(true)
+        defer { try? learning.setEnabled(false) }
+        for _ in 0..<6 { learning.edit("", deleting: 0, inserting: "purple kayak ") }
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+        for index in 0..<520 {
+            let suffix = String([letters[index / 26], letters[index % 26]])
+            for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "purple item" + suffix + " ") }
+        }
+        learning.flush()
+        let restored = PhraseLearning(url: url)
+        XCTAssertEqual(restored.suggestions(for: try context("purple ")).first, "kayak")
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        let counts = try XCTUnwrap((saved as? [String: Any])?["counts"] as? [String: Int])
+        XCTAssertLessThanOrEqual(counts.count, 512)
+    }
+
+    func testBoundariesExclusionsAndUndo() throws {
+        let learning = PhraseLearning(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        try learning.setEnabled(true)
+        defer { try? learning.setEnabled(false) }
+        for _ in 0..<2 {
+            for phrase in ["blue. boat ", "blue\nboat ", "blue, boat ", "blue boat@example.org ",
+                           "blue boat.name@example.org ", "blue boat.example ", "blue #boat ",
+                           "blue boat123 ", "blue boat_name ", "blue ofthe "] {
+                learning.edit("", deleting: 0, inserting: phrase)
+            }
+            learning.edit("", deleting: 0, inserting: "we’ll sail ")
+        }
+        XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
+        XCTAssertEqual(learning.suggestions(for: try context("we'll ")), ["sail"])
+        for _ in 0..<2 {
+            let domain = learning.edit("", deleting: 0, inserting: "blue boat.")
+            learning.edit(domain, deleting: 0, inserting: "org ")
+        }
+        XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
+        let run = learning.edit("", deleting: 0, inserting: "blue boat ")
+        let undone = learning.edit(run, deleting: 1, inserting: "")
+        learning.edit(undone, deleting: 0, inserting: ".")
+        XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
+    }
+
+    @MainActor
+    private final class Fixture {
+        let host = MockKeyboardHost()
+        let learning = PhraseLearning(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        let keyboard: KeyboardView
+        let bar: SuggestionBar
+
+        init(autoCorrect: Bool = false) throws {
+            var settings = KeyboardPreferences()
+            settings.autoCorrect = autoCorrect
+            settings.swipe = true
+            settings.autoCapitalize = false
+            keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
+                                    userDictionary: .shared, phraseLearning: learning, loadPreferences: { settings })
+            keyboard.host = host
+            keyboard.layoutIfNeeded()
+            bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+            try learning.setEnabled(true)
+        }
+
+        func start(_ text: String = "") {
+            host.beforeCursor = text
+            keyboard.startEditing()
+        }
+
+        func button(_ key: Key) throws -> KeyButton {
+            try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+        }
+
+        func press(_ key: Key) throws {
+            try button(key).onPress?(key, nil)
+        }
+
+        func type(_ text: String) throws {
+            for ch in text { try press(ch == " " ? .space : .text(String(ch))) }
+        }
+    }
+
+    func testKeyboardLearnsOnlyItsOwnContinuousTypingAndAcceptsPhrase() async throws {
+        let f = try Fixture()
+        defer { try? f.learning.setEnabled(false) }
+        for _ in 0..<2 {
+            f.start("purple ")
+            try f.type("kayak ")
+            f.start()
+            try f.button(.paste).onPaste?("purple kayak")
+            try f.press(.space)
+            f.start()
+            f.host.hasSelection = true
+            f.host.selectedText = "old"
+            try f.type("purple kayak ")
+            f.start()
+            try f.type("purple ")
+            f.host.documentIdentifier = UUID()
+            try f.type("kayak ")
+            f.start()
+            try f.type("purple ")
+            f.host.beforeCursor = "changed purple "
+            try f.type("kayak ")
+            f.start()
+            try f.type("purple ")
+            f.keyboard.cursorDidMove()
+            try f.type("kayak ")
+            f.start()
+            f.host.isSensitiveField = true
+            try f.type("purple kayak ")
+            f.host.isSensitiveField = false
+            f.host.allowsCorrection = false
+            f.start()
+            try f.type("purple kayak ")
+            f.host.allowsCorrection = true
+            f.start()
+            f.host.afterCursor = " later"
+            try f.type("purple kayak ")
+            f.host.afterCursor = ""
+        }
+        XCTAssertEqual(f.learning.suggestions(for: try context("purple ")), [])
+        f.host.contextLimit = 22
+        for _ in 0..<2 {
+            f.start()
+            try f.type("during the long purple kayak trip.")
+        }
+        f.host.contextLimit = nil
+        f.start()
+        try f.type("purple ka")
+        await f.bar.pendingUpdate()
+        let phrase = try XCTUnwrap(f.bar.visibleButtons.first { $0.title(for: .normal) == "kayak trip" })
+        phrase.sendActions(for: .touchUpInside)
+        XCTAssertEqual(f.host.beforeCursor, "purple kayak trip ")
+        try f.press(.text("."))
+        XCTAssertEqual(f.host.beforeCursor, "purple kayak trip.")
+        f.start("purple ")
+        await f.bar.pendingUpdate()
+        XCTAssertEqual(f.bar.visibleButtons.first?.title(for: .normal), "kayak")
+        f.host.isSensitiveField = true
+        f.keyboard.sync()
+        XCTAssertTrue(f.bar.visibleButtons.isEmpty)
+    }
+
+    func testKeyboardCountsFinalCorrectionAndSwipeOnly() throws {
+        let f = try Fixture(autoCorrect: true)
+        defer { try? f.learning.setEnabled(false) }
+        for _ in 0..<2 {
+            f.start()
+            try f.type("try teh ")
+            XCTAssertEqual(f.host.beforeCursor, "try the ")
+            try f.press(.backspace)
+            XCTAssertEqual(f.host.beforeCursor, "try teh")
+        }
+        XCTAssertEqual(f.learning.suggestions(for: try context("try ")), [])
+        for _ in 0..<2 {
+            f.start()
+            try f.type("try teh ")
+            f.start()
+            try f.type("go ")
+            let t = try f.button(.text("t")).center, o = try f.button(.text("o")).center
+            XCTAssertTrue(f.keyboard.commitSwipe([t, CGPoint(x: (t.x + o.x) / 2, y: (t.y + o.y) / 2), o]))
+            try f.press(.space)
+            XCTAssertEqual(f.host.beforeCursor, "go to ")
+        }
+        XCTAssertEqual(f.learning.suggestions(for: try context("try ")), ["the"])
+        XCTAssertEqual(f.learning.suggestions(for: try context("go ")), ["to"])
+    }
+}

@@ -629,6 +629,34 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(mic, timeout: 4))
     }
 
+    func testOptInPhraseLearning() {
+        let kb = makeDriver(waitForLexicon: true)
+        let app = kb.app
+        func toggleLearning(from value: String) {
+            app.buttons["Keyboard settings"].tap()
+            app.buttons["Typing"].tap()
+            let toggle = app.switches["Learn phrases"]
+            XCTAssertTrue(waitFor(toggle))
+            XCTAssertEqual(toggle.value as? String, value)
+            toggle.tap()
+            app.buttons["Done"].tap()
+            kb.invalidateFrames()
+        }
+
+        toggleLearning(from: "0")
+        for _ in 0..<2 {
+            kb.typeWord("red moon.")
+            kb.assertEditor("Red moon.")
+            app.buttons["Clear"].tap()
+        }
+        kb.typeWord("red ")
+        let moon = app.buttons.matching(NSPredicate(format: "label == 'Insert moon'")).firstMatch
+        XCTAssertTrue(waitFor(moon))
+        moon.tap()
+        kb.assertEditor("Red moon ")
+        toggleLearning(from: "1")
+    }
+
     func testLearnMisspelledWordAndEditInDictionary() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app

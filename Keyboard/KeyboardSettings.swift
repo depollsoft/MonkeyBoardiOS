@@ -287,6 +287,8 @@ final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
     var onDone: (() -> Void)?
     private var preferences: KeyboardPreferences
+    private let phraseLearning: PhraseLearning
+    private let preview: Bool
     private let tabs = UISegmentedControl(items: ["Layout", "Typing", "Feedback"])
     private let scroll = UIScrollView()
     private let columns = UIStackView()
@@ -298,9 +300,12 @@ final class KeyboardSettings: UIView {
         preferences: KeyboardPreferences,
         preview: Bool,
         fullAccess: Bool = true,
+        phraseLearning: PhraseLearning = .shared,
         appVersion: AppVersion = .current
     ) {
         self.preferences = preferences
+        self.phraseLearning = phraseLearning
+        self.preview = preview
         super.init(frame: .zero)
         tintColor = .monkeyTeal
         accessibilityViewIsModal = true
@@ -443,6 +448,7 @@ final class KeyboardSettings: UIView {
             toggle(first, "Smart dictation", \.smartDictation)
             toggle(second, "Swipe typing", \.swipe)
             toggle(second, "Double-space period", \.doubleSpace)
+            addPhraseLearningControl()
         default:
             select(first, "Key haptics", KeyboardPreferences.Haptics.allCases, \.haptics)
             toggle(first, "Key preview", \.keyPreview)
@@ -461,6 +467,32 @@ final class KeyboardSettings: UIView {
         return title
     }
 
+    private func addPhraseLearningControl() {
+        let control = UISwitch()
+        let title = "Learn phrases"
+        control.accessibilityLabel = title
+        control.isOn = phraseLearning.enabled
+        let explanation = preview
+            ? "Save repeated phrases on this device for practice suggestions only. Turning this off erases them."
+            : "Save repeated phrases on this device for suggestions across apps. Turning this off erases them."
+        let detail = label(explanation)
+        detail.font = .preferredFont(forTextStyle: .footnote)
+        detail.textColor = .secondaryLabel
+        control.addAction(UIAction { [weak self, weak control, weak detail] _ in
+            guard let self, let control else { return }
+            do {
+                try self.phraseLearning.setEnabled(control.isOn)
+                detail?.text = explanation
+            } catch {
+                control.isOn = self.phraseLearning.enabled
+                detail?.text = "Couldn’t change phrase learning. Try again."
+                UIAccessibility.post(notification: .announcement, argument: detail?.text)
+            }
+        }, for: .valueChanged)
+        addToggle(second, title, control)
+        second.addArrangedSubview(detail)
+    }
+
     private func toggle(_ column: UIStackView, _ name: String, _ path: WritableKeyPath<KeyboardPreferences, Bool>) {
         let control = UISwitch()
         control.accessibilityLabel = name
@@ -470,6 +502,10 @@ final class KeyboardSettings: UIView {
             self.preferences[keyPath: path] = control.isOn
             self.onChange?(self.preferences)
         }, for: .valueChanged)
+        addToggle(column, name, control)
+    }
+
+    private func addToggle(_ column: UIStackView, _ name: String, _ control: UISwitch) {
         let row = UIStackView(arrangedSubviews: [label(name), control])
         row.alignment = .center
         row.spacing = 8
