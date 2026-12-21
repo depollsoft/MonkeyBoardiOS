@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import XCTest
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 import Security
 
@@ -8989,6 +8990,300 @@ final class KeyboardToolsTests: XCTestCase {
         board.string = "new copy"
         NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: board)
         XCTAssertEqual(try history.clips(), ["new copy"])
+    }
+    #endif
+
+    @MainActor
+    func testPasteConfigurationAcceptsRichTextURLsAndTextSubtypesOnly() throws {
+        let config = KeyButton.makePasteConfiguration()
+        let accepted = Set(config.acceptableTypeIdentifiers)
+        XCTAssertTrue(accepted.contains(UTType.utf8PlainText.identifier))
+        XCTAssertTrue(accepted.contains(UTType.plainText.identifier))
+        XCTAssertTrue(accepted.contains(UTType.url.identifier))
+        XCTAssertTrue(accepted.contains(UTType.rtf.identifier))
+        XCTAssertTrue(accepted.contains(UTType.html.identifier))
+        XCTAssertTrue(accepted.contains(UTType.text.identifier))
+        XCTAssertFalse(accepted.contains(UTType.image.identifier))
+        XCTAssertFalse(accepted.contains(UTType.png.identifier))
+
+        let button = KeyButton(key: .paste, inToolbar: true)
+        let plain = NSItemProvider(object: "Hello" as NSString)
+        let url = NSItemProvider(object: URL(string: "https://example.com")! as NSURL)
+        let rtf = NSItemProvider()
+        rtf.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { cb in
+            cb(Data(), nil); return nil
+        }
+        let html = NSItemProvider()
+        html.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { cb in
+            cb(Data("<p>Hi</p>".utf8), nil); return nil
+        }
+        let json = NSItemProvider()
+        json.registerDataRepresentation(forTypeIdentifier: UTType.json.identifier, visibility: .all) { cb in
+            cb(Data("{\"ok\":true}".utf8), nil); return nil
+        }
+        let image = NSItemProvider()
+        image.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { cb in
+            cb(Data([0x89, 0x50, 0x4E, 0x47]), nil); return nil
+        }
+
+        XCTAssertTrue(button.canPaste([plain]))
+        XCTAssertTrue(button.canPaste([url]))
+        XCTAssertTrue(button.canPaste([rtf]))
+        XCTAssertTrue(button.canPaste([html]))
+        XCTAssertTrue(button.canPaste([json]))
+        XCTAssertFalse(button.canPaste([image]))
+
+        button.refreshPasteControl(allowsPaste: false)
+        XCTAssertFalse(button.canPaste([plain]))
+        XCTAssertFalse(button.canPaste([url]))
+    }
+
+    @MainActor
+    func testPasteLoadsPlainTextURLsRichTextTextSubtypesAndMultipleItems() async throws {
+        // Plain text
+        let plain = await KeyButton.loadPasteText(from: [NSItemProvider(object: "Hello world" as NSString)])
+        XCTAssertEqual(plain, "Hello world")
+
+        // URL object
+        let urlObj = await KeyButton.loadPasteText(from: [NSItemProvider(object: URL(string: "https://apple.com/path?x=1")! as NSURL)])
+        XCTAssertEqual(urlObj, "https://apple.com/path?x=1")
+
+        // Binary-plist public.url representation (without NSString representation)
+        let plistData = try PropertyListSerialization.data(fromPropertyList: ["https://example.org/doc", ""], format: .binary, options: 0)
+        let plistURL = NSItemProvider()
+        plistURL.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { cb in
+            cb(plistData, nil); return nil
+        }
+        let decodedURL = await KeyButton.loadPasteText(from: [plistURL])
+        XCTAssertEqual(decodedURL, "https://example.org/doc")
+
+        // RTF-only rich text (including an inline attachment placeholder \u{FFFC} that should be stripped)
+        let rtfData = try NSAttributedString(string: "Rich\u{FFFC} Hello").data(
+            from: NSRange(location: 0, length: 11),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+        let rtfProvider = NSItemProvider()
+        rtfProvider.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { cb in
+            cb(rtfData, nil); return nil
+        }
+        let rtfText = await KeyButton.loadPasteText(from: [rtfProvider])
+        XCTAssertEqual(rtfText, "Rich Hello")
+
+        // Attachment-only RTF must return nil rather than falling through to raw {\rtf1...} markup
+        let attachmentOnlyRTF = try NSAttributedString(string: "\u{FFFC}").data(
+            from: NSRange(location: 0, length: 1),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+        let attachmentOnlyProvider = NSItemProvider()
+        attachmentOnlyProvider.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { cb in
+            cb(attachmentOnlyRTF, nil); return nil
+        }
+        let attachmentOnlyText = await KeyButton.loadPasteText(from: [attachmentOnlyProvider])
+        XCTAssertNil(attachmentOnlyText)
+
+        // Rich-text provider that also exposes plain text strips U+FFFC attachment placeholders
+        let dualProvider = NSItemProvider()
+        dualProvider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { cb in
+            cb(Data("Before\u{FFFC}After".utf8), nil); return nil
+        }
+        dualProvider.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { cb in
+            cb(rtfData, nil); return nil
+        }
+        let dualText = await KeyButton.loadPasteText(from: [dualProvider])
+        XCTAssertEqual(dualText, "BeforeAfter")
+
+        // Generic UTType.text subtype (e.g. JSON without plain-text representation)
+        let jsonProvider = NSItemProvider()
+        jsonProvider.registerDataRepresentation(forTypeIdentifier: UTType.json.identifier, visibility: .all) { cb in
+            cb(Data("{\"key\":\"value\"}".utf8), nil); return nil
+        }
+        let jsonText = await KeyButton.loadPasteText(from: [jsonProvider])
+        XCTAssertEqual(jsonText, "{\"key\":\"value\"}")
+
+        // BOM-less UTF-16LE and UTF-16BE (ASCII and non-ASCII surrogate emoji) decode accurately
+        let utf16LEData = try XCTUnwrap("let x = 1".data(using: .utf16LittleEndian))
+        let utf16LEProvider = NSItemProvider()
+        utf16LEProvider.registerDataRepresentation(forTypeIdentifier: UTType.sourceCode.identifier, visibility: .all) { cb in
+            cb(utf16LEData, nil); return nil
+        }
+        let utf16LEText = await KeyButton.loadPasteText(from: [utf16LEProvider])
+        XCTAssertEqual(utf16LEText, "let x = 1")
+
+        let utf16BEData = try XCTUnwrap("let y = 2".data(using: .utf16BigEndian))
+        let utf16BEProvider = NSItemProvider()
+        utf16BEProvider.registerDataRepresentation(forTypeIdentifier: UTType.sourceCode.identifier, visibility: .all) { cb in
+            cb(utf16BEData, nil); return nil
+        }
+        let utf16BEText = await KeyButton.loadPasteText(from: [utf16BEProvider])
+        XCTAssertEqual(utf16BEText, "let y = 2")
+
+        let emojiLEData = try XCTUnwrap("😀".data(using: .utf16LittleEndian))
+        let emojiLEProvider = NSItemProvider()
+        emojiLEProvider.registerDataRepresentation(forTypeIdentifier: UTType.text.identifier, visibility: .all) { cb in
+            cb(emojiLEData, nil); return nil
+        }
+        let emojiLEText = await KeyButton.loadPasteText(from: [emojiLEProvider])
+        XCTAssertEqual(emojiLEText, "😀")
+
+        let emojiBEData = try XCTUnwrap("😀".data(using: .utf16BigEndian))
+        let emojiBEProvider = NSItemProvider()
+        emojiBEProvider.registerDataRepresentation(forTypeIdentifier: UTType.text.identifier, visibility: .all) { cb in
+            cb(emojiBEData, nil); return nil
+        }
+        let emojiBEText = await KeyButton.loadPasteText(from: [emojiBEProvider])
+        XCTAssertEqual(emojiBEText, "😀")
+
+        // Multiple providers preserve order, skip empty/non-text items, and join with newline
+        let imageOnly = NSItemProvider()
+        imageOnly.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { cb in
+            cb(Data([0x89, 0x50]), nil); return nil
+        }
+        let multi = await KeyButton.loadPasteText(from: [
+            NSItemProvider(object: "First" as NSString),
+            imageOnly,
+            NSItemProvider(object: "" as NSString),
+            NSItemProvider(object: "Second" as NSString),
+            NSItemProvider(object: URL(string: "https://example.com")! as NSURL)
+        ])
+        XCTAssertEqual(multi, "First\nSecond\nhttps://example.com")
+
+        // Image-only or empty providers return nil
+        let none = await KeyButton.loadPasteText(from: [imageOnly])
+        XCTAssertNil(none)
+
+        #if !targetEnvironment(macCatalyst)
+        // End-to-end paste into KeyboardView inserts rich/multi-item text into host
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Prefix "
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let keyboard = KeyboardView(frame: window.bounds, userDictionary: .shared)
+        keyboard.host = host
+        window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+
+        let pasteButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let deliver = try XCTUnwrap(pasteButton.onPaste)
+        let delivered = expectation(description: "Rich multi-item paste delivered")
+        pasteButton.onPaste = { text in
+            deliver(text)
+            delivered.fulfill()
+        }
+        pasteButton.paste(itemProviders: [rtfProvider, NSItemProvider(object: "Tail" as NSString)])
+        await fulfillment(of: [delivered], timeout: 3)
+        XCTAssertEqual(host.beforeCursor, "Prefix Rich Hello\nTail")
+        #endif
+    }
+
+    @MainActor
+    func testPasteFullAccessGatingHitTestingAndAccessibility() throws {
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = true
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        let pasteButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let pasteControl = try XCTUnwrap(pasteButton.pasteControl)
+        let pasteCenter = CGPoint(x: pasteButton.frame.midX, y: pasteButton.frame.midY)
+
+        XCTAssertTrue(pasteControl.isEnabled)
+        XCTAssertTrue(pasteControl.target === pasteButton)
+        XCTAssertTrue(pasteControl.isAccessibilityElement)
+        XCTAssertFalse(pasteControl.accessibilityElementsHidden)
+        XCTAssertFalse(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteControl)
+
+        // With Full Access on, activating KeyButton directly (as when clipboard is empty) must not
+        // hijack the keyboard with a modal help panel.
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertFalse(pasteButton.isHidden)
+
+        // Without Full Access in an extension, UIPasteControl is disabled, untargeted, and bypassed
+        // by both hit-testing and VoiceOver so taps and VoiceOver activate KeyButton's explanation.
+        host.hasFullAccess = false
+        keyboard.sync(cursorMoved: false)
+        XCTAssertFalse(pasteControl.isEnabled)
+        XCTAssertNil(pasteControl.target)
+        XCTAssertFalse(pasteControl.isUserInteractionEnabled)
+        XCTAssertFalse(pasteControl.isAccessibilityElement)
+        XCTAssertTrue(pasteControl.accessibilityElementsHidden)
+        XCTAssertTrue(pasteButton.isAccessibilityElement)
+        XCTAssertEqual(pasteButton.accessibilityLabel, "Paste")
+        XCTAssertEqual(pasteButton.accessibilityIdentifier, "pasteText")
+        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === pasteButton)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteButton)
+
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertTrue(pasteButton.isHidden, "Tapping Paste without Full Access should open the Full Access explanation")
+
+        // Restoring Full Access restores UIPasteControl's hit-testing and VoiceOver ownership.
+        keyboard.startEditing()
+        host.hasFullAccess = true
+        keyboard.sync(cursorMoved: false)
+        let restoredControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertTrue(restoredControl.isEnabled)
+        XCTAssertTrue(restoredControl.target === pasteButton)
+        XCTAssertTrue(restoredControl.isUserInteractionEnabled)
+        XCTAssertTrue(restoredControl.isAccessibilityElement)
+        XCTAssertFalse(restoredControl.accessibilityElementsHidden)
+        XCTAssertFalse(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === restoredControl)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === restoredControl)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
+    func testPasteControlRefreshesOnExternalChangeCountActivationAndFullAccess() async throws {
+        var fakeChangeCount = 10
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = true
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let keyboard = KeyboardView(
+            frame: window.bounds,
+            userDictionary: .shared,
+            pasteChangeCount: { fakeChangeCount },
+            pasteMonitorInterval: .milliseconds(30)
+        )
+        keyboard.host = host
+        window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+
+        let pasteButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let initialControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertTrue(initialControl.isEnabled)
+        XCTAssertTrue(initialControl.target === pasteButton)
+
+        // Ordinary typing (cursorMoved: false) does not churn UIPasteControl even if changeCount increments.
+        fakeChangeCount = 11
+        keyboard.sync(cursorMoved: false)
+        XCTAssertTrue(pasteButton.pasteControl === initialControl)
+
+        // Cursor/selection change with a new external changeCount immediately refreshes UIPasteControl
+        // while keeping the KeyButton itself reused.
+        keyboard.sync(cursorMoved: true)
+        let afterCursorControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertFalse(afterCursorControl === initialControl)
+        XCTAssertTrue(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste } === pasteButton)
+        XCTAssertEqual(afterCursorControl.frame, pasteButton.bounds)
+
+        // While active, the monitor detects external clipboard copies (e.g. message bubble Copy or
+        // Universal Clipboard) even when no cursor or host lifecycle callback fires.
+        keyboard.setClipboardActive(true)
+        let afterActivateControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertFalse(afterActivateControl === afterCursorControl)
+
+        fakeChangeCount = 12
+        try await Task.sleep(for: .milliseconds(120))
+        let afterMonitorControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertFalse(afterMonitorControl === afterActivateControl)
+
+        // Deactivating stops the monitor so off-screen clipboard changes do not churn the control.
+        keyboard.setClipboardActive(false)
+        fakeChangeCount = 13
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(pasteButton.pasteControl === afterMonitorControl)
     }
     #endif
 

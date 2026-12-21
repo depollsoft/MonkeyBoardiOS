@@ -44,6 +44,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             lastSyncedDocumentID = host?.documentIdentifier
             phraseRun = nil
             applyTheme()
+            refreshPasteButton(force: false)
         }
     }
     var enableInputClicksWhenVisible: Bool { preferences.clicks }
@@ -144,8 +145,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let emojiButton = ToolbarActionButton(systemImage: "face.smiling", label: "Emoji", identifier: "key.emoji")
     private let clipboard: ClipboardHistory
     private let pasteboard: () -> UIPasteboard
+    private let pasteChangeCount: () -> Int
+    private let pasteMonitorInterval: Duration
     private var clipboardActive = false
     private var skipSheetCopy = false
+    private var lastPasteChangeCount: Int?
+    private var pasteMonitorTask: Task<Void, Never>?
     private var clipboardContext: (documentID: UUID?, allowed: Bool)?
     private var toolDocumentID: UUID?
     private var toolbarButtons: [ToolbarActionButton] { [settingsButton, clipboardButton, emojiButton, dismissButton] }
@@ -229,8 +234,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
          clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
          pasteboard: @escaping () -> UIPasteboard = { .general },
+         pasteChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
+         pasteMonitorInterval: Duration = .milliseconds(600),
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
         self.pasteboard = pasteboard
+        self.pasteChangeCount = pasteChangeCount
+        self.pasteMonitorInterval = pasteMonitorInterval
         self.clipboard = clipboard
         self.dictation = dictation
         self.loadPreferences = loadPreferences
@@ -307,7 +316,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             object: nil
         )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(refreshClipboard), name: UIPasteboard.changedNotification, object: nil
+            self, selector: #selector(pasteboardDidChange), name: UIPasteboard.changedNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(pasteboardDidChange), name: UIPasteboard.removedNotification, object: nil
         )
         addSubview(suggestions)
         suggestions.onChoose = { [weak self] context, word, isLiteral in
@@ -578,7 +590,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 }
                 if isNew {
                     if placement.key == .globe { host?.configureGlobe(button) }
+                    if placement.key == .paste {
+                        button.refreshPasteControl(allowsPaste: allowsPaste, rebuildControl: false)
+                        if allowsPaste {
+                            lastPasteChangeCount = pasteChangeCount()
+                        }
+                    }
                     addSubview(button)
+                } else if placement.key == .paste {
+                    button.refreshPasteControl(allowsPaste: allowsPaste, rebuildControl: false)
                 }
                 return button
             }
@@ -619,6 +639,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if newWindow == nil {
             warmupTask?.cancel()
             warmupTask = nil
+            stopPasteMonitor()
             phraseLearning.flush()
             phraseRun = nil
             setClipboardActive(false)
@@ -633,8 +654,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if window != nil {
             prepareHaptics()
             scheduleLanguageModelWarmup()
+            refreshPasteButton(force: true)
             // Attachment alone does not mean the practice keyboard is active.
-            if clipboardActive { refreshClipboard() }
+            if clipboardActive {
+                refreshClipboard()
+                startPasteMonitorIfNeeded()
+            }
         }
     }
 
@@ -1396,6 +1421,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         correction = nil
         keepSpellingContext = nil
         setNeedsLayout()
+        refreshPasteButton(force: true)
         sync(cursorMoved: true)
         refreshKeys()
     }
@@ -1427,6 +1453,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
         syncClipboard()
+        if cursorMoved || buttons.contains(where: { $0.key == .paste && $0.allowsPaste != allowsPaste }) {
+            refreshPasteButton(force: false)
+        }
         validateTypedRun(in: host)
         if let run = phraseRun, !canLearn(in: host) ||
             !run.matches(before: host.beforeCursor, document: host.documentIdentifier, generation: phraseLearning.generation) {
@@ -2003,7 +2032,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         if key == .paste {
-            showPasteHelp()
+            if !allowsPaste {
+                showPasteHelp()
+            }
             return
         }
         let isLayerSwitch = key == .symbols || key == .letters || key == .more
@@ -2293,18 +2324,83 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         panel = view
     }
 
+    private var allowsPaste: Bool {
+        host.map { $0.isPreview || $0.hasFullAccess } ?? true
+    }
+
     func setClipboardActive(_ active: Bool, coveredBySheet: Bool = false) {
         if coveredBySheet { skipSheetCopy = true }
         clipboardActive = active && !coveredBySheet
         if clipboardActive {
             refreshClipboard()
-        } else if panel is EmojiPanel || panel is ClipboardPanel {
-            dismissPanel()
+            refreshPasteButton(force: true)
+            startPasteMonitorIfNeeded()
+        } else {
+            stopPasteMonitor()
+            if panel is EmojiPanel || panel is ClipboardPanel {
+                dismissPanel()
+            }
         }
+    }
+
+    @objc private func pasteboardDidChange() {
+        refreshClipboard()
+        refreshPasteButton(force: true)
     }
 
     @objc private func refreshClipboard() {
         syncClipboard(forceRefresh: true)
+    }
+
+    func refreshPasteButton(force: Bool) {
+        let permitted = allowsPaste
+        let currentCount: Int? = permitted ? pasteChangeCount() : nil
+        let changed = currentCount != lastPasteChangeCount
+        let shouldRebuild = permitted && (force || changed)
+        let pasteTracking = shouldRebuild && buttons.contains { $0.key == .paste && $0.pasteControl?.isTracking == true }
+        if !permitted {
+            lastPasteChangeCount = nil
+        } else if !pasteTracking {
+            lastPasteChangeCount = currentCount
+        }
+        for button in buttons where button.key == .paste {
+            button.refreshPasteControl(allowsPaste: permitted, rebuildControl: shouldRebuild)
+        }
+        if permitted && clipboardActive && window != nil {
+            startPasteMonitorIfNeeded()
+        } else {
+            stopPasteMonitor()
+        }
+    }
+
+    private func startPasteMonitorIfNeeded() {
+        guard pasteMonitorTask == nil, clipboardActive, window != nil, allowsPaste else { return }
+        let interval = pasteMonitorInterval
+        pasteMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self,
+                      self.clipboardActive, self.window != nil, self.allowsPaste else { break }
+                let current = self.pasteChangeCount()
+                if current != self.lastPasteChangeCount {
+                    guard !self.buttons.contains(where: { $0.key == .paste && $0.pasteControl?.isTracking == true }) else {
+                        continue
+                    }
+                    self.lastPasteChangeCount = current
+                    for button in self.buttons where button.key == .paste {
+                        button.refreshPasteControl(allowsPaste: true, rebuildControl: true)
+                    }
+                }
+            }
+            if !Task.isCancelled, let self {
+                self.pasteMonitorTask = nil
+            }
+        }
+    }
+
+    private func stopPasteMonitor() {
+        pasteMonitorTask?.cancel()
+        pasteMonitorTask = nil
     }
 
     private func syncClipboard(forceRefresh: Bool = false) {
@@ -2385,11 +2481,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func insertToolText(_ text: String) {
         phraseRun = nil
-        guard let host else { return }
+        guard let host, !text.isEmpty else { return }
         swipeInsertion = nil
         dictationInsertion = nil
         correction = nil
         keepSpellingContext = nil
+        typedRun = nil
+        autoSpaceContext = nil
         clearTapTrace()
         host.apply(.insert(text))
         sync(cursorMoved: true)
@@ -2527,6 +2625,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         releaseTransientMemory()
         suggestions.completions.releaseMemory()
         if window == nil {
+            stopPasteMonitor()
+            lastPasteChangeCount = nil
             dismissPanel()
             suggestions.update(nil)
             resetStrokes()
@@ -2899,8 +2999,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func showPasteHelp() {
-        _ = panelContent("Paste text", message:
-            "Copy some text first. If Paste is unavailable, touch and hold the text field and choose Paste.")
+        _ = panelContent("Paste unavailable", message:
+            "Turn on Allow Full Access for MonkeyBoard in Keyboard Settings to use the Paste button, or touch and hold the text field and choose Paste.")
     }
 }
 
