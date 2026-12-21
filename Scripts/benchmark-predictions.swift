@@ -12,7 +12,9 @@ struct PredictionBenchmark {
     // Fixed seed and sorted inputs make both runs visit the same edits. Vary
     // the location independently of the edit, including the final letter.
     struct Edits {
-        private var state: UInt64 = 0x4d4b_454e
+        private var state: UInt64
+
+        init(seed: UInt64 = 0x4d4b_454e) { state = seed }
 
         mutating func index(_ count: Int) -> Int {
             state = state &* 6364136223846793005 &+ 1442695040888963407
@@ -54,13 +56,44 @@ struct PredictionBenchmark {
         }
     }
 
+    // Supply points inside the keys that actually produced the input.
+    // Jitter depends on position only. It cannot reveal the desired letter.
+    struct TouchSample {
+        let map: KeyboardKeyMap
+
+        init() {
+            let rows = [("qwertyuiop", 0.0), ("asdfghjkl", 0.5), ("zxcvbnm", 1.5)]
+            var keys = [(Character, CGPoint)]()
+            for (row, pair) in rows.enumerated() {
+                for (column, letter) in pair.0.enumerated() {
+                    keys.append((letter, CGPoint(x: (Double(column) + pair.1) * 39, y: Double(row * 48))))
+                }
+            }
+            map = KeyboardKeyMap(pitch: 39, rowHeight: 48, keys: keys)
+        }
+
+        func points(for text: String, sample: Int) -> [CGPoint]? {
+            var rng = Edits(seed: UInt64(sample))
+            var points = [CGPoint]()
+            for ch in text {
+                guard let center = map.centers[ch]?.first else { return nil }
+                let dx = CGFloat(rng.index(67) - 33) / 100
+                let dy = CGFloat(rng.index(67) - 33) / 100
+                points.append(CGPoint(x: center.x + dx * map.pitch, y: center.y + dy * map.rowHeight))
+            }
+            return points
+        }
+    }
+
     @MainActor
     static func main() throws {
-        let varied = CommandLine.arguments.count == 3 && CommandLine.arguments[2] == "--varied"
-        guard CommandLine.arguments.count == 2 || varied else {
-            print("Pass a held-out Topical-Chat conversation file and optionally --varied. See Keyboard/Words.md.")
+        let flags = Set(CommandLine.arguments.dropFirst(2))
+        guard CommandLine.arguments.count >= 2, flags.isSubset(of: ["--varied", "--taps", "--show-changes"]) else {
+            print("Pass a held-out Topical-Chat conversation file. See Keyboard/Words.md for optional flags.")
             exit(2)
         }
+        let varied = flags.contains("--varied")
+        let taps = flags.contains("--taps") ? TouchSample() : nil
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let conversations = try JSONDecoder().decode([String: Conversation].self, from: Data(contentsOf: url))
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
@@ -70,6 +103,7 @@ struct PredictionBenchmark {
         var partials = 0, cleanHits = 0, typoHits = 0, available = 0
         var edits = Edits(), doubleEdits = Edits()
         var doubles = 0, doublesShown = 0, doublesCorrect = 0, doublesWrong = 0
+        var uncommonWords = 0, uncommonChanged = 0
         var position = 0
         let known = SwipeLexicon.shared.commonWords
         for key in conversations.keys.sorted() {
@@ -87,7 +121,13 @@ struct PredictionBenchmark {
                         WordContext(before: leading + typed, after: "", selected: false, shift: .off)!
                     }
                     func suggestions(_ typed: String) -> [String] {
-                        engine.suggestions(for: context(typed), autoCorrect: true).words.map { $0.lowercased() }
+                        engine.suggestions(for: context(typed), autoCorrect: true,
+                                           tapPoints: taps?.points(for: typed, sample: position), keyMap: taps?.map)
+                            .words.map { $0.lowercased() }
+                    }
+                    func correction(_ typed: String) -> String? {
+                        engine.correction(for: context(typed), tapPoints: taps?.points(for: typed, sample: position),
+                                          keyMap: taps?.map)
                     }
                     words += 1
                     if suggestions("").contains(word) { nextHits += 1 }
@@ -111,15 +151,22 @@ struct PredictionBenchmark {
                             if suggestions(String(prefix)).dropFirst().contains(word) { typoHits += 1 }
                         }
                     }
-                    // For known words, report miscorrections separately from missed corrections.
-                    guard known[word] != nil else { continue }
-                    knownWords += 1
-                    if let fix = engine.correction(for: context(word)), fix.lowercased() != word { changed += 1 }
+                    // Measure unmodified words before filtering to the common
+                    // dictionary. Uncommon names and slang can be vulnerable.
+                    guard word.count <= 24 else { continue }
+                    let common = known[word] != nil
+                    if common { knownWords += 1 } else { uncommonWords += 1 }
+                    if let fix = correction(word), fix.lowercased() != word {
+                        if common { changed += 1 } else { uncommonChanged += 1 }
+                        if flags.contains("--show-changes") {
+                            print("Changed sample \(position / 20) \(word) → \(fix)")
+                        }
+                    }
+                    guard common else { continue }
                     if varied, word == bare, let typed = doubleEdits.twoSlips(in: word) {
-                        let strip = engine.suggestions(for: context(typed), autoCorrect: true)
                         doubles += 1
-                        if strip.words.dropFirst().contains(where: { $0.lowercased() == word }) { doublesShown += 1 }
-                        if let fix = engine.correction(for: context(typed)) {
+                        if suggestions(typed).dropFirst().contains(word) { doublesShown += 1 }
+                        if let fix = correction(typed) {
                             if fix.lowercased() == word { doublesCorrect += 1 } else { doublesWrong += 1 }
                         }
                     }
@@ -144,12 +191,13 @@ struct PredictionBenchmark {
                     }
                     typos += 1
                     if suggestions(String(typo)).dropFirst().contains(word) { available += 1 }
-                    if let fix = engine.correction(for: context(String(typo))) {
+                    if let fix = correction(String(typo)) {
                         if fix.lowercased() == word { recovered += 1 } else { wrong += 1 }
                     }
                 }
             }
         }
+        print("Changed uncommon words \(uncommonChanged)/\(uncommonWords)")
         if varied {
             print("Two slips in longer words \(doubles), in strip \(doublesShown), recovered \(doublesCorrect), wrong replacement \(doublesWrong)")
         }

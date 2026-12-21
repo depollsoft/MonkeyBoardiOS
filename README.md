@@ -106,7 +106,7 @@ The keyboard uses WebKit for microphone input during dictation. A bundled, local
 
 iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to MonkeyBoard afterward. On standalone email fields and one-time code fields where MonkeyBoard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. MonkeyBoard turns off auto-correction, double-space period and word suggestions on those literal fields.
 
-This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, two bundled prediction models and any words you explicitly save to your local dictionary in the app. The English word predictor considers up to eight tokens from the current sentence. When two spellings are close, the keyboard can offer both and keep what you typed when you press Space. They read only the live text around the cursor and do not record general typing history.
+This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, two bundled prediction models and any words you explicitly save to your local dictionary in the app. The English word predictor considers up to eight tokens from the current sentence. When two spellings are close, the keyboard can offer both and keep what you typed when you press Space. Both models use the live text around the cursor and do not record typing history.
 
 ## CI, TestFlight, and Firebase App Distribution
 
