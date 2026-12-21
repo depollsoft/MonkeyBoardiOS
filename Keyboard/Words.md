@@ -25,7 +25,7 @@ During typing, the keyboard can use up to two nearby keys to finish a prefix. If
 
 Space can also decode a word from the tap positions alone. The keyboard compares every spelling of the same length in English.txt with the actual touches, so “spwxtaxular” can become “spectacular” even with three near misses. Each tap has a cost based on its distance to the letter's key. The curve follows the recorded taps described below, with a wide tail so a single stray finger doesn't rule out a word. The keyboard adds the sentence score to the taps. The best word must lead the next one and beat the chance that the letters were deliberate. It also has to beat any word that only needs a missed or extra letter, which positions cannot measure.
 
-Replacing a valid word takes a much larger lead and taps that nearly hit the new letters. A tap on U beside I in “I know thus” gives “this”, and “I want yo” gives “to” when Y was hit beside T. Taps in the middle of those keys leave the word alone. Saved words, words already used nearby and capitalized names keep their spelling. Editing earlier text or losing part of the tap trace turns this off.
+Replacing a valid word takes a much larger lead and taps that nearly hit the new letters. A tap on U beside I in “I know thus” gives “this”, while a tap in the middle of U leaves the word alone. “I want yo” stays literal even when Y was hit beside T, because “you” is only missing a letter. The bar still offers “to”. Saved words, words already used nearby and capitalized names keep their spelling. Editing earlier text or losing part of the tap trace turns this off.
 
 Longer words can have more than one slip. A wider automatic correction requires a complete tap trace at the end of the field, a misspelling with no single-edit match or confident split, and an input outside the full swipe vocabulary. The keyboard checks at most eight neighboring key alternatives, with up to two positions changed, or three for words of seven or more letters. Repeated keys and transpositions can also qualify for a longer word if the edit cost is low and the word clearly outranks the next candidate. Close calls and wider guesses without that trace remain manual.
 
@@ -143,9 +143,9 @@ We used the offline messages, `valid_freq` conversations and phone replay for de
 | Single slips corrected | 15,263 | 13,057 (85.55%) | 13,269 (86.94%) | 13,314 (87.23%) |
 | Single slips changed to the wrong word | 15,263 | 97 (0.64%) | 75 (0.49%) | 78 (0.51%) |
 | Intended correction in the strip | 15,263 | 15,024 (98.43%) | 15,043 (98.56%) | 15,041 (98.55%) |
-| Two-letter boundary slips corrected | 3,601 | 0 (0.00%) | 1,639 (45.52%) | 2,841 (78.89%) |
+| Two-letter boundary slips corrected | 3,601 | 0 (0.00%) | 1,639 (45.52%) | 2,687 (74.62%) |
 | Two-letter slips changed to the wrong word | 3,601 | 57 (1.58%) | 40 (1.11%) | 41 (1.14%) |
-| Intended two-letter word in the strip | 3,601 | 1,116 (30.99%) | 3,227 (89.61%) | 3,270 (90.81%) |
+| Intended two-letter word in the strip | 3,601 | 1,116 (30.99%) | 3,227 (89.61%) | 3,262 (90.59%) |
 | Two slips corrected | 3,858 | 2 (0.05%) | 1,365 (35.38%) | 1,387 (35.95%) |
 | Intended word shown after two slips | 3,858 | 3,763 (97.54%) | 3,775 (97.85%) | 3,775 (97.85%) |
 | Two slips changed to the wrong word | 3,858 | 101 (2.62%) | 102 (2.64%) | 108 (2.80%) |
@@ -153,30 +153,32 @@ We used the offline messages, `valid_freq` conversations and phone replay for de
 | Unmodified uncommon words changed | 2,736 | 116 (4.24%) | 113 (4.13%) | 115 (4.20%) |
 | Next word shown | 22,667 | 9,010 (39.75%) | 9,088 (40.09%) | 9,088 (40.09%) |
 | Completion after one letter | 21,211 | 13,521 (63.75%) | 13,536 (63.82%) | 13,536 (63.82%) |
-| Completion after two letters | 17,539 | 13,639 (77.76%) | 13,662 (77.89%) | 13,647 (77.81%) |
+| Completion after two letters | 17,539 | 13,639 (77.76%) | 13,662 (77.89%) | 13,659 (77.88%) |
 | Completion after three letters | 12,770 | 11,042 (86.47%) | 11,047 (86.51%) | 11,046 (86.50%) |
 | Completion after four letters | 4,510 | 3,813 (84.55%) | 3,826 (84.83%) | 3,826 (84.83%) |
 | Completion after a swap in four letters | 4,510 | 3,666 (81.29%) | 3,665 (81.26%) | 3,665 (81.26%) |
 | Varied prefix errors, first choice | 4,701 | 2,145 (45.63%) | 2,560 (54.46%) | 2,548 (54.20%) |
 | Varied prefix errors, either choice | 4,701 | 2,940 (62.54%) | 3,564 (75.81%) | 3,564 (75.81%) |
 | Dropped letter in prefix, either choice | 962 | 187 (19.44%) | 561 (58.32%) | 561 (58.32%) |
-| Potential taps saved on clean words | 113,477 | 55,888 (49.25%) | 56,083 (49.42%) | 56,070 (49.41%) |
+| Potential taps saved on clean words | 113,477 | 55,888 (49.25%) | 56,083 (49.42%) | 56,080 (49.42%) |
 
-These simulated errors mostly put a tap well inside the wrong key, or add and remove taps, so tap positions say little about them. Two-letter boundary slips are the exception and gained the most. Wrong replacements rose by three on single slips and six on double slips. After two letters the intended word is first 121 fewer times out of 17,539, because the bar shows the correction Space would make before a completion.
+These simulated errors mostly put a tap well inside the wrong key, or add and remove taps, so tap positions say little about them. Two-letter boundary slips are the exception and gained the most. Wrong replacements rose by three on single slips and six on double slips. After two letters the intended word is first 39 fewer times out of 17,539, because the bar shows the correction Space would make before a completion.
 
 #### Near misses in conversations
 
-These are the same two splits with recorded tap offsets, prepared with `--conversations`. The weights and thresholds were fixed before the final run. An earlier candidate was also measured on these splits, and its extra wrong replacements on single slips led to the rule about missed letters. We tuned that rule on `valid_freq`. Code review later extended it to first words and valid words and corrected how offsets are measured, so both builds were rerun. The offsets come from the study that shaped the tap costs, so the errors resemble the development data even though the text does not.
+These are the same two splits with recorded tap offsets, prepared with `--conversations`. The weights and thresholds were fixed before the final run. An earlier candidate was also measured on these splits, and its extra wrong replacements on single slips led to the rule about missed letters. We tuned that rule on `valid_freq`. Code review later extended it to first words, valid words and two-letter input and corrected how offsets are measured, so both builds were rerun. The offsets come from the study that shaped the tap costs, so the errors resemble the development data even though the text does not.
 
 | Measure | Trials | Previous | This round |
 | --- | ---: | ---: | ---: |
-| Errors corrected on Space | 4,948 | 3,695 (74.68%) | 4,411 (89.15%) |
+| Errors corrected on Space | 4,948 | 3,695 (74.68%) | 4,389 (88.70%) |
 | Wrong replacements | 4,948 | 77 (1.56%) | 60 (1.21%) |
-| Intended correction in the strip | 4,948 | 4,426 (89.45%) | 4,648 (93.94%) |
+| Intended correction in the strip | 4,948 | 4,426 (89.45%) | 4,644 (93.86%) |
 | Correct spellings changed | 17,227 | 79 (0.46%) | 84 (0.49%) |
 | Unlisted words changed | 2,036 | 537 (26.38%) | 549 (26.96%) |
 
 The last row is a separate stress test of every word of three or more letters missing from English.txt, up to twice each, when the taps produced it exactly. Many are misspellings in the source, such as “accomodate”. The rest are names and slang typed in lowercase.
+
+Neither benchmark drops a letter from a three-letter word, where the two remaining letters can look like a near miss. We checked that on 9,497 such inputs from `valid_freq`. Correct fixes stayed at 632. Wrong replacements rose from 84 to 157. For example, “the” typed as “ge” can become “he”.
 
 #### Recorded phone taps
 
@@ -184,13 +186,13 @@ The replay includes 6,704 complete words and skips 144 with missing taps. The sa
 
 | Measure | Trials | Original | Previous | This round |
 | --- | ---: | ---: | ---: | ---: |
-| Errors corrected on Space | 1,343 | 852 | 987 | 1,187 |
+| Errors corrected on Space | 1,343 | 852 | 987 | 1,183 |
 | Wrong replacements | 1,343 | 20 | 19 | 13 |
 | Correct spellings changed | 5,361 | 0 | 0 | 0 |
 | Intended correction in the strip | 1,343 | 1,109 | 1,198 | 1,285 |
 | Intended completion after four taps | 2,536 | 1,739 | 1,802 | 1,796 |
 | Same measure with an error in those four taps | 382 | 174 | 238 | 233 |
-| Potential taps saved | 35,698 | 13,202 | 13,608 | 13,598 |
+| Potential taps saved | 35,698 | 13,202 | 13,608 | 13,599 |
 
 #### Timing
 
@@ -198,8 +200,8 @@ We alternated builds for three runs each on the 50 offline messages with simulat
 
 | Engine call | Previous median | This round median | Previous p95 | This round p95 |
 | --- | ---: | ---: | ---: | ---: |
-| Suggestions | 311 µs | 317 µs | 14.15 ms | 14.07 ms |
-| Correction | 25 µs | 168 µs | 2.53 ms | 2.58 ms |
+| Suggestions | 311 µs | 319 µs | 14.15 ms | 14.14 ms |
+| Correction | 25 µs | 169 µs | 2.53 ms | 2.56 ms |
 
 ## Swipe gesture model
 

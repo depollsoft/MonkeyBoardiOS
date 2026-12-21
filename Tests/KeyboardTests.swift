@@ -7942,7 +7942,7 @@ final class ContextualPredictionTests: XCTestCase {
         let engine = Completions()
         let map = tapMap()
         for (text, target, automatic) in [
-            ("I live im", "in", "in"), ("I think im", "in", "I'm"), ("I want yo", "to", "to")
+            ("I live im", "in", "in"), ("I think im", "in", "I'm"), ("I want yo", "to", nil)
         ] {
             let context = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
             let points = try taps(context.prefix, toward: target, on: map)

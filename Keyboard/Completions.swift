@@ -1536,7 +1536,7 @@ final class Completions {
                                          alternatives: Bool = false) -> [SpellingMatch] {
         let bytes = Array(word.utf8)
         let chars = Array(word)
-        guard chars.count >= 3, bytes.count == chars.count,
+        guard chars.count >= (alternatives ? 2 : 3), bytes.count == chars.count,
               bytes.allSatisfy({ (97...122).contains($0) }),
               alternatives || ranks[word] == nil else { return [] }
         let activeTaps = tapPoints?.count == chars.count ? tapPoints : nil
