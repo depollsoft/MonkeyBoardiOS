@@ -16,6 +16,7 @@ protocol KeyboardHost: AnyObject {
     var isSensitiveField: Bool { get }
     var conversationContext: ConversationSnapshot? { get }
     var isPreview: Bool { get }
+    var usesSystemKeyboardBackdrop: Bool { get }
     var hasFullAccess: Bool { get }
     var allowsClipboardHistory: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
@@ -32,6 +33,7 @@ extension KeyboardHost {
     var keyboardType: UIKeyboardType { .default }
     var isSensitiveField: Bool { false }
     var conversationContext: ConversationSnapshot? { nil }
+    var usesSystemKeyboardBackdrop: Bool { !isPreview }
     var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
     func openURL(_ url: URL) -> Bool { false }
 }
@@ -298,8 +300,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func applyTheme(_ theme: KeyboardPreferences.Theme? = nil) {
         if let theme { preferences.theme = theme }
-        let isExtension = host?.isPreview == false
-        if isExtension {
+        let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
+        if usesSystemBackdrop {
             backdropView?.removeFromSuperview()
             backdropView = nil
             backgroundColor = .clear
@@ -340,7 +342,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private var bottomPadding: CGFloat {
-        host?.isPreview == true ? 16 : safeAreaInsets.bottom
+        host?.usesSystemKeyboardBackdrop == false ? 16 : safeAreaInsets.bottom
     }
 
     private var panelFrame: CGRect {

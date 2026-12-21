@@ -86,115 +86,105 @@ private struct Playground: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        let sizing = sample.sizing
         GeometryReader { geometry in
             let compact = verticalSizeClass == .compact
             let wide = geometry.size.width >= 600
-            VStack(spacing: 0) {
-                VStack(spacing: compact ? 10 : 22) {
-                    HStack(spacing: 10) {
-                        ZStack(alignment: .topLeading) {
-                            Image("Mark")
-                                .resizable()
-                                .frame(width: 42, height: 42)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .accessibilityHidden(true)
-                            if UITestSupport.isEnabled {
-                                KeyFrameProbe(document: sample)
-                                    .frame(width: 2, height: 2)
-                                    .allowsHitTesting(false)
-                                Button {
-                                    showSetup = false
-                                    showDictionary = false
-                                    sample.resetForUITest()
-                                } label: {
-                                    Color.black.opacity(0.001)
-                                        .frame(width: 42, height: 42)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Reset UI test state")
-                                .accessibilityIdentifier("uiTest.reset")
+            VStack(spacing: compact ? 10 : 22) {
+                HStack(spacing: 10) {
+                    ZStack(alignment: .topLeading) {
+                        Image("Mark")
+                            .resizable()
+                            .frame(width: 42, height: 42)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .accessibilityHidden(true)
+                        if UITestSupport.isEnabled {
+                            KeyFrameProbe(document: sample)
+                                .frame(width: 2, height: 2)
+                                .allowsHitTesting(false)
+                            Button {
+                                showSetup = false
+                                showDictionary = false
+                                sample.resetForUITest()
+                            } label: {
+                                Color.black.opacity(0.001)
+                                    .frame(width: 42, height: 42)
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Reset UI test state")
+                            .accessibilityIdentifier("uiTest.reset")
                         }
-                        Text("MonkeyBoard")
-                            .font(wide ? .title.bold() : .title3.bold())
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .minimumScaleFactor(0.75)
-                            .accessibilityAddTraits(.isHeader)
-                            .layoutPriority(1)
-                        Spacer(minLength: 0)
-                        HStack(spacing: 4) {
-                            Button("Dictionary", systemImage: "text.book.closed") {
-                                sample.keyboard.cancelDictation()
-                                sample.editor.resignFirstResponder()
-                                showDictionary = true
-                            }
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                            .accessibilityIdentifier("openDictionary")
-                            Button("Settings", systemImage: "slider.horizontal.3") {
-                                sample.keyboard.showSettings()
-                            }
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                        }
-                        Button("Set Up") {
+                    }
+                    Text("MonkeyBoard")
+                        .font(wide ? .title.bold() : .title3.bold())
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityAddTraits(.isHeader)
+                        .layoutPriority(1)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 4) {
+                        Button("Dictionary", systemImage: "text.book.closed") {
                             sample.keyboard.cancelDictation()
                             sample.editor.resignFirstResponder()
-                            showSetup = true
+                            showDictionary = true
                         }
-                        .font(.headline)
-                        .fixedSize()
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .accessibilityIdentifier("openDictionary")
+                        Button("Settings", systemImage: "slider.horizontal.3") {
+                            sample.focus()
+                            sample.keyboard.showSettings()
+                        }
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
                     }
-                    VStack(alignment: .leading, spacing: 0) {
-                        SampleEditor(document: sample)
-                            .padding(.bottom, 10)
-                        if !compact {
-                            Divider()
-                            HStack(spacing: 10) {
-                                Image(systemName: "hand.tap")
-                                    .foregroundStyle(Color.tealInk)
-                                Text("Swipe to type or hold for a symbol.")
-                                    .foregroundStyle(.secondary)
-                                Spacer(minLength: 0)
-                                if wide {
-                                    ForEach(["c", "n", "m"], id: \.self) { key in
-                                        HStack(spacing: 5) {
-                                            Text(key.uppercased())
-                                                .font(.subheadline.weight(.medium))
-                                                .frame(width: 28, height: 30)
-                                                .background(Color(uiColor: .systemGray6), in: .rect(cornerRadius: 7))
-                                            Text(Key.text(key).alternate ?? "")
-                                                .font(.headline)
-                                                .foregroundStyle(Color.tealInk)
-                                        }
-                                        .padding(.leading, 6)
+                    Button("Set Up") {
+                        sample.keyboard.cancelDictation()
+                        sample.editor.resignFirstResponder()
+                        showSetup = true
+                    }
+                    .font(.headline)
+                    .fixedSize()
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    SampleEditor(document: sample)
+                        .padding(.bottom, 10)
+                    if !compact {
+                        Divider()
+                        HStack(spacing: 10) {
+                            Image(systemName: "hand.tap")
+                                .foregroundStyle(Color.tealInk)
+                            Text("Swipe to type or hold for a symbol.")
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            if wide {
+                                ForEach(["c", "n", "m"], id: \.self) { key in
+                                    HStack(spacing: 5) {
+                                        Text(key.uppercased())
+                                            .font(.subheadline.weight(.medium))
+                                            .frame(width: 28, height: 30)
+                                            .background(Color(uiColor: .systemGray6), in: .rect(cornerRadius: 7))
+                                        Text(Key.text(key).alternate ?? "")
+                                            .font(.headline)
+                                            .foregroundStyle(Color.tealInk)
                                     }
+                                    .padding(.leading, 6)
                                 }
                             }
-                            .font(.subheadline)
-                            .padding(.top, 12)
                         }
+                        .font(.subheadline)
+                        .padding(.top, 12)
                     }
-                    .padding(compact ? 10 : (wide ? 22 : 16))
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
                 }
-                .padding(.horizontal, wide ? 38 : 18)
-                .padding(.vertical, compact ? 10 : 22)
-                SampleKeyboard(document: sample)
-                    .frame(height: KeyboardLayout.preferredHeight(
-                        width: geometry.size.width + geometry.safeAreaInsets.trailing + geometry.safeAreaInsets.leading,
-                        compactHeight: compact, height: sizing.height, numberRow: sizing.numbers
-                    ) + 16)
-                    .ignoresSafeArea(.container, edges: .horizontal)
+                .padding(compact ? 10 : (wide ? 22 : 16))
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
             }
+            .padding(.horizontal, wide ? 38 : 18)
+            .padding(.vertical, compact ? 10 : 22)
         }
-        .ignoresSafeArea(.container, edges: .bottom)
-        .ignoresSafeArea(.keyboard)
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .onAppear {
             sample.reloadPreferences()
@@ -485,7 +475,78 @@ private struct SetupGuide: View {
     }
 }
 
-// The playground uses the extension's real view, even before it is enabled in Settings.
+// Hosts KeyboardView inside iOS's real system keyboard window via UIInputView so the
+// playground matches the installed extension's backdrop, bottom dock, and Duo geometry.
+private final class KeyboardInputView: UIInputView {
+    let keyboard: KeyboardView
+    private var heightConstraint: NSLayoutConstraint!
+    private var preferences: KeyboardPreferences
+
+    init(keyboard: KeyboardView, preferences: KeyboardPreferences) {
+        self.keyboard = keyboard
+        self.preferences = preferences
+        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 255), inputViewStyle: .keyboard)
+        allowsSelfSizing = true
+        autoresizingMask = .flexibleWidth
+        backgroundColor = .clear
+        keyboard.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(keyboard)
+        heightConstraint = heightAnchor.constraint(equalToConstant: 255)
+        heightConstraint.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            heightConstraint,
+            keyboard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            keyboard.trailingAnchor.constraint(equalTo: trailingAnchor),
+            keyboard.topAnchor.constraint(equalTo: topAnchor),
+            keyboard.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        registerForTraitChanges([UITraitVerticalSizeClass.self]) { (view: KeyboardInputView, _: UITraitCollection) in
+            view.updateHeight()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+        self.preferences = preferences
+        updateHeight()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateHeight()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        updateHeight()
+    }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: targetHeight())
+    }
+
+    private func targetHeight() -> CGFloat {
+        let width = bounds.width > 0 ? bounds.width : (window?.bounds.width ?? 390)
+        let contentHeight = KeyboardLayout.preferredHeight(
+            width: width,
+            compactHeight: traitCollection.verticalSizeClass == .compact,
+            height: preferences.height,
+            numberRow: preferences.numbers
+        )
+        return contentHeight + safeAreaInsets.bottom
+    }
+
+    private func updateHeight() {
+        let target = targetHeight()
+        if abs(heightConstraint.constant - target) > 0.5 {
+            heightConstraint.constant = target
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
+
+// The playground uses the extension's real view inside UIInputView, even before it is enabled in Settings.
 @MainActor
 @Observable
 private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
@@ -496,13 +557,16 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private let copyButton = UIButton(type: .system)
     private var resetCopy: Task<Void, Never>?
     let keyboard = KeyboardView()
+    private let inputView: KeyboardInputView
     let isPreview = true
+    let usesSystemKeyboardBackdrop = true
     let hasFullAccess = true
-    var sizing = KeyboardPreferences.load()
     private var applyingEdit = false
     @ObservationIgnored private var lexiconReady = false
 
     override init() {
+        let initialPreferences = KeyboardPreferences.load()
+        inputView = KeyboardInputView(keyboard: keyboard, preferences: initialPreferences)
         super.init()
         editor.accessibilityIdentifier = "sample"
         editor.accessibilityLabel = "Try MonkeyBoard"
@@ -511,7 +575,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         editor.textContainer.lineFragmentPadding = 0
         editor.textContainerInset = .zero
         editor.backgroundColor = .clear
-        editor.inputView = UIView(frame: .zero)
+        editor.inputView = inputView
         editor.inputAssistantItem.leadingBarButtonGroups = []
         editor.inputAssistantItem.trailingBarButtonGroups = []
         editor.autocorrectionType = .no
@@ -521,6 +585,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         configureWritingArea()
         keyboard.host = self
         keyboard.startEditing()
+        inputView.applyKeyboardSize(keyboard.preferences)
         if UITestSupport.isEnabled {
             Task.detached(priority: .userInitiated) { [weak self] in
                 _ = SwipeLexicon.shared
@@ -591,7 +656,11 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     }
 
     func focus() {
-        DispatchQueue.main.async { self.editor.becomeFirstResponder() }
+        DispatchQueue.main.async {
+            if !self.editor.isFirstResponder {
+                self.editor.becomeFirstResponder()
+            }
+        }
     }
 
     func clear() {
@@ -608,13 +677,18 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         let clean = UITestSupport.resetPersistedState()
         editor.text = ""
         updateEditor()
-        sizing = clean
         keyboard.startEditing()
+        inputView.applyKeyboardSize(clean)
+        if !editor.isFirstResponder {
+            editor.becomeFirstResponder()
+        }
+        inputView.layoutIfNeeded()
         keyboard.layoutIfNeeded()
-        editor.becomeFirstResponder()
     }
 
     func keyFramesSnapshot() -> String {
+        guard keyboard.window != nil else { return "lexicon\t\(lexiconReady ? 1 : 0)" }
+        inputView.layoutIfNeeded()
         keyboard.layoutIfNeeded()
         var entries = [String]()
         entries.append("lexicon\t\(lexiconReady ? 1 : 0)")
@@ -622,7 +696,12 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
             guard !view.isHidden, view.alpha > 0.01 else { return }
             if let id = view.accessibilityIdentifier,
                id.hasPrefix("key.") || id == "pasteText" || id.hasPrefix("completion.") {
-                let rect = view.convert(view.bounds, to: nil)
+                let rect: CGRect
+                if let window = view.window {
+                    rect = window.convert(view.convert(view.bounds, to: window), to: nil)
+                } else {
+                    rect = view.convert(view.bounds, to: nil)
+                }
                 if rect.width > 0, rect.height > 0 {
                     entries.append("\(id)\t\(rect.minX),\(rect.minY),\(rect.width),\(rect.height)")
                 }
@@ -680,11 +759,13 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         editor.selectedTextRange = editor.textRange(from: target, to: target)
     }
 
-    func applyKeyboardSize(_ preferences: KeyboardPreferences) { sizing = preferences }
+    func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+        inputView.applyKeyboardSize(preferences)
+    }
 
     func reloadPreferences() {
         keyboard.reloadPreferences()
-        sizing = keyboard.preferences
+        inputView.applyKeyboardSize(keyboard.preferences)
     }
 
     func reloadUserDictionary() {
@@ -716,12 +797,6 @@ private struct SampleEditor: UIViewRepresentable {
     let document: SampleDocument
     func makeUIView(context: Context) -> UIView { document.writingArea }
     func updateUIView(_ uiView: UIView, context: Context) {}
-}
-
-private struct SampleKeyboard: UIViewRepresentable {
-    let document: SampleDocument
-    func makeUIView(context: Context) -> KeyboardView { document.keyboard }
-    func updateUIView(_ uiView: KeyboardView, context: Context) {}
 }
 
 private final class KeyFrameProbeView: UIView {
