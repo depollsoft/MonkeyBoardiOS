@@ -2480,7 +2480,9 @@ private final class SuggestionButton: UIButton {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer || gestureRecognizer is SplitPinchGestureRecognizer {
+            return true
+        }
         if activeTouch != nil { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }

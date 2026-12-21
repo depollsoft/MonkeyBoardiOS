@@ -150,7 +150,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var oneHandedButtons: [ToolbarActionButton] { [oneHandedExpandButton, oneHandedSwitchButton] }
     private(set) var toolbarSwipeRecognizer: ToolbarSwipeGestureRecognizer!
     private var toolbarSwipeHandled = false
-    private var pinchRecognizer: UIPinchGestureRecognizer!
+    private(set) var pinchRecognizer: SplitPinchGestureRecognizer!
     private var pinchStartDistance: CGFloat = 0
     private var pinchHandled = false
     private var pinchBlockedByActiveSwipe = false
@@ -264,11 +264,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         addGestureRecognizer(toolbarSwipe)
         toolbarSwipeRecognizer = toolbarSwipe
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
-        pinch.cancelsTouchesInView = false
+        let pinch = SplitPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
+        pinch.cancelsTouchesInView = true
         pinch.delaysTouchesBegan = false
         pinch.delaysTouchesEnded = false
         pinch.delegate = self
+        pinch.shouldBlockForActiveSwipe = { [weak self] in
+            self?.hasActiveSwipeBlockingPinch ?? false
+        }
+        pinch.canApply = { [weak self] scale, distanceDelta in
+            self?.canApplyPinch(scale: scale, distanceDelta: distanceDelta) ?? false
+        }
         addGestureRecognizer(pinch)
         pinchRecognizer = pinch
         // UIKit's paste control snapshots its colors and size when it is created.
@@ -1085,8 +1091,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === toolbarSwipeRecognizer else { return false }
-        return otherGestureRecognizer !== pinchRecognizer
+        if gestureRecognizer === toolbarSwipeRecognizer {
+            return otherGestureRecognizer !== pinchRecognizer
+        }
+        if gestureRecognizer === pinchRecognizer {
+            return otherGestureRecognizer !== toolbarSwipeRecognizer
+        }
+        return false
     }
 
     @objc private func toolbarSwipeRecognized(_ recognizer: ToolbarSwipeGestureRecognizer) {
@@ -1162,13 +1173,59 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         UIAccessibility.post(notification: .announcement, argument: announcement)
     }
 
-    @objc private func pinchRecognized(_ recognizer: UIPinchGestureRecognizer) {
-        handlePinch(
+    private var hasActiveSwipeBlockingPinch: Bool {
+        let minSwipeTravel = max(32, keyPitch * 0.60)
+        return activeSwipeStrokes.values.contains { stroke in
+            if let touch = stroke.touch, touch.phase == .ended || touch.phase == .cancelled {
+                return false
+            }
+            guard let first = stroke.points.first else { return false }
+            return stroke.points.dropFirst().contains {
+                hypot($0.x - first.x, $0.y - first.y) >= minSwipeTravel
+            }
+        }
+    }
+
+    private func cancelActiveTouchesForGesture() {
+        resetStrokes()
+        buttons.forEach { $0.cancelAllTracking() }
+        toolbarButtons.forEach { $0.cancelTracking(with: nil) }
+        oneHandedButtons.forEach { $0.cancelTracking(with: nil) }
+        suggestions.cancelActiveTracking()
+    }
+
+    @objc private func pinchRecognized(_ recognizer: SplitPinchGestureRecognizer) {
+        handleSplitPinch(
             state: recognizer.state,
             scale: recognizer.scale,
-            span: Self.touchSpan(recognizer, in: self),
-            touchCount: recognizer.numberOfTouches
+            distanceDelta: recognizer.distanceDelta
         )
+    }
+
+    @discardableResult
+    func handleSplitPinch(state: UIGestureRecognizer.State, scale: CGFloat, distanceDelta: CGFloat) -> Bool {
+        switch state {
+        case .began:
+            guard !pinchHandled else { return false }
+            if applyPinch(scale: scale, distanceDelta: distanceDelta) {
+                pinchHandled = true
+                cancelActiveTouchesForGesture()
+                return true
+            }
+            return false
+        case .ended:
+            let applied = !pinchHandled ? applyPinch(scale: scale, distanceDelta: distanceDelta) : false
+            if applied {
+                cancelActiveTouchesForGesture()
+            }
+            pinchHandled = false
+            return applied
+        case .cancelled, .failed:
+            pinchHandled = false
+            return false
+        default:
+            return false
+        }
     }
 
     @discardableResult
@@ -1177,7 +1234,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         switch state {
         case .began:
             pinchHandled = false
-            pinchBlockedByActiveSwipe = !activeSwipeStrokes.isEmpty
+            pinchBlockedByActiveSwipe = hasActiveSwipeBlockingPinch
             pinchStartDistance = span
             return false
         case .changed:
@@ -1185,11 +1242,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let delta = span - pinchStartDistance
             if applyPinch(scale: scale, distanceDelta: delta) {
                 pinchHandled = true
-                cancelGapSwipe()
-                buttons.forEach { $0.cancelAllTracking() }
+                cancelActiveTouchesForGesture()
                 return true
             }
             return false
+        case .ended:
+            let applied: Bool
+            if !pinchHandled, !pinchBlockedByActiveSwipe, touchCount >= 2 {
+                applied = applyPinch(scale: scale, distanceDelta: span - pinchStartDistance)
+                if applied { cancelActiveTouchesForGesture() }
+            } else {
+                applied = false
+            }
+            pinchHandled = false
+            pinchBlockedByActiveSwipe = false
+            return applied
         default:
             pinchHandled = false
             pinchBlockedByActiveSwipe = false
@@ -1197,18 +1264,30 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
-    private static func touchSpan(_ recognizer: UIPinchGestureRecognizer, in view: UIView) -> CGFloat {
-        guard recognizer.numberOfTouches >= 2 else { return 0 }
-        let a = recognizer.location(ofTouch: 0, in: view)
-        let b = recognizer.location(ofTouch: 1, in: view)
-        return hypot(a.x - b.x, a.y - b.y)
+    func canApplyPinch(scale: CGFloat, distanceDelta: CGFloat) -> Bool {
+        guard bounds.width >= 640, panel == nil else { return false }
+        if preferences.oneHanded != .off {
+            return Self.qualifiesSpread(scale: scale, distanceDelta: distanceDelta)
+        }
+        if preferences.split {
+            return Self.qualifiesPinchIn(scale: scale, distanceDelta: distanceDelta)
+        }
+        return Self.qualifiesSpread(scale: scale, distanceDelta: distanceDelta)
+    }
+
+    private static func qualifiesPinchIn(scale: CGFloat, distanceDelta: CGFloat) -> Bool {
+        (scale <= 0.85 && distanceDelta <= -42) || distanceDelta <= -52
+    }
+
+    private static func qualifiesSpread(scale: CGFloat, distanceDelta: CGFloat) -> Bool {
+        (scale >= 1.18 && distanceDelta >= 42) || distanceDelta >= 52
     }
 
     @discardableResult
     func applyPinch(scale: CGFloat, distanceDelta: CGFloat) -> Bool {
         guard bounds.width >= 640, panel == nil else { return false }
         if preferences.oneHanded != .off {
-            guard scale > 1.28 && distanceDelta > 42 else { return false }
+            guard Self.qualifiesSpread(scale: scale, distanceDelta: distanceDelta) else { return false }
             preferences.oneHanded = .off
             preferences.split = true
             if persistsPreferences {
@@ -1221,9 +1300,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return true
         }
         let targetSplit: Bool?
-        if preferences.split && scale < 0.78 && distanceDelta < -42 {
+        if preferences.split && Self.qualifiesPinchIn(scale: scale, distanceDelta: distanceDelta) {
             targetSplit = false
-        } else if !preferences.split && scale > 1.28 && distanceDelta > 42 {
+        } else if !preferences.split && Self.qualifiesSpread(scale: scale, distanceDelta: distanceDelta) {
             targetSplit = true
         } else {
             targetSplit = nil
@@ -1236,6 +1315,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         lastLayout = nil
         setNeedsLayout()
         keyFeedback()
+        UIAccessibility.post(
+            notification: .announcement,
+            argument: targetSplit ? "Split keyboard" : "Merged keyboard"
+        )
         return true
     }
 
@@ -1272,6 +1355,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         reloadPreferences()
         prepareHaptics()
         resetStrokes()
+        pinchHandled = false
+        pinchBlockedByActiveSwipe = false
         buttons.forEach { $0.cancelAllTracking() }
         toolbarButtons.forEach { $0.cancelTracking(with: nil) }
         oneHandedButtons.forEach { $0.cancelTracking(with: nil) }
@@ -2835,7 +2920,9 @@ private final class ToolbarActionButton: UIControl {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer || gestureRecognizer is SplitPinchGestureRecognizer {
+            return true
+        }
         if activeTouch != nil { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
@@ -3118,5 +3205,266 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
         let totalDt = time - startTime
         let averageAligned = totalDt > 0.001 ? abs(dx) / CGFloat(totalDt) : 0
         return max(recentAligned, peakAligned, averageAligned)
+    }
+}
+
+/// Two-finger pinch/spread recognizer for splitting, merging, and exiting one-handed mode
+/// on wide keyboards. Stays `.possible` until a deliberate pinch or spread crosses threshold
+/// so normal two-finger typing rollover never cancels key touches, and snapshots active-swipe
+/// blocking when the second finger lands rather than after UIKit pinch hysteresis.
+final class SplitPinchGestureRecognizer: UIGestureRecognizer {
+    private static let minPerFingerAxisTravel: CGFloat = 6
+
+    var shouldBlockForActiveSwipe: (() -> Bool)?
+    var canApply: ((_ scale: CGFloat, _ distanceDelta: CGFloat) -> Bool)?
+
+    private(set) var scale: CGFloat = 1
+    private(set) var distanceDelta: CGFloat = 0
+
+    private var trackedTouches = [UITouch]()
+    private var currentPoints = [ObjectIdentifier: CGPoint]()
+    private var pairActive = false
+    private var blockedByActiveSwipe = false
+    private var startPointA: CGPoint = .zero
+    private var startPointB: CGPoint = .zero
+    private var initialSpan: CGFloat = 0
+    private var committed = false
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        preventingGestureRecognizer.view === view
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        preventedGestureRecognizer.view !== view
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        let next = handleTouchesBegan(touches, with: event)
+        if next != .possible {
+            state = next
+        }
+    }
+
+    @discardableResult
+    func handleTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) -> UIGestureRecognizer.State {
+        guard let view else { return .failed }
+        pruneEndedTouches(in: event)
+        if committed {
+            return .possible
+        }
+        let sorted = touches.sorted { ObjectIdentifier($0) < ObjectIdentifier($1) }
+        for touch in sorted {
+            if trackedTouches.contains(where: { $0 === touch }) { continue }
+            if trackedTouches.count >= 2 {
+                // Three or more fingers: yield to system multi-finger editing gestures.
+                return .failed
+            }
+            trackedTouches.append(touch)
+            currentPoints[ObjectIdentifier(touch)] = touch.location(in: view)
+        }
+        if trackedTouches.count == 2 && !pairActive {
+            let p0 = trackedTouches[0].location(in: view)
+            let p1 = trackedTouches[1].location(in: view)
+            currentPoints[ObjectIdentifier(trackedTouches[0])] = p0
+            currentPoints[ObjectIdentifier(trackedTouches[1])] = p1
+            return processPairBegan(first: p0, second: p1)
+        }
+        return .possible
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        let next = handleTouchesMoved(touches, with: event)
+        if next != .possible {
+            state = next
+        }
+    }
+
+    @discardableResult
+    func handleTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) -> UIGestureRecognizer.State {
+        guard let view else { return .possible }
+        var updated = false
+        for touch in trackedTouches where touches.contains(touch) {
+            currentPoints[ObjectIdentifier(touch)] = touch.location(in: view)
+            updated = true
+        }
+        guard updated, trackedTouches.count == 2, pairActive else { return .possible }
+        let p0 = currentPoints[ObjectIdentifier(trackedTouches[0])] ?? trackedTouches[0].location(in: view)
+        let p1 = currentPoints[ObjectIdentifier(trackedTouches[1])] ?? trackedTouches[1].location(in: view)
+        return processPairMoved(first: p0, second: p1)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        let next = handleTouchesEnded(touches, with: event)
+        if next != .possible {
+            state = next
+        }
+    }
+
+    @discardableResult
+    func handleTouchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) -> UIGestureRecognizer.State {
+        guard let view, trackedTouches.contains(where: { touches.contains($0) }) else { return .possible }
+        for touch in trackedTouches where touches.contains(touch) {
+            currentPoints[ObjectIdentifier(touch)] = touch.location(in: view)
+        }
+        if !committed, trackedTouches.count == 2, pairActive {
+            let p0 = currentPoints[ObjectIdentifier(trackedTouches[0])] ?? trackedTouches[0].location(in: view)
+            let p1 = currentPoints[ObjectIdentifier(trackedTouches[1])] ?? trackedTouches[1].location(in: view)
+            if processPairEnded(first: p0, second: p1) == .recognized {
+                return .recognized
+            }
+        }
+        for touch in touches {
+            trackedTouches.removeAll { $0 === touch }
+            currentPoints.removeValue(forKey: ObjectIdentifier(touch))
+        }
+        if committed {
+            return trackedTouches.count < 2 ? .ended : .possible
+        }
+        if trackedTouches.isEmpty {
+            return .failed
+        }
+        resetPairState()
+        return .possible
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        let next = handleTouchesCancelled(touches, with: event)
+        if next != .possible {
+            state = next
+        }
+    }
+
+    @discardableResult
+    func handleTouchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) -> UIGestureRecognizer.State {
+        guard trackedTouches.contains(where: { touches.contains($0) }) else { return .possible }
+        for touch in touches {
+            trackedTouches.removeAll { $0 === touch }
+            currentPoints.removeValue(forKey: ObjectIdentifier(touch))
+        }
+        if committed {
+            return .cancelled
+        }
+        if trackedTouches.isEmpty {
+            return .failed
+        }
+        resetPairState()
+        return .possible
+    }
+
+    override func reset() {
+        super.reset()
+        trackedTouches.removeAll(keepingCapacity: true)
+        currentPoints.removeAll(keepingCapacity: true)
+        resetPairState()
+        scale = 1
+        distanceDelta = 0
+        committed = false
+    }
+
+    private func resetPairState() {
+        pairActive = false
+        blockedByActiveSwipe = false
+        startPointA = .zero
+        startPointB = .zero
+        initialSpan = 0
+    }
+
+    private func pruneEndedTouches(in event: UIEvent?) {
+        let allTouches = event?.allTouches
+        var removedAny = false
+        trackedTouches.removeAll { touch in
+            let absent = allTouches?.contains(touch) == false
+            let finished = !committed && (touch.phase == .ended || touch.phase == .cancelled)
+            let stale = absent || finished
+            if stale {
+                currentPoints.removeValue(forKey: ObjectIdentifier(touch))
+                removedAny = true
+            }
+            return stale
+        }
+        if removedAny && !committed && trackedTouches.count < 2 {
+            resetPairState()
+        }
+    }
+
+    @discardableResult
+    func processPairBegan(first: CGPoint, second: CGPoint) -> UIGestureRecognizer.State {
+        if shouldBlockForActiveSwipe?() == true {
+            blockedByActiveSwipe = true
+            pairActive = false
+            return .failed
+        }
+        pairActive = true
+        blockedByActiveSwipe = false
+        startPointA = first
+        startPointB = second
+        initialSpan = hypot(second.x - first.x, second.y - first.y)
+        scale = 1
+        distanceDelta = 0
+        committed = false
+        return .possible
+    }
+
+    @discardableResult
+    func processPairMoved(first: CGPoint, second: CGPoint) -> UIGestureRecognizer.State {
+        if committed {
+            updateMetrics(first: first, second: second)
+            return .changed
+        }
+        guard pairActive, !blockedByActiveSwipe else { return .failed }
+        if qualifies(first: first, second: second) {
+            committed = true
+            return .began
+        }
+        return .possible
+    }
+
+    @discardableResult
+    func processPairEnded(first: CGPoint, second: CGPoint) -> UIGestureRecognizer.State {
+        if committed {
+            updateMetrics(first: first, second: second)
+            return .ended
+        }
+        guard pairActive, !blockedByActiveSwipe else { return .failed }
+        if qualifies(first: first, second: second) {
+            committed = true
+            return .recognized
+        }
+        return .possible
+    }
+
+    private func updateMetrics(first: CGPoint, second: CGPoint) {
+        let currentSpan = hypot(second.x - first.x, second.y - first.y)
+        distanceDelta = currentSpan - initialSpan
+        scale = initialSpan > 1 ? (currentSpan / initialSpan) : (currentSpan > 1 ? currentSpan : 1)
+    }
+
+    private func qualifies(first: CGPoint, second: CGPoint) -> Bool {
+        updateMetrics(first: first, second: second)
+        guard canApply?(scale, distanceDelta) == true else { return false }
+        let currentSpan = hypot(second.x - first.x, second.y - first.y)
+        let axisX: CGFloat
+        let axisY: CGFloat
+        if initialSpan >= 12 {
+            axisX = (startPointB.x - startPointA.x) / initialSpan
+            axisY = (startPointB.y - startPointA.y) / initialSpan
+        } else if currentSpan >= 12 {
+            axisX = (second.x - first.x) / currentSpan
+            axisY = (second.y - first.y) / currentSpan
+        } else {
+            return false
+        }
+        let moveAOutward = -((first.x - startPointA.x) * axisX + (first.y - startPointA.y) * axisY)
+        let moveBOutward = (second.x - startPointB.x) * axisX + (second.y - startPointB.y) * axisY
+        if distanceDelta > 0 {
+            return moveAOutward >= Self.minPerFingerAxisTravel && moveBOutward >= Self.minPerFingerAxisTravel
+        } else if distanceDelta < 0 {
+            return moveAOutward <= -Self.minPerFingerAxisTravel && moveBOutward <= -Self.minPerFingerAxisTravel
+        }
+        return false
     }
 }
