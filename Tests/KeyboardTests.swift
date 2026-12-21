@@ -3835,6 +3835,112 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertFalse(noNumbersKeyboard.gestureRecognizer(noNumbersKeyboard.toolbarSwipeRecognizer, shouldReceive: inTopQ))
         let inToolbar = StubTouch(view: noNumbersKeyboard, point: CGPoint(x: topQ.frame.midX, y: topQ.frame.minY - 2))
         XCTAssertTrue(noNumbersKeyboard.gestureRecognizer(noNumbersKeyboard.toolbarSwipeRecognizer, shouldReceive: inToolbar))
+
+        // 5. Recognizer-first delivery from the accepted number-row top lip into the letter row
+        //    must fail before activeSwipeStrokes is populated, both with and without a move callback.
+        keyboard.startEditing()
+        let key2 = button(.text("2"), in: keyboard)
+        let keyE = button(.text("e"), in: keyboard)
+        let numberLipStart = CGPoint(x: key2.frame.midX, y: key2.frame.minY + 4)
+        let letterDest = CGPoint(x: keyE.frame.midX + 20, y: keyE.frame.minY + 12)
+        XCTAssertTrue(keyboard.gestureRecognizer(recognizer, shouldReceive: StubTouch(view: keyboard, point: numberLipStart)))
+
+        // With move callback (dx >= 32, dx >= dy, entering letters before KeyButton runs).
+        recognizer.reset()
+        recognizer.processBegan(at: numberLipStart, time: 2.00)
+        XCTAssertEqual(recognizer.processMoved(to: letterDest, time: 2.05), .failed)
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+        // Without move callback (fast 2-event flick directly from number-row lip into letters).
+        recognizer.reset()
+        recognizer.processBegan(at: numberLipStart, time: 3.00)
+        XCTAssertEqual(recognizer.processEnded(at: letterDest, time: 3.04), .failed)
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+        // Horizontal drag staying on the number-row top lip (not entering letters) still shifts one-handed.
+        recognizer.reset()
+        recognizer.processBegan(at: numberLipStart, time: 4.00)
+        let horizontalNumberDrag = CGPoint(x: numberLipStart.x + 44, y: numberLipStart.y + 4)
+        let shiftedState = recognizer.processMoved(to: horizontalNumberDrag, time: 4.08)
+        XCTAssertEqual(shiftedState, .began)
+        XCTAssertTrue(keyboard.handleToolbarSwipe(state: shiftedState, direction: recognizer.direction))
+        XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+    }
+
+    @MainActor
+    func testSameEventRolloverPreservesEndingTouchAndSecondarySpaceCursorDrag() throws {
+        final class StubEvent: UIEvent {
+            var stubTouches: Set<UITouch>
+            init(_ touches: Set<UITouch>) {
+                self.stubTouches = touches
+                super.init()
+            }
+            override var allTouches: Set<UITouch>? { stubTouches }
+        }
+
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 255, host: host)
+        keyboard.startEditing()
+
+        let keyE = button(.text("e"), in: keyboard)
+        let space = button(.space, in: keyboard)
+
+        // 1. Same-event rollover on the same key: touch 1 is already .ended in the shared UIEvent
+        //    when UIKit delivers touchesBegan for touch 2 before touchesEnded for touch 1.
+        //    Touch 1 must NOT be pruned; both taps must register.
+        host.beforeCursor = ""
+        let t1 = StubTouch(view: keyboard, point: CGPoint(x: keyE.frame.midX, y: keyE.frame.midY))
+        t1.stubPhase = .began
+        keyE.touchesBegan([t1], with: StubEvent([t1]))
+
+        let t2 = StubTouch(view: keyboard, point: CGPoint(x: keyE.frame.midX + 2, y: keyE.frame.midY))
+        t1.stubPhase = .ended
+        t2.stubPhase = .began
+        let sharedEvent = StubEvent([t1, t2])
+        keyE.touchesBegan([t2], with: sharedEvent)
+        keyE.touchesEnded([t1], with: sharedEvent)
+        t2.stubPhase = .ended
+        keyE.touchesEnded([t2], with: StubEvent([t2]))
+        XCTAssertEqual(host.beforeCursor, "ee", "Same-event rollover must preserve ending primary touch")
+
+        // 2. When an earlier touch IS absent from a non-nil UIEvent, it IS pruned as stale.
+        host.beforeCursor = ""
+        let orphaned = StubTouch(view: keyboard, point: CGPoint(x: keyE.frame.midX, y: keyE.frame.midY))
+        orphaned.stubPhase = .began
+        keyE.touchesBegan([orphaned], with: StubEvent([orphaned]))
+        let replacement = StubTouch(view: keyboard, point: CGPoint(x: keyE.frame.midX, y: keyE.frame.midY))
+        replacement.stubPhase = .began
+        keyE.touchesBegan([replacement], with: StubEvent([replacement]))
+        replacement.stubPhase = .ended
+        keyE.touchesEnded([replacement], with: StubEvent([replacement]))
+        XCTAssertEqual(host.beforeCursor, "e", "Touch absent from current UIEvent must be pruned")
+
+        // 3. Secondary rollover touch on the lower half of Space dragged horizontally moves the cursor
+        //    without inserting an unwanted space or triggering smart period.
+        host.beforeCursor = "hello"
+        host.cursorMoves.removeAll()
+        let lowerSpace = CGPoint(x: space.capFrameInSuperview.midX, y: space.capFrameInSuperview.maxY - 4)
+        let primarySpace = StubTouch(view: keyboard, point: lowerSpace)
+        primarySpace.stubPhase = .began
+        space.touchesBegan([primarySpace], with: StubEvent([primarySpace]))
+
+        let secondarySpace = StubTouch(view: keyboard, point: CGPoint(x: lowerSpace.x + 2, y: lowerSpace.y))
+        primarySpace.stubPhase = .stationary
+        secondarySpace.stubPhase = .began
+        space.touchesBegan([secondarySpace], with: StubEvent([primarySpace, secondarySpace]))
+
+        secondarySpace.pointInReference = CGPoint(x: lowerSpace.x + 38, y: lowerSpace.y)
+        secondarySpace.stubPhase = .moved
+        space.touchesMoved([secondarySpace], with: StubEvent([primarySpace, secondarySpace]))
+
+        secondarySpace.stubPhase = .ended
+        space.touchesEnded([secondarySpace], with: StubEvent([primarySpace, secondarySpace]))
+        primarySpace.stubPhase = .cancelled
+        space.touchesCancelled([primarySpace], with: StubEvent([primarySpace]))
+
+        XCTAssertFalse(host.cursorMoves.isEmpty, "Secondary horizontal drag on Space must move the cursor")
+        XCTAssertEqual(host.beforeCursor, "hello", "Secondary cursor drag on Space must not insert a space")
     }
 }
 

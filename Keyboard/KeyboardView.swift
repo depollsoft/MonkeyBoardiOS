@@ -246,9 +246,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard let self, self.allowsOneHandedSwipe else { return false }
             return self.preferences.oneHanded.shifted(by: direction) != self.preferences.oneHanded
         }
-        toolbarSwipe.shouldYieldToSwipe = { [weak self] in
+        toolbarSwipe.shouldYieldToSwipe = { [weak self] points in
             guard let self else { return false }
-            return !self.activeSwipeStrokes.isEmpty
+            if !self.activeSwipeStrokes.isEmpty { return true }
+            guard self.gridState.layer == .letters, self.preferences.swipe, self.gridVisible,
+                  let first = points.first,
+                  first.y >= (self.lastLayout?.keyGridTop ?? self.toolbarBottom) else {
+                return false
+            }
+            return self.isSwipeEligible(points) || self.strokeEnteredLetters(points)
         }
         addGestureRecognizer(toolbarSwipe)
         toolbarSwipeRecognizer = toolbarSwipe
@@ -2832,9 +2838,7 @@ private final class ToolbarActionButton: UIControl {
     // gaps, side reach, or outer margins are never dropped by UIControl's bounds check.
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isEnabled else { return }
-        if let existing = activeTouch,
-           existing.phase == .ended || existing.phase == .cancelled
-            || (event != nil && event?.allTouches?.contains(existing) == false) {
+        if let existing = activeTouch, KeyButton.isStaleTouch(existing, in: event) {
             cancelTracking(with: nil)
         }
         guard activeTouch == nil, let touch = touches.first else { return }
@@ -2923,7 +2927,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     private static let verticalFailRatio: CGFloat = 0.65
 
     var canShift: ((Int) -> Bool)?
-    var shouldYieldToSwipe: (() -> Bool)?
+    var shouldYieldToSwipe: (([CGPoint]) -> Bool)?
     private(set) var direction = 0
     private var activeTouch: UITouch?
     private var startPoint: CGPoint = .zero
@@ -3009,7 +3013,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
             state = .changed
             return .changed
         }
-        if shouldYieldToSwipe?() == true {
+        if shouldYieldToSwipe?(samples.map(\.point)) == true {
             state = .failed
             return .failed
         }
@@ -3041,7 +3045,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
             state = .ended
             return .ended
         }
-        if shouldYieldToSwipe?() == true {
+        if shouldYieldToSwipe?(samples.map(\.point)) == true {
             state = .failed
             return .failed
         }

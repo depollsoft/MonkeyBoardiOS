@@ -32,8 +32,11 @@ final class KeyButton: UIControl {
         weak var touch: UITouch?
         var points: [CGPoint]
         var swiping: Bool
-        let canSwipe: Bool
-        let isRescue: Bool
+        var canSwipe: Bool
+        var isRescue: Bool
+        var cursorAnchor: CGFloat
+        var dragging: Bool
+        var deferredSpaceDrag: Bool
         let sequence: Int
     }
     private var secondaryStrokes = [ObjectIdentifier: SecondaryStroke]()
@@ -469,20 +472,25 @@ final class KeyButton: UIControl {
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
+    static func isStaleTouch(_ touch: UITouch, in event: UIEvent?) -> Bool {
+        if let event {
+            // A touch with phase .ended/.cancelled inside the current UIEvent is still awaiting
+            // touchesEnded/touchesCancelled delivery in this event, so only prune touches absent from it.
+            return event.allTouches?.contains(touch) == false
+        }
+        return touch.phase == .ended || touch.phase == .cancelled
+    }
+
     private func pruneStaleTracking(for event: UIEvent?) {
         if let primary = primaryTouch {
-            let endedOrMissing = primary.phase == .ended || primary.phase == .cancelled
-                || (event != nil && event?.allTouches?.contains(primary) == false)
-            if touchOrigin == nil || endedOrMissing {
+            if touchOrigin == nil || Self.isStaleTouch(primary, in: event) {
                 resetTracking()
             }
         }
         if !secondaryStrokes.isEmpty {
             let staleIDs = secondaryStrokes.compactMap { id, state -> ObjectIdentifier? in
                 guard let touch = state.touch else { return id }
-                let endedOrMissing = touch.phase == .ended || touch.phase == .cancelled
-                    || (event != nil && event?.allTouches?.contains(touch) == false)
-                return endedOrMissing ? id : nil
+                return Self.isStaleTouch(touch, in: event) ? id : nil
             }
             for id in staleIDs {
                 cancelSecondaryTouch(id: id)
@@ -667,6 +675,9 @@ final class KeyButton: UIControl {
             swiping: false,
             canSwipe: canSwipe,
             isRescue: isRescue,
+            cursorAnchor: touch.location(in: self).x,
+            dragging: false,
+            deferredSpaceDrag: false,
             sequence: sequence
         )
         onFeedback?()
@@ -677,23 +688,48 @@ final class KeyButton: UIControl {
 
     private func moveSecondaryTouch(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) {
         guard var state = secondaryStrokes[id], let start = state.points.first else { return }
-        for sample in event?.coalescedTouches(for: touch) ?? [touch] {
-            let point = sample.location(in: superview)
-            if let last = state.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
-            if state.points.count >= 512 {
-                state.points = stride(from: 0, to: state.points.count, by: 2).map { state.points[$0] }
+        if state.canSwipe {
+            for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+                let point = sample.location(in: superview)
+                if let last = state.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
+                if state.points.count >= 512 {
+                    state.points = stride(from: 0, to: state.points.count, by: 2).map { state.points[$0] }
+                }
+                state.points.append(point)
+                if !state.swiping,
+                   shouldActivateSwipe(start: start, point: point, points: state.points, isRescue: state.isRescue) {
+                    state.swiping = true
+                }
             }
-            state.points.append(point)
-            if !state.swiping, state.canSwipe,
-               shouldActivateSwipe(start: start, point: point, points: state.points, isRescue: state.isRescue) {
-                state.swiping = true
+            if !state.swiping {
+                if state.points.dropFirst().contains(where: {
+                    shouldActivateSwipe(start: start, point: $0, points: state.points, isRescue: state.isRescue)
+                }) {
+                    state.swiping = true
+                }
             }
         }
-        if !state.swiping, state.canSwipe {
-            if state.points.dropFirst().contains(where: {
-                shouldActivateSwipe(start: start, point: $0, points: state.points, isRescue: state.isRescue)
-            }) {
-                state.swiping = true
+        if !state.swiping, key == .space {
+            let localPoint = touch.location(in: self)
+            let locationInSuperview = touch.location(in: superview)
+            let dyUp = start.y - locationInSuperview.y
+            let dxAbs = abs(locationInSuperview.x - start.x)
+            let movingUpwardToLetters = dyUp >= 6 && dyUp >= dxAbs * 0.35
+            let suppressCursorDrag = state.isRescue && !state.dragging
+                && (locationInSuperview.y < capFrameInSuperview.minY || movingUpwardToLetters)
+            let delta = localPoint.x - state.cursorAnchor
+            if suppressCursorDrag {
+                if abs(delta) >= 28 {
+                    state.deferredSpaceDrag = true
+                }
+            } else if abs(delta) >= (state.dragging ? 10 : 28) {
+                state.dragging = true
+                state.deferredSpaceDrag = false
+                state.canSwipe = false
+                state.isRescue = false
+                let steps = Int(delta / 10)
+                state.cursorAnchor += CGFloat(steps) * 10
+                onMoveCursor?(steps)
             }
         }
         secondaryStrokes[id] = state
@@ -709,6 +745,17 @@ final class KeyButton: UIControl {
             let fallbackKey: Key? = state.isRescue ? nil : key
             emitSecondaryStroke(id, .ended(state.points, fallback: fallbackKey, originFrame: frame, touch: touch))
             return
+        }
+        if key == .space {
+            if state.dragging { return }
+            if state.deferredSpaceDrag {
+                let localPoint = touch.location(in: self)
+                let delta = localPoint.x - state.cursorAnchor
+                if bounds.contains(localPoint), abs(delta) >= 28 {
+                    onMoveCursor?(Int(delta / 10))
+                }
+                return
+            }
         }
         guard key != .globe, key != .backspace || state.isRescue else { return }
         let localPoint = touch.location(in: self)

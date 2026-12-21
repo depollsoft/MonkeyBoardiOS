@@ -2469,9 +2469,7 @@ private final class SuggestionButton: UIButton {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isEnabled else { return }
-        if let existing = activeTouch,
-           existing.phase == .ended || existing.phase == .cancelled
-            || (event != nil && event?.allTouches?.contains(existing) == false) {
+        if let existing = activeTouch, KeyButton.isStaleTouch(existing, in: event) {
             cancelActiveTouch()
         }
         guard activeTouch == nil, let touch = touches.first else { return }
