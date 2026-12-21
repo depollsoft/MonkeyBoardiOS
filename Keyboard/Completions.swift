@@ -2153,16 +2153,20 @@ final class SuggestionBar: UIView {
     private var lastKeyMap: KeyboardKeyMap?
     private var lastDictionaryVersion = -1
     private var showingSwipe = false
+    private var stackWasVisibleBeforeHint = false
     private var updateTask: Task<Void, Never>?
+    private var hintTask: Task<Void, Never>?
     private var pendingDisplay: (() -> Void)?
+    private(set) var activeHint: String?
     private var displayedTitles = [String]()
     private var selectedIndex: Int?
     private var autoCorrectIndex: Int?
     private var dividers = [Int: UIView]()
     private let stack = UIStackView()
+    private let hintLabel = UILabel()
 
     var visibleButtons: [UIButton] {
-        guard !isHidden, !stack.isHidden, stack.isUserInteractionEnabled else { return [] }
+        guard !isHidden, activeHint == nil, !stack.isHidden, stack.isUserInteractionEnabled else { return [] }
         return stack.arrangedSubviews.compactMap { view in
             guard let button = view as? UIButton, !button.isHidden else { return nil }
             return button
@@ -2177,6 +2181,17 @@ final class SuggestionBar: UIView {
         stack.distribution = .fillEqually
         stack.isHidden = true
         addSubview(stack)
+        hintLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.textAlignment = .center
+        hintLabel.numberOfLines = 2
+        hintLabel.adjustsFontSizeToFitWidth = true
+        hintLabel.minimumScaleFactor = 0.72
+        hintLabel.lineBreakMode = .byTruncatingTail
+        hintLabel.isUserInteractionEnabled = false
+        hintLabel.isHidden = true
+        hintLabel.accessibilityIdentifier = "suggestion.hint"
+        addSubview(hintLabel)
         for index in 0..<3 {
             let button = SuggestionButton(frame: .zero)
             button.accessibilityIdentifier = "completion.\(index)"
@@ -2220,12 +2235,18 @@ final class SuggestionBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        hintLabel.frame = bounds.insetBy(dx: 4, dy: 2)
         applyVisibleSlots()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil { clearHint() }
+        super.willMove(toWindow: newWindow)
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        return (hit === self || hit === stack) ? nil : hit
+        return (hit === self || hit === stack || hit === hintLabel) ? nil : hit
     }
 
     /// Waits for the debounced update in flight, so tests need not guess its timing.
@@ -2234,6 +2255,7 @@ final class SuggestionBar: UIView {
     }
 
     func cancelPendingUpdate() {
+        clearHint()
         updateTask?.cancel()
         updateTask = nil
         pendingDisplay = nil
@@ -2243,7 +2265,52 @@ final class SuggestionBar: UIView {
         lastDictionaryVersion = -1
     }
 
+    func showHint(
+        _ text: String,
+        announcement: String? = nil,
+        duration: Duration = .seconds(3.2),
+        onDismiss: (() -> Void)? = nil
+    ) {
+        if activeHint == nil {
+            stackWasVisibleBeforeHint = !stack.isHidden
+        }
+        hintTask?.cancel()
+        if updateTask != nil {
+            updateTask?.cancel()
+            updateTask = nil
+            context = nil
+        }
+        pendingDisplay = nil
+        cancelActiveTracking()
+        showingSwipe = false
+        activeHint = text
+        hintLabel.text = text
+        hintLabel.isHidden = false
+        stack.isHidden = true
+        UIAccessibility.post(notification: .announcement, argument: announcement ?? text)
+        hintTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled, let self, self.activeHint == text else { return }
+            self.clearHint()
+            onDismiss?()
+        }
+    }
+
+    func clearHint() {
+        hintTask?.cancel()
+        hintTask = nil
+        guard activeHint != nil else { return }
+        activeHint = nil
+        hintLabel.text = nil
+        hintLabel.isHidden = true
+        if stackWasVisibleBeforeHint && !displayedTitles.isEmpty {
+            stack.isHidden = false
+        }
+        stackWasVisibleBeforeHint = false
+    }
+
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
+        clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
         cancelActiveTracking()
@@ -2256,6 +2323,7 @@ final class SuggestionBar: UIView {
         selected: Int? = nil,
         choose: @escaping (Int) -> Void
     ) {
+        clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
         cancelActiveTracking()
@@ -2266,9 +2334,10 @@ final class SuggestionBar: UIView {
     func update(_ newContext: WordContext?, autoCorrect: Bool = false,
                 tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
         let dictVersion = completions.userDictionary.version
-        guard showingSwipe || newContext != context || autoCorrect != self.autoCorrect
+        guard activeHint != nil || showingSwipe || newContext != context || autoCorrect != self.autoCorrect
                 || tapPoints != lastTapPoints || keyMap != lastKeyMap
                 || dictVersion != lastDictionaryVersion else { return }
+        clearHint()
         showingSwipe = false
         context = newContext
         self.autoCorrect = autoCorrect

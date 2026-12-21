@@ -59,6 +59,7 @@ final class KeyButton: UIControl {
     var onPaste: ((String) -> Void)?
     private(set) var pasteControl: UIPasteControl?
     private(set) var allowsPaste = true
+    private(set) var hasImageOnlyClipboard = false
     private var pasteControlNeedsWindowRefresh = false
     let inToolbar: Bool
     var onMoveCursor: ((Int) -> Void)?
@@ -105,13 +106,17 @@ final class KeyButton: UIControl {
         computedCapRect(for: bounds).offsetBy(dx: frame.minX, dy: frame.minY)
     }
 
+    private var routesPasteToNativeControl: Bool {
+        allowsPaste && !hasImageOnlyClipboard
+    }
+
     /// Preferred view to receive toolbar-strip touches routed to this button.
     var preferredToolbarHitTarget: UIView {
-        if let pasteControl, allowsPaste, pasteControl.isEnabled { return pasteControl }
+        if let pasteControl, routesPasteToNativeControl, pasteControl.isEnabled { return pasteControl }
         return self
     }
 
-    static func makePasteConfiguration() -> UIPasteConfiguration {
+    static let pasteAcceptableTypeIdentifiers: [String] = {
         var types = [String]()
         var seen = Set<String>()
         func append(_ identifiers: [String]) {
@@ -123,7 +128,11 @@ final class KeyButton: UIControl {
         append(NSURL.readableTypeIdentifiersForItemProvider)
         append(NSAttributedString.readableTypeIdentifiersForItemProvider)
         append([UTType.text.identifier, UTType.url.identifier])
-        return UIPasteConfiguration(acceptableTypeIdentifiers: types)
+        return types
+    }()
+
+    static func makePasteConfiguration() -> UIPasteConfiguration {
+        UIPasteConfiguration(acceptableTypeIdentifiers: pasteAcceptableTypeIdentifiers)
     }
 
     static func canLoadText(from provider: NSItemProvider) -> Bool {
@@ -143,11 +152,12 @@ final class KeyButton: UIControl {
         let control = UIPasteControl(configuration: config)
         // Keep the icon-only control compact and independent of Dynamic Type.
         control.traitOverrides.preferredContentSizeCategory = inToolbar ? .small : .large
-        control.target = allowsPaste ? self : nil
-        control.isEnabled = allowsPaste
-        control.isUserInteractionEnabled = allowsPaste
-        control.isAccessibilityElement = allowsPaste
-        control.accessibilityElementsHidden = !allowsPaste
+        let nativeActive = routesPasteToNativeControl
+        control.target = nativeActive ? self : nil
+        control.isEnabled = nativeActive
+        control.isUserInteractionEnabled = nativeActive
+        control.isAccessibilityElement = nativeActive
+        control.accessibilityElementsHidden = !nativeActive
         control.accessibilityLabel = "Paste"
         control.accessibilityIdentifier = "pasteText"
         return control
@@ -168,26 +178,31 @@ final class KeyButton: UIControl {
     }
 
     private func syncPasteAccessibility(for control: UIPasteControl) {
-        control.isUserInteractionEnabled = allowsPaste
-        control.isAccessibilityElement = allowsPaste
-        control.accessibilityElementsHidden = !allowsPaste
-        isAccessibilityElement = !allowsPaste
-        if allowsPaste {
+        let nativeActive = routesPasteToNativeControl
+        control.isUserInteractionEnabled = nativeActive
+        control.isAccessibilityElement = nativeActive
+        control.accessibilityElementsHidden = !nativeActive
+        isAccessibilityElement = !nativeActive
+        if nativeActive {
             accessibilityHint = nil
         } else {
             accessibilityLabel = "Paste"
             accessibilityIdentifier = "pasteText"
-            accessibilityHint = "Unavailable without Full Access. Activate for instructions."
+            accessibilityHint = allowsPaste
+                ? "Images cannot be pasted from the keyboard. Activate for instructions."
+                : "Unavailable without Full Access. Activate for instructions."
         }
     }
 
     /// Keeps UIPasteControl's enabled/lit-up state in sync with Full Access and external pasteboard updates.
-    func refreshPasteControl(allowsPaste: Bool, rebuildControl: Bool = false) {
+    func refreshPasteControl(allowsPaste: Bool, hasImageOnlyClipboard: Bool = false, rebuildControl: Bool = false) {
         guard key == .paste else { return }
-        let availabilityChanged = self.allowsPaste != allowsPaste
+        let nextImageOnly = allowsPaste && hasImageOnlyClipboard
+        let availabilityChanged = self.allowsPaste != allowsPaste || self.hasImageOnlyClipboard != nextImageOnly
         self.allowsPaste = allowsPaste
+        self.hasImageOnlyClipboard = nextImageOnly
         guard let existing = pasteControl else { return }
-        if !allowsPaste {
+        if !routesPasteToNativeControl {
             pasteControlNeedsWindowRefresh = false
             existing.target = nil
             existing.isEnabled = false
@@ -542,7 +557,7 @@ final class KeyButton: UIControl {
             return nil
         }
         if key == .paste {
-            if let pasteControl, allowsPaste, pasteControl.isEnabled {
+            if let pasteControl, routesPasteToNativeControl, pasteControl.isEnabled {
                 return pasteControl
             }
             return self
@@ -820,7 +835,7 @@ final class KeyButton: UIControl {
             super.touchesBegan(touches, with: event)
             return
         }
-        if key == .paste && allowsPaste { return }
+        if key == .paste && routesPasteToNativeControl { return }
         guard isEnabled else { return }
         pruneStaleTracking(for: event)
         if inToolbar {
@@ -1464,7 +1479,11 @@ final class KeyButton: UIControl {
         if window != nil {
             updateColor()
             if key == .paste && pasteControlNeedsWindowRefresh {
-                refreshPasteControl(allowsPaste: allowsPaste, rebuildControl: true)
+                refreshPasteControl(
+                    allowsPaste: allowsPaste,
+                    hasImageOnlyClipboard: hasImageOnlyClipboard,
+                    rebuildControl: true
+                )
             }
         }
     }
