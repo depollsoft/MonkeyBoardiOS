@@ -17,6 +17,10 @@ The keyboard mixes probabilities from the previous word and the previous two wor
 
 Tap correction uses a smaller frequency penalty when a word fits the phrase well. For three-letter misspellings the keyboard can also search for a dropped letter when the surrounding words support the longer spelling. The strip can offer alternatives to valid words and complete a mistyped prefix. Those suggestions alone never authorize automatic replacement.
 
+The prefix index stores every ordered three-letter subsequence of the first four letters. One slip can change the first key and still leave a match. The keyboard verifies each match against the full input before ranking it. With only three taps this lookup requires a single missing letter. For full-word corrections, a touch near an edge gives extra evidence for a neighboring key. The cost of landing squarely on the wrong key is bounded only for immediate QWERTY neighbors within reach on the current layout.
+
+For a two-letter misspelling, a substitution needs an ambiguous touch, strong phrase support and exactly one matching common word among the three next-word predictions. This path skips uppercase, saved, recently used and dictionary-recognized spellings. The existing explicit substitutions, such as “im” to “I'm”, still take precedence.
+
 ## English tap predictions
 
 `EnglishPredictor.bin` is an offline neural word model. It scores a vocabulary of 10,452 English words plus four internal tokens. Its input is up to eight tokens from the current sentence, with markers for the beginning, unknown words, numbers and clause breaks. It can distinguish similar short phrases using earlier words in the sentence. It uses only the live cursor context for each request. It never records typing history or trains on your text.
@@ -60,29 +64,90 @@ shasum -a 256 "$data/EnglishPredictor.bin" Keyboard/EnglishPredictor.bin
 
 ## Measure prediction quality
 
-Use the same Mac, Xcode version and held-out split for both builds. The benchmark compiles the production Swift engine for Mac Catalyst with an empty local dictionary. It samples every twentieth word after a space in conversation ID order. It counts next-word hits in the three visible slots and one-letter completion hits in the two slots beside the literal spelling. For common words, it also tests omitted apostrophes, transpositions, adjacent-key substitutions and dropped letters. For words of six or more letters, the benchmark also compares the first four letters with the same prefix after swapping taps three and four. It skips identical swaps and prefixes containing an apostrophe. The strip metric counts how often a synthetic typo's intended correction is available in either nonliteral slot, including when pressing Space would keep the typo. Wrong replacements, missed corrections and changes to unmodified words are distinct outcomes. The original messages may themselves contain mistakes.
-
-The benchmark reports changes to unmodified common and uncommon spellings separately. Both groups include mistakes in the source, such as missing apostrophes. Pass `--show-changes` to list the sample numbers and spellings behind those counts.
-
-The optional `--varied` run also samples message openings. It uses a fixed seed to swap any neighboring pair in four-letter prefixes. For full words it tests adjacent swaps, omissions, repeated keys, neighboring-key substitutions and stray adjacent keys across rows, including edits at the end of the word. The sample changes between modes. Compare builds within each mode.
-
-A separate line reports two slips for common words with at least six letters and no apostrophe. One edit happens on each side of an unchanged letter. A second seeded generator keeps these edits independent of the single-error samples. The benchmark counts a hit when the intended word appears in either slot beside the literal input. It also counts correct and wrong automatic changes on the same input.
-
-Use `--taps` to supply a simulated QWERTY key map and touch points for alphabetic input. Each point is offset by up to a third of a key pitch in each direction from the center of the typed key. The offsets depend only on sample position, so the scorer gets no information about the intended letter. This run tests the touch-aware scoring path. It does not capture actual finger motion or hit-testing on a phone.
+Run the same harness against the checkout and an earlier commit on a Mac with Xcode. Each Mac Catalyst build uses its own keyboard sources and bundled models. With no file, the script runs every word in [50 original messages](../Tests/TypingMessages.txt) with `--varied --taps --progressive`. These messages are a quick offline development check.
 
 ```bash
-curl -fsSL "$chat/test_rare.json" -o "$data/test_rare.json"
-sdk=$(xcrun --sdk macosx --show-sdk-path)
-cp Keyboard/{English.txt,ContextModel.bin,EnglishPredictor.bin,SwipeModel.bin} "$data/"
-swiftc -O -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
-    -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
-    Keyboard/*.swift \
-    Scripts/benchmark-predictions.swift -o "$data/benchmark"
-"$data/benchmark" "$data/test_rare.json"
-"$data/benchmark" "$data/test_rare.json" --varied --taps --show-changes
+Scripts/benchmark-predictions.sh --revision f936ce0
+Scripts/benchmark-predictions.sh
 ```
 
-The benchmark lowercases the source and compares suggestions without regard to case. Changing a typo only by capitalizing it still counts as a wrong replacement if the resulting word differs from the intended word. The clean-word count ignores changes in capitalization. These are synthetic errors on real sentences. They do not measure a person’s typing speed or intent. The simulator tests separately exercise actual key presses, capitalization, correction after the next word, cursor changes and undo.
+### Conversation samples
+
+Use `valid_freq` to choose weights. Reserve the test files for comparing the finished changes. The pinned [Topical-Chat](https://github.com/alexa/Topical-Chat/tree/7c939229cbcf6f55f6977b341a5a2f2fe982d53f/conversations) files stay outside the project.
+
+```bash
+data=$(mktemp -d)
+chat=https://raw.githubusercontent.com/alexa/Topical-Chat/7c939229cbcf6f55f6977b341a5a2f2fe982d53f/conversations
+for split in valid_freq test_freq test_rare; do
+    curl -fsSL "$chat/$split.json" -o "$data/$split.json"
+done
+Scripts/benchmark-predictions.sh --revision f936ce0 "$data/valid_freq.json" --varied --taps --progressive
+Scripts/benchmark-predictions.sh "$data/valid_freq.json" --varied --taps --progressive --show-misses
+```
+
+The runner takes every twentieth eligible word in conversation ID order. It uses the original text before each word, lowercased, without any following words, personal entries or learned phrases. It samples words after spaces. The common set is the keyboard’s spelling dictionary built from the first 12,000 entries of English.txt. By default it drops apostrophes or simulates a swap, horizontal neighbor or omission. It also compares clean four-letter prefixes to the same prefixes with taps three and four swapped. It requires six or more letters in the target and skips identical swaps and apostrophes in the first four characters.
+
+- `--varied` also samples message openings. It swaps any adjacent pair in the four-letter comparison. A separate probe edits the first four letters with a swap, omission, repeat, adjacent-key substitution or stray adjacent key, so the input has three to five taps. The same five error types are tested on complete common words of three or more letters, with omissions starting at four letters. For contractions the error is a missing apostrophe. Common words with at least six letters and no apostrophe also get two slips separated by at least one unchanged letter. Independent random streams keep the samples repeatable. Compare revisions with the same flags and vocabulary.
+- `--taps` supplies simulated QWERTY positions for alphabetic input. Each point is jittered up to a third of a key in each direction around the *typed* key for the original probes. Offsets depend only on the sample position. With both `--varied` and `--taps`, an additional two-letter probe moves one tap 51–66% of the way from its intended center to a randomly chosen neighboring center. That neighbor supplies the typed letter. This probe has its own counts and leaves the original single-slip sample unchanged.
+- `--progressive` tests each unfinished prefix of words with at least two letters and at most 24 characters. Potential savings assume the intended word is accepted the first time it appears after at least one tap. The completion inserts a trailing space, so accepting it costs one tap in place of Space. The denominator is the full spelling plus one space per eligible word. This upper bound ignores the time spent looking at the bar.
+- `--show-changes` lists changes to unmodified words. Some are genuine errors in the source, such as missing apostrophes. `--show-misses` lists the inputs and alternatives for missed automatic corrections, failed prefix repairs and difficult two-slip cases.
+
+### Replay recorded phone taps
+
+[Google Research’s Tap Typing with Touch Sensing Images dataset](https://github.com/google-research-datasets/tap-typing-with-touch-sensing-images/tree/b7a6d7fb3d2ce9f8d5bb24ec492a720636da7bd4) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) includes aligned touch locations from 16 people copying prompts on a Pixel 6 Pro. See Lertvittayakumjorn et al., [Can Capacitive Touch Images Enhance Mobile Keyboard Decoding?](https://doi.org/10.1145/3654777.3676420) (UIST 2024). Download the data once, then prepare the replay locally.
+
+```bash
+data=$(mktemp -d)
+study=https://raw.githubusercontent.com/google-research-datasets/tap-typing-with-touch-sensing-images/b7a6d7fb3d2ce9f8d5bb24ec492a720636da7bd4
+for file in keyboard_data.json prompt_data.csv touch_data.csv; do
+    curl -fsSL "$study/$file" -o "$data/$file"
+done
+python3 Scripts/prepare-typing-replay.py "$data" > "$data/replay.json"
+Scripts/benchmark-predictions.sh --revision f936ce0 "$data/replay.json" --recorded
+Scripts/benchmark-predictions.sh "$data/replay.json" --recorded
+```
+
+The converter uses only English phrase trials. For each intended letter it takes the first aligned tap, including attempts later deleted, skips incomplete words and restores time order. The nearest letter center in key-width and row-height units supplies the input. The converter discards participant IDs and leaves out the study’s language scores. The engine receives those letters, the recorded coordinates, the study layout and the correct preceding text. The target is used only for segmentation and scoring. All complete words count regardless of vocabulary. The replay isolates letter errors within known word boundaries. It cannot model missing spaces, unaligned extra taps, actual iOS hit testing or errors carried over from earlier words.
+
+### Reading the results
+
+A correction counts as recovered only if pressing Space would produce the intended word. A wrong replacement and a decision to keep the input are counted separately. Changing only the case of a misspelling still counts as wrong. Changes to clean words ignore case. The strip is scored independently, with three slots for next words and two beside the literal spelling for completions and corrections. The first result measures ranking within those two slots. Recorded four-tap completion requires a word with more than four letters.
+
+Compare timings on the same idle Mac and OS version. Median and p95 cover synchronous suggestion and correction calls after dropping the first call, excluding cursor extraction, the display delay and UIKit rendering. System dictionary results and timing can vary by OS. The keyboard tests separately exercise field restrictions, letter case, delayed corrections, accepting a suggestion while typing and undo.
+
+### Reference results for tap typing
+
+Both builds used an M4 Pro and Xcode 27.3 with the same English vocabulary and weights. The baseline was `f936ce0`. We used the offline messages and `valid_freq` to tune the ranking. The phone replay exposed a gap for two-letter words, so it also informed development. We tested a boundary rule on additional simulated taps in the validation conversations. We reserved both Topical-Chat test splits for evaluation in this change.
+
+The table pools `test_freq` and `test_rare` with `--varied --taps --progressive`. It counts each observation once per metric. The two-letter probe is separate from the original single-error sample.
+
+| Measure | Trials | Before | After |
+| --- | ---: | ---: | ---: |
+| Single slips corrected | 15,263 | 13,057 (85.55%) | 13,271 (86.95%) |
+| Single slips changed to the wrong word | 15,263 | 97 (0.64%) | 76 (0.50%) |
+| Intended correction in the strip | 15,263 | 15,024 (98.43%) | 15,052 (98.62%) |
+| Two-letter boundary slips corrected | 3,601 | 0 (0.00%) | 796 (22.10%) |
+| Two-letter slips changed to the wrong word | 3,601 | 57 (1.58%) | 57 (1.58%) |
+| Intended word shown after two slips | 3,858 | 3,763 (97.54%) | 3,776 (97.87%) |
+| Two slips changed to the wrong word | 3,858 | 101 (2.62%) | 102 (2.64%) |
+| Unmodified common words changed | 19,931 | 3 (0.02%) | 3 (0.02%) |
+| Unmodified uncommon words changed | 2,736 | 116 (4.24%) | 117 (4.28%) |
+| Next word shown | 22,667 | 9,010 (39.75%) | 9,088 (40.09%) |
+| Completion after one letter | 21,211 | 13,521 (63.75%) | 13,536 (63.82%) |
+| Completion after two letters | 17,539 | 13,639 (77.76%) | 13,662 (77.89%) |
+| Completion after three letters | 12,770 | 11,042 (86.47%) | 11,033 (86.40%) |
+| Completion after four letters | 4,510 | 3,813 (84.55%) | 3,811 (84.50%) |
+| Completion after a swap in four letters | 4,510 | 3,666 (81.29%) | 3,670 (81.37%) |
+| Varied prefix errors, first choice | 4,701 | 2,145 (45.63%) | 2,565 (54.56%) |
+| Varied prefix errors, either choice | 4,701 | 2,940 (62.54%) | 3,576 (76.07%) |
+| Dropped letter in prefix, either choice | 962 | 187 (19.44%) | 570 (59.25%) |
+| Potential taps saved on clean words | 113,477 | 55,888 (49.25%) | 55,916 (49.28%) |
+
+For a dropped letter, the intended completion appeared 383 more times. Correct prefixes changed little. Changes to unmodified uncommon words include correcting “culrural” to “cultural”. The keyboard also changed “doco” to “dock” and stopped changing “pele” to “peel”. A valid name or abbreviation can still be misread.
+
+In the phone replay 6,704 words had a complete set of aligned taps and 144 were skipped. Neither build changed any of the 5,361 correctly typed words apart from case. For the other 1,343 words, automatic fixes rose from 852 to 865 and wrong replacements fell from 20 to 19. Of the 382 prefixes with an error in the first four taps, 195 offered the intended word, up from 174. Across all four-tap prefixes, hits rose from 1,739 to 1,760 of 2,536. Estimated savings rose from 13,202 to 13,258 of 35,698 taps.
+
+On `test_rare`, median suggestion time rose from 273 to 305 µs and p95 went from 14.98 to 14.95 ms. Median correction time went from 14 to 18 µs and p95 from 2.71 to 2.72 ms. These runs overlapped other work on the Mac. Use an idle machine to investigate latency changes.
 
 ## Swipe gesture model
 

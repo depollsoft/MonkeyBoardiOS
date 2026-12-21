@@ -314,6 +314,32 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("A cup of coffee. I have to pay ")
     }
 
+    func testDroppedFirstLetterAndContextualEnding() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("see you omo")
+        let tomorrow = kb.app.buttons["Insert tomorrow"]
+        XCTAssertTrue(waitFor(tomorrow))
+        tomorrow.tap()
+        kb.assertEditor("See you tomorrow ")
+        kb.typeKeys([".", "space"])
+        kb.typeWord("i was signin ")
+        kb.assertEditor("See you tomorrow. I was signing ")
+        kb.tapKey("delete")
+        kb.assertEditor("See you tomorrow. I was signin")
+    }
+
+    func testShortWordAtTheEdgeAndCenterOfAKey() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("i want t")
+        kb.tapKey("p", offset: CGVector(dx: 0.06, dy: 0.5))
+        kb.tapKey("space")
+        kb.assertEditor("I want to ")
+        kb.typeWord("go")
+        kb.typeKeys([".", "space"])
+        kb.typeWord("i want tp ")
+        kb.assertEditor("I want to go. I want tp ")
+    }
+
     func testCompleteThenPunctuate() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app

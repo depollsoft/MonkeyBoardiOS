@@ -4449,6 +4449,49 @@ final class UserDictionaryTests: XCTestCase {
     }
 
     @MainActor
+    func testTwoLetterFixRequiresContextAndABoundaryTap() throws {
+        let (dictionary, defaults, suite) = try makeIsolatedDictionary()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let engine = Completions(userDictionary: dictionary)
+        func context(_ text: String) throws -> WordContext {
+            try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+        }
+        let keys: [(Character, CGPoint)] = Array("qwertyuiop").enumerated().map {
+            ($0.element, CGPoint(x: $0.offset * 40, y: 0))
+        }
+        let map = KeyboardKeyMap(pitch: 40, rowHeight: 48, keys: keys)
+        let centered = [keys[4].1, keys[9].1]
+        // Two points inside P, just across its boundary with O.
+        let edge = [keys[4].1, CGPoint(x: 342, y: 0)]
+        let typo = try context("I want tp")
+        XCTAssertEqual(engine.correction(for: typo, tapPoints: edge, keyMap: map), "to")
+        let strip = engine.suggestions(for: typo, autoCorrect: true, tapPoints: edge, keyMap: map)
+        XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, "to")
+        let manual = engine.suggestions(for: typo, autoCorrect: false, tapPoints: edge, keyMap: map)
+        XCTAssertTrue(manual.words.contains("to"))
+        XCTAssertNil(manual.autoCorrectIndex)
+        XCTAssertNil(engine.correction(for: typo))
+        XCTAssertNil(engine.correction(for: typo, tapPoints: centered, keyMap: map))
+
+        // Locking Shift after the last letter should style the Space
+        // replacement exactly like the suggestion a person can tap.
+        let locked = try XCTUnwrap(WordContext(before: "I want tp", after: "", selected: false, shift: .locked))
+        XCTAssertEqual(engine.correction(for: locked, tapPoints: edge, keyMap: map), "TO")
+        let lockedStrip = engine.suggestions(for: locked, autoCorrect: true, tapPoints: edge, keyMap: map)
+        XCTAssertEqual(lockedStrip.autoCorrectIndex.map { lockedStrip.words[$0] }, "TO")
+        let lockedManual = engine.suggestions(for: locked, autoCorrect: false, tapPoints: edge, keyMap: map)
+        XCTAssertTrue(lockedManual.words.contains("TO"))
+
+        for before in ["tp", "I want TP", "I want Tp", "tp is my abbreviation. I want tp"] {
+            XCTAssertNil(engine.correction(for: try context(before), tapPoints: edge, keyMap: map), before)
+        }
+        let realWord = [CGPoint(x: 182, y: 0), keys[8].1]
+        XCTAssertNil(engine.correction(for: try context("I want yo"), tapPoints: realWord, keyMap: map))
+        XCTAssertTrue(dictionary.add("tp"))
+        XCTAssertNil(engine.correction(for: typo, tapPoints: edge, keyMap: map))
+    }
+
+    @MainActor
     func testCompletionsAutocorrectAndSwipeUseUserDictionary() throws {
         let (dictionary, defaults, suite) = try makeIsolatedDictionary()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -8405,6 +8448,74 @@ final class ContextualPredictionTests: XCTestCase {
     }
 
     @MainActor
+    func testDroppedFinalGCompetesWithJoinedWords() throws {
+        let engine = Completions()
+        for (before, expected) in [
+            ("I was signin", "signing"), ("Please signin", "sign in"),
+            ("I am jumpin", "jumping"), ("We can jumpin", "jump in"),
+            ("I was throwin", "throwing"), ("You can throwin", "throw in")
+        ] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            XCTAssertEqual(engine.correction(for: context), expected, before)
+            let strip = engine.suggestions(for: context, autoCorrect: true)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected, before)
+        }
+    }
+
+    @MainActor
+    func testCompletionsAcrossAnInitialSlipRequireATap() throws {
+        let engine = Completions()
+        for (before, target) in [
+            ("See you omo", "tomorrow"), ("We dhou", "should"),
+            ("A cup of voff", "coffee"), ("A cup of off", "coffee"),
+            ("I'm looking cforw", "forward"), ("I'm at the wairp", "airport"),
+            ("Please send me the sddr", "address"), ("Happy irth", "birthday")
+        ] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            XCTAssertNil(engine.correction(for: context), before)
+            for auto in [true, false] {
+                let strip = engine.suggestions(for: context, autoCorrect: auto)
+                XCTAssertEqual(strip.words.first, context.prefix)
+                XCTAssertTrue(strip.words.dropFirst().contains(target), "\(before) → \(strip.words)")
+                XCTAssertNil(strip.autoCorrectIndex, before)
+            }
+        }
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "omor", extending: "omo"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("coffee", typed: "voffe", extending: "voff"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("coffee", typed: "voffx", extending: "voff"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("coffee", typed: "voff", extending: "vof"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("coffee", typed: "poffe", extending: "poff"))
+    }
+
+    @MainActor
+    func testNeighborTapCorrectionMatchesTheStripAndCanBeUndone() async throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "I forgot my "
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func tap(_ key: Key) throws {
+            let button = try XCTUnwrap(buttons.first { $0.key == key })
+            let cap = button.capFrameInSuperview
+            button.onPress?(key, CGPoint(x: cap.midX, y: cap.midY))
+        }
+        // The tap is centered on I. O is still a plausible adjacent key.
+        for ch in "headphines" { try tap(.text(String(ch))) }
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        await bar.pendingUpdate()
+        let fix = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "headphones" })
+        XCTAssertEqual(fix.accessibilityHint, "Applied on space")
+        try tap(.space)
+        XCTAssertEqual(host.beforeCursor, "I forgot my headphones ")
+        try tap(.backspace)
+        XCTAssertEqual(host.beforeCursor, "I forgot my headphines")
+        try tap(.space)
+        XCTAssertEqual(host.beforeCursor, "I forgot my headphines ")
+    }
+
+    @MainActor
     func testMistypedCompletionAcceptsOneMoreTap() async throws {
         let host = MockKeyboardHost()
         host.beforeCursor = "See you "
@@ -8420,11 +8531,11 @@ final class ContextualPredictionTests: XCTestCase {
                 button.onPress?(button.key, nil)
             }
         }
-        func displayTomorrow(preceding: String = "See you ") async throws -> UIButton {
+        func displayTomorrow(preceding: String = "See you ", typed: String = "tomro") async throws -> UIButton {
             host.beforeCursor = preceding
             host.documentIdentifier = UUID()
             keyboard.startEditing()
-            try type("tomro")
+            try type(typed)
             await bar.pendingUpdate()
             return try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
         }
@@ -8476,6 +8587,11 @@ final class ContextualPredictionTests: XCTestCase {
         let option = try await displayTomorrow()
         try type("r")
         option.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomorrow ")
+
+        let droppedFirst = try await displayTomorrow(typed: "omo")
+        try type("r")
+        droppedFirst.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "See you tomorrow ")
 
         // One more tap clips the first visible word, changing nearbyWords
@@ -8563,6 +8679,14 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(words.map(\.word), ["tomorrow", "tomorrows"])
         let contraction = lexicon.typoCompletions(for: "teyr", limit: 1) { $0 == "theyre" ? 0.72 : nil }
         XCTAssertEqual(contraction.first?.word, "they're")
+    }
+
+    func testPrefixCandidatesAcrossInitialsStayInFrequencyOrder() {
+        // The most frequent match for 'ove' is in a later letter bucket.
+        let lexicon = SwipeLexicon("woven\nabove\ncover\nloveable\noven")
+        let matches = lexicon.typoCompletions(for: "ove", limit: 2) { _ in 0.72 }
+        XCTAssertEqual(matches.map(\.word), ["woven", "cover"])
+        XCTAssertTrue(lexicon.typoCompletions(for: "ov", limit: 2) { _ in 0.72 }.isEmpty)
     }
 
     func testSpellingFilterRunsBeforeTwoSidedRanking() {
