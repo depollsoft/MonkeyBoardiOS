@@ -123,6 +123,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var oneHandedButtons: [ToolbarActionButton] { [oneHandedExpandButton, oneHandedSwitchButton] }
     private(set) var toolbarSwipeRecognizer: ToolbarSwipeGestureRecognizer!
     private var toolbarSwipeHandled = false
+    private var pinchRecognizer: UIPinchGestureRecognizer!
     private var pinchStartDistance: CGFloat = 0
     private var pinchHandled = false
     private var pinchBlockedByActiveSwipe = false
@@ -217,7 +218,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         toolbarSwipe.delaysTouchesEnded = false
         toolbarSwipe.delegate = self
         toolbarSwipe.canShift = { [weak self] direction in
-            guard let self, self.panel == nil, self.bounds.width >= 300 else { return false }
+            guard let self, self.allowsOneHandedSwipe else { return false }
             return self.preferences.oneHanded.shifted(by: direction) != self.preferences.oneHanded
         }
         addGestureRecognizer(toolbarSwipe)
@@ -227,6 +228,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         pinch.delaysTouchesBegan = false
         pinch.delaysTouchesEnded = false
         addGestureRecognizer(pinch)
+        pinchRecognizer = pinch
         // UIKit's paste control snapshots its colors and size when it is created.
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (view: KeyboardView, _: UITraitCollection) in
@@ -327,6 +329,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             showsGlobe: showsGlobe,
             tools: preferences.tools,
             safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
+            leftSafeInset: safeAreaInsets.left,
+            rightSafeInset: safeAreaInsets.right,
             splitEnabled: preferences.split,
             numberRow: preferences.numbers,
             bottomPadding: bottomPadding,
@@ -335,16 +339,30 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         )
     }
 
+    private func frame(for panel: UIView, in layout: KeyboardLayout) -> CGRect {
+        if layout.emojiSearch {
+            return CGRect(x: layout.contentFrame.minX, y: 0, width: layout.contentFrame.width, height: layout.keyGridTop)
+        }
+        if panel is EmojiPanel, layout.activeOneHanded != .off {
+            return CGRect(x: layout.contentFrame.minX, y: 0, width: layout.contentFrame.width, height: panelFrame.height)
+        }
+        return panelFrame
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView?.frame = bounds
         guard bounds.width > 0, bounds.height > 10 else { return }
         let layout = makeLayout()
-        panel?.frame = layout.emojiSearch
-            ? CGRect(x: layout.contentFrame.minX, y: 0, width: layout.contentFrame.width, height: layout.keyGridTop)
-            : panelFrame
+        if let panel {
+            panel.frame = frame(for: panel, in: layout)
+            if panel is EmojiPanel {
+                panel.accessibilityViewIsModal = !layout.emojiSearch && layout.activeOneHanded == .off
+            }
+        }
         toolbarButtons.forEach { $0.isHidden = panel != nil }
-        if panel == nil, let rail = layout.oneHandedRailFrames {
+        let showsOneHandedRail = panel == nil || panel is EmojiPanel
+        if showsOneHandedRail, let rail = layout.oneHandedRailFrames {
             oneHandedExpandButton.isHidden = false
             oneHandedSwitchButton.isHidden = false
             oneHandedExpandButton.frame = rail.expand
@@ -354,6 +372,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             } else {
                 oneHandedSwitchButton.update(systemImage: "arrow.left.to.line", label: "Move keyboard to left")
             }
+            oneHandedButtons.forEach { bringSubviewToFront($0) }
         } else {
             oneHandedButtons.forEach { $0.isHidden = true }
         }
@@ -364,6 +383,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         suggestions.frame = layout.suggestionFrame
         let rebuild = buttons.isEmpty || needsPasteRebuild
             || lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
+            || lastLayout?.leftSafeInset != layout.leftSafeInset || lastLayout?.rightSafeInset != layout.rightSafeInset
             || preferences.tools != lastLayout?.tools || layout.split != lastLayout?.split
             || layout.atEdges != lastLayout?.atEdges
             || layout.usesToolbarTools != lastLayout?.usesToolbarTools
@@ -499,6 +519,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             if let panel {
                 buttons.forEach { $0.isHidden = !layout.emojiSearch }
                 bringSubviewToFront(panel)
+                if showsOneHandedRail, layout.oneHandedRailFrames != nil {
+                    oneHandedButtons.forEach { bringSubviewToFront($0) }
+                }
             } else {
                 buttons.forEach { $0.isHidden = false }
                 toolbarButtons.forEach { bringSubviewToFront($0) }
@@ -984,11 +1007,35 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return travel < max(pitch * 1.0, 42) && span < max(pitch * 0.85, 34)
     }
 
+    private var allowsOneHandedSwipe: Bool {
+        bounds.width >= 300 && (panel == nil || (panel is EmojiPanel && emojiSearch == nil))
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard gestureRecognizer === toolbarSwipeRecognizer else { return true }
-        guard panel == nil, bounds.width >= 300 else { return false }
-        let maxY = (lastLayout?.keyGridTop ?? 40) + 4
-        return touch.location(in: self).y <= maxY
+        guard allowsOneHandedSwipe else { return false }
+        let point = touch.location(in: self)
+        let layout = lastLayout ?? makeLayout()
+        if layout.activeOneHanded != .off, layout.oneHandedGutterFrame.contains(point) {
+            return true
+        }
+        let maxY: CGFloat
+        if panel is EmojiPanel {
+            maxY = 48
+        } else if layout.numberRow && gridState.layer == .letters {
+            // Extend slightly into the top lip of the number row (where horizontal drags
+            // never swipe-type) so real-app toolbar swipes below the host compose bar catch reliably.
+            maxY = layout.keyGridTop + 10
+        } else {
+            maxY = layout.keyGridTop + 4
+        }
+        return point.y <= maxY
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === toolbarSwipeRecognizer else { return false }
+        return otherGestureRecognizer !== pinchRecognizer
     }
 
     @objc private func toolbarSwipeRecognized(_ recognizer: ToolbarSwipeGestureRecognizer) {
@@ -1015,7 +1062,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     @discardableResult
     func shiftOneHanded(direction: Int) -> Bool {
-        guard panel == nil, bounds.width >= 300 else { return false }
+        guard allowsOneHandedSwipe else { return false }
         let target = preferences.oneHanded.shifted(by: direction)
         guard target != preferences.oneHanded else { return false }
         setOneHanded(target, animated: true)
@@ -2000,10 +2047,22 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         suggestions.isHidden = true
         toolbarButtons.forEach { $0.isHidden = true }
-        oneHandedButtons.forEach { $0.isHidden = true }
-        view.frame = panelFrame
-        view.accessibilityViewIsModal = true
+        let layout = makeLayout()
+        view.frame = frame(for: view, in: layout)
+        let keepSideRail = view is EmojiPanel && layout.oneHandedRailFrames != nil
+        if keepSideRail, let rail = layout.oneHandedRailFrames {
+            oneHandedExpandButton.isHidden = false
+            oneHandedSwitchButton.isHidden = false
+            oneHandedExpandButton.frame = rail.expand
+            oneHandedSwitchButton.frame = rail.switchSide
+        } else {
+            oneHandedButtons.forEach { $0.isHidden = true }
+        }
+        view.accessibilityViewIsModal = !keepSideRail
         addSubview(view)
+        if keepSideRail {
+            oneHandedButtons.forEach { bringSubviewToFront($0) }
+        }
         panel = view
     }
 
@@ -2493,6 +2552,11 @@ private final class ToolbarActionButton: UIControl {
         return true
     }
 
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
     // Handle touches directly so hits routed by KeyboardView.hitTest from inter-button
     // gaps, side reach, or outer margins are never dropped by UIControl's bounds check.
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -2573,18 +2637,31 @@ private final class ToolbarActionButton: UIControl {
 /// until a qualifying notch swipe occurs, so short thumb rolls never cancel toolbar or
 /// suggestion taps within their forgiving tracking bounds.
 final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
-    private static let liveCommitDistance: CGFloat = 40
-    private static let endCommitDistance: CGFloat = 36
-    private static let flickMinDistance: CGFloat = 22
-    private static let flickMinVelocity: CGFloat = 220
-    private static let horizontalRatio: CGFloat = 1.25
+    private static let liveCommitDistance: CGFloat = 32
+    private static let endCommitDistance: CGFloat = 28
+    private static let flickMinDistance: CGFloat = 20
+    private static let flickMinVelocity: CGFloat = 150
+    private static let horizontalRatio: CGFloat = 1.0
+    private static let verticalFailDistance: CGFloat = 34
+    private static let verticalFailRatio: CGFloat = 0.65
 
     var canShift: ((Int) -> Bool)?
     private(set) var direction = 0
     private var activeTouch: UITouch?
     private var startPoint: CGPoint = .zero
+    private var startTime: TimeInterval = 0
     private var samples = [(point: CGPoint, time: TimeInterval)]()
+    private var peakLeftVelocity: CGFloat = 0
+    private var peakRightVelocity: CGFloat = 0
     private var committed = false
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        preventingGestureRecognizer.view === view
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        preventedGestureRecognizer.view !== view
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
@@ -2610,7 +2687,11 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
         guard let activeTouch, touches.contains(activeTouch), let view else { return }
-        processMoved(to: activeTouch.location(in: view), time: activeTouch.timestamp)
+        let coalesced = event.coalescedTouches(for: activeTouch) ?? [activeTouch]
+        for sample in coalesced {
+            let result = processMoved(to: sample.location(in: view), time: sample.timestamp)
+            if result == .failed || result == .cancelled { break }
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -2621,21 +2702,27 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
-        state = (state == .began || state == .changed) ? .cancelled : .failed
+        state = (committed || state == .began || state == .changed) ? .cancelled : .failed
     }
 
     override func reset() {
         super.reset()
         activeTouch = nil
         startPoint = .zero
+        startTime = 0
         samples.removeAll(keepingCapacity: true)
+        peakLeftVelocity = 0
+        peakRightVelocity = 0
         direction = 0
         committed = false
     }
 
     func processBegan(at point: CGPoint, time: TimeInterval) {
         startPoint = point
+        startTime = time
         samples = [(point, time)]
+        peakLeftVelocity = 0
+        peakRightVelocity = 0
         direction = 0
         committed = false
     }
@@ -2649,11 +2736,11 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
         }
         let dx = point.x - startPoint.x
         let dy = point.y - startPoint.y
-        if abs(dy) >= 16 && abs(dx) <= abs(dy) * Self.horizontalRatio {
+        if abs(dy) >= Self.verticalFailDistance && abs(dx) < abs(dy) * Self.verticalFailRatio {
             state = .failed
             return .failed
         }
-        if abs(dx) >= Self.liveCommitDistance && abs(dx) > abs(dy) * Self.horizontalRatio {
+        if abs(dx) >= Self.liveCommitDistance && abs(dx) >= abs(dy) * Self.horizontalRatio {
             let dir = dx < 0 ? -1 : 1
             if canShift?(dir) ?? true {
                 direction = dir
@@ -2677,12 +2764,10 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
         }
         let dx = point.x - startPoint.x
         let dy = point.y - startPoint.y
-        let vx = horizontalVelocity(at: point, time: time)
-        let isHorizontal = abs(dx) > abs(dy) * Self.horizontalRatio
+        let speed = directionalSpeed(for: dx, at: point, time: time)
+        let isHorizontal = abs(dx) >= abs(dy) * Self.horizontalRatio
         let passedDistance = abs(dx) >= Self.endCommitDistance
-        let passedFlick = abs(dx) >= Self.flickMinDistance
-            && abs(vx) >= Self.flickMinVelocity
-            && (dx * vx > 0)
+        let passedFlick = abs(dx) >= Self.flickMinDistance && speed >= Self.flickMinVelocity
         if isHorizontal && (passedDistance || passedFlick) {
             let dir = dx < 0 ? -1 : 1
             if canShift?(dir) ?? true {
@@ -2697,19 +2782,37 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     }
 
     private func appendSample(point: CGPoint, time: TimeInterval) {
-        samples.append((point, time))
-        if samples.count > 8 {
-            samples.removeFirst(samples.count - 8)
+        if let last = samples.last, abs(time - last.time) <= 0.0005 {
+            samples[samples.count - 1] = (point, time)
+        } else {
+            samples.append((point, time))
+            if samples.count > 24 {
+                samples.removeFirst(samples.count - 24)
+            }
         }
+        let v = recentVelocity(at: point, time: time)
+        if v > peakRightVelocity { peakRightVelocity = v }
+        if -v > peakLeftVelocity { peakLeftVelocity = -v }
     }
 
-    private func horizontalVelocity(at point: CGPoint, time: TimeInterval) -> CGFloat {
+    private func recentVelocity(at point: CGPoint, time: TimeInterval) -> CGFloat {
         guard samples.count >= 2 else { return 0 }
         let cutoff = time - 0.12
-        let reference = samples.first(where: { $0.time >= cutoff && $0.time < time })
-            ?? samples[samples.count - 2]
+        let reference = samples.first(where: { $0.time >= cutoff && $0.time < time - 0.001 })
+            ?? samples.last(where: { $0.time < time - 0.001 })
+        guard let reference else { return 0 }
         let dt = time - reference.time
         guard dt > 0.001 else { return 0 }
         return (point.x - reference.point.x) / CGFloat(dt)
+    }
+
+    private func directionalSpeed(for dx: CGFloat, at point: CGPoint, time: TimeInterval) -> CGFloat {
+        guard abs(dx) > 0 else { return 0 }
+        let recent = recentVelocity(at: point, time: time)
+        let recentAligned = dx > 0 ? max(0, recent) : max(0, -recent)
+        let peakAligned = dx > 0 ? peakRightVelocity : peakLeftVelocity
+        let totalDt = time - startTime
+        let averageAligned = totalDt > 0.001 ? abs(dx) / CGFloat(totalDt) : 0
+        return max(recentAligned, peakAligned, averageAligned)
     }
 }
