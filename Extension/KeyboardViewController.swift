@@ -171,12 +171,16 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     #endif
 
     private func updateAppearance() {
+        let style: UIUserInterfaceStyle
         switch textDocumentProxy.keyboardAppearance {
-        case .dark: keyboard.overrideUserInterfaceStyle = .dark
-        case .light: keyboard.overrideUserInterfaceStyle = .light
-        default: keyboard.overrideUserInterfaceStyle = .unspecified
+        case .dark: style = .dark
+        case .light: style = .light
+        default: style = .unspecified
         }
+        guard keyboard.overrideUserInterfaceStyle != style else { return }
+        keyboard.overrideUserInterfaceStyle = style
         keyboard.updateTraitsIfNeeded()
+        keyboard.applyTheme()
     }
 
     var documentIdentifier: UUID? {
@@ -353,6 +357,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     func openURL(_ url: URL) -> Bool {
         guard Self.isAllowedURL(url) else { return false }
+        if url.scheme?.lowercased() == "monkeyboard", !hasProAccess { return false }
         // UIScene and UIApplication share an Objective-C selector but take different options types.
         guard let scene = viewIfLoaded?.window?.windowScene else { return false }
         scene.open(url, options: nil, completionHandler: nil)

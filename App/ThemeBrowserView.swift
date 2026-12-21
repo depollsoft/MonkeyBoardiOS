@@ -4,10 +4,12 @@ struct ThemeBrowserView: View {
     let themeStore: ThemeStore
     let onPreferencesChanged: (KeyboardPreferences) -> Void
 
+    @Environment(ProStore.self) private var proStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var preferences: KeyboardPreferences
+    @State private var showPro = false
     @State private var editingDarkSlot: Bool = false
     @State private var didInitializeSlot = false
     @State private var filter: ThemeBrightnessFilter = .all
@@ -134,6 +136,9 @@ struct ThemeBrowserView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     livePreviewBanner
+                    if proStore.checkedAccess && proStore.access == nil {
+                        proNoticeBanner
+                    }
                     slotAndStyleControls
                     filterBar
                     installedThemesSections
@@ -201,6 +206,9 @@ struct ThemeBrowserView: View {
                 if let pending = themePendingDelete {
                     Text("Remove \"\(pending.name)\" from your saved themes?")
                 }
+            }
+            .sheet(isPresented: $showPro) {
+                ProView()
             }
         }
     }
@@ -283,6 +291,41 @@ struct ThemeBrowserView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("themes.livePreview")
+    }
+
+    private var proNoticeBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles")
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("MonkeyBoard Pro")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("Try themes free in the practice editor. Pro and Allow Full Access enable them in other apps.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button("Pro") {
+                showPro = true
+            }
+            .font(.subheadline.bold())
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .accessibilityLabel("MonkeyBoard Pro")
+            .accessibilityIdentifier("themes.openPro")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.75)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("themes.proBanner")
     }
 
     private var slotAndStyleControls: some View {
@@ -724,7 +767,11 @@ struct ThemeBrowserView: View {
     }
 
     private var footerNote: some View {
-        Text("Built-in themes work everywhere, including without Full Access. Themes imported from iTerm2ColorSchemes.com sync to the installed keyboard when Allow Full Access is on.")
+        Text(
+            proStore.access != nil
+                ? "Turn on Allow Full Access in iOS Settings to use your Light, Dark, and imported themes in the installed keyboard."
+                : "Try built-in and imported themes free in the practice editor. MonkeyBoard Pro and Allow Full Access enable them in the installed keyboard."
+        )
             .font(.footnote)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 4)

@@ -11434,14 +11434,16 @@ final class ThemePackTests: XCTestCase {
         XCTAssertNil(decodedLegacy.lightThemeID)
         XCTAssertNil(decodedLegacy.darkThemeID)
 
-        // KeyboardView switches automatically between light and dark color themes.
+        // KeyboardView switches automatically between light and dark color themes when Pro is active.
         let store = ThemeStore(defaults: defaults, syncShared: false)
+        let host = MockKeyboardHost()
         let keyboard = KeyboardView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 255),
             userDictionary: .shared,
             themeStore: store,
             loadPreferences: { reloaded }
         )
+        keyboard.host = host
         keyboard.overrideUserInterfaceStyle = .light
         keyboard.applyTheme(.classic)
         XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.solarizedLight.id)
@@ -11699,6 +11701,93 @@ final class ThemePackTests: XCTestCase {
 
         panel.applyAppearance(KeyboardAppearance(style: .classic, colorTheme: ColorThemes.dracula))
         XCTAssertEqual(grid.contentOffset.y, scrolled.y, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testInstalledKeyboardColorThemesRequireProAccess() throws {
+        let suite = "ThemeProGating.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        prefs.theme = .classic
+        prefs.lightThemeID = ColorThemes.monkeyLight.id
+        prefs.darkThemeID = ColorThemes.dracula.id
+        prefs.save(to: defaults, syncShared: false)
+
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasProAccess = false
+        host.hasFullAccess = true
+
+        let store = ThemeStore(defaults: defaults, sharedStore: InMemoryThemeSharedStore())
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            themeStore: store,
+            loadPreferences: { KeyboardPreferences(defaults: defaults) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.overrideUserInterfaceStyle = .dark
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        func settingsTabs(in view: UIView) -> UISegmentedControl? {
+            if let control = view as? UISegmentedControl, control.accessibilityIdentifier == "settings.tabs" {
+                return control
+            }
+            for child in view.subviews {
+                if let found = settingsTabs(in: child) { return found }
+            }
+            return nil
+        }
+
+        // Without Pro, custom color themes stay off while Classic/Adaptive keycap style remains free.
+        XCTAssertNil(keyboard.currentAppearance.colorTheme)
+        XCTAssertEqual(keyboard.currentAppearance.style, .classic)
+        keyboard.reloadPreferences()
+        XCTAssertNil(keyboard.currentAppearance.colorTheme)
+
+        keyboard.showSettings()
+        let freeSettings = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+        let freeTabs = try XCTUnwrap(settingsTabs(in: freeSettings))
+        XCTAssertEqual(freeTabs.numberOfSegments, 3)
+        XCTAssertNil(freeSettings.onOpenThemeBrowser)
+
+        // Enabling Pro immediately applies the saved Light/Dark color themes and restores the Themes tab.
+        host.hasProAccess = true
+        keyboard.proAccessDidChange()
+        XCTAssertNil(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.dracula.id)
+        XCTAssertEqual(keyboard.currentAppearance.style, .classic)
+
+        keyboard.overrideUserInterfaceStyle = .light
+        keyboard.updateTraitsIfNeeded()
+        keyboard.applyTheme()
+        XCTAssertEqual(keyboard.currentAppearance.colorTheme?.id, ColorThemes.monkeyLight.id)
+
+        keyboard.showSettings()
+        let proSettings = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+        let proTabs = try XCTUnwrap(settingsTabs(in: proSettings))
+        XCTAssertEqual(proTabs.numberOfSegments, 4)
+        XCTAssertEqual(proTabs.titleForSegment(at: 3), "Themes")
+        XCTAssertNotNil(proSettings.onOpenThemeBrowser)
+        proTabs.selectedSegmentIndex = 3
+        proTabs.sendActions(for: .valueChanged)
+
+        // Expiring Pro dismisses settings and reverts to System while preserving saved theme IDs.
+        host.hasProAccess = false
+        keyboard.proAccessDidChange()
+        XCTAssertNil(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+        XCTAssertNil(keyboard.currentAppearance.colorTheme)
+        XCTAssertEqual(keyboard.currentAppearance.style, .classic)
+        XCTAssertEqual(keyboard.preferences.lightThemeID, ColorThemes.monkeyLight.id)
+        XCTAssertEqual(keyboard.preferences.darkThemeID, ColorThemes.dracula.id)
+
+        // Deep link from extension is also blocked when Pro is inactive.
+        let controller = KeyboardViewController()
+        XCTAssertFalse(controller.hasProAccess)
+        XCTAssertFalse(controller.openURL(try XCTUnwrap(URL(string: "monkeyboard://themes"))))
     }
 
     private func sampleItermPlist(

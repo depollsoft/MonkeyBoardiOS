@@ -1063,7 +1063,9 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expandGoneAgain], timeout: 4), .completed)
     }
 
-    func testThemeBrowserAndKeyboardSettingsThemes() {
+    func testThemeBrowserAndKeyboardSettingsThemes() throws {
+        let session = try makeStoreSession()
+        defer { session.clearTransactions() }
         let kb = makeDriver()
         let app = kb.app
 
@@ -1076,6 +1078,14 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let darkSlot = app.buttons["themes.slot.dark"]
         XCTAssertTrue(waitFor(lightSlot, timeout: 4))
         XCTAssertTrue(darkSlot.exists)
+
+        // Without Pro, the Theme Browser surfaces the Pro offer while keeping practice themes free to try.
+        let proBannerButton = app.buttons["themes.openPro"]
+        XCTAssertTrue(waitFor(proBannerButton, timeout: 6))
+        proBannerButton.tap()
+        XCTAssertTrue(waitFor(app.buttons["pro.done"], timeout: 6))
+        app.buttons["pro.done"].tap()
+        XCTAssertTrue(waitFor(lightSlot, timeout: 4))
 
         lightSlot.tap()
         let lightFilter = app.buttons["themes.filter.light"]

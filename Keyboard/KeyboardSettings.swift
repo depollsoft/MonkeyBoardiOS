@@ -333,7 +333,7 @@ final class KeyboardSettings: UIView {
     private let preview: Bool
     private var appearance: KeyboardAppearance
     private let hasProAccess: Bool
-    private let tabs = UISegmentedControl(items: ["Layout", "Typing", "Feedback", "Themes"])
+    private let tabs: UISegmentedControl
     private let done = UIButton(type: .system)
     private let footnote = UILabel()
     private let versionLabel = UILabel()
@@ -366,6 +366,9 @@ final class KeyboardSettings: UIView {
         self.preview = preview
         self.appearance = appearance ?? KeyboardAppearance(style: preferences.theme)
         self.hasProAccess = hasProAccess
+        self.tabs = UISegmentedControl(
+            items: hasProAccess ? ["Layout", "Typing", "Feedback", "Themes"] : ["Layout", "Typing", "Feedback"]
+        )
         super.init(frame: .zero)
         tintColor = self.appearance.palette?.accent ?? .monkeyTeal
         accessibilityViewIsModal = true
@@ -440,7 +443,7 @@ final class KeyboardSettings: UIView {
             (view: KeyboardSettings, previous: UITraitCollection) in
             if previous.userInterfaceStyle != view.traitCollection.userInterfaceStyle {
                 view.selectedThemeSlot = nil
-                if view.tabs.selectedSegmentIndex == 3 {
+                if view.hasProAccess && view.tabs.selectedSegmentIndex == 3 {
                     view.buildThemesPage()
                 }
             }
@@ -461,7 +464,7 @@ final class KeyboardSettings: UIView {
         footnote.textColor = palette?.panelSecondaryText ?? .label.withAlphaComponent(0.7)
         versionLabel.textColor = palette?.panelSecondaryText ?? .secondaryLabel
         applyControlPalette()
-        if tabs.selectedSegmentIndex == 3 {
+        if hasProAccess && tabs.selectedSegmentIndex == 3 {
             buildThemesPage()
         }
     }
@@ -510,7 +513,7 @@ final class KeyboardSettings: UIView {
         let contentWidth = min(704, max(0, safeWidth - 32))
         let columnWidth = wide ? (contentWidth - 52) / 2 : contentWidth
         updateInlineSelectLayout(columnWidth: columnWidth)
-        if tabs.selectedSegmentIndex == 3 {
+        if hasProAccess && tabs.selectedSegmentIndex == 3 {
             let desiredColumns = themeGridColumnCount(for: contentWidth)
             if desiredColumns != lastThemeGridColumns {
                 buildThemesPage(columnCount: desiredColumns)
@@ -565,7 +568,7 @@ final class KeyboardSettings: UIView {
         selectedThemeSlot = nil
         lastThemeGridColumns = 0
         scroll.setContentOffset(.zero, animated: false)
-        let isThemesTab = tabs.selectedSegmentIndex == 3
+        let isThemesTab = hasProAccess && tabs.selectedSegmentIndex == 3
         columns.isHidden = isThemesTab
         themesContainer.isHidden = !isThemesTab
         switch tabs.selectedSegmentIndex {
@@ -589,8 +592,10 @@ final class KeyboardSettings: UIView {
             toggle(first, "Key preview", \.keyPreview)
             select(second, "Hold for symbols", KeyboardPreferences.Hold.allCases, \.hold)
             toggle(second, "Key clicks", \.clicks)
-        default:
+        case 3 where hasProAccess:
             buildThemesPage()
+        default:
+            break
         }
         applyControlPalette()
         setNeedsLayout()

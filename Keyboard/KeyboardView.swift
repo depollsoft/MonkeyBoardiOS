@@ -380,10 +380,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             : traitCollection.userInterfaceStyle
     }
 
+    private func resolvedColorTheme(for preferences: KeyboardPreferences) -> ColorThemeData? {
+        guard hasProAccess else { return nil }
+        let activeThemeID = preferences.colorThemeID(for: effectiveUserInterfaceStyle)
+        return themeStore.theme(id: activeThemeID)
+    }
+
     func applyTheme(_ theme: KeyboardPreferences.Theme? = nil) {
         if let theme { preferences.theme = theme }
-        let activeThemeID = preferences.colorThemeID(for: effectiveUserInterfaceStyle)
-        let activeColorTheme = themeStore.theme(id: activeThemeID)
+        let activeColorTheme = resolvedColorTheme(for: preferences)
         let appearance = KeyboardAppearance(style: preferences.theme, colorTheme: activeColorTheme)
         currentAppearance = appearance
 
@@ -472,6 +477,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             dictationInsertion?.promptRaw = nil
             dictationInsertion?.alternate = nil
         }
+        if hasProAccess {
+            themeStore.reload()
+        }
+        applyTheme()
         if dictationInsertion != nil {
             sync()
             showDictationPostActions()
@@ -1471,9 +1480,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func reloadPreferences() {
         userDictionary.reload()
-        themeStore.reload()
+        if hasProAccess {
+            themeStore.reload()
+        }
         let latest = loadPreferences()
-        let resolvedColorTheme = themeStore.theme(id: latest.colorThemeID(for: effectiveUserInterfaceStyle))
+        let resolvedColorTheme = resolvedColorTheme(for: latest)
         let latestAppearance = KeyboardAppearance(style: latest.theme, colorTheme: resolvedColorTheme)
         if latest != preferences {
             preferences = latest
@@ -2731,9 +2742,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.sync(cursorMoved: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.settingsButton)
         }
-        if onOpenThemeBrowser != nil || host?.hasFullAccess == true {
+        if hasProAccess, onOpenThemeBrowser != nil || host?.hasFullAccess == true {
             settings.onOpenThemeBrowser = { [weak self] in
-                guard let self else { return }
+                guard let self, self.hasProAccess else { return }
                 self.keyFeedback()
                 self.dismissPanel()
                 if let onOpenThemeBrowser = self.onOpenThemeBrowser {

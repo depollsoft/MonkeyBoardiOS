@@ -630,14 +630,14 @@ private struct SetupGuide: View {
                     Button("MonkeyBoard Pro", systemImage: "sparkles") { showPro = true }
                         .sheet(isPresented: $showPro) { ProView() }
                 } footer: {
-                    Text("Try cleanup, spoken edits, Prompt, Rewrite and clipboard history free in the practice editor. Pro enables them in the installed keyboard.")
+                    Text("Try cleanup, spoken edits, Prompt, Rewrite, clipboard history and color themes free in the practice editor. Pro enables them in the installed keyboard.")
                 }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
-                    Label("Tap the gear or hold ?123 for layout, typing, feedback and themes.", systemImage: "slider.horizontal.3")
-                    Label("Tap the palette button in this app to pick Light and Dark themes or import palettes from iTerm2ColorSchemes.com.", systemImage: "paintpalette")
+                    Label("Tap the gear or hold ?123 for layout, typing and feedback settings, plus themes with Pro.", systemImage: "slider.horizontal.3")
+                    Label("Tap the palette button in this app to try Light and Dark themes or import palettes from iTerm2ColorSchemes.com. Pro enables them in other apps.", systemImage: "paintpalette")
                     Label("Tap the microphone to dictate. With Pro, hold it to give writing instructions on supported devices.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")

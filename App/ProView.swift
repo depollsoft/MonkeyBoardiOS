@@ -45,8 +45,9 @@ struct ProView: View {
                         feature("waveform", "Clean up dictation", "Remove fillers and correct yourself as you speak.")
                         feature("text.cursor", "Write and rewrite", "Speak instructions or revise selected text with Apple Intelligence.")
                         feature("clock.arrow.circlepath", "Reuse copied text", "Opt in to keep your last 20 clips on this device.")
+                        feature("paintpalette", "Color themes", "Choose Light and Dark palettes or import themes from iTerm2ColorSchemes.com.")
                     }
-                    Text("Try these tools free in the practice editor. In other apps, they require Pro and Allow Full Access. Prompt and Rewrite need Apple Intelligence on iOS 26 or later.")
+                    Text("Try these features free in the practice editor. In other apps, they require Pro and Allow Full Access. Prompt and Rewrite need Apple Intelligence on iOS 26 or later.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
