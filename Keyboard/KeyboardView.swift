@@ -1814,6 +1814,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    /// Cancels a gap stroke and returns false when its touch jumped to a different contact.
+    private func gapStrokeContinues(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) -> Bool {
+        if activeGapStrokes[id]?.activity.follow(touch, event: event, in: self, keyPitch: keyPitch) == true { return true }
+        cancelGapStrokes([id])
+        return false
+    }
+
     private func traceGapSwipe(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) {
         guard var gap = activeGapStrokes[id], let start = gap.points.first else { return }
         let minSide = min(keyPitch, keyRowHeight)
@@ -1874,10 +1881,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         for touch in touches {
             let id = ObjectIdentifier(touch)
             if activeGapStrokes[id] != nil {
-                guard activeGapStrokes[id]?.activity.follow(touch, event: event, in: self, keyPitch: keyPitch) == true else {
-                    cancelGapStrokes([id])
-                    continue
-                }
+                guard gapStrokeContinues(touch, id: id, event: event) else { continue }
                 traceGapSwipe(touch, id: id, event: event)
             }
         }
@@ -1894,6 +1898,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         endings.sort { $0.sequence < $1.sequence }
         for item in endings {
+            guard gapStrokeContinues(item.touch, id: item.id, event: event) else { continue }
             traceGapSwipe(item.touch, id: item.id, event: event)
             guard let gap = activeGapStrokes.removeValue(forKey: item.id) else { continue }
             if gap.swiping {

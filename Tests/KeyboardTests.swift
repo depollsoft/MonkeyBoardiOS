@@ -4319,6 +4319,8 @@ final class TouchDisambiguationTests: XCTestCase {
         final class StubEvent: UIEvent {
             let stubTouches: Set<UITouch>
             let stubTime: TimeInterval
+            var samples: [UITouch]?
+            override func coalescedTouches(for touch: UITouch) -> [UITouch]? { samples }
             init(_ touches: Set<UITouch>, at time: TimeInterval) {
                 stubTouches = touches
                 stubTime = time
@@ -4407,6 +4409,31 @@ final class TouchDisambiguationTests: XCTestCase {
             send(merged, .ended, to: owner, at: center("u", keyboard), time: 3.1)
             XCTAssertEqual(host.beforeCursor, "")
 
+            // The first report after the stuck touch is a lift somewhere else.
+            let lifted = strandSwipe()
+            send(lifted, .ended, to: owner, at: center("p", keyboard), time: 2)
+            XCTAssertFalse(trailVisible(keyboard))
+            XCTAssertEqual(host.beforeCursor, "")
+
+            // The jump hides behind an ordinary sample in the same coalesced batch.
+            let batched = strandSwipe()
+            let near = StubTouch(view: keyboard, point: CGPoint(x: n.x - 4, y: n.y))
+            near.stubTimestamp = 1.06
+            batched.pointInReference = center("p", keyboard)
+            batched.stubTimestamp = 2
+            batched.stubPhase = .moved
+            let batch = StubEvent([batched], at: 2)
+            batch.samples = [near, batched]
+            owner.touchesMoved([batched], with: batch)
+            XCTAssertFalse(trailVisible(keyboard))
+
+            // A paused swipe moves in the same event that lands a second thumb.
+            let resumed = strandSwipe()
+            resumed.stubPhase = .moved
+            resumed.stubTimestamp = 5
+            swipeTo(keyboard, time: 5, alongside: [resumed])
+            XCTAssertTrue(trailVisible(keyboard))
+
             // A second thumb landing mid-swipe leaves a live swipe alone, as does a pause.
             let live = strandSwipe()
             live.stubPhase = .stationary
@@ -4417,6 +4444,20 @@ final class TouchDisambiguationTests: XCTestCase {
 
             keyboard.cancelActiveTouches()
             XCTAssertFalse(trailVisible(keyboard))
+
+            // Space cursor drags may pause and jump; they can't become a swipe.
+            let space = button(.space, in: keyboard)
+            let cap = space.capFrameInSuperview
+            let start = CGPoint(x: cap.minX + 20, y: cap.maxY - 4)
+            let drag = StubTouch(view: keyboard, point: start)
+            host.cursorMoves.removeAll()
+            send(drag, .began, to: space, at: start, time: 1)
+            send(drag, .moved, to: space, at: CGPoint(x: start.x + 40, y: start.y), time: 1.05)
+            let moves = host.cursorMoves.count
+            XCTAssertGreaterThan(moves, 0)
+            send(drag, .moved, to: space, at: CGPoint(x: start.x + 160, y: start.y), time: 2)
+            XCTAssertGreaterThan(host.cursorMoves.count, moves)
+            send(drag, .ended, to: space, at: CGPoint(x: start.x + 160, y: start.y), time: 2.1)
         }
     }
 

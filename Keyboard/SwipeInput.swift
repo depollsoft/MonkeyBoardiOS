@@ -25,20 +25,28 @@ struct TouchActivity {
         time = touch.timestamp
     }
 
-    /// Records a move. Returns false when the touch paused and then teleported: a resting
+    /// Records a move or lift. Returns false when the touch paused and then teleported: a resting
     /// finger speeds up through nearby samples, so a distant one is a different contact.
     @MainActor
     mutating func follow(_ touch: UITouch, event: UIEvent?, in view: UIView?, keyPitch: CGFloat) -> Bool {
-        let first = touch.keyboardSamples(in: event)[0]
-        let next = first.location(in: view)
-        let restarted = first.timestamp - time >= Self.restartPause
-            && hypot(next.x - point.x, next.y - point.y) >= max(48, keyPitch * 1.25)
-        self = TouchActivity(touch, in: view)
-        return !restarted
+        let jump = max(48, keyPitch * 1.25)
+        var continuous = true
+        for sample in touch.keyboardSamples(in: event) {
+            let next = TouchActivity(sample, in: view)
+            if next.time - time >= Self.restartPause,
+               hypot(next.point.x - point.x, next.point.y - point.y) >= jump {
+                continuous = false
+            }
+            self = next
+        }
+        return continuous
     }
 
-    func isAbandoned(at now: TimeInterval) -> Bool {
-        now - time >= Self.abandonedSwipeAge
+    /// The touch can hold a newer time than the last move handled here, because UIKit may
+    /// deliver another finger's landing before this one's move in the same event.
+    @MainActor
+    func isAbandoned(_ touch: UITouch, at now: TimeInterval) -> Bool {
+        now - max(time, touch.timestamp) >= Self.abandonedSwipeAge
     }
 }
 

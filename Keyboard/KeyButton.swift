@@ -901,7 +901,21 @@ final class KeyButton: UIControl {
         // iOS may still list a stuck touch as down. Limit this to swipes so a held key,
         // Space drag or resting thumb survives typing with another finger.
         guard swiping, let activity, let event else { return false }
-        return activity.isAbandoned(at: event.timestamp)
+        return activity.isAbandoned(touch, at: event.timestamp)
+    }
+
+    /// False when a stroke that could become a swipe jumped to a different contact. Space
+    /// drags and the punctuation picker are exempt: a jump there can't type a phantom word.
+    private func primaryStrokeContinues(_ touch: UITouch, event: UIEvent?) -> Bool {
+        let continuous = primaryActivity?.follow(
+            touch, event: event, in: superview, keyPitch: columnPitch ?? bounds.width) ?? true
+        return continuous || stroke.isEmpty || punctuationPicker != nil
+    }
+
+    private func secondaryStrokeContinues(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) -> Bool {
+        let continuous = secondaryStrokes[id]?.activity.follow(
+            touch, event: event, in: superview, keyPitch: columnPitch ?? bounds.width) ?? true
+        return continuous || secondaryStrokes[id]?.canSwipe == false
     }
 
     func pruneLostTouches(began: Set<UITouch>, event: UIEvent?) {
@@ -973,15 +987,14 @@ final class KeyButton: UIControl {
         }
         for touch in touches {
             let id = ObjectIdentifier(touch)
-            let pitch = columnPitch ?? bounds.width
             if secondaryStrokes[id] != nil {
-                guard secondaryStrokes[id]?.activity.follow(touch, event: event, in: superview, keyPitch: pitch) == true else {
+                guard secondaryStrokeContinues(touch, id: id, event: event) else {
                     cancelSecondaryTouch(id: id)
                     continue
                 }
                 moveSecondaryTouch(touch, id: id, event: event)
             } else if touch === primaryTouch {
-                guard primaryActivity?.follow(touch, event: event, in: superview, keyPitch: pitch) != false else {
+                guard primaryStrokeContinues(touch, event: event) else {
                     resetTracking()
                     continue
                 }
@@ -1018,9 +1031,13 @@ final class KeyButton: UIControl {
         for item in endings {
             if item.isPrimary {
                 if item.touch === primaryTouch { primaryTouch = nil }
-                if touchOrigin != nil {
+                if !primaryStrokeContinues(item.touch, event: event) {
+                    resetTracking()
+                } else if touchOrigin != nil {
                     endTracking(item.touch, with: event)
                 }
+            } else if !secondaryStrokeContinues(item.touch, id: item.id, event: event) {
+                cancelSecondaryTouch(id: item.id)
             } else {
                 endSecondaryTouch(item.touch, id: item.id, event: event)
             }
