@@ -12090,13 +12090,13 @@ final class ThemePackTests: XCTestCase {
         let heading = try XCTUnwrap(allLabels.first { $0.text == "Paste unavailable" })
         let message = try XCTUnwrap(allLabels.first { ($0.text ?? "").contains("Allow Full Access") })
 
-        let lightPalette = ColorThemes.monkeyLight.keyboardPalette
+        let lightPalette = KeyboardPalette(theme: ColorThemes.monkeyLight, systemBackdropIsDark: false)
         XCTAssertEqual(heading.textColor, lightPalette.suggestionText)
         XCTAssertEqual(message.textColor, lightPalette.panelSecondaryText)
 
         keyboard.overrideUserInterfaceStyle = .dark
         keyboard.applyTheme()
-        let darkPalette = ColorThemes.monkeyDark.keyboardPalette
+        let darkPalette = KeyboardPalette(theme: ColorThemes.monkeyDark, systemBackdropIsDark: true)
         XCTAssertEqual(heading.textColor, darkPalette.suggestionText)
         XCTAssertEqual(message.textColor, darkPalette.panelSecondaryText)
 
@@ -12105,6 +12105,101 @@ final class ThemePackTests: XCTestCase {
         keyboard.applyTheme()
         XCTAssertEqual(heading.textColor, .label)
         XCTAssertEqual(message.textColor, .label)
+    }
+
+    @MainActor
+    func testClearSystemBackdropCanvasAndSystemTrayContrast() throws {
+        let suite = "ClearSystemBackdrop.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        prefs.lightThemeID = ColorThemes.solarizedLight.id
+        prefs.darkThemeID = ColorThemes.dracula.id
+        prefs.save(to: defaults, syncShared: false)
+
+        final class SystemBackdropHost: KeyboardHost {
+            let isPreview: Bool
+            let usesSystemKeyboardBackdrop = true
+            let hasProAccess = true
+            let hasFullAccess = true
+            var returnType: UIReturnKeyType = .default
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            init(isPreview: Bool) { self.isPreview = isPreview }
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let store = ThemeStore(defaults: defaults, sharedStore: InMemoryThemeSharedStore())
+        for isPreview in [false, true] {
+            let host = SystemBackdropHost(isPreview: isPreview)
+            let keyboard = KeyboardView(
+                frame: CGRect(x: 0, y: 0, width: 801, height: 255),
+                userDictionary: .shared,
+                themeStore: store,
+                loadPreferences: { KeyboardPreferences(defaults: defaults) }
+            )
+            keyboard.persistsPreferences = false
+            keyboard.host = host
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                keyboard.overrideUserInterfaceStyle = style
+                for themeStyle in [KeyboardPreferences.Theme.adaptive, .classic] {
+                    keyboard.applyTheme(themeStyle)
+                    XCTAssertEqual(keyboard.backgroundColor, .clear)
+                    XCTAssertNil(keyboard.backdropView)
+                    XCTAssertNotNil(keyboard.currentAppearance.palette)
+                }
+            }
+        }
+
+        // Verify tray-level chrome colors remain WCAG legible on both light and dark
+        // system keyboard backdrops for every built-in theme, including mismatched slots.
+        for systemDark in [false, true] {
+            let backdrop = systemDark
+                ? KeyboardPalette.darkSystemBackdropRGB
+                : KeyboardPalette.lightSystemBackdropRGB
+            for theme in ColorThemes.all {
+                let palette = KeyboardPalette(theme: theme, systemBackdropIsDark: systemDark)
+                XCTAssertGreaterThanOrEqual(
+                    palette.suggestionTextRGB.contrastRatio(with: backdrop),
+                    4.5,
+                    "Suggestion text contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.suggestionSelectedRGB.contrastRatio(with: backdrop),
+                    4.5,
+                    "Selected suggestion contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.panelSecondaryTextRGB.contrastRatio(with: backdrop),
+                    4.5,
+                    "Panel secondary text contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.toolbarIconRGB.contrastRatio(with: backdrop),
+                    3.5,
+                    "Toolbar icon contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.accentRGB.contrastRatio(with: backdrop),
+                    3.0,
+                    "Accent contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.panelPillTextRGB.contrastRatio(with: palette.panelPillFillRGB),
+                    4.5,
+                    "Panel pill text contrast failed for \(theme.name)"
+                )
+            }
+        }
     }
 
     private func sampleItermPlist(

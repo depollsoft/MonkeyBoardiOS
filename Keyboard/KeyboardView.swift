@@ -391,19 +391,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func applyTheme(_ theme: KeyboardPreferences.Theme? = nil) {
         if let theme { preferences.theme = theme }
         let activeColorTheme = resolvedColorTheme(for: preferences)
-        let appearance = KeyboardAppearance(style: preferences.theme, colorTheme: activeColorTheme)
+        let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
+        let appearance = KeyboardAppearance(
+            style: preferences.theme,
+            colorTheme: activeColorTheme,
+            systemBackdropIsDark: usesSystemBackdrop ? (effectiveUserInterfaceStyle == .dark) : nil
+        )
         currentAppearance = appearance
 
-        let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
         let palette = appearance.palette
         if usesSystemBackdrop {
             backdropView?.removeFromSuperview()
             backdropView = nil
-            if let palette {
-                backgroundColor = appearance.usesAdaptiveMaterial ? palette.adaptiveCanvas : palette.canvas
-            } else {
-                backgroundColor = .clear
-            }
+            // Keep the system keyboard tray continuous edge-to-edge; iOS clips
+            // keyboard extensions to the inner key area.
+            backgroundColor = .clear
         } else if appearance.usesAdaptiveMaterial {
             backgroundColor = .clear
             if backdropView == nil {
