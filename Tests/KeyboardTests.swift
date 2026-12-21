@@ -5486,11 +5486,18 @@ final class ContextualPredictionTests: XCTestCase {
         for (text, first) in [("I'll see you at 7 ", "pm"), ("I will be there in 1 ", "minute"),
                               ("We should be ready in 15 ", "minutes")] {
             let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            XCTAssertEqual(ctx.predictionHistory, Array(ctx.history.suffix(2)), text)
             XCTAssertEqual(engine.suggestions(for: ctx).first, first, text)
         }
-        for text in ["We will meet in 2028 ", "The tickets start at $7 ", "It opens at 15% ", "A speed of 7 "] {
+        for text in ["We will meet in 2028 ", "The tickets start at $7 ", "It opens at 15% ", "A speed of 7 ",
+                     "The prices start at £8 ", "We were there for 20 "] {
             let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
             XCTAssertTrue(ctx.timeSuggestions.isEmpty, text)
+            XCTAssertGreaterThan(ctx.predictionHistory.count, 2, text)
+            XCTAssertEqual(ctx.predictionHistory, ctx.history, text)
+            if text.contains("$") || text.contains("%") || text.contains("£") {
+                XCTAssertTrue(Set(engine.suggestions(for: ctx)).isDisjoint(with: ["am", "pm"]), text)
+            }
         }
     }
 

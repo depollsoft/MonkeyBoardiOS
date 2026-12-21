@@ -77,6 +77,12 @@ struct WordContext: Equatable {
     let shift: TypingState.Shift
     let history: [String]
     let timeSuggestions: [String]
+
+    // Use the local pair only for a validated time or duration. An amount
+    // like "tickets start at $7" needs the surrounding sentence.
+    var predictionHistory: [String] {
+        timeSuggestions.isEmpty ? history : Array(history.suffix(2))
+    }
     // Shared only by snapshots connected by this keyboard's own taps.
     var completionRunID: UUID?
 
@@ -392,17 +398,6 @@ final class Completions {
         let surrounding = context.surrounding
         guard model.isLoaded, surrounding.next1 == nil, !surrounding.beforeClauseBreak,
               let predictor = SwipeLexicon.shared.predictor else { return nil }
-        // A number is useful even when the phrase model sees no lexical
-        // neighbor. Avoid interpreting an isolated identifier as a number.
-        if context.history.last == "<num>", context.history.count > 1 {
-            // A quantity is a strong local cue (e.g. "at 7" or "in 10").
-            // Back off to the unit-bearing pair after a time preposition.
-            let pair = context.history.suffix(2)
-            if let first = pair.first, ["at", "in", "for"].contains(first) {
-                return predictor.predict(history: Array(pair))
-            }
-            return predictor.predict(history: context.history)
-        }
         // The phrase model skips non-ASCII names. Earlier words still
         // provide a useful history to the sentence model after "Zoë".
         if context.history.count <= 1,
@@ -413,7 +408,7 @@ final class Completions {
         }
         if context.prefix.count < 3, context.history.count <= 2,
            let second = surrounding.previous2, !predictor.recognizes(second) { return nil }
-        return predictor.predict(history: context.history)
+        return predictor.predict(history: context.predictionHistory)
     }
 
     func correction(for context: WordContext, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
