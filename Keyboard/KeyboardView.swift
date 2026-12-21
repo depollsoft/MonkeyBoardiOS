@@ -250,9 +250,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard let self else { return false }
             if !self.activeSwipeStrokes.isEmpty { return true }
             guard self.gridState.layer == .letters, self.preferences.swipe, self.gridVisible,
-                  let first = points.first,
-                  first.y >= (self.lastLayout?.keyGridTop ?? self.toolbarBottom) else {
+                  let first = points.first else {
                 return false
+            }
+            let layout = self.lastLayout ?? self.makeLayout()
+            guard first.y >= layout.keyGridTop else { return false }
+            if layout.activeOneHanded != .off, layout.oneHandedGutterFrame.contains(first) {
+                return self.strokeEnteredLetters(points)
             }
             return self.isSwipeEligible(points) || self.strokeEnteredLetters(points)
         }

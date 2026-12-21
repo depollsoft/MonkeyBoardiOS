@@ -3865,6 +3865,20 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(shiftedState, .began)
         XCTAssertTrue(keyboard.handleToolbarSwipe(state: shiftedState, direction: recognizer.direction))
         XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+
+        // 6. Horizontal swipe confined to the one-handed gutter (below letterTop, never entering letters)
+        //    must shift back toward full width even with swipe typing enabled.
+        keyboard.layoutIfNeeded()
+        let gutterStart = CGPoint(x: 56, y: keyE.frame.midY)
+        XCTAssertTrue(keyboard.gestureRecognizer(recognizer, shouldReceive: StubTouch(view: keyboard, point: gutterStart)))
+        recognizer.reset()
+        recognizer.processBegan(at: gutterStart, time: 5.00)
+        let gutterEnd = CGPoint(x: 12, y: keyE.frame.midY)
+        let gutterState = recognizer.processMoved(to: gutterEnd, time: 5.08)
+        XCTAssertEqual(gutterState, .began)
+        XCTAssertEqual(recognizer.direction, -1)
+        XCTAssertTrue(keyboard.handleToolbarSwipe(state: gutterState, direction: recognizer.direction))
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
     }
 
     @MainActor
