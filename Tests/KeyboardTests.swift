@@ -12253,13 +12253,13 @@ final class ThemePackTests: XCTestCase {
         let heading = try XCTUnwrap(allLabels.first { $0.text == "Paste unavailable" })
         let message = try XCTUnwrap(allLabels.first { ($0.text ?? "").contains("Allow Full Access") })
 
-        let lightPalette = ColorThemes.monkeyLight.keyboardPalette
+        let lightPalette = KeyboardPalette(theme: ColorThemes.monkeyLight, systemBackdropIsDark: false)
         XCTAssertEqual(heading.textColor, lightPalette.suggestionText)
         XCTAssertEqual(message.textColor, lightPalette.panelSecondaryText)
 
         keyboard.overrideUserInterfaceStyle = .dark
         keyboard.applyTheme()
-        let darkPalette = ColorThemes.monkeyDark.keyboardPalette
+        let darkPalette = KeyboardPalette(theme: ColorThemes.monkeyDark, systemBackdropIsDark: true)
         XCTAssertEqual(heading.textColor, darkPalette.suggestionText)
         XCTAssertEqual(message.textColor, darkPalette.panelSecondaryText)
 
@@ -12268,6 +12268,190 @@ final class ThemePackTests: XCTestCase {
         keyboard.applyTheme()
         XCTAssertEqual(heading.textColor, .label)
         XCTAssertEqual(message.textColor, .label)
+    }
+
+    @MainActor
+    func testClearSystemBackdropCanvasAndSystemTrayContrast() throws {
+        let suite = "ClearSystemBackdrop.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        prefs.lightThemeID = ColorThemes.solarizedLight.id
+        prefs.darkThemeID = ColorThemes.dracula.id
+        prefs.save(to: defaults, syncShared: false)
+
+        final class SystemBackdropHost: KeyboardHost {
+            let isPreview: Bool
+            let usesSystemKeyboardBackdrop = true
+            let hasProAccess = true
+            let hasFullAccess = true
+            var returnType: UIReturnKeyType = .default
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .sentences
+            var smartPeriod = true
+            var allowsCorrection = true
+            init(isPreview: Bool) { self.isPreview = isPreview }
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+
+        let store = ThemeStore(defaults: defaults, sharedStore: InMemoryThemeSharedStore())
+        for isPreview in [false, true] {
+            let host = SystemBackdropHost(isPreview: isPreview)
+            let keyboard = KeyboardView(
+                frame: CGRect(x: 0, y: 0, width: 801, height: 255),
+                userDictionary: .shared,
+                themeStore: store,
+                loadPreferences: { KeyboardPreferences(defaults: defaults) }
+            )
+            keyboard.persistsPreferences = false
+            keyboard.host = host
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                keyboard.overrideUserInterfaceStyle = style
+                for themeStyle in [KeyboardPreferences.Theme.adaptive, .classic] {
+                    keyboard.applyTheme(themeStyle)
+                    XCTAssertEqual(keyboard.backgroundColor, .clear)
+                    XCTAssertNil(keyboard.backdropView)
+                    XCTAssertNotNil(keyboard.currentAppearance.palette)
+                }
+            }
+        }
+
+        // Verify tray-level chrome colors remain WCAG legible on both light and dark
+        // system keyboard backdrops for every built-in theme (plus mid-gray custom imports),
+        // including mismatched slots.
+        let midGrayDarkImport = ColorThemeData(
+            id: "custom-mid-gray-dark",
+            name: "Mid Gray Dark",
+            isDark: true,
+            isCustom: true,
+            foreground: .white,
+            background: RGBColor(argb: 0xFF808080),
+            cursor: RGBColor(argb: 0xFFFFFF00),
+            selection: RGBColor(argb: 0xFF555555),
+            black: .black,
+            red: RGBColor(argb: 0xFFFF5555),
+            green: RGBColor(argb: 0xFF50FA7B),
+            yellow: RGBColor(argb: 0xFFFFFF00),
+            blue: RGBColor(argb: 0xFF6272A4),
+            magenta: RGBColor(argb: 0xFFFF79C6),
+            cyan: RGBColor(argb: 0xFF8BE9FD),
+            white: .white,
+            brightBlack: RGBColor(argb: 0xFF6272A4),
+            brightRed: RGBColor(argb: 0xFFFF6E6E),
+            brightGreen: RGBColor(argb: 0xFF69FF94),
+            brightYellow: RGBColor(argb: 0xFFFFFFA5),
+            brightBlue: RGBColor(argb: 0xFFD6ACFF),
+            brightMagenta: RGBColor(argb: 0xFFFF92DF),
+            brightCyan: RGBColor(argb: 0xFFA4FFFF),
+            brightWhite: .white
+        )
+        for systemDark in [false, true] {
+            let backdrop = systemDark
+                ? KeyboardPalette.darkSystemBackdropRGB
+                : KeyboardPalette.lightSystemBackdropRGB
+            for theme in ColorThemes.all + [midGrayDarkImport] {
+                let basePalette = theme.keyboardPalette
+                let palette = KeyboardPalette(theme: theme, systemBackdropIsDark: systemDark)
+                XCTAssertEqual(
+                    palette.actionCapRGB,
+                    basePalette.actionCapRGB,
+                    "Action cap should preserve theme accent for \(theme.name)"
+                )
+                XCTAssertEqual(
+                    palette.actionTextRGB,
+                    basePalette.actionTextRGB,
+                    "Action text should preserve theme accent ink for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.panelCardAccentRGB.contrastRatio(with: palette.panelCardRGB),
+                    4.5,
+                    "Panel card accent contrast failed for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.suggestionTextRGB.contrastRatio(with: backdrop),
+                    4.5,
+                    "Suggestion text contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.suggestionSelectedRGB.contrastRatio(with: backdrop),
+                    4.5,
+                    "Selected suggestion contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.panelSecondaryTextRGB.contrastRatio(with: backdrop),
+                    4.5,
+                    "Panel secondary text contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.toolbarIconRGB.contrastRatio(with: backdrop),
+                    3.5,
+                    "Toolbar icon contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.accentRGB.contrastRatio(with: backdrop),
+                    4.5,
+                    "Accent text contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.accentRGB.contrastRatio(with: palette.panelPillFillRGB),
+                    4.5,
+                    "Accent contrast against pill/banner fill failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.swipeTrailRGB.composited(over: backdrop).contrastRatio(with: backdrop),
+                    3.0,
+                    "Swipe trail composited contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                let trailVsKeyCap = palette.swipeTrailRGB.composited(over: palette.keyCapRGB)
+                    .contrastRatio(with: palette.keyCapRGB)
+                if let outline = palette.swipeTrailOutlineRGB {
+                    let outlineOverCap = outline.composited(over: palette.keyCapRGB)
+                    XCTAssertGreaterThanOrEqual(
+                        outlineOverCap.contrastRatio(with: palette.keyCapRGB),
+                        3.0,
+                        "Swipe trail outline contrast against keycap failed on \(systemDark ? "dark" : "light") tray for \(theme.name)"
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        palette.swipeTrailRGB.composited(over: outlineOverCap).contrastRatio(with: outlineOverCap),
+                        3.0,
+                        "Swipe trail contrast against its outline failed on \(systemDark ? "dark" : "light") tray for \(theme.name)"
+                    )
+                } else {
+                    XCTAssertGreaterThanOrEqual(
+                        trailVsKeyCap,
+                        3.0,
+                        "Unoutlined swipe trail contrast against keycap failed on \(systemDark ? "dark" : "light") tray for \(theme.name)"
+                    )
+                }
+                XCTAssertGreaterThanOrEqual(
+                    palette.panelPillTextRGB.contrastRatio(with: palette.panelPillFillRGB),
+                    4.5,
+                    "Panel pill text contrast failed for \(theme.name)"
+                )
+            }
+        }
+
+        // Verify DictationPanel status dot uses the card-compatible accent on mismatched trays (e.g. Nord on Light).
+        let nordOnLight = KeyboardAppearance(style: .adaptive, colorTheme: ColorThemes.nord, systemBackdropIsDark: false)
+        let dictationPanel = DictationPanel(mode: .smart, hasProAccess: true)
+        dictationPanel.applyAppearance(nordOnLight)
+        dictationPanel.apply(state: .starting)
+        let statusDot = dictationPanel.subviews.flatMap { allSubviews(in: $0) }.first {
+            $0.layer.cornerRadius == 4 && $0.backgroundColor == nordOnLight.palette?.panelCardAccent
+        }
+        XCTAssertNotNil(statusDot)
+    }
+
+    @MainActor
+    private func allSubviews(in view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap { allSubviews(in: $0) }
     }
 
     private final class InMemoryAppThemeOverrideStore: AppThemeOverrideSharedStore {

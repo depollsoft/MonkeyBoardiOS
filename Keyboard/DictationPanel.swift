@@ -506,7 +506,7 @@ final class DictationPanel: UIView {
 
         case .starting:
             statusLabel.text = "Starting on-device mic…"
-            statusDot.backgroundColor = accentColor
+            statusDot.backgroundColor = cardAccentColor
             statusDot.isHidden = false
             startPulse()
             displayedTranscript = nil
@@ -532,7 +532,7 @@ final class DictationPanel: UIView {
             }
             displayedTranscript = update
             statusLabel.text = listeningStatusText()
-            statusDot.backgroundColor = accentColor
+            statusDot.backgroundColor = cardAccentColor
             statusDot.isHidden = false
             startPulse()
             spinner.stopAnimating()
@@ -552,7 +552,7 @@ final class DictationPanel: UIView {
 
         case let .cleaning(raw):
             statusLabel.text = mode == .smart ? "Cleaning up…" : "Finishing…"
-            statusDot.backgroundColor = accentColor
+            statusDot.backgroundColor = cardAccentColor
             statusDot.isHidden = false
             stopPulse()
             waveform.isHidden = true
@@ -569,7 +569,7 @@ final class DictationPanel: UIView {
 
         case let .generating(prompt, draft):
             statusLabel.text = isEditingSelection ? "Rewriting selection…" : "Writing on device…"
-            statusDot.backgroundColor = accentColor
+            statusDot.backgroundColor = cardAccentColor
             statusDot.isHidden = false
             startPulse()
             waveform.isHidden = true

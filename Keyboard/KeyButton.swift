@@ -1661,8 +1661,8 @@ final class KeyButton: UIControl {
         label.text = value
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 29, weight: .medium)
-        label.backgroundColor = appearance.palette?.accent ?? UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
-        label.textColor = appearance.palette?.onAccent ?? .white
+        label.backgroundColor = appearance.palette?.actionCap ?? UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
+        label.textColor = appearance.palette?.actionText ?? .white
         label.layer.cornerRadius = 14
         label.layer.masksToBounds = true
         layer.zPosition = 2
@@ -1968,8 +1968,8 @@ private final class PunctuationPickerView: UIView {
     }
 
     private func applySelectionStyles() {
-        let accent = palette?.accent ?? Self.accentColor
-        let onAccent = palette?.onAccent ?? .white
+        let accent = palette?.actionCap ?? Self.accentColor
+        let onAccent = palette?.actionText ?? .white
         let normalText = palette?.pickerText ?? .label
         for (r, line) in cells.enumerated() {
             for (c, label) in line.enumerated() {

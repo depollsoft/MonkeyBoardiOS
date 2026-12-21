@@ -49,9 +49,18 @@ struct SwipeInsertion {
 @MainActor
 final class SwipeTrail {
     private static let defaultStrokeColor = UIColor(red: 0.02, green: 0.63, blue: 0.57, alpha: 0.78)
+    private let outline = CAShapeLayer()
     private let line = CAShapeLayer()
 
     init() {
+        outline.strokeColor = nil
+        outline.fillColor = nil
+        outline.lineWidth = 9
+        outline.lineCap = .round
+        outline.lineJoin = .round
+        outline.zPosition = 2.9
+        outline.isHidden = true
+
         line.strokeColor = Self.defaultStrokeColor.cgColor
         line.fillColor = nil
         line.lineWidth = 6
@@ -62,6 +71,14 @@ final class SwipeTrail {
 
     func applyAppearance(_ appearance: KeyboardAppearance) {
         line.strokeColor = (appearance.palette?.swipeTrail ?? Self.defaultStrokeColor).cgColor
+        if let outlineColor = appearance.palette?.swipeTrailOutline {
+            outline.strokeColor = outlineColor.cgColor
+            outline.isHidden = false
+        } else {
+            outline.strokeColor = nil
+            outline.isHidden = true
+            outline.path = nil
+        }
     }
 
     func draw(_ points: [CGPoint], over view: UIView) {
@@ -77,6 +94,12 @@ final class SwipeTrail {
         path.addLine(to: last)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if !outline.isHidden {
+            if outline.superlayer == nil { view.layer.addSublayer(outline) }
+            outline.removeAllAnimations()
+            outline.opacity = 1
+            outline.path = path
+        }
         if line.superlayer == nil { view.layer.addSublayer(line) }
         line.removeAllAnimations()
         line.opacity = 1
@@ -87,14 +110,20 @@ final class SwipeTrail {
     func clear(animated: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        outline.opacity = 0
         line.opacity = 0
         if animated && !UIAccessibility.isReduceMotionEnabled {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 1
             fade.toValue = 0
             fade.duration = 0.18
+            if !outline.isHidden {
+                outline.add(fade, forKey: "fade")
+            }
             line.add(fade, forKey: "fade")
         } else {
+            outline.removeAllAnimations()
+            outline.path = nil
             line.removeAllAnimations()
             line.path = nil
         }
