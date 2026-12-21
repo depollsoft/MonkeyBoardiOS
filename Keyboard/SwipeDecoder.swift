@@ -24,19 +24,60 @@ struct SwipeLexicon: Sendable {
         }
     }
 
-    private struct PrefixEntry: Sendable {
-        let word: String
-        let weight: Double
+    struct CompactEntry: Sendable {
+        let wordOffset: UInt32
+        let wordLength: UInt8
+        let keyCount: UInt8
+        let keyOffset: UInt32
+        let prior: Float
     }
 
-    static let shared: SwipeLexicon = {
-        let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
-        guard let resource, let text = try? String(contentsOf: resource, encoding: .utf8) else {
-            assertionFailure("Missing swipe vocabulary")
-            return SwipeLexicon("")
+    private struct CompletionEntry: Sendable {
+        let wordOffset: UInt32
+        let wordLength: UInt8
+        let rank: UInt16
+    }
+
+    private struct PrefixEntry: Sendable {
+        let word: String
+        var weight: Float
+    }
+
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var loaded: SwipeLexicon?
+
+        var current: SwipeLexicon {
+            lock.withLock {
+                if let loaded { return loaded }
+                let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
+                let lexicon: SwipeLexicon
+                if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
+                    lexicon = SwipeLexicon(utf8Data: data)
+                } else {
+                    assertionFailure("Missing swipe vocabulary")
+                    lexicon = SwipeLexicon("")
+                }
+                loaded = lexicon
+                return lexicon
+            }
         }
-        return SwipeLexicon(text)
-    }()
+
+        var isLoaded: Bool {
+            guard lock.try() else { return false }
+            defer { lock.unlock() }
+            return loaded != nil
+        }
+
+        func clear() {
+            lock.withLock { loaded = nil }
+        }
+    }
+
+    private static let cache = Cache()
+    static var isLoaded: Bool { cache.isLoaded }
+    static var shared: SwipeLexicon { cache.current }
+    static func clearCache() { cache.clear() }
 
     // Broken contraction stems and joined-word typos split out of OpenSubtitles
     // (e.g. "didn't" -> "didn", "of the" -> "ofthe").
@@ -82,84 +123,269 @@ struct SwipeLexicon: Sendable {
         "american": "American", "americans": "Americans"
     ]
 
-    private(set) var buckets = Array(repeating: [Entry](), count: 26 * 26)
+    // Clean memory-mapped UTF-8 backing data plus flat index tables avoid ~46k
+    // per-word String and [UInt8] heap allocations in the keyboard extension.
+    private let utf8Data: Data
+    let entries: [CompactEntry]
+    let bucketOffsets: [Int]
+    let keyBytes: [UInt8]
+
+    func word(atOffset offset: UInt32, length: UInt8) -> String {
+        let start = Int(offset)
+        let len = Int(length)
+        return utf8Data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                  start + len <= raw.count else { return "" }
+            return String(decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: len), as: UTF8.self)
+        }
+    }
+
+    var buckets: [[Entry]] {
+        var result = Array(repeating: [Entry](), count: 26 * 26)
+        for bucket in 0..<(26 * 26) {
+            let start = bucketOffsets[bucket]
+            let end = bucketOffsets[bucket + 1]
+            guard start < end else { continue }
+            var list = [Entry]()
+            list.reserveCapacity(end - start)
+            for idx in start..<end {
+                let item = entries[idx]
+                let keyStart = Int(item.keyOffset)
+                let keys = Array(keyBytes[keyStart..<(keyStart + Int(item.keyCount))])
+                list.append(Entry(word: word(atOffset: item.wordOffset, length: item.wordLength),
+                                  keys: keys, prior: Double(item.prior)))
+            }
+            result[bucket] = list
+        }
+        return result
+    }
 
     // Share the most frequent spellings with tap correction and completions. No history
     // from the host text field is stored in the lexicon.
     private(set) var commonWords = [String: Int]()
-    private var completionsByFirstLetter = Array(repeating: [(word: String, lower: String, rank: Int)](), count: 26)
+    private let completionEntries: [CompletionEntry]
+    private let completionOffsets: [Int]
+    // Offsets into each frequency-ordered letter bucket. Only 15,000
+    // completions are indexed, so offsets always fit in UInt16.
+    private let typoStarts: [UInt32: [UInt16]]
 
     private let prefixEntries: [PrefixEntry]
     private let initialPrediction: PrefixPrediction
     private let bigramPredictions: [PrefixPrediction]
 
     init(_ text: String) {
-        var prefixWeights = [String: Double]()
-        prefixWeights.reserveCapacity(20_000)
+        self.init(utf8Data: Data(text.utf8))
+    }
+
+    init(utf8Data data: Data) {
+        let bucketCount = 26 * 26
+        var bucketCounts = Array(repeating: 0, count: bucketCount)
+        var completionCounts = Array(repeating: 0, count: 26)
+        var totalEntries = 0
+        var totalKeyBytes = 0
+        var commonCount = 0
+        var prefixRawCount = 0
+
+        @inline(__always)
+        func forEachLine(in buffer: UnsafeBufferPointer<UInt8>,
+                         _ body: (Int, Int, UnsafeBufferPointer<UInt8>) -> Void) {
+            let count = buffer.count
+            guard let base = buffer.baseAddress, count > 0 else { return }
+            var rank = 0
+            var lineStart = 0
+            var i = 0
+            while i < count {
+                if buffer[i] == 0x0A { // '\n'
+                    if i > lineStart {
+                        body(rank, lineStart, UnsafeBufferPointer(start: base.advanced(by: lineStart), count: i - lineStart))
+                        rank += 1
+                    }
+                    lineStart = i + 1
+                }
+                i += 1
+            }
+            if count > lineStart {
+                body(rank, lineStart, UnsafeBufferPointer(start: base.advanced(by: lineStart), count: count - lineStart))
+            }
+        }
+
+        // Pass 1: exact counts so Pass 2 allocates once with zero subarray growth slack.
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var dedupKeys = [UInt8]()
+            dedupKeys.reserveCapacity(32)
+            forEachLine(in: bytes) { rank, _, slice in
+                guard slice.count <= Int(UInt8.max) else { return }
+                let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
+                if Self.excludedTokens.contains(lowerWord) { return }
+                if rank < 12_000 { commonCount += 1 }
+                if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
+                   let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
+                    completionCounts[Int(firstByte - 97)] += 1
+                }
+                if rank < 20_000 {
+                    var hasLetter = false
+                    for byte in slice {
+                        let lower = byte | 32
+                        if (97...122).contains(lower) {
+                            hasLetter = true
+                            break
+                        }
+                    }
+                    if hasLetter { prefixRawCount += 1 }
+                }
+                dedupKeys.removeAll(keepingCapacity: true)
+                for byte in slice {
+                    let lower = byte | 32
+                    guard (97...122).contains(lower), dedupKeys.last != lower - 97 else { continue }
+                    dedupKeys.append(lower - 97)
+                }
+                guard dedupKeys.count >= 2, dedupKeys.count <= Int(UInt8.max),
+                      let start = dedupKeys.first, let end = dedupKeys.last else { return }
+                bucketCounts[Int(start) * 26 + Int(end)] += 1
+                totalEntries += 1
+                totalKeyBytes += dedupKeys.count
+            }
+        }
+
+        var bucketOffsets = Array(repeating: 0, count: bucketCount + 1)
+        for i in 0..<bucketCount { bucketOffsets[i + 1] = bucketOffsets[i] + bucketCounts[i] }
+        var bucketWriteCursor = bucketOffsets
+
+        var completionOffsets = Array(repeating: 0, count: 27)
+        for i in 0..<26 { completionOffsets[i + 1] = completionOffsets[i] + completionCounts[i] }
+        var completionWriteCursor = completionOffsets
+
+        let placeholderEntry = CompactEntry(wordOffset: 0, wordLength: 0, keyCount: 0, keyOffset: 0, prior: 0)
+        var entries = Array(repeating: placeholderEntry, count: totalEntries)
+        var keyBytes = [UInt8]()
+        keyBytes.reserveCapacity(totalKeyBytes)
+
+        var completionEntries = Array(repeating: CompletionEntry(wordOffset: 0, wordLength: 0, rank: 0),
+                                      count: completionOffsets[26])
+        var commonWords = [String: Int](minimumCapacity: commonCount)
+
+        var rawPrefixEntries = [PrefixEntry]()
+        rawPrefixEntries.reserveCapacity(prefixRawCount)
         var initialCounts = Array(repeating: 0.0, count: 26)
         var initialTotal = 0.0
         var bigramCounts = Array(repeating: Array(repeating: 0.0, count: 26), count: 26)
         var bigramTotals = Array(repeating: 0.0, count: 26)
 
-        for (rank, token) in text.split(separator: "\n").enumerated() {
-            let word = String(token)
-            let lowerWord = word.lowercased()
-            if Self.excludedTokens.contains(lowerWord) { continue }
-            if rank < 12_000 { commonWords[lowerWord] = rank }
-            if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
-               let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
-                let display = Self.canonicalCompletions[lowerWord] ?? word
-                completionsByFirstLetter[Int(firstByte - 97)].append((display, lowerWord, rank))
-            }
-            if rank < 20_000 {
-                var cleanBytes = [UInt8]()
-                cleanBytes.reserveCapacity(lowerWord.utf8.count)
-                for byte in lowerWord.utf8 {
-                    let lower = byte | 32
-                    if (97...122).contains(lower) {
-                        cleanBytes.append(lower)
-                    }
-                }
-                if !cleanBytes.isEmpty {
-                    let clean = String(decoding: cleanBytes, as: UTF8.self)
-                    let weight = 1.0 / pow(Double(rank + 20), 0.85)
-                    prefixWeights[clean, default: 0] += weight
-                    let first = Int(cleanBytes[0] - 97)
-                    initialCounts[first] += weight
-                    initialTotal += weight
-                    if cleanBytes.count >= 2 {
-                        for i in 0..<(cleanBytes.count - 1) {
-                            let a = Int(cleanBytes[i] - 97)
-                            let b = Int(cleanBytes[i + 1] - 97)
-                            bigramCounts[a][b] += weight
-                            bigramTotals[a] += weight
+        var typoStarts = [UInt32: [UInt16]]()
+
+        // Pass 2: populate compact flat tables directly.
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var cleanBytes = [UInt8]()
+            cleanBytes.reserveCapacity(32)
+            var dedupKeys = [UInt8]()
+            dedupKeys.reserveCapacity(32)
+            forEachLine(in: bytes) { rank, lineStart, slice in
+                guard slice.count <= Int(UInt8.max) else { return }
+                let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
+                if Self.excludedTokens.contains(lowerWord) { return }
+                if rank < 12_000 { commonWords[lowerWord] = rank }
+                if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
+                   let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
+                    let letterIdx = Int(firstByte - 97)
+                    let dst = completionWriteCursor[letterIdx]
+                    let localOffset = UInt16(dst - completionOffsets[letterIdx])
+                    completionEntries[dst] = CompletionEntry(wordOffset: UInt32(lineStart),
+                                                             wordLength: UInt8(slice.count),
+                                                             rank: UInt16(rank))
+                    completionWriteCursor[letterIdx] = dst + 1
+                    let bare = Self.withoutApostrophes(lowerWord)
+                    if bare.utf8.count > 4 {
+                        for key in Self.typoStartKeys(bare) {
+                            typoStarts[key, default: []].append(localOffset)
                         }
                     }
                 }
+                if rank < 20_000 {
+                    cleanBytes.removeAll(keepingCapacity: true)
+                    for byte in slice {
+                        let lower = byte | 32
+                        if (97...122).contains(lower) {
+                            cleanBytes.append(lower)
+                        }
+                    }
+                    if !cleanBytes.isEmpty {
+                        let clean = String(decoding: cleanBytes, as: UTF8.self)
+                        let weight = 1.0 / pow(Double(rank + 20), 0.85)
+                        rawPrefixEntries.append(PrefixEntry(word: clean, weight: Float(weight)))
+                        let first = Int(cleanBytes[0] - 97)
+                        initialCounts[first] += weight
+                        initialTotal += weight
+                        if cleanBytes.count >= 2 {
+                            for i in 0..<(cleanBytes.count - 1) {
+                                let a = Int(cleanBytes[i] - 97)
+                                let b = Int(cleanBytes[i + 1] - 97)
+                                bigramCounts[a][b] += weight
+                                bigramTotals[a] += weight
+                            }
+                        }
+                    }
+                }
+                dedupKeys.removeAll(keepingCapacity: true)
+                for byte in slice {
+                    let lower = byte | 32
+                    guard (97...122).contains(lower), dedupKeys.last != lower - 97 else { continue }
+                    dedupKeys.append(lower - 97)
+                }
+                guard dedupKeys.count >= 2, dedupKeys.count <= Int(UInt8.max),
+                      let start = dedupKeys.first, let end = dedupKeys.last else { return }
+                // Keep the slope gentle across everyday words so geometry decides between common
+                // neighbors ("the"/"there", "is"/"its", "people"/"purple"), with a steeper tail
+                // so rare subtitle tokens ("ita", "yiu", "thr") don't beat everyday words.
+                var prior = 0.08 * log(Double(rank + 180) / 180.0)
+                let tailStart = dedupKeys.count <= 3 ? 4_500 : 6_000
+                if rank >= tailStart {
+                    let tail = log(Double(rank) / Double(tailStart))
+                    prior += (dedupKeys.count <= 3 ? 0.42 : 0.18) * tail
+                }
+                let keyOffset = UInt32(keyBytes.count)
+                keyBytes.append(contentsOf: dedupKeys)
+                let bucket = Int(start) * 26 + Int(end)
+                let dst = bucketWriteCursor[bucket]
+                entries[dst] = CompactEntry(wordOffset: UInt32(lineStart),
+                                            wordLength: UInt8(slice.count),
+                                            keyCount: UInt8(dedupKeys.count),
+                                            keyOffset: keyOffset,
+                                            prior: Float(prior))
+                bucketWriteCursor[bucket] = dst + 1
             }
-            var keys = [UInt8]()
-            for byte in token.utf8 {
-                let lower = byte | 32
-                guard (97...122).contains(lower), keys.last != lower - 97 else { continue }
-                keys.append(lower - 97)
-            }
-            guard keys.count >= 2, let start = keys.first, let end = keys.last else { continue }
-            // Keep the slope gentle across everyday words so geometry decides between common
-            // neighbors ("the"/"there", "is"/"its", "people"/"purple"), with a steeper tail
-            // so rare subtitle tokens ("ita", "yiu", "thr") don't beat everyday words.
-            var prior = 0.08 * log(Double(rank + 180) / 180.0)
-            let tailStart = keys.count <= 3 ? 4_500 : 6_000
-            if rank >= tailStart {
-                let tail = log(Double(rank) / Double(tailStart))
-                prior += (keys.count <= 3 ? 0.42 : 0.18) * tail
-            }
-            let entry = Entry(word: word, keys: keys, prior: prior)
-            buckets[Int(start) * 26 + Int(end)].append(entry)
         }
 
-        prefixEntries = prefixWeights
-            .map { PrefixEntry(word: $0.key, weight: $0.value) }
-            .sorted { $0.word < $1.word }
+        // Sort and merge duplicate normalized prefix keys in-place without a 20k dictionary peak.
+        rawPrefixEntries.sort { $0.word < $1.word }
+        if !rawPrefixEntries.isEmpty {
+            var writeIdx = 0
+            for readIdx in 1..<rawPrefixEntries.count {
+                if rawPrefixEntries[readIdx].word == rawPrefixEntries[writeIdx].word {
+                    rawPrefixEntries[writeIdx].weight += rawPrefixEntries[readIdx].weight
+                } else {
+                    writeIdx += 1
+                    if writeIdx != readIdx {
+                        rawPrefixEntries[writeIdx] = rawPrefixEntries[readIdx]
+                    }
+                }
+            }
+            if writeIdx + 1 < rawPrefixEntries.count {
+                rawPrefixEntries.removeSubrange((writeIdx + 1)...)
+            }
+        }
+
+        self.utf8Data = data
+        self.entries = entries
+        self.bucketOffsets = bucketOffsets
+        self.keyBytes = keyBytes
+        self.commonWords = commonWords
+        self.completionEntries = completionEntries
+        self.completionOffsets = completionOffsets
+        self.typoStarts = typoStarts
+        self.prefixEntries = rawPrefixEntries
+
         if initialTotal > 0 {
             initialPrediction = PrefixPrediction(
                 letterProbabilities: initialCounts.map { $0 / initialTotal },
@@ -209,13 +435,14 @@ struct SwipeLexicon: Sendable {
             let entry = prefixEntries[index]
             let utf8 = entry.word.utf8
             guard entry.word.hasPrefix(clean) else { break }
-            total += entry.weight
+            let weight = Double(entry.weight)
+            total += weight
             if utf8.count == prefixLength {
-                endWeight += entry.weight
+                endWeight += weight
             } else {
                 let nextByte = utf8[utf8.index(utf8.startIndex, offsetBy: prefixLength)]
                 if (97...122).contains(nextByte) {
-                    counts[Int(nextByte - 97)] += entry.weight
+                    counts[Int(nextByte - 97)] += weight
                 }
             }
             index += 1
@@ -325,14 +552,78 @@ struct SwipeLexicon: Sendable {
         excludedCompletions.contains(word.lowercased())
     }
 
+    private static func withoutApostrophes(_ word: String) -> String {
+        word.utf8.contains(39) ? word.replacingOccurrences(of: "'", with: "") : word
+    }
+
+    // Each supported edit preserves the first letter and at least two of
+    // the next three in order. Index the three possible subsequences of
+    // four letters, covering an insertion, deletion, substitution or swap.
+    private static func typoStartKeys(_ bare: String) -> [UInt32] {
+        let bytes = Array(bare.utf8.prefix(4))
+        guard bytes.count == 4 else { return [] }
+        func key(_ i: Int, _ j: Int) -> UInt32 {
+            (UInt32(bytes[0]) << 16) | (UInt32(bytes[i]) << 8) | UInt32(bytes[j])
+        }
+        return [key(1, 2), key(1, 3), key(2, 3)]
+    }
+
+    func typoCompletions(for typed: String, limit: Int,
+                         cost: (String) -> Double?) -> [(word: String, cost: Double)] {
+        guard limit > 0, let first = typed.utf8.first, (97...122).contains(first) else { return [] }
+        let bucketStart = completionOffsets[Int(first - 97)]
+        var offsets = Set<UInt16>()
+        for key in Self.typoStartKeys(typed) {
+            if let hits = typoStarts[key] { offsets.formUnion(hits) }
+        }
+        var results = [(word: String, cost: Double)]()
+        // Overlapping lists must be deduplicated and restored to frequency
+        // order. Only full spelling matches consume the candidate budget.
+        for offset in offsets.sorted() {
+            let item = completionEntries[bucketStart + Int(offset)]
+            let rawWord = word(atOffset: item.wordOffset, length: item.wordLength)
+            let lower = rawWord.lowercased()
+            guard let value = cost(Self.withoutApostrophes(lower)) else { continue }
+            let display = Self.canonicalCompletions[lower] ?? rawWord
+            results.append((display, value))
+            if results.count == limit { break }
+        }
+        return results
+    }
+
     func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
         guard limit > 0, let firstByte = prefix.utf8.first, (97...122).contains(firstByte) else { return [] }
+        let prefixBytes = Array(prefix.utf8)
+        let prefixLen = prefixBytes.count
+        let letterIdx = Int(firstByte - 97)
+        let start = completionOffsets[letterIdx]
+        let end = completionOffsets[letterIdx + 1]
         var result = [(word: String, rank: Int)]()
         result.reserveCapacity(limit)
-        for item in completionsByFirstLetter[Int(firstByte - 97)] {
-            if item.lower.hasPrefix(prefix), item.lower != prefix {
-                result.append((item.word, item.rank))
-                if result.count >= limit { break }
+        utf8Data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let totalBytes = raw.count
+            for idx in start..<end {
+                let item = completionEntries[idx]
+                let wordLen = Int(item.wordLength)
+                guard wordLen > prefixLen else { continue }
+                let wordStart = Int(item.wordOffset)
+                guard wordStart + wordLen <= totalBytes else { continue }
+                var matched = true
+                for i in 0..<prefixLen {
+                    let wb = base[wordStart + i]
+                    let lowerW = (65...90).contains(wb) ? (wb | 32) : wb
+                    if lowerW != prefixBytes[i] {
+                        matched = false
+                        break
+                    }
+                }
+                if matched {
+                    let rawWord = String(decoding: UnsafeBufferPointer(start: base.advanced(by: wordStart), count: wordLen), as: UTF8.self)
+                    let display = Self.canonicalCompletions[rawWord.lowercased()] ?? rawWord
+                    result.append((display, Int(item.rank)))
+                    if result.count >= limit { break }
+                }
             }
         }
         return result
@@ -623,105 +914,125 @@ struct SwipeDecoder: Sendable {
         template.reserveCapacity(sampleCount)
         templateShape.reserveCapacity(sampleCount)
 
+        let lexiconEntries = lexicon.entries
+        let lexiconKeyBytes = lexicon.keyBytes
+
+        func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String) {
+            // For the repeated G and V keys, compare both routes. Bound
+            // the search even for unusual words with many repetitions.
+            var variants = 1
+            var variant = 0
+            var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 3.05
+            if useContext && best.count >= 3 {
+                let contextCap = best[2].score + maxContextSwing
+                if contextCap < bestScore { bestScore = contextCap }
+            }
+            var matches = false
+            repeat {
+                ideal.removeAll(keepingCapacity: true)
+                var bit = 1
+                var distance = 0.0, miss = 0.0
+                for keyIdx in 0..<keyCount {
+                    let code = keyAt(keyIdx)
+                    let locations = centers[Int(code)]
+                    guard !locations.isEmpty else { break }
+                    let side = locations.count > 1 && variant & bit != 0 ? 1 : 0
+                    let point = locations[side]
+                    if !ideal.isEmpty && ideal.count < keyCount - 1 {
+                        miss += misses[Int(code)][side]
+                    }
+                    if locations.count > 1 { bit <<= 1 }
+                    if let previous = ideal.last {
+                        distance += point.squaredDistance(previous).squareRoot()
+                    }
+                    ideal.append(point)
+                }
+                variants = min(bit, 16)
+                variant += 1
+                guard ideal.count == keyCount,
+                      distance < 2.3 * length + 1.6, length < 2.0 * distance + 1.6 else { continue }
+                let startError = Self.softSquared(origin.squaredDistance(ideal[0]), deadZone: 0.08, cap: 3.5)
+                let endError = Self.softSquared(end.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
+                let interiorCount = max(1, keyCount - 2)
+                let missTerm = keyCount > 2 ? 1.10 * miss / Double(interiorCount) : 0.0
+
+                let mismatch = abs(distance - length) / max(distance, length)
+                // Corner-cutting shortens strokes; penalize traces noticeably longer than the template.
+                let excessLength = max(0.0, length - distance - 0.6) / max(distance, length)
+                let baseFull = prior + missTerm + 0.55 * (startError + endError)
+                    + 0.65 * mismatch * mismatch + 1.15 * excessLength
+
+                var baseHook = Double.infinity
+                if let hook, let hookEnd = hook.trace.last {
+                    let hookEndErr = Self.softSquared(hookEnd.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
+                    if hookEndErr + 0.08 < endError {
+                        let hookMismatch = abs(distance - hook.length) / max(distance, hook.length)
+                        let hookExcess = max(0.0, hook.length - distance - 0.6) / max(distance, hook.length)
+                        baseHook = prior + missTerm + 0.55 * (startError + hookEndErr)
+                            + 0.65 * hookMismatch * hookMismatch + 1.15 * hookExcess + 0.10
+                    }
+                }
+
+                guard min(baseFull, baseHook) < bestScore else { continue }
+                Self.sample(ideal, length: distance, into: &template)
+                Self.normalizeShape(template, into: &templateShape)
+
+                if baseFull < bestScore,
+                   let dtw = Self.runDTW(samples, sampleShape, template, templateShape,
+                                         budget: (bestScore - baseFull) * Double(sampleCount),
+                                         prevRow: &dtwPrev, currRow: &dtwCurr) {
+                    let total = baseFull + dtw
+                    if total < bestScore {
+                        matches = true
+                        bestScore = total
+                    }
+                }
+                if baseHook < bestScore,
+                   let dtw = Self.runDTW(hookSamples, hookSampleShape, template, templateShape,
+                                         budget: (bestScore - baseHook) * Double(sampleCount),
+                                         prevRow: &dtwPrev, currRow: &dtwCurr) {
+                    let total = baseHook + dtw
+                    if total < bestScore {
+                        matches = true
+                        bestScore = total
+                    }
+                }
+            } while variant < variants
+            if matches {
+                let candidateWord = word()
+                if let existing = best.firstIndex(where: { $0.word.lowercased() == candidateWord.lowercased() }) {
+                    if bestScore < best[existing].score {
+                        best[existing] = (candidateWord, bestScore)
+                    }
+                } else {
+                    best.append((candidateWord, bestScore))
+                }
+                best.sort { $0.score < $1.score }
+                if best.count > poolLimit { best.removeLast() }
+            }
+        }
+
         for start in starts {
             for finish in ends {
                 let bucketIndex = start * 26 + finish
-                let baseEntries = lexicon.buckets[bucketIndex]
-                let extraEntries = extraBuckets[bucketIndex] ?? []
-                let totalEntries = baseEntries.count + extraEntries.count
-                for entryIndex in 0..<totalEntries {
-                    let entry = entryIndex < baseEntries.count
-                        ? baseEntries[entryIndex]
-                        : extraEntries[entryIndex - baseEntries.count]
-                    // For the repeated G and V keys, compare both routes. Bound
-                    // the search even for unusual words with many repetitions.
-                    var variants = 1
-                    var variant = 0
-                    var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 3.05
-                    if useContext && best.count >= 3 {
-                        let contextCap = best[2].score + maxContextSwing
-                        if contextCap < bestScore { bestScore = contextCap }
-                    }
-                    var matches = false
-                    repeat {
-                        ideal.removeAll(keepingCapacity: true)
-                        var bit = 1
-                        var distance = 0.0, miss = 0.0
-                        for code in entry.keys {
-                            let locations = centers[Int(code)]
-                            guard !locations.isEmpty else { break }
-                            let side = locations.count > 1 && variant & bit != 0 ? 1 : 0
-                            let point = locations[side]
-                            if !ideal.isEmpty && ideal.count < entry.keys.count - 1 {
-                                miss += misses[Int(code)][side]
-                            }
-                            if locations.count > 1 { bit <<= 1 }
-                            if let previous = ideal.last {
-                                distance += point.squaredDistance(previous).squareRoot()
-                            }
-                            ideal.append(point)
-                        }
-                        variants = min(bit, 16)
-                        variant += 1
-                        guard ideal.count == entry.keys.count,
-                              distance < 2.3 * length + 1.6, length < 2.0 * distance + 1.6 else { continue }
-                        let startError = Self.softSquared(origin.squaredDistance(ideal[0]), deadZone: 0.08, cap: 3.5)
-                        let endError = Self.softSquared(end.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
-                        let interiorCount = max(1, entry.keys.count - 2)
-                        let missTerm = entry.keys.count > 2 ? 1.10 * miss / Double(interiorCount) : 0.0
-
-                        let mismatch = abs(distance - length) / max(distance, length)
-                        // Corner-cutting shortens strokes; penalize traces noticeably longer than the template.
-                        let excessLength = max(0.0, length - distance - 0.6) / max(distance, length)
-                        let baseFull = entry.prior + missTerm + 0.55 * (startError + endError)
-                            + 0.65 * mismatch * mismatch + 1.15 * excessLength
-
-                        var baseHook = Double.infinity
-                        if let hook, let hookEnd = hook.trace.last {
-                            let hookEndErr = Self.softSquared(hookEnd.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
-                            if hookEndErr + 0.08 < endError {
-                                let hookMismatch = abs(distance - hook.length) / max(distance, hook.length)
-                                let hookExcess = max(0.0, hook.length - distance - 0.6) / max(distance, hook.length)
-                                baseHook = entry.prior + missTerm + 0.55 * (startError + hookEndErr)
-                                    + 0.65 * hookMismatch * hookMismatch + 1.15 * hookExcess + 0.10
-                            }
-                        }
-
-                        guard min(baseFull, baseHook) < bestScore else { continue }
-                        Self.sample(ideal, length: distance, into: &template)
-                        Self.normalizeShape(template, into: &templateShape)
-
-                        if baseFull < bestScore,
-                           let dtw = Self.runDTW(samples, sampleShape, template, templateShape,
-                                                 budget: (bestScore - baseFull) * Double(sampleCount),
-                                                 prevRow: &dtwPrev, currRow: &dtwCurr) {
-                            let total = baseFull + dtw
-                            if total < bestScore {
-                                matches = true
-                                bestScore = total
-                            }
-                        }
-                        if baseHook < bestScore,
-                           let dtw = Self.runDTW(hookSamples, hookSampleShape, template, templateShape,
-                                                 budget: (bestScore - baseHook) * Double(sampleCount),
-                                                 prevRow: &dtwPrev, currRow: &dtwCurr) {
-                            let total = baseHook + dtw
-                            if total < bestScore {
-                                matches = true
-                                bestScore = total
-                            }
-                        }
-                    } while variant < variants
-                    if matches {
-                        if let existing = best.firstIndex(where: { $0.word.lowercased() == entry.word.lowercased() }) {
-                            if bestScore < best[existing].score {
-                                best[existing] = (entry.word, bestScore)
-                            }
-                        } else {
-                            best.append((entry.word, bestScore))
-                        }
-                        best.sort { $0.score < $1.score }
-                        if best.count > poolLimit { best.removeLast() }
+                let baseStart = lexicon.bucketOffsets[bucketIndex]
+                let baseEnd = lexicon.bucketOffsets[bucketIndex + 1]
+                for idx in baseStart..<baseEnd {
+                    let entry = lexiconEntries[idx]
+                    let keyStart = Int(entry.keyOffset)
+                    scoreCandidate(prior: Double(entry.prior), keyCount: Int(entry.keyCount), keyAt: { offset in
+                        lexiconKeyBytes[keyStart + offset]
+                    }, word: {
+                        lexicon.word(atOffset: entry.wordOffset, length: entry.wordLength)
+                    })
+                }
+                if let extraEntries = extraBuckets[bucketIndex] {
+                    for entry in extraEntries {
+                        scoreCandidate(prior: entry.prior, keyCount: entry.keys.count, keyAt: { offset in
+                            entry.keys[offset]
+                        }, word: {
+                            entry.word
+                        })
                     }
                 }
             }

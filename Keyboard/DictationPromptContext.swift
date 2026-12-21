@@ -198,11 +198,12 @@ enum PromptContextResolver {
         let before = context.beforeCursor ?? ""
         let after = context.afterCursor ?? ""
         let hasGreetingBefore = Self.detectGreetingBeforeCursor(before)
+        let hasStandaloneGreetingBefore = Self.isCursorImmediatelyAfterStandaloneGreeting(before)
         let hasSignatureAfter = Self.detectSignatureOrQuoteAfterCursor(after)
         let hasCustomSignature = (context.conversation?.hasCustomSignature == true) || hasSignatureAfter
         let isMidSentence = !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !context.isSentenceStart
-            && !hasGreetingBefore
+            && !hasStandaloneGreetingBefore
 
         var recipients = (context.conversation?.recipients ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -747,6 +748,13 @@ enum PromptContextResolver {
         return matchesRegex(firstLine, pattern: #"^(?:Dear|Hi|Hey|Hello|Good (?:morning|afternoon|evening))\b[^.!?\n]{0,40}[,:]\s*$"#)
     }
 
+    /// True only when `before` contains a standalone greeting line with no body text after it.
+    static func isCursorImmediatelyAfterStandaloneGreeting(_ before: String) -> Bool {
+        let trimmed = before.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\n") else { return false }
+        return matchesRegex(trimmed, pattern: #"^(?:Dear|Hi|Hey|Hello|Good (?:morning|afternoon|evening))\b[^.!?\n]{0,40}[,:]\s*$"#)
+    }
+
     static func detectSignatureOrQuoteAfterCursor(_ after: String) -> Bool {
         let head = String(after.prefix(320))
         guard !head.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -1044,18 +1052,37 @@ enum PromptContextResolver {
             "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
             "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11",
             "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
-            "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20"
+            "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19",
+            "twenty": "20", "thirty": "30"
         ]
-        let versionPattern = #"(?i)\b(Swift|iOS|macOS|watchOS|visionOS|iPadOS|Python|Xcode)\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b"#
+        let tensValues: [String: Int] = ["twenty": 20, "thirty": 30]
+        let onesValues: [String: Int] = [
+            "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+            "six": 6, "seven": 7, "eight": 8, "nine": 9
+        ]
+        // Match complete spoken platform versions (including compound 21..39 such as "iOS twenty six"),
+        // while leaving decimal or multi-part versions (e.g. "iOS eighteen point four") untouched.
+        let versionPattern = #"(?i)\b(Swift|iOS|macOS|watchOS|visionOS|iPadOS|Python|Xcode)\s+(?:(twenty|thirty)\s+(one|two|three|four|five|six|seven|eight|nine)|(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty))\b(?!\s*(?:point|dot|\.\d|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty)\b)"#
         if let regex = try? NSRegularExpression(pattern: versionPattern) {
             let ns = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
             for match in matches.reversed() {
                 guard let nameRange = Range(match.range(at: 1), in: text),
-                      let numRange = Range(match.range(at: 2), in: text),
-                      let fullRange = Range(match.range, in: text),
-                      let numeral = smallNumbers[text[numRange].lowercased()] else { continue }
-                text.replaceSubrange(fullRange, with: "\(text[nameRange]) \(numeral)")
+                      let fullRange = Range(match.range, in: text) else { continue }
+                let numeral: String?
+                if let tensRange = Range(match.range(at: 2), in: text),
+                   let onesRange = Range(match.range(at: 3), in: text),
+                   let tens = tensValues[text[tensRange].lowercased()],
+                   let ones = onesValues[text[onesRange].lowercased()] {
+                    numeral = String(tens + ones)
+                } else if let singleRange = Range(match.range(at: 4), in: text) {
+                    numeral = smallNumbers[text[singleRange].lowercased()]
+                } else {
+                    numeral = nil
+                }
+                if let numeral {
+                    text.replaceSubrange(fullRange, with: "\(text[nameRange]) \(numeral)")
+                }
             }
         }
         let pctPattern = #"(?i)\b(zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+point\s+(zero|one|two|three|four|five|six|seven|eight|nine)\s+percent\b"#

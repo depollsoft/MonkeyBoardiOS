@@ -11,7 +11,11 @@ ContextModel.bin is a compact on-device bigram, trigram, and part-of-speech mode
 - English dialogue frequencies computed from [Topical-Chat](https://github.com/alexa/Topical-Chat/tree/7c939229cbcf6f55f6977b341a5a2f2fe982d53f/conversations), copyright Amazon.com, Inc. or its affiliates. The input dataset uses [CDLA-Sharing 1.0](https://github.com/alexa/Topical-Chat/blob/7c939229cbcf6f55f6977b341a5a2f2fe982d53f/DATALICENSE). Only the training split contributes to the model.
 - Everyday contractions and conversational phrases defined in `Scripts/prepare-context-model.py`
 
-The keyboard runs offline. The model stores word IDs and quantized scores for 95,000 pairs and 50,000 triples. Each dialogue contributes at most one count per phrase, and a chat phrase needs support from at least six dialogues. The builder discounts high-frequency web boilerplate that lacks support from books or conversations. The keyboard combines the two history lengths in probability space and indexes predecessors for edits before existing words.
+The keyboard runs offline. The model stores word IDs and quantized scores for 95,000 pairs and 50,000 triples. Each dialogue contributes at most one count per phrase, and a chat phrase needs support from at least six dialogues. The builder discounts high-frequency web boilerplate that lacks support from books or conversations. Pair counts from chat are capped to limit the influence of recurring topics. Triples keep their full conversation counts so common continuations remain distinguishable.
+
+The keyboard mixes probabilities from the previous word and the previous two words. When a triple is missing, the shorter history gets less weight if the longer history already strongly favors other words. With an unknown two-word history the pair keeps its full weight. The lookup merges sorted successors with predecessors of the word after the cursor and keeps only the requested number of results.
+
+Tap correction uses a smaller frequency penalty when a word fits the phrase well. For three-letter misspellings the keyboard can also search for a dropped letter when the surrounding words support the longer spelling. The strip can offer alternatives to valid words and complete a mistyped prefix. Those suggestions alone never authorize automatic replacement.
 
 ## Rebuild the model
 
@@ -33,7 +37,7 @@ python3 Scripts/prepare-context-model.py --data-dir "$data"
 
 ## Measure prediction quality
 
-Use the same Mac, Xcode version and held-out split for both builds. The benchmark compiles the production Swift engine for Mac Catalyst with an empty local dictionary. It samples every twentieth word after a space in conversation ID order. It counts next-word hits in the three visible slots and one-letter completion hits in the two slots beside the literal spelling. For common words, it also tests omitted apostrophes, transpositions, adjacent-key substitutions and dropped letters. Wrong replacements, missed corrections and changes to unmodified words are distinct outcomes. The original messages may themselves contain mistakes.
+Use the same Mac, Xcode version and held-out split for both builds. The benchmark compiles the production Swift engine for Mac Catalyst with an empty local dictionary. It samples every twentieth word after a space in conversation ID order. It counts next-word hits in the three visible slots and one-letter completion hits in the two slots beside the literal spelling. For common words, it also tests omitted apostrophes, transpositions, adjacent-key substitutions and dropped letters. For words of six or more letters, the benchmark also compares the first four letters with the same prefix after swapping taps three and four. It skips identical swaps and prefixes containing an apostrophe. The strip metric counts how often a synthetic typo's intended correction is available in either nonliteral slot, including when pressing Space would keep the typo. Wrong replacements, missed corrections and changes to unmodified words are distinct outcomes. The original messages may themselves contain mistakes.
 
 ```bash
 curl -fsSL "$chat/test_rare.json" -o "$data/test_rare.json"

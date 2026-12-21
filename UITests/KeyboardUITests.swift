@@ -10,7 +10,7 @@ private enum SharedAppSession {
     static var app: XCUIApplication?
     static let defaultLaunchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES"]
     static let defaultLaunchEnvironment = [
-        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ?",
+        "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ? Replace Thursday with Monday.",
         "MONKEY_DICTATION_TEST_PROMPT_RESPONSE": "Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex",
         "MONKEY_DICTATION_TEST_PROMPT_REWRITE_RESPONSE": "Hi Coach,\n\nApologies for arriving late today. I'll be on time next session."
     ]
@@ -284,6 +284,19 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("Let's go. Ill be ")
     }
 
+    func testCompleteAcrossATypoAndKeepARealWord() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeKeys(["s", "e", "e", "space", "y", "o", "u", "space", "t", "o", "m", "r", "o"])
+        let tomorrow = kb.app.buttons["Insert tomorrow"]
+        XCTAssertTrue(waitFor(tomorrow))
+        tomorrow.tap()
+        kb.assertEditor("See you tomorrow ")
+        kb.typeKeys([".", "space", "d", "i", "d", "space", "y", "o", "u", "space", "n", "o", "w"])
+        XCTAssertTrue(waitFor(kb.app.buttons["Insert know"]))
+        kb.tapKey("space")
+        kb.assertEditor("See you tomorrow. Did you now ")
+    }
+
     func testCompleteThenPunctuate() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app
@@ -503,7 +516,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let panel = app.otherElements["dictation.panel"]
         XCTAssertTrue(waitFor(panel, timeout: 4))
         let preview = app.textViews["dictation.transcript"]
-        XCTAssertEqual(preview.value as? String, "um, can we meet on Friday, I mean, Thursday at 4?")
+        XCTAssertEqual(preview.value as? String, "um, can we meet on Friday, I mean, Thursday at 4? Replace Thursday with Monday.")
         XCTAssertFalse(app.buttons["Back to Monkey"].exists)
         app.buttons["Cancel dictation"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 4))
@@ -514,13 +527,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(app.segmentedControls["dictation.mode"].exists)
         app.buttons["dictation.action"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 20))
-        let cleanedValue = "Can we meet on Thursday at 4?"
+        let cleanedValue = "Can we meet on Monday at 4?"
         kb.assertEditor(cleanedValue)
 
         let useRaw = app.buttons["Use raw transcript"]
         XCTAssertTrue(waitFor(useRaw, timeout: 4))
         useRaw.tap()
-        kb.assertEditor("Um, can we meet on Friday, I mean, Thursday at 4?")
+        kb.assertEditor("Um, can we meet on Friday, I mean, Thursday at 4? Replace Thursday with Monday.")
 
         let useCleaned = app.buttons["Use cleaned transcript"]
         XCTAssertTrue(waitFor(useCleaned, timeout: 4))
@@ -711,8 +724,8 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let pasteCases: [(CGVector, String)] = [
             (CGVector(dx: 0.08, dy: 0.5), "Edge tap on Paste should paste"),
             (CGVector(dx: -0.08, dy: 0.5), "Outer left margin tap beside Paste should paste"),
-            (CGVector(dx: 0.5, dy: -0.03), "Top-seam tap above Paste should paste"),
-            (CGVector(dx: 0.5, dy: 1.008), "Bottom-seam tap below Paste should paste"),
+            (CGVector(dx: 0.5, dy: 0.02), "Top-edge tap on Paste should paste"),
+            (CGVector(dx: 0.5, dy: 0.96), "Bottom-edge tap on Paste should paste"),
         ]
         for (index, (offset, message)) in pasteCases.enumerated() {
             if index > 0 {
@@ -765,5 +778,78 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(settingsVersion, timeout: 4))
         XCTAssertEqual(settingsVersion.label, "Version \(versionText) (\(buildText))")
         app.buttons["Done"].tap()
+    }
+
+    func testOneHandedToolbarSwipeAndSideRailControls() {
+        let kb = makeDriver()
+        let app = kb.app
+
+        let initialQ = kb.frame(for: "q")
+        let initialP = kb.frame(for: "p")
+        let expand = app.buttons["key.oneHanded.expand"]
+        let switchSide = app.buttons["key.oneHanded.switch"]
+        XCTAssertFalse(expand.exists)
+
+        // A short slow horizontal thumb roll (~18 pt) on a toolbar button still triggers its tap
+        // instead of being cancelled by the toolbar swipe recognizer.
+        let settings = app.buttons["Keyboard settings"]
+        XCTAssertTrue(waitFor(settings, timeout: 4))
+        let settingsStart = settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let shortRollEnd = settingsStart.withOffset(CGVector(dx: 18, dy: 0))
+        settingsStart.press(forDuration: 0.01, thenDragTo: shortRollEnd, withVelocity: .slow, thenHoldForDuration: 0.02)
+        XCTAssertTrue(waitFor(app.buttons["Done"], timeout: 4))
+        app.buttons["Done"].tap()
+        XCTAssertFalse(expand.exists)
+
+        // Swipe right across the toolbar to dock one notch to the right.
+        let leftToolbar = kb.coordinate(for: "clipboard")
+        let rightToolbar = kb.coordinate(for: "dismiss")
+        leftToolbar.press(forDuration: 0.01, thenDragTo: rightToolbar, withVelocity: .fast, thenHoldForDuration: 0.02)
+
+        XCTAssertTrue(waitFor(expand, timeout: 4))
+        XCTAssertTrue(waitFor(switchSide, timeout: 4))
+        kb.invalidateFrames()
+        let rightDockedQ = kb.frame(for: "q")
+        XCTAssertGreaterThan(rightDockedQ.minX, initialQ.minX + 40)
+
+        // Typing works normally while docked right.
+        kb.tapKey("a")
+        kb.assertEditor("A")
+
+        // Tap the side-rail switch button to jump to left-handed mode.
+        switchSide.tap()
+        kb.invalidateFrames()
+        let leftDockedP = kb.frame(for: "p")
+        XCTAssertLessThan(leftDockedP.maxX, initialP.maxX - 40)
+        kb.tapKey("b")
+        kb.assertEditor("Ab")
+
+        // Swipe right across the toolbar to move one notch back to full width.
+        let dockedLeftToolbar = kb.coordinate(for: "clipboard")
+        let dockedRightToolbar = kb.coordinate(for: "dismiss")
+        dockedLeftToolbar.press(forDuration: 0.01, thenDragTo: dockedRightToolbar, withVelocity: .fast, thenHoldForDuration: 0.02)
+        let expandGone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: expand
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expandGone], timeout: 4), .completed)
+        kb.invalidateFrames()
+        XCTAssertEqual(kb.frame(for: "q").minX, initialQ.minX, accuracy: 2)
+        XCTAssertEqual(kb.frame(for: "p").maxX, initialP.maxX, accuracy: 2)
+
+        // Swipe left across the toolbar to dock one notch to the left, then tap expand.
+        kb.coordinate(for: "dismiss").press(
+            forDuration: 0.01,
+            thenDragTo: kb.coordinate(for: "clipboard"),
+            withVelocity: .fast,
+            thenHoldForDuration: 0.02
+        )
+        XCTAssertTrue(waitFor(expand, timeout: 4))
+        expand.tap()
+        let expandGoneAgain = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: expand
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expandGoneAgain], timeout: 4), .completed)
     }
 }

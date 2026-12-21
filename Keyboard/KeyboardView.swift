@@ -1,4 +1,5 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 @MainActor
 protocol KeyboardHost: AnyObject {
@@ -35,7 +36,7 @@ extension KeyboardHost {
     func openURL(_ url: URL) -> Bool { false }
 }
 
-final class KeyboardView: UIView, UIInputViewAudioFeedback {
+final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
     weak var host: KeyboardHost? {
         didSet { applyTheme() }
     }
@@ -78,7 +79,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var dictationDocumentID: UUID?
     private var lastSyncedDocumentID: UUID?
     private var promptPreset: PromptContextPreset = .auto
-    private var pendingRewriteRestore: String?
+    private var pendingRewrite: DictationInsertion?
     private weak var dictationPanel: DictationPanel?
     // Only a continuous run of our own letter/space taps can revise an
     // earlier word. Never infer eligibility from text loaded from the host.
@@ -95,6 +96,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
     private var typedRun: TypedRun?
+
+    // A visible suggestion can outlive a text or focus change. Preserve its
+    // identity only across verified keystrokes in the same editing session.
+    private struct CompletionRun {
+        let id: UUID
+        let document: UUID?
+        var beforeHash: Int
+        let afterHash: Int
+
+        func matches(before: String?, after: String?, document: UUID?) -> Bool {
+            self.document == document && beforeHash == (before ?? "").hashValue &&
+                afterHash == (after ?? "").hashValue
+        }
+    }
+    private var completionRun: CompletionRun?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -113,6 +129,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private var toolDocumentID: UUID?
     private var toolbarButtons: [ToolbarActionButton] { [settingsButton, clipboardButton, emojiButton, dismissButton] }
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
+    private let oneHandedExpandButton = ToolbarActionButton(
+        systemImage: "arrow.left.and.right",
+        label: "Full-width keyboard",
+        identifier: "key.oneHanded.expand",
+        maxIconPointSize: 19
+    )
+    private let oneHandedSwitchButton = ToolbarActionButton(
+        systemImage: "arrow.right.to.line",
+        label: "Move keyboard to right",
+        identifier: "key.oneHanded.switch",
+        maxIconPointSize: 19
+    )
+    private var oneHandedButtons: [ToolbarActionButton] { [oneHandedExpandButton, oneHandedSwitchButton] }
+    private(set) var toolbarSwipeRecognizer: ToolbarSwipeGestureRecognizer!
+    private var toolbarSwipeHandled = false
     private var pinchStartDistance: CGFloat = 0
     private var pinchHandled = false
     private var pinchBlockedByActiveSwipe = false
@@ -136,8 +167,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let leftClusterMaxX: CGFloat
         let rightClusterMinX: CGFloat
     }
+    private struct ButtonReuseKey: Hashable {
+        let key: Key
+        let inToolbar: Bool
+    }
     private var hitTestGrid: HitTestGrid?
     private var lastLayout: KeyboardLayout?
+    private var needsPasteRebuild = false
+    private var warmupTask: Task<Void, Never>?
     private var lastReturnType = UIReturnKeyType.default
     private var letterTop: CGFloat = 0
     private var toolbarBottom: CGFloat = 0
@@ -180,16 +217,32 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
         isMultipleTouchEnabled = true
-        Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
-        Task.detached(priority: .utility) { _ = ContextLanguageModel.shared }
-        for button in toolbarButtons {
+        for button in toolbarButtons + oneHandedButtons {
             button.onFeedback = { [weak self] in self?.keyFeedback() }
             addSubview(button)
         }
+        oneHandedButtons.forEach { $0.isHidden = true }
         settingsButton.onTap = { [weak self] in self?.showSettings() }
         clipboardButton.onTap = { [weak self] in self?.showClipboard() }
         emojiButton.onTap = { [weak self] in self?.showEmoji() }
         dismissButton.onTap = { [weak self] in self?.host?.dismissKeyboard() }
+        oneHandedExpandButton.onTap = { [weak self] in self?.setOneHanded(.off, animated: true) }
+        oneHandedSwitchButton.onTap = { [weak self] in
+            guard let self else { return }
+            let opposite: KeyboardPreferences.OneHanded = self.preferences.oneHanded == .left ? .right : .left
+            self.setOneHanded(opposite, animated: true)
+        }
+        let toolbarSwipe = ToolbarSwipeGestureRecognizer(target: self, action: #selector(toolbarSwipeRecognized(_:)))
+        toolbarSwipe.cancelsTouchesInView = true
+        toolbarSwipe.delaysTouchesBegan = false
+        toolbarSwipe.delaysTouchesEnded = false
+        toolbarSwipe.delegate = self
+        toolbarSwipe.canShift = { [weak self] direction in
+            guard let self, self.panel == nil, self.bounds.width >= 300 else { return false }
+            return self.preferences.oneHanded.shifted(by: direction) != self.preferences.oneHanded
+        }
+        addGestureRecognizer(toolbarSwipe)
+        toolbarSwipeRecognizer = toolbarSwipe
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesBegan = false
@@ -198,6 +251,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         // UIKit's paste control snapshots its colors and size when it is created.
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (view: KeyboardView, _: UITraitCollection) in
+            view.needsPasteRebuild = true
             view.lastLayout = nil
             view.setNeedsLayout()
         }
@@ -231,6 +285,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     @objc private func reduceTransparencyChanged() {
         applyTheme()
+        needsPasteRebuild = true
         lastLayout = nil
         setNeedsLayout()
     }
@@ -266,10 +321,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             backdropView = nil
             backgroundColor = Self.classicBackgroundColor
         }
+        if buttons.contains(where: { $0.key == .paste && $0.theme != preferences.theme }) {
+            needsPasteRebuild = true
+            setNeedsLayout()
+        }
         for button in buttons {
             button.applyTheme(preferences.theme)
         }
         toolbarButtons.forEach { $0.applyTheme(preferences.theme) }
+        oneHandedButtons.forEach { $0.applyTheme(preferences.theme) }
         suggestions.applyTheme(preferences.theme)
     }
 
@@ -281,29 +341,58 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - bottomPadding))
     }
 
+    private func makeLayout() -> KeyboardLayout {
+        KeyboardLayout(
+            size: bounds.size,
+            layer: gridState.layer,
+            showsGlobe: showsGlobe,
+            tools: preferences.tools,
+            safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
+            splitEnabled: preferences.split,
+            numberRow: preferences.numbers,
+            bottomPadding: bottomPadding,
+            emojiSearch: emojiSearch != nil,
+            oneHanded: preferences.oneHanded
+        )
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         backdropView?.frame = bounds
         guard bounds.width > 0, bounds.height > 10 else { return }
-        let layout = KeyboardLayout(size: bounds.size, layer: gridState.layer, showsGlobe: showsGlobe,
-                                    tools: preferences.tools, safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
-                                    splitEnabled: preferences.split, numberRow: preferences.numbers,
-                                    bottomPadding: bottomPadding, emojiSearch: emojiSearch != nil)
+        let layout = makeLayout()
         panel?.frame = layout.emojiSearch
-            ? CGRect(x: 0, y: 0, width: bounds.width, height: layout.keyGridTop)
+            ? CGRect(x: layout.contentFrame.minX, y: 0, width: layout.contentFrame.width, height: layout.keyGridTop)
             : panelFrame
         toolbarButtons.forEach { $0.isHidden = panel != nil }
+        if panel == nil, let rail = layout.oneHandedRailFrames {
+            oneHandedExpandButton.isHidden = false
+            oneHandedSwitchButton.isHidden = false
+            oneHandedExpandButton.frame = rail.expand
+            oneHandedSwitchButton.frame = rail.switchSide
+            if layout.activeOneHanded == .left {
+                oneHandedSwitchButton.update(systemImage: "arrow.right.to.line", label: "Move keyboard to right")
+            } else {
+                oneHandedSwitchButton.update(systemImage: "arrow.left.to.line", label: "Move keyboard to left")
+            }
+        } else {
+            oneHandedButtons.forEach { $0.isHidden = true }
+        }
         clipboardButton.frame = layout.clipboardFrame
         emojiButton.frame = layout.emojiFrame
         settingsButton.frame = layout.settingsFrame
         dismissButton.frame = layout.dismissFrame
         suggestions.frame = layout.suggestionFrame
-        let rebuild = lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
+        let rebuild = buttons.isEmpty || needsPasteRebuild
+            || lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
             || preferences.tools != lastLayout?.tools || layout.split != lastLayout?.split
+            || layout.atEdges != lastLayout?.atEdges
+            || layout.usesToolbarTools != lastLayout?.usesToolbarTools
             || layout.numberRow != lastLayout?.numberRow
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
             || layout.emojiSearch != lastLayout?.emojiSearch
-        guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding else { return }
+        guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding
+            || lastLayout?.activeOneHanded != layout.activeOneHanded else { return }
         lastLayout = layout
         let placements = layout.placements()
         toolbarBottom = layout.suggestionFrame.maxY
@@ -340,10 +429,42 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             keyMap = nil
         }
         if rebuild {
-            buttons.forEach { $0.removeFromSuperview() }
+            let rebuildPaste = needsPasteRebuild
+            needsPasteRebuild = false
+            var reusable = [ButtonReuseKey: [KeyButton]]()
+            reusable.reserveCapacity(buttons.count)
+            for existing in buttons {
+                existing.cancelAllTracking()
+                if (rebuildPaste || existing.theme != preferences.theme) && existing.key == .paste {
+                    existing.removeFromSuperview()
+                    continue
+                }
+                let reuseKey = ButtonReuseKey(key: existing.key, inToolbar: existing.inToolbar)
+                reusable[reuseKey, default: []].append(existing)
+            }
             buttons = placements.map { placement in
-                let inToolbar = preferences.tools == .toolbar && [.voice, .paste].contains(placement.key)
-                let button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
+                let inToolbar = layout.usesToolbarTools && [.voice, .paste].contains(placement.key)
+                let reuseKey = ButtonReuseKey(key: placement.key, inToolbar: inToolbar)
+                let button: KeyButton
+                let isNew: Bool
+                if var bucket = reusable[reuseKey], !bucket.isEmpty {
+                    button = bucket.removeFirst()
+                    reusable[reuseKey] = bucket
+                    isNew = false
+                    if button.theme != preferences.theme {
+                        button.applyTheme(preferences.theme)
+                    }
+                } else {
+                    button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
+                    isNew = true
+                }
+                button.onTouchStarted = nil
+                button.onStroke = nil
+                button.onSecondaryStroke = nil
+                button.prefersFastSwipeStart = nil
+                button.shouldPromoteCancelledPreviewSwipe = nil
+                button.canBeginRescueStroke = nil
+                button.shouldStartRescueSwipe = nil
                 if layout.layer == .letters && preferences.swipe {
                     if placement.key.isLetter || placement.key.isNumber {
                         let sourceID = ObjectIdentifier(button)
@@ -385,19 +506,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                         search.moveCursor(by: offset)
                         return
                     }
-                    self?.clearTapTrace()
                     self?.host?.moveCursor(by: offset)
-                    self?.sync(cursorMoved: true)
+                    self?.cursorDidMove()
                 }
-                if placement.key == .globe { host?.configureGlobe(button) }
-                addSubview(button)
+                if isNew {
+                    if placement.key == .globe { host?.configureGlobe(button) }
+                    addSubview(button)
+                }
                 return button
+            }
+            for leftovers in reusable.values {
+                leftovers.forEach { $0.removeFromSuperview() }
             }
             if let panel {
                 buttons.forEach { $0.isHidden = !layout.emojiSearch }
                 bringSubviewToFront(panel)
             } else {
+                buttons.forEach { $0.isHidden = false }
                 toolbarButtons.forEach { bringSubviewToFront($0) }
+                oneHandedButtons.forEach { bringSubviewToFront($0) }
             }
             refreshKeys()
         }
@@ -420,6 +547,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
+            warmupTask?.cancel()
+            warmupTask = nil
             setClipboardActive(false)
             cancelGapSwipe()
             cancelDictation()
@@ -431,8 +560,26 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         super.didMoveToWindow()
         if window != nil {
             prepareHaptics()
+            scheduleLanguageModelWarmup()
             // Attachment alone does not mean the practice keyboard is active.
             if clipboardActive { refreshClipboard() }
+        }
+    }
+
+    private func scheduleLanguageModelWarmup() {
+        guard warmupTask == nil else { return }
+        guard !SwipeLexicon.isLoaded || !ContextLanguageModel.isSharedLoaded else { return }
+        let needsModels = preferences.swipe || host?.allowsCorrection != false
+        guard needsModels else { return }
+        warmupTask = Task.detached(priority: .utility) { [weak self] in
+            // Load sequentially off the main thread so launch memory peaks do not overlap.
+            guard !Task.isCancelled else { return }
+            _ = SwipeLexicon.shared
+            guard !Task.isCancelled else { return }
+            _ = ContextLanguageModel.shared
+            await MainActor.run { [weak self] in
+                self?.warmupTask = nil
+            }
         }
     }
 
@@ -505,6 +652,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         if hitTestGrid == nil && !buttons.isEmpty {
             rebuildHitTestGrid()
+        }
+        let activeOneHanded = lastLayout?.activeOneHanded ?? .off
+        if activeOneHanded != .off, let contentFrame = lastLayout?.contentFrame {
+            let gutterMargin: CGFloat = 8
+            let inGutter = activeOneHanded == .left
+                ? point.x > contentFrame.maxX + gutterMargin
+                : point.x < contentFrame.minX - gutterMargin
+            if inGutter {
+                return self
+            }
         }
         let keyGridMinY = hitTestGrid?.keyGridMinY ?? bounds.maxY
         // Resolve touches across the entire toolbar strip (0 ..< keyGridMinY) to the nearest
@@ -849,6 +1006,86 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         return travel < max(pitch * 1.0, 42) && span < max(pitch * 0.85, 34)
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === toolbarSwipeRecognizer else { return true }
+        guard panel == nil, bounds.width >= 300 else { return false }
+        let maxY = (lastLayout?.keyGridTop ?? 40) + 4
+        return touch.location(in: self).y <= maxY
+    }
+
+    @objc private func toolbarSwipeRecognized(_ recognizer: ToolbarSwipeGestureRecognizer) {
+        handleToolbarSwipe(state: recognizer.state, direction: recognizer.direction)
+    }
+
+    @discardableResult
+    func handleToolbarSwipe(state: UIGestureRecognizer.State, direction: Int) -> Bool {
+        switch state {
+        case .began:
+            toolbarSwipeHandled = true
+            return shiftOneHanded(direction: direction)
+        case .ended:
+            let shifted = !toolbarSwipeHandled ? shiftOneHanded(direction: direction) : false
+            toolbarSwipeHandled = false
+            return shifted
+        case .cancelled, .failed:
+            toolbarSwipeHandled = false
+            return false
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    func shiftOneHanded(direction: Int) -> Bool {
+        guard panel == nil, bounds.width >= 300 else { return false }
+        let target = preferences.oneHanded.shifted(by: direction)
+        guard target != preferences.oneHanded else { return false }
+        setOneHanded(target, animated: true)
+        return true
+    }
+
+    func setOneHanded(_ mode: KeyboardPreferences.OneHanded, animated: Bool = false) {
+        guard mode != preferences.oneHanded else { return }
+        let previous = lastLayout
+        preferences.oneHanded = mode
+        if persistsPreferences {
+            preferences.save(syncShared: true)
+        }
+        cancelGapSwipe()
+        buttons.forEach { $0.cancelAllTracking() }
+        let nextLayout = makeLayout()
+        let canAnimate = animated
+            && !UIAccessibility.isReduceMotionEnabled
+            && window != nil
+            && UIView.areAnimationsEnabled
+            && previous?.split == nextLayout.split
+            && previous?.atEdges == nextLayout.atEdges
+            && previous?.usesToolbarTools == nextLayout.usesToolbarTools
+        if !canAnimate {
+            lastLayout = nil
+        }
+        setNeedsLayout()
+        if canAnimate {
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                usingSpringWithDamping: 0.9,
+                initialSpringVelocity: 0.2,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.layoutIfNeeded()
+            }
+        }
+        keyFeedback()
+        let announcement: String
+        switch mode {
+        case .left: announcement = "Left-handed keyboard"
+        case .off: announcement = "Full-width keyboard"
+        case .right: announcement = "Right-handed keyboard"
+        }
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
+
     @objc private func pinchRecognized(_ recognizer: UIPinchGestureRecognizer) {
         handlePinch(
             state: recognizer.state,
@@ -894,6 +1131,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     @discardableResult
     func applyPinch(scale: CGFloat, distanceDelta: CGFloat) -> Bool {
         guard bounds.width >= 640, panel == nil else { return false }
+        if preferences.oneHanded != .off {
+            guard scale > 1.28 && distanceDelta > 42 else { return false }
+            preferences.oneHanded = .off
+            preferences.split = true
+            if persistsPreferences {
+                preferences.save(syncShared: true)
+            }
+            lastLayout = nil
+            setNeedsLayout()
+            keyFeedback()
+            UIAccessibility.post(notification: .announcement, argument: "Full-width keyboard")
+            return true
+        }
         let targetSplit: Bool?
         if preferences.split && scale < 0.78 && distanceDelta < -42 {
             targetSplit = false
@@ -948,15 +1198,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         resetStrokes()
         lastSwipeCommittedAt = -.infinity
         tapsSinceLastSwipe = 0
-        lastLayout = nil
+        if buttons.isEmpty { lastLayout = nil }
         autoSpaceContext = nil
         swipeInsertion = nil
         dictationInsertion = nil
         promptPreset = .auto
-        pendingRewriteRestore = nil
+        pendingRewrite = nil
         lastSyncedDocumentID = host?.documentIdentifier
         clearTapTrace()
         state = TypingState()
+        completionRun = nil
         typedRun = nil
         correction = nil
         keepSpellingContext = nil
@@ -965,22 +1216,35 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         refreshKeys()
     }
 
+    // A host can attribute a notification only while it applies our edit.
+    // Never carry an unused callback allowance into the next cursor move.
+    func selectionDidChange(duringKeyboardEdit: Bool) {
+        if !duringKeyboardEdit { cursorDidMove() }
+    }
+
+    func cursorDidMove() {
+        typedRun = nil
+        clearTapTrace()
+        sync(cursorMoved: true)
+    }
+
     func sync(cursorMoved: Bool = false) {
         guard let host else { return }
         if dictationPanel != nil, dictationDocumentID != host.documentIdentifier {
-            pendingRewriteRestore = nil
+            pendingRewrite = nil
             cancelDictation()
         }
         if lastSyncedDocumentID != host.documentIdentifier {
             lastSyncedDocumentID = host.documentIdentifier
             promptPreset = .auto
-            pendingRewriteRestore = nil
+            pendingRewrite = nil
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
         syncClipboard()
         validateTypedRun(in: host)
         let previous = state.shift
         if cursorMoved {
+            completionRun = nil
             state.movedCursor()
             autoSpaceContext = nil
             let sameEditLocation = !host.hasSelection
@@ -1212,6 +1476,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         for touch in touches where touch.view === self {
             let origin = touch.location(in: self)
             guard origin.y >= minY - 6 && origin.y <= maxY else { continue }
+            if let layout = lastLayout, layout.activeOneHanded != .off {
+                guard origin.x >= layout.contentFrame.minX - 16 && origin.x <= layout.contentFrame.maxX + 16 else { continue }
+            }
             let id = ObjectIdentifier(touch)
             let sequence = nextStrokeSequence
             nextStrokeSequence += 1
@@ -1439,8 +1706,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private var wordContext: WordContext? {
-        guard let host, host.allowsCorrection, state.layer == .letters else { return nil }
-        return makeWordContext(before: host.beforeCursor, after: host.afterCursor, in: host)
+        guard let host, host.allowsCorrection, state.layer == .letters else {
+            completionRun = nil
+            return nil
+        }
+        let before = host.beforeCursor
+        let after = host.afterCursor
+        guard var context = makeWordContext(before: before, after: after, in: host) else {
+            completionRun = nil
+            return nil
+        }
+        let document = host.documentIdentifier
+        if completionRun?.matches(before: before, after: after, document: document) != true {
+            completionRun = CompletionRun(id: UUID(), document: document,
+                                          beforeHash: (before ?? "").hashValue, afterHash: (after ?? "").hashValue)
+        }
+        context.completionRunID = completionRun?.id
+        return context
     }
 
     // The strip, an explicit tap, and a delimiter must agree on both the
@@ -1458,16 +1740,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
-        guard let host, let liveContext = wordContext else { return }
+        guard let host, let liveContext = wordContext,
+              let runID = context.completionRunID, liveContext.completionRunID == runID else { return }
         let effectiveContext: WordContext
         if liveContext == context {
             effectiveContext = liveContext
         } else if !isLiteral, word != context.phraseCorrection?.replacement,
-                  liveContext.previous == context.previous,
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
-                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix) {
+                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix, extending: context.prefix) {
+            // The verified run proves continuity even if the visible window
+            // dropped a word on its left as the prefix grew.
             effectiveContext = liveContext
         } else {
             return
@@ -1483,8 +1767,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
     }
 
-    static func completionMatchesTypedPrefix(_ completion: String, typed: String) -> Bool {
-        Completions.matchesTypedPrefix(completion, typed: typed)
+    static func completionMatchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
+        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous)
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {
@@ -1586,6 +1870,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
+            let extendsPrefix = key.isLetter || key.isNumber || key == .text("'") || key == .text("’")
+            let continuing = extendsPrefix && !host.hasSelection &&
+                completionRun?.matches(before: before, after: host.afterCursor, document: host.documentIdentifier) == true
             var pendingRun: (text: String, document: UUID?, inserted: String)?
             if case let .insert(value) = edit, key.isLetter || key == .space,
                preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
@@ -1605,6 +1892,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             autoSpaceContext = nil
             host.apply(edit)
             let updatedBefore = host.beforeCursor
+            if continuing, case let .insert(value) = edit, let updatedBefore,
+               updatedBefore.hasSuffix(value), ((before ?? "") + value).hasSuffix(updatedBefore) {
+                completionRun?.beforeHash = updatedBefore.hashValue
+            } else {
+                completionRun = nil
+            }
             // Hosts can slide their visible window on insertion. Accept only
             // the expected edit, possibly clipped on the left, then validate
             // future events against the whole window actually returned.
@@ -1742,6 +2035,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         }
         suggestions.isHidden = true
         toolbarButtons.forEach { $0.isHidden = true }
+        oneHandedButtons.forEach { $0.isHidden = true }
         view.frame = panelFrame
         view.accessibilityViewIsModal = true
         addSubview(view)
@@ -1955,14 +2249,50 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         if unlessRequestingPermission, dictation.state == .starting, DictationPermissions.issue == .setupRequired {
             return
         }
-        if dictation.state != .idle { dictation.cancel() }
+        pendingRewrite = nil
+        if dictation.state != .idle {
+            dictation.cancel()
+        } else if dictationPanel != nil {
+            dismissPanel()
+        }
+    }
+
+    /// Releases transient caches when the keyboard goes off-screen or backgrounded.
+    func releaseTransientMemory() {
+        DictationCleaner.shared.releasePrewarmedSession()
+        if !(panel is EmojiPanel) { EmojiCatalog.clearCache() }
+        impact = nil
+    }
+
+    /// Sheds purgeable caches under memory pressure to avoid extension Jetsam termination.
+    func releaseCachedMemory() {
+        warmupTask?.cancel()
+        warmupTask = nil
+        suggestions.cancelPendingUpdate()
+        releaseTransientMemory()
+        suggestions.completions.releaseMemory()
+        if window == nil {
+            dismissPanel()
+            suggestions.update(nil)
+            resetStrokes()
+            buttons.forEach { $0.removeFromSuperview() }
+            buttons.removeAll()
+            hitTestGrid = nil
+            decoder = nil
+            keyMap = nil
+            lastLayout = nil
+            SwipeLexicon.clearCache()
+            ContextLanguageModel.clearCache()
+        } else {
+            ContextLanguageModel.releaseSharedTransientMemory()
+        }
     }
 
     func startDictation(mode: DictationCleanupMode? = nil) {
         guard let host else { return }
         reloadPreferences()
         promptPreset = .auto
-        pendingRewriteRestore = nil
+        pendingRewrite = nil
         let initialMode = mode ?? (preferences.smartDictation ? .smart : .verbatim)
         let context = dictationContext(for: host)
         let view = presentDictationPanel(mode: initialMode, previewContext: context)
@@ -1978,11 +2308,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     private func dictationContext(
         for host: KeyboardHost,
         preset: PromptContextPreset? = nil,
+        beforeCursorOverride: String?? = nil,
         selectedTextOverride: String?? = nil
     ) -> DictationCleanupContext {
+        let before = beforeCursorOverride ?? host.beforeCursor
         let selected = selectedTextOverride ?? host.selectedText
         return DictationCleanupContext(
-            beforeCursor: host.beforeCursor,
+            beforeCursor: before,
             afterCursor: host.afterCursor,
             capitalization: preferences.autoCapitalize ? host.capitalization : .none,
             selectedText: selected,
@@ -2004,12 +2336,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         )
     }
 
-    private func restorePendingRewriteIfNeeded() {
-        guard let restore = pendingRewriteRestore else { return }
-        pendingRewriteRestore = nil
-        guard let host, dictationDocumentID == host.documentIdentifier else { return }
-        host.apply(.insert(restore))
-        sync(cursorMoved: true)
+    private func cancelPendingRewrite() {
+        guard let preserved = pendingRewrite else { return }
+        pendingRewrite = nil
+        guard let host,
+              dictationDocumentID == host.documentIdentifier,
+              !host.hasSelection,
+              host.beforeCursor?.hasSuffix(preserved.context) == true,
+              String((host.afterCursor ?? "").prefix(20)) == preserved.following else { return }
+        dictationInsertion = preserved
+        showDictationPostActions()
     }
 
     private func presentDictationPanel(
@@ -2028,7 +2364,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             self.keyFeedback()
             self.dictation.cancel()
-            self.restorePendingRewriteIfNeeded()
+            self.cancelPendingRewrite()
         }
         view.onInsert = { [weak self] in
             guard let self else { return }
@@ -2076,7 +2412,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                 }
             case .dismiss:
                 self.dictation.cancel()
-                self.restorePendingRewriteIfNeeded()
+                self.cancelPendingRewrite()
             }
         }
         presentPanel(view)
@@ -2094,22 +2430,85 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func insertDictation(_ delivery: DictationController.Delivery) {
-        guard let host, dictationDocumentID == host.documentIdentifier else {
-            pendingRewriteRestore = nil
+        let rewriteTarget = pendingRewrite
+        pendingRewrite = nil
+        guard let host, dictationDocumentID == host.documentIdentifier else { return }
+
+        let usedPreset = delivery.promptPreset
+        let hadSelection: Bool
+        let actuallyReplacedSelection: String?
+
+        if let target = rewriteTarget {
+            // Validate the preserved draft is still intact before replacing it atomically.
+            let currentBefore = host.beforeCursor ?? ""
+            guard !host.hasSelection,
+                  currentBefore.hasSuffix(target.context),
+                  String((host.afterCursor ?? "").prefix(20)) == target.following else {
+                sync(cursorMoved: true)
+                return
+            }
+            let beforeWithoutDraft = currentBefore.hasSuffix(target.inserted)
+                ? String(currentBefore.dropLast(target.inserted.count))
+                : currentBefore
+            let liveContext = dictationContext(
+                for: host,
+                preset: usedPreset,
+                beforeCursorOverride: .some(beforeWithoutDraft),
+                selectedTextOverride: .some(target.replacedSelection)
+            )
+            let formatted = delivery.formatted(
+                for: liveContext,
+                isReplacingSelection: target.replacedSelection != nil
+            )
+            guard !formatted.inserted.isEmpty else {
+                dictationInsertion = target
+                showDictationPostActions()
+                return
+            }
+            swipeInsertion = nil
+            correction = nil
+            keepSpellingContext = nil
+            let after = host.afterCursor ?? ""
+            for _ in target.inserted { host.apply(.delete) }
+            host.apply(.insert(formatted.inserted))
+            let leading = String(beforeWithoutDraft.suffix(20))
+            let promptRaw = delivery.usedPromptGeneration ? delivery.rawText : nil
+            dictationInsertion = DictationInsertion(
+                inserted: formatted.inserted,
+                alternate: nil,
+                showingCleaned: true,
+                promptRaw: promptRaw,
+                promptPreset: usedPreset,
+                replacedSelection: target.replacedSelection,
+                context: String((leading + formatted.inserted).suffix(40)),
+                following: String(after.prefix(20))
+            )
+            sync(cursorMoved: true)
+            showDictationPostActions()
             return
         }
-        pendingRewriteRestore = nil
-        let usedPreset = delivery.promptPreset
-        let hadSelection = host.hasSelection
-        let previousSelection = delivery.replacedSelection
-            ?? (hadSelection ? host.selectedText.flatMap { $0.isEmpty ? nil : $0 } : nil)
+
+        hadSelection = host.hasSelection
+        let liveSelection = hadSelection ? host.selectedText.flatMap { $0.isEmpty ? nil : $0 } : nil
+        // If this prompt was generated to edit a specific selection, require that selection
+        // to still be active so cursor/selection changes during generation never clobber or duplicate text.
+        if let expectedSelection = delivery.replacedSelection,
+           (!hadSelection || liveSelection != expectedSelection) {
+            sync(cursorMoved: true)
+            return
+        }
+        actuallyReplacedSelection = liveSelection
+
         // Format against the live cursor context right at insertion time in case the cursor moved while recording.
         let liveContext = dictationContext(
             for: host,
             preset: usedPreset,
-            selectedTextOverride: previousSelection != nil ? .some(previousSelection) : nil
+            selectedTextOverride: .some(actuallyReplacedSelection)
         )
-        let formatted = delivery.formatted(for: liveContext)
+        let formatted = delivery.formatted(
+            for: liveContext,
+            isReplacingSelection: actuallyReplacedSelection != nil || hadSelection
+        )
         guard !formatted.inserted.isEmpty else { return }
         swipeInsertion = nil
         correction = nil
@@ -2117,7 +2516,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         let before = host.beforeCursor ?? ""
         let after = host.afterCursor ?? ""
         host.apply(.insert(formatted.inserted))
-        if hadSelection && previousSelection == nil {
+        if hadSelection && actuallyReplacedSelection == nil {
             dictationInsertion = nil
             sync(cursorMoved: true)
             return
@@ -2133,7 +2532,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             showingCleaned: true,
             promptRaw: promptRaw,
             promptPreset: usedPreset,
-            replacedSelection: previousSelection,
+            replacedSelection: actuallyReplacedSelection,
             context: String((leading + formatted.inserted).suffix(40)),
             following: String(after.prefix(20))
         )
@@ -2165,14 +2564,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
                     self.sync(cursorMoved: true)
                     return
                 }
-                for _ in current.inserted { host.apply(.delete) }
-                self.sync(cursorMoved: true)
-                self.pendingRewriteRestore = current.replacedSelection
+                // Keep the existing draft intact until regeneration succeeds so failures,
+                // timeouts, and cancellations never lose user text.
+                let beforeWithoutDraft = before.hasSuffix(current.inserted)
+                    ? String(before.dropLast(current.inserted.count))
+                    : before
                 let rewriteContext = self.dictationContext(
                     for: host,
                     preset: current.promptPreset,
+                    beforeCursorOverride: .some(beforeWithoutDraft),
                     selectedTextOverride: .some(current.replacedSelection)
                 )
+                self.pendingRewrite = current
                 let view = self.presentDictationPanel(mode: .prompt, previewContext: rewriteContext)
                 self.dictationDocumentID = host.documentIdentifier
                 view.microphoneView.isHidden = true
@@ -2236,11 +2639,14 @@ private final class ToolbarActionButton: UIControl {
     var onTap: (() -> Void)?
     private let highlightView = UIView()
     private let iconView = UIImageView()
+    private let maxIconPointSize: CGFloat
     private var theme: KeyboardPreferences.Theme = .adaptive
+    private var activeTouch: UITouch?
     private var localOrigin: CGPoint?
     private var cancelled = false
 
-    init(systemImage: String, label: String, identifier: String? = nil) {
+    init(systemImage: String, label: String, identifier: String? = nil, maxIconPointSize: CGFloat = 15.5) {
+        self.maxIconPointSize = maxIconPointSize
         super.init(frame: .zero)
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -2259,6 +2665,11 @@ private final class ToolbarActionButton: UIControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func update(systemImage: String, label: String) {
+        iconView.image = UIImage(systemName: systemImage)
+        accessibilityLabel = label
+    }
+
     func applyTheme(_ theme: KeyboardPreferences.Theme) {
         self.theme = theme
         updateHighlight()
@@ -2266,16 +2677,25 @@ private final class ToolbarActionButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let gap = min(5.5, max(bounds.height < 26 ? 1.8 : 2.2, (bounds.height - 29) * 0.22))
-        let side: CGFloat = bounds.width < 44 ? 3 : 5
-        let capRect = CGRect(x: side, y: gap,
+        let topGap: CGFloat = 1
+        let bottomGap: CGFloat = 3
+        let side: CGFloat = bounds.width < 44 ? 2 : 3
+        let capRect = CGRect(x: side, y: topGap,
                              width: max(0, bounds.width - 2 * side),
-                             height: max(0, bounds.height - 2 * gap))
+                             height: max(0, bounds.height - topGap - bottomGap))
         highlightView.frame = capRect
         highlightView.layer.cornerRadius = min(capRect.height * 0.31, capRect.width * 0.31)
-        let pointSize = min(15.5, max(13, bounds.height * 0.48))
+        let pointSize = min(maxIconPointSize, max(13, bounds.height * 0.48))
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-        iconView.frame = bounds
+        iconView.frame = capRect
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden, activeTouch != nil {
+                cancelTracking(with: nil)
+            }
+        }
     }
 
     override var isHighlighted: Bool {
@@ -2297,6 +2717,42 @@ private final class ToolbarActionButton: UIControl {
         onFeedback?()
         onTap?()
         return true
+    }
+
+    // Handle touches directly so hits routed by KeyboardView.hitTest from inter-button
+    // gaps, side reach, or outer margins are never dropped by UIControl's bounds check.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isEnabled, activeTouch == nil, let touch = touches.first else { return }
+        if beginTracking(touch, with: event) {
+            activeTouch = touch
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        if !continueTracking(activeTouch, with: event) {
+            self.activeTouch = nil
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        endTracking(activeTouch, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        cancelTracking(with: event)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil, activeTouch != nil {
+            activeTouch = nil
+            cancelTracking(with: nil)
+        }
+        super.willMove(toWindow: newWindow)
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -2332,8 +2788,154 @@ private final class ToolbarActionButton: UIControl {
     }
 
     override func cancelTracking(with event: UIEvent?) {
+        activeTouch = nil
         cancelled = true
         localOrigin = nil
         isHighlighted = false
+    }
+}
+
+/// Horizontal single-finger swipe recognizer for the toolbar strip that stays `.possible`
+/// until a qualifying notch swipe occurs, so short thumb rolls never cancel toolbar or
+/// suggestion taps within their forgiving tracking bounds.
+final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
+    private static let liveCommitDistance: CGFloat = 40
+    private static let endCommitDistance: CGFloat = 36
+    private static let flickMinDistance: CGFloat = 22
+    private static let flickMinVelocity: CGFloat = 220
+    private static let horizontalRatio: CGFloat = 1.25
+
+    var canShift: ((Int) -> Bool)?
+    private(set) var direction = 0
+    private var activeTouch: UITouch?
+    private var startPoint: CGPoint = .zero
+    private var samples = [(point: CGPoint, time: TimeInterval)]()
+    private var committed = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if activeTouch != nil || touches.count > 1 {
+            _ = processAdditionalTouch()
+            return
+        }
+        guard let touch = touches.first, let view else {
+            state = .failed
+            return
+        }
+        activeTouch = touch
+        processBegan(at: touch.location(in: view), time: touch.timestamp)
+    }
+
+    @discardableResult
+    func processAdditionalTouch() -> UIGestureRecognizer.State {
+        let next: UIGestureRecognizer.State = (committed || state == .began || state == .changed) ? .cancelled : .failed
+        state = next
+        return next
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let activeTouch, touches.contains(activeTouch), let view else { return }
+        processMoved(to: activeTouch.location(in: view), time: activeTouch.timestamp)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let activeTouch, touches.contains(activeTouch), let view else { return }
+        processEnded(at: activeTouch.location(in: view), time: activeTouch.timestamp)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        state = (state == .began || state == .changed) ? .cancelled : .failed
+    }
+
+    override func reset() {
+        super.reset()
+        activeTouch = nil
+        startPoint = .zero
+        samples.removeAll(keepingCapacity: true)
+        direction = 0
+        committed = false
+    }
+
+    func processBegan(at point: CGPoint, time: TimeInterval) {
+        startPoint = point
+        samples = [(point, time)]
+        direction = 0
+        committed = false
+    }
+
+    @discardableResult
+    func processMoved(to point: CGPoint, time: TimeInterval) -> UIGestureRecognizer.State {
+        appendSample(point: point, time: time)
+        if committed {
+            state = .changed
+            return .changed
+        }
+        let dx = point.x - startPoint.x
+        let dy = point.y - startPoint.y
+        if abs(dy) >= 16 && abs(dx) <= abs(dy) * Self.horizontalRatio {
+            state = .failed
+            return .failed
+        }
+        if abs(dx) >= Self.liveCommitDistance && abs(dx) > abs(dy) * Self.horizontalRatio {
+            let dir = dx < 0 ? -1 : 1
+            if canShift?(dir) ?? true {
+                direction = dir
+                committed = true
+                state = .began
+                return .began
+            } else {
+                state = .failed
+                return .failed
+            }
+        }
+        return .possible
+    }
+
+    @discardableResult
+    func processEnded(at point: CGPoint, time: TimeInterval) -> UIGestureRecognizer.State {
+        appendSample(point: point, time: time)
+        if committed {
+            state = .ended
+            return .ended
+        }
+        let dx = point.x - startPoint.x
+        let dy = point.y - startPoint.y
+        let vx = horizontalVelocity(at: point, time: time)
+        let isHorizontal = abs(dx) > abs(dy) * Self.horizontalRatio
+        let passedDistance = abs(dx) >= Self.endCommitDistance
+        let passedFlick = abs(dx) >= Self.flickMinDistance
+            && abs(vx) >= Self.flickMinVelocity
+            && (dx * vx > 0)
+        if isHorizontal && (passedDistance || passedFlick) {
+            let dir = dx < 0 ? -1 : 1
+            if canShift?(dir) ?? true {
+                direction = dir
+                committed = true
+                state = .recognized
+                return .recognized
+            }
+        }
+        state = .failed
+        return .failed
+    }
+
+    private func appendSample(point: CGPoint, time: TimeInterval) {
+        samples.append((point, time))
+        if samples.count > 8 {
+            samples.removeFirst(samples.count - 8)
+        }
+    }
+
+    private func horizontalVelocity(at point: CGPoint, time: TimeInterval) -> CGFloat {
+        guard samples.count >= 2 else { return 0 }
+        let cutoff = time - 0.12
+        let reference = samples.first(where: { $0.time >= cutoff && $0.time < time })
+            ?? samples[samples.count - 2]
+        let dt = time - reference.time
+        guard dt > 0.001 else { return 0 }
+        return (point.x - reference.point.x) / CGFloat(dt)
     }
 }

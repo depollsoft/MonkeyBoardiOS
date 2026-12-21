@@ -410,13 +410,17 @@ final class KeyboardTests: XCTestCase {
             let size = CGSize(width: width, height: 255)
             let layout = KeyboardLayout(size: size, layer: .letters, showsGlobe: true, tools: .toolbar)
             let placements = layout.placements()
-            XCTAssertLessThanOrEqual(layout.suggestionFrame.height, 34)
+            XCTAssertEqual(layout.suggestionFrame.minY, 0)
+            XCTAssertEqual(layout.suggestionFrame.maxY, layout.keyGridTop)
+            XCTAssertLessThanOrEqual(layout.suggestionFrame.height, 40)
             let numberKey = try XCTUnwrap(placements.first { $0.key == .text("1") })
             let letterKey = try XCTUnwrap(placements.first { $0.key == .text("q") })
             XCTAssertLessThanOrEqual(numberKey.frame.height, letterKey.frame.height * 0.72)
             XCTAssertGreaterThanOrEqual(letterKey.frame.height, 45)
             for tool in [Key.paste, .voice] {
                 let placement = try XCTUnwrap(placements.first { $0.key == tool })
+                XCTAssertEqual(placement.frame.minY, 0)
+                XCTAssertEqual(placement.frame.maxY, layout.keyGridTop)
                 XCTAssertLessThanOrEqual(placement.frame.width, 44)
             }
 
@@ -3153,7 +3157,9 @@ final class TouchDisambiguationTests: XCTestCase {
                 return hit === expected
             }
 
-            // Top 2pt strip and bottom 1pt seam directly above/below every toolbar control resolve to that exact control.
+            // Every toolbar control extends all the way to y = 0 and flush to the key grid top.
+            let keyGridMinY = keyboard.subviews.compactMap { $0 as? KeyButton }
+                .filter { $0.frame.minY >= 16 }.map(\.frame.minY).min()!
             let toolbarControls: [(String, UIView, CGRect)] = [
                 ("paste", paste, paste.frame),
                 ("voice", voice, voice.frame),
@@ -3165,7 +3171,9 @@ final class TouchDisambiguationTests: XCTestCase {
                 ("completion.\(idx)", btn, keyboard.convert(btn.bounds, from: btn))
             }
             for (name, control, frame) in toolbarControls {
-                for y in [CGFloat(0.5), CGFloat(1.5), frame.maxY + 0.5] {
+                XCTAssertEqual(frame.minY, 0, accuracy: 0.01, "width=\(width) \(name) must reach top edge y=0")
+                XCTAssertEqual(frame.maxY, keyGridMinY, accuracy: 0.01, "width=\(width) \(name) must fill down to keyGridTop")
+                for y in [CGFloat(0), CGFloat(0.5), CGFloat(1.5), frame.maxY - 0.5] {
                     for x in [frame.minX + 4, frame.midX, frame.maxX - 4] {
                         let hit = keyboard.hitTest(CGPoint(x: x, y: y), with: nil)
                         XCTAssertTrue(
@@ -3273,10 +3281,11 @@ final class TouchDisambiguationTests: XCTestCase {
         pressKey(.space)
         XCTAssertEqual(host.beforeCursor, "Give ")
 
-        // Repeat and verify tapping the preserved suggestion directly also completes cleanly.
+        // A callback the host can attribute to a keyboard edit preserves
+        // the visible button, without waiting for a replacement.
         typeGimeBiasedTowardGive()
         await bar.pendingUpdate()
-        keyboard.sync(cursorMoved: true)
+        keyboard.selectionDidChange(duringKeyboardEdit: true)
         let giveButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "Give" })
         let syncFrame = keyboard.convert(giveButton.bounds, from: giveButton)
         let syncTouch = StubTouch(view: keyboard, point: CGPoint(x: syncFrame.midX, y: syncFrame.midY))
@@ -3354,6 +3363,83 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertTrue(voiceButton.continueTracking(voiceTouch, with: nil), "30pt thumb roll on Dictate toolbar button should not cancel")
         voiceTouch.pointInReference = CGPoint(x: voiceButton.frame.midX, y: voiceButton.frame.maxY + 55)
         XCTAssertFalse(voiceButton.continueTracking(voiceTouch, with: nil), "55pt drag-away on Dictate toolbar button should cancel")
+
+        // 6. Real touchesBegan/touchesEnded delivery works at the top edge (y=0.5) AND for
+        //    touches routed outside a toolbar button's bounds (outer margins, 4pt inter-button gaps,
+        //    and side reach), where UIControl.touchesBegan would otherwise reject the touch.
+        var dismissCount = 0
+        final class DismissSpyHost: KeyboardHost {
+            var onDismiss: (() -> Void)?
+            var beforeCursor: String? = ""
+            var afterCursor: String? = ""
+            var hasSelection = false
+            var capitalization: UITextAutocapitalizationType = .none
+            var smartPeriod = false
+            var allowsCorrection = false
+            var returnType: UIReturnKeyType = .default
+            var isPreview = true
+            var hasFullAccess = true
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func dismissKeyboard() { onDismiss?() }
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+        }
+        let spyHost = DismissSpyHost()
+        spyHost.onDismiss = { dismissCount += 1 }
+        let duo = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255),
+                               userDictionary: UserDictionary(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!),
+                               loadPreferences: { KeyboardPreferences() })
+        duo.host = spyHost
+        duo.layoutIfNeeded()
+        let dismissCtrl = try XCTUnwrap(duo.subviews.first { $0.accessibilityIdentifier == "key.dismiss" } as? UIControl)
+        let settingsDuo = try XCTUnwrap(duo.subviews.first { $0.accessibilityLabel == "Keyboard settings" } as? UIControl)
+        let emojiDuo = try XCTUnwrap(duo.subviews.first { $0.accessibilityIdentifier == "key.emoji" } as? UIControl)
+        let duoVoice = button(.voice, in: duo)
+
+        // Top edge (y = 0.5) and outer right margin (outside dismissCtrl.bounds) both fire Dismiss.
+        for point in [CGPoint(x: dismissCtrl.frame.midX, y: 0.5), CGPoint(x: duo.bounds.width - 1, y: 0.5)] {
+            XCTAssertTrue(duo.hitTest(point, with: nil) === dismissCtrl)
+            let t = StubTouch(view: duo, point: point)
+            t.stubPhase = .began
+            dismissCtrl.touchesBegan([t], with: nil)
+            t.stubPhase = .ended
+            dismissCtrl.touchesEnded([t], with: nil)
+        }
+        XCTAssertEqual(dismissCount, 2, "Top-edge and outer-margin touches must fire ToolbarActionButton")
+
+        // Inter-button 4pt gap beside Dictate (outside duoVoice.bounds) fires Dictate via touchesBegan/touchesEnded.
+        var voiceCount = 0
+        duoVoice.onPress = { key, _ in if key == .voice { voiceCount += 1 } }
+        let voiceSettingsGap = (duoVoice.frame.maxX + settingsDuo.frame.minX) / 2
+        for point in [CGPoint(x: duoVoice.frame.midX, y: 0.5), CGPoint(x: voiceSettingsGap - 0.5, y: 12)] {
+            XCTAssertTrue(duo.hitTest(point, with: nil) === duoVoice)
+            let t = StubTouch(view: duo, point: point)
+            t.stubPhase = .began
+            duoVoice.touchesBegan([t], with: nil)
+            t.stubPhase = .ended
+            duoVoice.touchesEnded([t], with: nil)
+        }
+        XCTAssertEqual(voiceCount, 2, "Top-edge and inter-button gap touches must fire toolbar voice KeyButton")
+
+        // Fast drag-away release without touchesMoved on toolbar voice KeyButton does not fire.
+        let dragAwayVoice = StubTouch(view: duo, point: CGPoint(x: duoVoice.frame.midX, y: duoVoice.frame.midY))
+        dragAwayVoice.stubPhase = .began
+        duoVoice.touchesBegan([dragAwayVoice], with: nil)
+        dragAwayVoice.pointInReference = CGPoint(x: duoVoice.frame.midX, y: duoVoice.frame.maxY + 60)
+        dragAwayVoice.stubPhase = .ended
+        duoVoice.touchesEnded([dragAwayVoice], with: nil)
+        XCTAssertEqual(voiceCount, 2, "Far release without touchesMoved on toolbar voice KeyButton must not fire")
+
+        // Side reach (8pt to the right of Emoji, outside emojiDuo.bounds) opens EmojiPanel via touchesBegan/touchesEnded.
+        let emojiReachPoint = CGPoint(x: emojiDuo.frame.maxX + 8, y: 0.5)
+        XCTAssertTrue(duo.hitTest(emojiReachPoint, with: nil) === emojiDuo)
+        let emojiTouch = StubTouch(view: duo, point: emojiReachPoint)
+        emojiTouch.stubPhase = .began
+        emojiDuo.touchesBegan([emojiTouch], with: nil)
+        emojiTouch.stubPhase = .ended
+        emojiDuo.touchesEnded([emojiTouch], with: nil)
+        XCTAssertTrue(duo.subviews.contains { $0 is EmojiPanel }, "Rescued side-reach touch must open EmojiPanel")
     }
 
     @MainActor
@@ -3523,6 +3609,8 @@ final class UserDictionaryTests: XCTestCase {
         XCTAssertEqual(engine.suggestions(for: try context("monkeyssh"))[1], "MonkeySSH")
 
         // Adding a word that was previously in built-in substitutions stops autocorrecting it.
+        dictionary.add("tht")
+        XCTAssertNil(engine.correction(for: try context("I believe tht")))
         dictionary.add("lets")
         XCTAssertNil(engine.correction(for: try context("Lets")))
         dictionary.add("teh")
@@ -4071,6 +4159,345 @@ final class DictationTests: XCTestCase {
         }
         XCTAssertEqual(DictationSpacing.normalize("Hello . Next ."), "Hello. Next.")
         XCTAssertEqual(DictationSpacing.normalize("Version 3 .5"), "Version 3.5")
+    }
+
+    func testCorrectionsLeaveReportedSpeechAndAmbiguousTargetsIntact() {
+        for text in [
+            "I told John that I meant Mark.", "Ask Sarah if I meant Alex.",
+            "We called Tim because I meant Sam.", "I know Jane. Sorry, that should be fine.",
+            "They called Joe. Actually, that should be OK.", "I invited Sue and Tim. I meant Pat.",
+            "Tell David that Anna approved it. Sorry, I meant Mary.",
+            "I know Alice, I mean, she works with Bob.", "I want to call Pat, then replace Pat with Alex.",
+            "The patient has colon cancer.", "An open quote requires a close quote.",
+            "Open parenthesis and close parenthesis are marks.", "What does new paragraph mean?",
+            "Please start a new line after the heading.", "Use the new line of products.",
+            "Use the word theyre in a sentence.", "They were tired and were going home.",
+            "I was ill yesterday.", "The team brought its own gear.", "My profile is at https://site.org/new."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+    }
+
+    func testSpokenEditsKeepUnitsAndEarlierContext() {
+        for (raw, expected) in [
+            ("I need one ticket to Denver, make that three tickets.", "I need three tickets to Denver."),
+            ("Book two rooms for Saturday, correction one room.", "Book one room for Saturday."),
+            ("Dinner for one person. Actually make that four people.", "Dinner for four people."),
+            ("I have an hour, sorry, I mean ten minutes.", "I have ten minutes."),
+            ("I owe $25, actually 30.", "I owe $30."),
+            ("Thanks for lunch ill send you a note", "Thanks for lunch. I'll send you a note."),
+            ("its an early flight and i cant sleep", "It's an early flight and I can't sleep.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("We agree. Let's proceed.", forDraft: "We agree; let's proceed."))
+    }
+
+    func testRamblerPunctuationAndRestarts() {
+        for (spoken, expected) in [
+            ("Can you, um, would you share that with Tom", "Would you share that with Tom?"),
+            ("we were going to try to we were going to try to call", "We were going to try to call."),
+            ("im sure youre right and theyve already left", "I'm sure you're right and they've already left."),
+            ("heres the update colon the package is here", "Here's the update: the package is here."),
+            ("whats going on question mark new line. well, um, time will tell", "What's going on?\nTime will tell."),
+            ("Meet us open parenthesis main entrance close parenthesis at noon", "Meet us (main entrance) at noon."),
+            ("Stay home semicolon the roads are closed", "Stay home; the roads are closed."),
+            ("Wait ellipsis are we there yet", "Wait... Are we there yet?"),
+            ("hello, new line, I got your note. New paragraph. thanks", "Hello\nI got your note.\n\nThanks."),
+            ("she said open quote buy apples scratch that close quote", "She said “Buy apples scratch that.”"),
+            ("move right, no, left at the corner", "Move left at the corner."),
+            ("I need a small, no, a medium shirt", "I need a medium shirt."),
+            ("Meet for thirty minutes, make that an hour", "Meet for an hour.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+        for literal in [
+            "Please tell me what an ellipsis means.", "Use a semicolon between clauses.",
+            "The colon is important.", "We were going home.", "The dog found its ball.",
+            "The word youre_test is an identifier.", "The doctor was ill yesterday.",
+            "The word “youre” is missing an apostrophe.", "They were going to make a new line of toys.",
+            "Use the open parenthesis key.", "Do you know how to type a colon?"
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(literal), literal)
+        }
+    }
+
+    func testSpokenPunctuationPreservesInstructionsNounsAndLineEndings() {
+        for text in [
+            "Press open parenthesis then close parenthesis.", "Type open quote then close quote.",
+            "Use open paren around a word and close paren.", "Press open quote hello close quote.",
+            "Type open parenthesis an example close parenthesis.", "Use open quote yes end quote.",
+            "The doctor examined my swollen colon.", "I have colon pain.", "She had colon surgery.",
+            "He described his inflamed colon.", "We discussed the human colon.", "He has severe colon pain."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+        for (spoken, expected) in [
+            ("Symptoms colon pain and fatigue", "Symptoms: pain and fatigue."),
+            ("she said open quote hello close quote\n\n", "She said “Hello.”\n\n"),
+            ("he said open quote go now end quote.\n", "He said “Go now.”\n"),
+            ("he said open quote go now close quote\n\nsee you", "He said “Go now.”\n\nSee you."),
+            ("open quote yes close quote and open quote no close quote", "“Yes” and “No.”")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+    }
+
+    func testReplacementsKeepAttachedPunctuationAndContinuations() {
+        for (spoken, expected) in [
+            ("I called Mark. I meant John, who works with me.", "I called John, who works with me."),
+            ("Call Lisa. Correction, Mina, our new lead.", "Call Mina, our new lead."),
+            ("I have open parenthesis about two hours close parenthesis, correction three hours.",
+             "I have (about three hours)."),
+            ("Allow (two hours), correction three hours.", "Allow (three hours)."),
+            ("It will last (two hours). Correction 3.", "It will last (3 hours)."),
+            ("Add (three) tickets. Make that four.", "Add (four) tickets."),
+            ("Set it to (two), no, three.", "Set it to (three)."),
+            ("We have [two hours] left, correction three hours.", "We have [three hours] left."),
+            ("I have (two hours remaining), correction three hours.", "I have (three hours remaining)."),
+            ("We need two hours, correction three hours!", "We need three hours!")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+    }
+
+    func testExplicitWordCountRespectsRecordingBoundaries() {
+        for (spoken, expected) in [
+            ("Keep this note. Buy milk. Delete the last three words.", "Keep this."),
+            ("I bought (two apples). Delete the last word.", "I bought (two)."),
+            ("I bought [sugar and milk]. Delete the last two words.", "I bought [sugar]."),
+            ("Two words. Delete the last -1 words.", "Two words. Delete the last -1 words."),
+            ("I called Kim. Get a taxi. Remove the last 4 words.", "I called."),
+            ("Keep this. Buy milk. Delete the last four words.", "Keep this. Buy milk. Delete the last four words."),
+            ("Keep this.\nBuy milk. Delete the last three words.", "Keep this.\nBuy milk. Delete the last three words."),
+            ("Keep “this note”. Buy milk. Delete the last four words.", "Keep “this note”. Buy milk. Delete the last four words."),
+            ("Pack the big blue bag. Replace the big blue bag with the small red bag change the small red bag to the black bag.",
+             "Pack the black bag."),
+            ("Use the old office chair. Change the old office chair to the new desk chair replace the new desk chair with a stool.",
+             "Use a stool.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+    }
+
+    func testReportedComplementsDontRedirectNames() {
+        for text in [
+            "I told John I should have said Mary.", "I told Anne I meant Jane.",
+            "Can you tell John I meant Mary?",
+            "We explained to Morgan I meant Taylor.", "I asked Sam if I should have said Lee."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I told John. I meant Mary."), "I told Mary.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("Tell John I mean Mary"), "Tell Mary.")
+    }
+
+    func testEmbeddedPredicatesStayInTheMessage() {
+        for text in [
+            "I have an editor that can now delete the last word.",
+            "We have shortcuts that today delete the last word.",
+            "I will watch Bob replace Bob with Jim.",
+            "Can you watch Sam replace Sam with Alex?",
+            "I’ll see Bob replace Bob with Jane.",
+            "We want to hear Tina change Tina to Fran.",
+            "I will tell Bob to replace Bob with Jim.",
+            "We will watch the artists change blue to green.",
+            "I need an editor whose shortcuts now delete the last word.",
+            "I have an assistant who can now delete the last word."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I will call Bob tomorrow replace Bob with Jim"),
+                       "I will call Jim tomorrow.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I can leave later delete the last word"), "I can leave.")
+    }
+
+    func testNameCorrectionsDoNotMoveIndependentStatements() {
+        for ending in [
+            "the meeting is canceled.", "a meeting starts soon.", "our team left early.",
+            "the company needs help.", "our manager called.", "his flight was late.",
+            "our friends like her.", "the report will arrive tomorrow.", "the lead canceled it."
+        ] {
+            let input = "Email Nora the slides before lunch. I meant Lena, " + ending
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(input), input)
+        }
+        for phrase in ["my colleague", "our new lead", "our project manager", "who handles billing"] {
+            let input = "Email Nora the slides before lunch. I meant Lena, " + phrase + "."
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(input), "Email Lena, " + phrase + ", the slides before lunch.")
+        }
+    }
+
+    func testUnpausedNarrativeEditsAndAmbiguousConnectorsStayLiteral() {
+        for text in [
+            "We picked blue because painters replace blue with green.",
+            "We picked blue and painters replace blue with green.",
+            "I chose red because artists change that to orange.",
+            "I saw Bob replace Bob with Jim.",
+            "I watched the editor today delete the last word.", "I can now delete the last word.",
+            "We chose blue when artists change blue to yellow.",
+            "I met Jo before the managers replace Jo with Tim.",
+            "Shortcuts added in 2024 delete the last word.",
+            "The extensions installed today remove the last word.",
+            "Some editors now delete the last word.",
+            "I want coffee with milk. Replace coffee with milk with tea.",
+            "We fly from Rome to Paris. Change Rome to Paris to Berlin.",
+            "I called Nora after lunch. I meant Lena, please call her later."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+        for (spoken, expected) in [
+            ("I like tea. Replace tea with coffee with milk.", "I like coffee with milk."),
+            ("Meet Lee before lunch replace Lee with Dana", "Meet Dana before lunch."),
+            ("Pick up bread and tea change bread to cheese", "Pick up cheese and tea."),
+            ("We can leave later delete the last word", "We can leave.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected)
+        }
+    }
+
+    func testNameContinuationsAndGroupedReplacementTargets() {
+        for (spoken, expected) in [
+            ("Email Nora the slides before lunch. I meant Lena, our new lead.",
+             "Email Lena, our new lead, the slides before lunch."),
+            ("Call Pat tomorrow. I meant Lee, who is on duty. Thanks.", "Call Lee, who is on duty, tomorrow. Thanks."),
+            ("Email Nora the slides. I meant Lena, our new lead, not Nora.", "Email Lena, our new lead, the slides."),
+            ("Book (two) tickets. Change two to three.", "Book (three) tickets."),
+            ("Book [two] tickets. I meant three, not two.", "Book [three] tickets."),
+            ("Buy (dark blue) shoes. Replace dark blue with red.", "Buy (red) shoes."),
+            ("Use (-5) today. Change 5 to 6.", "Use (-5) today. Change 5 to 6."),
+            ("Use (5%) today. Change 5 to 6.", "Use (5%) today. Change 5 to 6."),
+            ("Open /Users/Sam. Change /users/sam to /tmp.", "Open /Users/Sam. Change /users/sam to /tmp.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+    }
+
+    func testProofreaderPreservesSpokenEllipses() {
+        let draft = RuleBasedDictationCleaner.cleanSmart("Wait ellipsis are you there")
+        XCTAssertEqual(draft, "Wait... Are you there?")
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Wait. Are you there?", forDraft: draft))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Wait. Are you there?", forDraft: "Wait… Are you there?"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Wait... No. Really?", forDraft: "Wait... No... Really?"))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput(draft, forDraft: draft))
+    }
+
+    func testDescribingAnEditDoesNotPerformIt() {
+        for sentence in [
+            "The new editor lets me delete the last word.",
+            "I need to know how editors delete the last word.",
+            "Some people remove the last two words.",
+            "Take a deep breath and start over.",
+            "Turn the page and start over tomorrow.",
+            "I know Bob. I meant to say Hi.",
+            "A healthy colon helps with digestion."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(sentence), sentence)
+        }
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I can meet tomorrow delete the last word"), "I can meet.")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("Call Lee. Delete the last word."), "Call.")
+    }
+
+    func testDictationHandlesMissingPausesWithoutSilentlyDeletingEverything() {
+        for (spoken, expected) in [
+            ("order tea I mean coffee", "Order coffee."),
+            ("Bring paper and tape change tape to glue", "Bring paper and glue."),
+            ("I can call you tonight scratch that last word", "I can call you."),
+            ("I can leave early tomorrow delete the last word", "I can leave early."),
+            ("I lost the bag strike that try the front desk", "Try the front desk."),
+            ("Well, you know let's begin", "Let's begin."),
+            ("I will see you soon\n\nThanks", "I will see you soon.\n\nThanks.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
+        for text in [
+            "I mean, every word I say.", "Can this shortcut delete the last word?",
+            "I have a new address I moved last year. Delete the last sentence.",
+            "Two words. Delete the last two words.", "Use this button to delete the last word."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+    }
+
+    func testSpokenEditsTargetOnePhraseInThisRecording() {
+        for (spoken, expected) in [
+            ("Could you call Casey after lunch replace Casey with Blake?", "Could you call Blake after lunch?"),
+            ("Please call Minh at 3. Change that to 5.", "Please call Minh at 5."),
+            ("I will call tomorrow. Actually, scratch that last word.", "I will call."),
+            ("Book two seats. Correction, make that four.", "Book four seats."),
+            ("Call Nina when you get home. Wait, no, Lily.", "Call Lily when you get home."),
+            ("Please email Nina before work. Replace Nina with Mia.", "Please email Mia before work."),
+            ("Can we go to City Hall by bus? Change City Hall to Market Street.", "Can we go to Market Street by bus?"),
+            ("See you on Tuesday change Tuesday to Saturday", "See you on Saturday."),
+            ("Buy apples. Buy milk. Change milk to tea. Change tea to juice.", "Buy apples. Buy juice."),
+            ("Make the card dark green. Replace dark green with light blue.", "Make the card light blue."),
+            ("We can meet in the park on Saturday. Delete the last two words.", "We can meet in the park."),
+            ("Are you leaving tomorrow? Scratch that last word.", "Are you leaving?"),
+            ("Take notes. Email the results. Delete the last sentence.", "Take notes."),
+            ("I want coffee. Actually, scratch that, I want tea.", "I want tea."),
+            ("Buy bread. Strike that. Buy fruit.", "Buy fruit.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim(spoken), spoken, spoken)
+        }
+    }
+
+    func testUnmatchedAmbiguousAndLiteralSpokenEditsStayInTheMessage() {
+        for text in [
+            "Change the date to Friday.", "Call Kim. Change Pat to Mia.",
+            "Could you replace the battery with a new one?", "Book a room. Change room to suite?",
+            "Red and red. Replace red with blue.", "I want blue and I need to change blue to red.",
+            "I chose blue. Please replace blue with green.",
+            "Order the book. Change book to something I can read.",
+            "We talked about opening a store. Delete the last word if you like.",
+            "It can be expensive. Please change that to something cheaper.", "I chose blue. Don't change blue to red.",
+            "Call Pat. Do you want to replace Pat with Tim?", "The words are “replace red with blue”.",
+            "Keep your notes. I had to delete the last sentence.", "Please delete the last word from the title.",
+            "Meet me. Delete the last six words.", "A cat sat. Replace at with on.",
+            "Call Bob. Bring coffee. Change Bob to Alex.", "Call Bob.\nChange Bob to Alex.",
+            "Make it blue. Replace blue with green if you like.", "We chose red. We can always change red to blue."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(text), text)
+        }
+    }
+
+    func testSequentialCommandsSurviveMissingSentenceBreaks() {
+        for (raw, expected) in [
+            ("Meet on Monday change Monday to Thursday change Thursday to Saturday", "Meet on Saturday."),
+            ("Call Lee after work replace Lee with Pat change Pat to Lee Ann", "Call Lee Ann after work."),
+            ("Save the draft for Friday change Friday to Monday replace Monday with Tuesday", "Save the draft for Tuesday."),
+            ("We need bread and cheese replace bread with milk", "We need milk and cheese."),
+            ("Visit the museum tomorrow change museum to library", "Visit the library tomorrow."),
+            ("I packed a blue jacket. Correction, the gray jacket.", "I packed the gray jacket."),
+            ("OK, so, I will call later", "I will call later.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+        for literal in [
+            "The word change means replace.", "Could you change blue to green?",
+            "We bought bread and need to replace bread with milk.", "I said green. Change green to yellow if necessary.",
+            "We have a meeting on Tuesday. If you can, please change Tuesday to Friday.",
+            "We picked blue. Replace blue with red or change it later.",
+            "They chose red and blue. Change red to blue and green."
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(literal), literal)
+        }
+    }
+
+    func testSpokenCorrectionsKeepUnchangedDetails() {
+        for (spoken, expected) in [
+            ("Tell Lisa the train leaves at 2, sorry I meant Mira", "Tell Mira the train leaves at 2."),
+            ("Meet me at River Park after dinner. I meant South Station.", "Meet me at South Station after dinner."),
+            ("Send the note to Adam this evening. Sorry, that should be Chris.", "Send the note to Chris this evening."),
+            ("I will call on August 2 at 3 PM, I mean August 9.", "I will call on August 9 at 3 PM."),
+            ("Call on Thursday at noon. I meant Saturday, not Thursday.", "Call on Saturday at noon."),
+            ("Take the orange box by the door, I meant the blue box.", "Take the blue box by the door."),
+            ("I ordered the soup, no sorry, the salad.", "I ordered the salad."),
+            ("I paid $60, no, 65.", "I paid $65."),
+            ("Set it to 35%, correction 45.", "Set it to 45%."),
+            ("We need to think about the we need to think about the cost.", "We need to think about the cost.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(spoken), expected, spoken)
+        }
     }
 
     func testRamblerSpokenRepairsSurviveAutomaticPunctuation() {
@@ -5597,6 +6024,292 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(controller.mode, .smart)
         keyboard.cancelDictation()
     }
+
+    @MainActor
+    func testPromptFeedbackRegressionsFormattingBoundariesAndTechnicals() {
+        // Preamble followed by fenced body AND preamble inside fenced body (both final and streaming).
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Sure, here is your letter:\n```text\nHi,\n\nSorry I was late.\n```"),
+            "Hi,\n\nSorry I was late."
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("```text\nSure, here is a draft:\nHello world.\n```"),
+            "Hello world."
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.formatStreaming("Sure, here is a draft:\n```text\nHello"),
+            "Hello"
+        )
+        // Legitimate authored headings must not be mistaken for assistant preambles.
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Here are my priorities:\n\nFinish the report."),
+            "Here are my priorities:\n\nFinish the report."
+        )
+
+        // Word-boundary enforcement for beforeCursor and afterCursor echo stripping.
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Careful handling", beforeCursor: "Car\n\n"),
+            "Careful handling"
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("There are several options.", beforeCursor: "The "),
+            "There are several options."
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format(
+                "Avoid distraction",
+                context: DictationCleanupContext(afterCursor: "action")
+            ),
+            "Avoid distraction"
+        )
+
+        // Clean/Raw multiline mid-sentence insertion still lowercases when preserveLeadingCase is false.
+        XCTAssertEqual(
+            DictationInsertionFormatter.format(
+                "We should go.\nTomorrow works too.",
+                context: DictationCleanupContext(beforeCursor: "I think"),
+                preserveLeadingCase: false
+            ),
+            " we should go.\nTomorrow works too."
+        )
+
+        // Standalone greeting shortcut triggers only when cursor is directly after the greeting, not mid-body.
+        XCTAssertEqual(
+            DictationInsertionFormatter.format(
+                "the webhook failed",
+                context: DictationCleanupContext(beforeCursor: "Hi Alex,\n\nWe paused because ")
+            ),
+            "the webhook failed"
+        )
+        XCTAssertEqual(
+            DictationInsertionFormatter.format(
+                "I'm running late.",
+                context: DictationCleanupContext(beforeCursor: "Hi Alex,")
+            ),
+            "\n\nI'm running late."
+        )
+
+        // Compound versions normalize cleanly; decimal versions stay intact without partial mangling.
+        XCTAssertEqual(PromptContextResolver.normalizeSpokenTechnicals("iOS twenty six"), "iOS 26")
+        XCTAssertEqual(PromptContextResolver.normalizeSpokenTechnicals("iOS eighteen point four"), "iOS eighteen point four")
+
+        // Independent negative clause after comma+sorry+day is NOT mistaken for a day repair.
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Let's meet Tuesday, sorry Wednesday doesn't work."),
+            "Let's meet Tuesday, sorry Wednesday doesn't work."
+        )
+
+        // Prewarm and generation share identical guardrail selection.
+        let convCtx = DictationCleanupContext(conversation: ConversationSnapshot(kind: .message, recipients: ["Alex"]))
+        let convPlan = PromptContextResolver.resolve(rawPrompt: "on my way", context: convCtx)
+        XCTAssertTrue(DictationCleaner.usesPermissiveGuardrails(plan: convPlan, context: convCtx))
+        let plainCtx = DictationCleanupContext()
+        let plainPlan = PromptContextResolver.resolve(rawPrompt: "write a note", context: plainCtx)
+        XCTAssertFalse(DictationCleaner.usesPermissiveGuardrails(plan: plainPlan, context: plainCtx))
+    }
+
+    @MainActor
+    func testPromptControllerClearsLastPromptPreservesVariationAndCancelsRegenerateSynchronously() async throws {
+        final class MockEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            func start(input: SpeechInput) async throws {
+                onUpdate?(SpeechTranscriptUpdate(finalizedText: "", volatileText: "write a note", audioLevel: 0.4))
+            }
+            func finish() async -> String { "write a note" }
+            func cancel() {}
+        }
+
+        final class MockCleaner: DictationTextRefining, @unchecked Sendable {
+            private let lock = NSLock()
+            var supportsLocalLLM: Bool { true }
+            var availability: LocalLanguageModelAvailability = .available
+            var promptModelAvailability: LocalLanguageModelAvailability { lock.withLock { availability } }
+            var failNext = false
+            var delayMs: UInt64 = 0
+            var variations = [Bool]()
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                DictationCleanupResult(text: raw, raw: raw, usedLocalLLM: false)
+            }
+            func generate(fromPrompt rawPrompt: String, context: DictationCleanupContext, variation: Bool, onPartial: (@Sendable (String) -> Void)?) async throws -> DictationCleanupResult {
+                let (shouldFail, delay) = lock.withLock { () -> (Bool, UInt64) in
+                    variations.append(variation)
+                    let f = failNext
+                    failNext = false
+                    return (f, delayMs)
+                }
+                if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                if shouldFail { throw DictationPromptError.timedOut }
+                return DictationCleanupResult(text: variation ? "Variant" : "Initial", raw: rawPrompt, usedLocalLLM: true)
+            }
+        }
+
+        let engine = MockEngine()
+        let cleaner = MockCleaner()
+        let controller = DictationController(engine: engine, cleaner: cleaner)
+
+        // 1. Failing a Rewrite and calling retryPrompt preserves variation == true.
+        cleaner.failNext = true
+        let errExp = expectation(description: "rewrite timed out")
+        controller.onStateChange = { state in
+            if case .error(_, _, .retryPrompt) = state { errExp.fulfill() }
+        }
+        controller.regenerate(rawPrompt: "write a note", context: DictationCleanupContext(), variation: true)
+        // State transitions to .generating synchronously before the async task executes.
+        if case .generating(let prompt, _) = controller.state {
+            XCTAssertEqual(prompt, "write a note")
+        } else {
+            XCTFail("Expected synchronous .generating state, got \(controller.state)")
+        }
+        await fulfillment(of: [errExp], timeout: 5)
+
+        let deliveredExp = expectation(description: "rewrite retry succeeded")
+        var delivered: DictationController.Delivery?
+        controller.onDeliver = {
+            delivered = $0
+            deliveredExp.fulfill()
+        }
+        controller.retryPrompt()
+        await fulfillment(of: [deliveredExp], timeout: 5)
+        XCTAssertEqual(delivered?.cleanedText, "Variant")
+        XCTAssertEqual(cleaner.variations, [true, true])
+
+        // 2. Starting a new recording clears lastPrompt so .modelNotReady offers .retry (not .retryPrompt).
+        cleaner.availability = .modelNotReady
+        controller.start(input: .app, mode: .prompt, context: DictationCleanupContext())
+        if case let .error(_, _, action) = controller.state {
+            XCTAssertEqual(action, .retry)
+        } else {
+            XCTFail("Expected .modelNotReady error with .retry action, got \(controller.state)")
+        }
+
+        // 3. Calling regenerate() then cancel() immediately leaves controller .idle with zero deliveries.
+        cleaner.availability = .available
+        cleaner.delayMs = 40
+        var lateDeliveries = 0
+        controller.onDeliver = { _ in lateDeliveries += 1 }
+        controller.regenerate(rawPrompt: "write a note", context: DictationCleanupContext(), variation: true)
+        controller.cancel()
+        XCTAssertEqual(controller.state, .idle)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(lateDeliveries, 0)
+    }
+
+    @MainActor
+    func testKeyboardViewRewritePreservesDraftOnFailureCancelAndDropsStaleSelectionEdit() async throws {
+        final class MockEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var started: XCTestExpectation?
+            var transcript = "make this friendlier"
+            func start(input: SpeechInput) async throws {
+                onUpdate?(SpeechTranscriptUpdate(finalizedText: "", volatileText: transcript, audioLevel: 0.4))
+                started?.fulfill()
+            }
+            func finish() async -> String { transcript }
+            func cancel() {}
+        }
+
+        final class ControlledCleaner: DictationTextRefining, @unchecked Sendable {
+            private let lock = NSLock()
+            var supportsLocalLLM: Bool { true }
+            var promptModelAvailability: LocalLanguageModelAvailability { .available }
+            var failNext = false
+            var delayMs: UInt64 = 0
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                DictationCleanupResult(text: raw, raw: raw, usedLocalLLM: false)
+            }
+            func generate(fromPrompt rawPrompt: String, context: DictationCleanupContext, variation: Bool, onPartial: (@Sendable (String) -> Void)?) async throws -> DictationCleanupResult {
+                let (shouldFail, delay) = lock.withLock { () -> (Bool, UInt64) in
+                    let f = failNext
+                    failNext = false
+                    return (f, delayMs)
+                }
+                if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                if shouldFail { throw DictationPromptError.timedOut }
+                return DictationCleanupResult(text: variation ? "Rewritten draft." : "Original draft.", raw: rawPrompt, usedLocalLLM: true)
+            }
+        }
+
+        func findControl<T: UIView>(_ type: T.Type, id: String, in view: UIView) -> T? {
+            if let match = view as? T, match.accessibilityIdentifier == id { return match }
+            for child in view.subviews {
+                if let match = findControl(type, id: id, in: child) { return match }
+            }
+            return nil
+        }
+
+        func findButton(label: String, in view: UIView) -> UIButton? {
+            if let button = view as? UIButton, !button.isHidden, button.accessibilityLabel == label { return button }
+            for child in view.subviews {
+                if let match = findButton(label: label, in: child) { return match }
+            }
+            return nil
+        }
+
+        let engine = MockEngine()
+        let cleaner = ControlledCleaner()
+        let controller = DictationController(engine: engine, cleaner: cleaner)
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 260),
+            userDictionary: .shared,
+            dictation: controller,
+            loadPreferences: { KeyboardPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        // Generate initial draft.
+        let started = expectation(description: "started")
+        engine.started = started
+        keyboard.startDictation(mode: .prompt)
+        await fulfillment(of: [started], timeout: 5)
+        let panel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        let action = try XCTUnwrap(findControl(UIButton.self, id: "dictation.action", in: panel))
+        action.sendActions(for: .touchUpInside)
+        for _ in 0..<40 where host.beforeCursor != "Original draft." {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(host.beforeCursor, "Original draft.")
+
+        // 1. Trigger Rewrite when model times out: original draft MUST stay intact in the field!
+        cleaner.failNext = true
+        let rewrite = try XCTUnwrap(findButton(label: "Rewrite with model", in: keyboard))
+        rewrite.sendActions(for: .touchUpInside)
+        for _ in 0..<40 {
+            if case .error = controller.state { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(host.beforeCursor, "Original draft.")
+
+        // 2. Tap Cancel on the failed Rewrite: draft stays intact AND post-actions return.
+        let rewritePanel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        let cancel = try XCTUnwrap(findControl(UIButton.self, id: "dictation.cancel", in: rewritePanel))
+        cancel.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Original draft.")
+        XCTAssertNotNil(findButton(label: "Rewrite with model", in: keyboard))
+
+        // 3. Stale selection edit: if user clears selection during async generation, insertion is skipped cleanly.
+        host.beforeCursor = "Keep me. "
+        host.selectedText = "Old text"
+        host.hasSelection = true
+        cleaner.delayMs = 50
+        let startedSel = expectation(description: "started selection")
+        engine.started = startedSel
+        keyboard.startDictation(mode: .prompt)
+        await fulfillment(of: [startedSel], timeout: 5)
+        let selPanel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        let selAction = try XCTUnwrap(findControl(UIButton.self, id: "dictation.action", in: selPanel))
+        selAction.sendActions(for: .touchUpInside)
+        // User moves cursor / clears selection while model is generating.
+        host.selectedText = nil
+        host.hasSelection = false
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(host.beforeCursor, "Keep me. ")
+    }
 }
 
 final class ContextualPredictionTests: XCTestCase {
@@ -6101,8 +6814,254 @@ final class ContextualPredictionTests: XCTestCase {
     }
 
     @MainActor
+    func testDroppedLettersAndContextualAlternatives() throws {
+        let engine = Completions()
+        func context(_ text: String) throws -> WordContext {
+            try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+        }
+        for (text, expected) in [
+            ("I believe tht", "that"), ("I am gld", "glad"), ("I would hve", "have"),
+            ("do you knw", "know"), ("did you kow", "know"), ("what tme", "time"),
+            ("a football afn", "fan"), ("is thre", "there")
+        ] {
+            let ctx = try context(text)
+            XCTAssertEqual(engine.correction(for: ctx), expected, text)
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected, text)
+        }
+        // Even strong evidence for a different word shouldn't silently
+        // override a short real word or an accepted dictionary spelling.
+        for (text, expected) in [
+            ("I believe hat", "that"), ("they aer", "are"), ("who ate", "are"),
+            ("did you now", "know")
+        ] {
+            let ctx = try context(text)
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(strip.words.dropFirst().contains(expected), "\(text) → \(strip.words)")
+            XCTAssertNil(strip.autoCorrectIndex, text)
+            XCTAssertNil(engine.correction(for: ctx), text)
+        }
+        for text in ["a red hat", "I just ate", "use git", "I sent the PDF", "I am Gld", "I use ssh"] {
+            XCTAssertNil(engine.correction(for: try context(text)), text)
+        }
+    }
+
+    @MainActor
+    func testMistypedPrefixesStillOfferTheIntendedWord() throws {
+        let engine = Completions()
+        for (before, expected) in [
+            ("see you tomro", "tomorrow"), ("I was thikn", "thinking"),
+            ("Looking forwra", "forward"), ("happy brith", "birthday"),
+            ("Tomro", "Tomorrow"), ("Becua", "Because"), ("Zorgblat recie", "receive"),
+            ("123 tomro", "tomorrow"), ("👍 tomro", "tomorrow"),
+            ("123 tmor", "tomorrow"), ("👍 tmoor", "tomorrow"),
+            ("123 countir", "countries"), ("123 teyr", "they're")
+        ] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            for auto in [true, false] {
+                let strip = engine.suggestions(for: context, autoCorrect: auto)
+                XCTAssertTrue(strip.words.dropFirst().contains(expected), "\(before) → \(strip.words)")
+                XCTAssertNotEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected)
+            }
+        }
+    }
+
+    @MainActor
+    func testMistypedCompletionAcceptsOneMoreTap() async throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "See you "
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func type(_ text: String) throws {
+            for ch in text {
+                let button = try XCTUnwrap(buttons.first { $0.key == .text(String(ch)) })
+                button.onPress?(button.key, nil)
+            }
+        }
+        func displayTomorrow(preceding: String = "See you ") async throws -> UIButton {
+            host.beforeCursor = preceding
+            host.documentIdentifier = UUID()
+            keyboard.startEditing()
+            try type("tomro")
+            await bar.pendingUpdate()
+            return try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
+        }
+
+        // An explicit move is a new edit even if both context windows
+        // happen to show identical text at the new location.
+        let dragged = try await displayTomorrow()
+        let space = try XCTUnwrap(buttons.first { $0.key == .space })
+        space.onMoveCursor?(1)
+        dragged.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        host.beforeCursor = "See you tomro"
+        keyboard.startEditing()
+        await bar.pendingUpdate()
+        let jumped = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "tomorrow" })
+        keyboard.sync(cursorMoved: true)
+        jumped.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let editorJump = try await displayTomorrow()
+        keyboard.cursorDidMove()
+        editorJump.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        // The last tap may never generate a selection callback. An
+        // unattributed notification is a move even if the windows match.
+        let unacknowledged = try await displayTomorrow()
+        keyboard.selectionDidChange(duringKeyboardEdit: false)
+        unacknowledged.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let differentField = try await displayTomorrow()
+        host.documentIdentifier = UUID()
+        host.beforeCursor = "See you tomror"
+        differentField.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomror")
+
+        let externalEdit = try await displayTomorrow()
+        host.beforeCursor = "See you tomror"
+        externalEdit.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomror")
+
+        let sameSpelling = try await displayTomorrow()
+        host.documentIdentifier = UUID()
+        sameSpelling.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomro")
+
+        let option = try await displayTomorrow()
+        try type("r")
+        option.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "See you tomorrow ")
+
+        // One more tap clips the first visible word, changing nearbyWords
+        // without changing the edit. The app host can expose this window.
+        let longPrefix = String(repeating: "Earlier. ", count: 12) + "Unique. See you "
+        host.contextLimit = "Unique. See you tomro".count
+        let clipped = try await displayTomorrow(preceding: longPrefix)
+        try type("r")
+        keyboard.selectionDidChange(duringKeyboardEdit: true)
+        clipped.sendActions(for: .touchUpInside)
+        host.contextLimit = nil
+        XCTAssertEqual(host.beforeCursor, longPrefix + "tomorrow ")
+
+        let apostropheKey = try XCTUnwrap(buttons.first { $0.key == .text("c") })
+        for mark in ["'", "’"] {
+            host.beforeCursor = "I "
+            keyboard.startEditing()
+            try type("don")
+            await bar.pendingUpdate()
+            let suggestion = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "don't" })
+            apostropheKey.onPress?(.text(mark), nil)
+            suggestion.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "I don't ")
+
+            let stale = try await displayTomorrow()
+            apostropheKey.onPress?(.text(mark), nil)
+            stale.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "See you tomro" + mark)
+        }
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrox", extending: "tomro"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("world", typed: "work", extending: "wor"))
+        for mark in ["'", "’"] {
+            XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomro" + mark, extending: "tomro"))
+            XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomo" + mark, extending: "tomo"))
+        }
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorow", extending: "tomroro"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "tomrorox", extending: "tomroro"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "tomorrro", extending: "tomorrr"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("couldn't've", typed: "couldn'tv", extending: "couldn't"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("couldn't've", typed: "couldnt’v", extending: "couldnt"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("couldn't've", typed: "could'ntv", extending: "could"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("you don't", typed: "youdo'nt"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "don’t", extending: "don"))
+        XCTAssertTrue(Completions.matchesTypedPrefix("don't", typed: "dont", extending: "don"))
+    }
+
+    func testNextWordLimitsPreserveOrderingAcrossBothSidesOfTheCursor() {
+        let model = ContextLanguageModel.shared
+        for (before, after) in [("how are ", ""), ("the ", ""), ("I ", " to go"), ("Zorgblat ", " much")] {
+            let context = SurroundingContext.extract(before: before, after: after)
+            let ranked = model.nextWordPredictions(in: context, limit: 50)
+            XCTAssertFalse(ranked.isEmpty)
+            XCTAssertEqual(Set(ranked).count, ranked.count)
+            for limit in [0, 1, 3, 12, 20] {
+                XCTAssertEqual(model.nextWordPredictions(in: context, limit: limit), Array(ranked.prefix(limit)))
+            }
+        }
+    }
+
+    @MainActor
+    func testAlternativesUseRightContextAfterClauseBreak() throws {
+        let engine = Completions()
+        for punctuation in [",", ":"] {
+            let before = "Okay" + punctuation + " ate"
+            let ctx = try XCTUnwrap(WordContext(before: before, after: " you", selected: false, shift: .off))
+            XCTAssertTrue(engine.suggestions(for: ctx).contains("are"))
+            XCTAssertNil(engine.correction(for: ctx))
+            let alone = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            XCTAssertFalse(engine.suggestions(for: alone).contains("are"))
+        }
+    }
+
+    func testTypoIndexOnlyChargesAcceptedDistinctCandidates() {
+        let lexicon = SwipeLexicon("tulips\ntunnel\ntomatillo\ntomorrow\ntomorrows\nthey're")
+        var visited = [String]()
+        let matches = lexicon.typoCompletions(for: "tmor", limit: 1) { bare in
+            visited.append(bare)
+            return bare == "tomorrow" ? 0.72 : nil
+        }
+        XCTAssertEqual(matches.map(\.word), ["tomorrow"])
+        XCTAssertEqual(visited, ["tomorrow"])
+        let words = lexicon.typoCompletions(for: "tomo", limit: 2) { bare in
+            bare.hasPrefix("tomor") ? 0.3 : nil
+        }
+        XCTAssertEqual(words.map(\.word), ["tomorrow", "tomorrows"])
+        let contraction = lexicon.typoCompletions(for: "teyr", limit: 1) { $0 == "theyre" ? 0.72 : nil }
+        XCTAssertEqual(contraction.first?.word, "they're")
+    }
+
+    func testSpellingFilterRunsBeforeTwoSidedRanking() {
+        let model = ContextLanguageModel.shared
+        let context = SurroundingContext.extract(before: "I ", after: " the")
+        let all = model.nextWordPredictions(in: context, limit: 20)
+        let filtered = model.nextWordPredictions(in: context, limit: 1) { $0 == "understand" }
+        XCTAssertEqual(filtered, ["understand"])
+        XCTAssertFalse(all.prefix(1).contains("understand"))
+    }
+
+    func testPredictionBackoffRespectsTheWholePhrase() throws {
+        let model = ContextLanguageModel.shared
+        let start = SurroundingContext.extract(before: "I ", after: "")
+        XCTAssertTrue(model.nextWordPredictions(in: start, limit: 3).contains("think"))
+
+        let phrase = SurroundingContext.extract(before: "how are ", after: "")
+        let unknown = SurroundingContext.extract(before: "Zorgblat are ", after: "")
+        XCTAssertEqual(model.contextualFit(for: "not", in: unknown), model.bigramGain("are", "not"), accuracy: 1e-9)
+        XCTAssertLessThan(model.contextualFit(for: "not", in: phrase), model.contextualFit(for: "not", in: unknown))
+        XCTAssertEqual(model.nextWordPredictions(in: phrase, limit: 1), ["you"])
+
+        // A recorded pair can be discounted to zero. It must not acquire a
+        // part-of-speech bonus just because the remaining mass is small.
+        let afterAnd = SurroundingContext.extract(before: "And ", after: "")
+        XCTAssertGreaterThan(model.bigramGain("and", "addressed"), 0)
+        XCTAssertEqual(model.contextualFit(for: "addressed", in: afterAnd), 0, accuracy: 1e-9)
+    }
+
+    @MainActor
     func testConversationalCompletionsBeatWeakSpellingGuesses() throws {
         let engine = Completions()
+        let exact = try XCTUnwrap(WordContext(before: "as a quar", after: "", selected: false, shift: .off))
+        XCTAssertTrue(engine.suggestions(for: exact).contains("quarterback"))
+        let valid = try XCTUnwrap(WordContext(before: "perhaps a punt", after: "", selected: false, shift: .off))
+        XCTAssertFalse(engine.suggestions(for: valid).contains("punctuation"))
+
         for (before, expected) in [
             ("you shou", "should"), ("See you tomor", "tomorrow"), ("youv", "you've"),
             ("Theyr", "They're"), ("couldv", "could've"), ("Let’s m", "meet"),
@@ -6845,5 +7804,576 @@ final class KeyboardToolsTests: XCTestCase {
             XCTAssertFalse(TypingState.allowsClipboardHistory(contentType: type, isSecure: false))
         }
         XCTAssertTrue(TypingState.allowsClipboardHistory(contentType: nil, isSecure: false))
+    }
+
+    func testOneHandedPreferencePersistenceAndLegacyDecode() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.oneHanded, .off)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.off.shifted(by: -1), .left)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.left.shifted(by: -1), .left)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.left.shifted(by: 1), .off)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.off.shifted(by: 1), .right)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.right.shifted(by: 1), .right)
+        XCTAssertEqual(KeyboardPreferences.OneHanded.right.shifted(by: -1), .off)
+
+        prefs.oneHanded = .right
+        prefs.save(to: defaults)
+        XCTAssertEqual(KeyboardPreferences(defaults: defaults).oneHanded, .right)
+
+        prefs.oneHanded = .left
+        prefs.save(to: defaults)
+        XCTAssertEqual(KeyboardPreferences(defaults: defaults).oneHanded, .left)
+
+        let legacyJSON = """
+        {"height":"Standard","tools":"Toolbar","theme":"Adaptive","swipe":true,"autoCorrect":true,
+         "autoCapitalize":true,"doubleSpace":true,"numbers":true,"hints":true,"split":true,
+         "haptics":"Light","clicks":true,"keyPreview":true,"hold":"Normal"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertEqual(decoded.oneHanded, .off)
+    }
+
+    func testOneHandedLayoutGeometryAcrossWidthsAndTools() throws {
+        for width in [320.0, 375, 390, 402, 430, 466, 640, 669, 801, 951, 1024] {
+            let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
+            for tools in ToolPlacement.allCases {
+                for layer in [Layer.letters, .symbols, .more] {
+                    for mode in [KeyboardPreferences.OneHanded.left, .right] {
+                        let layout = KeyboardLayout(
+                            size: CGSize(width: width, height: height),
+                            layer: layer,
+                            showsGlobe: true,
+                            tools: tools,
+                            splitEnabled: true,
+                            oneHanded: mode
+                        )
+                        XCTAssertEqual(layout.activeOneHanded, mode)
+                        XCTAssertFalse(layout.split, "One-handed mode must not split at width \(width)")
+                        XCTAssertFalse(layout.atEdges, "One-handed mode must not place outer-edge tools at width \(width)")
+                        let content = layout.contentFrame
+                        XCTAssertLessThan(content.width, width)
+                        XCTAssertGreaterThanOrEqual(content.width, 264)
+                        if mode == .left {
+                            XCTAssertLessThanOrEqual(content.minX, 5.01)
+                        } else {
+                            XCTAssertGreaterThanOrEqual(content.maxX, width - 5.01)
+                        }
+
+                        let placements = layout.placements()
+                        XCTAssertEqual(placements.filter { $0.key == .space }.count, 1)
+                        XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 90,
+                                                    "Suggestions too narrow (\(layout.suggestionFrame.width)) at width \(width), tools \(tools), mode \(mode)")
+                        if width == 320 && tools == .toolbar {
+                            XCTAssertFalse(layout.usesToolbarTools, "320pt one-handed toolbar should move Paste/Voice inline to preserve suggestions")
+                            XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 106)
+                        }
+                        for item in placements {
+                            XCTAssertGreaterThanOrEqual(item.frame.minX, content.minX - 0.01)
+                            XCTAssertLessThanOrEqual(item.frame.maxX, content.maxX + 0.01)
+                            XCTAssertFalse(item.frame.intersects(layout.suggestionFrame))
+                        }
+
+                        let toolbarFrames = [
+                            layout.settingsFrame,
+                            layout.clipboardFrame,
+                            layout.emojiFrame,
+                            layout.suggestionFrame,
+                            layout.dismissFrame
+                        ]
+                        for frame in toolbarFrames {
+                            XCTAssertGreaterThanOrEqual(frame.minX, content.minX - 0.01)
+                            XCTAssertLessThanOrEqual(frame.maxX, content.maxX + 0.01)
+                        }
+                        for i in 0..<toolbarFrames.count {
+                            for j in (i + 1)..<toolbarFrames.count {
+                                XCTAssertFalse(toolbarFrames[i].intersects(toolbarFrames[j]),
+                                               "Toolbar overlap at width \(width), tools \(tools), mode \(mode)")
+                            }
+                        }
+
+                        let rail = try XCTUnwrap(layout.oneHandedRailFrames, "Missing side rail at width \(width)")
+                        let gutter = layout.oneHandedGutterFrame
+                        XCTAssertTrue(gutter.contains(rail.expand))
+                        XCTAssertTrue(gutter.contains(rail.switchSide))
+                        XCTAssertFalse(rail.expand.intersects(rail.switchSide))
+                        XCTAssertFalse(rail.expand.intersects(content))
+                        XCTAssertFalse(rail.switchSide.intersects(content))
+                        XCTAssertGreaterThanOrEqual(rail.expand.width, 44)
+                        XCTAssertGreaterThanOrEqual(rail.expand.height, 44)
+                        XCTAssertGreaterThanOrEqual(rail.switchSide.width, 44)
+                        XCTAssertGreaterThanOrEqual(rail.switchSide.height, 44)
+
+                        // On the unfolded iPhone Duo (801pt), both keyboard and side rail stay clear of the center fold.
+                        if width == 801 {
+                            let foldX = width / 2
+                            if mode == .left {
+                                XCTAssertLessThan(content.maxX, foldX)
+                                XCTAssertLessThan(rail.expand.maxX, foldX)
+                            } else {
+                                XCTAssertGreaterThan(content.minX, foldX)
+                                XCTAssertGreaterThan(rail.expand.minX, foldX)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSuggestionBarAdaptsVisibleSlotsToCompactWidth() async {
+        let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 140, height: 34))
+        var chosenIndex: Int?
+        var swipe = SwipeInsertion(words: ["hello", "helps", "heels"], before: nil, after: nil, shift: .off, selected: false)!
+        swipe.select(2)
+        bar.showSwipe(swipe) { chosenIndex = $0 }
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 3)
+
+        // Compact one-handed width (< 108 pt) caps at 2 readable slots while keeping selected index 2 visible.
+        bar.frame = CGRect(x: 0, y: 0, width: 96, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.0", "completion.2"])
+        bar.visibleButtons.last?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(chosenIndex, 2)
+
+        // Very narrow width (< 72 pt) shows 1 slot and keeps the selected item.
+        bar.frame = CGRect(x: 0, y: 0, width: 64, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.2"])
+
+        // Expanding back restores all 3 slots.
+        bar.frame = CGRect(x: 0, y: 0, width: 140, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 3)
+
+        // Pending autocorrection placed at index 2 stays visible in compact 2-slot and 1-slot modes
+        // while preserving its choice index and "Applied on space" hint.
+        var autoChoice: Int?
+        bar.frame = CGRect(x: 0, y: 0, width: 96, height: 34)
+        bar.display(["teh", "te", "the"], quoteFirst: true, autoCorrect: 2) { autoChoice = $0 }
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.0", "completion.2"])
+        XCTAssertEqual(bar.visibleButtons.last?.accessibilityHint, "Applied on space")
+        bar.visibleButtons.last?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(autoChoice, 2)
+
+        bar.frame = CGRect(x: 0, y: 0, width: 64, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.map(\.accessibilityIdentifier), ["completion.2"])
+        XCTAssertEqual(bar.visibleButtons.first?.accessibilityHint, "Applied on space")
+    }
+
+    @MainActor
+    func testToolbarSwipeShiftsOneHandedOneNotchAtATime() throws {
+        for width in [390.0, 801.0] {
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
+            keyboard.persistsPreferences = false
+            keyboard.applyTheme(.classic)
+            keyboard.layoutIfNeeded()
+            let recognizer = try XCTUnwrap(keyboard.toolbarSwipeRecognizer)
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Slow 18 pt horizontal thumb roll stays .possible while moving (never cancelling
+            // underlying toolbar/suggestion taps) and fails cleanly on release.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 1.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 118, y: 18), time: 1.25), .possible)
+            let shortEnd = recognizer.processEnded(at: CGPoint(x: 118, y: 18), time: 1.30)
+            XCTAssertEqual(shortEnd, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: shortEnd, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Slow 28 pt horizontal thumb roll (still inside buttons' 36 pt tracking tolerance)
+            // also stays .possible while moving and fails on release without cancelling taps.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 2.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 128, y: 19), time: 2.30), .possible)
+            let mediumEnd = recognizer.processEnded(at: CGPoint(x: 128, y: 19), time: 2.36)
+            XCTAssertEqual(mediumEnd, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: mediumEnd, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Diagonal / vertical-leaning drag fails without shifting.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 3.00)
+            let diagonalMove = recognizer.processMoved(to: CGPoint(x: 118, y: 38), time: 3.08)
+            XCTAssertEqual(diagonalMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: diagonalMove, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Deliberate drag right from center -> right-handed, and continuing the same gesture stays one notch.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 4.00)
+            let rightBegan = recognizer.processMoved(to: CGPoint(x: 144, y: 20), time: 4.10)
+            XCTAssertEqual(rightBegan, .began)
+            XCTAssertEqual(recognizer.direction, 1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: rightBegan, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+            let rightChanged = recognizer.processMoved(to: CGPoint(x: 220, y: 20), time: 4.20)
+            XCTAssertEqual(rightChanged, .changed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: rightChanged, direction: recognizer.direction))
+            let rightEnded = recognizer.processEnded(at: CGPoint(x: 220, y: 20), time: 4.25)
+            XCTAssertEqual(rightEnded, .ended)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: rightEnded, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+
+            // Swiping right again at the right edge fails without shifting.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 5.00)
+            let edgeMove = recognizer.processMoved(to: CGPoint(x: 150, y: 18), time: 5.10)
+            XCTAssertEqual(edgeMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: edgeMove, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .right)
+
+            // Deliberate drag left from right-handed -> back to center (one notch, never skipping to left).
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 220, y: 18), time: 6.00)
+            let centerBegan = recognizer.processMoved(to: CGPoint(x: 170, y: 18), time: 6.10)
+            XCTAssertEqual(centerBegan, .began)
+            XCTAssertEqual(recognizer.direction, -1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: centerBegan, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+            let centerChanged = recognizer.processMoved(to: CGPoint(x: 80, y: 18), time: 6.20)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: centerChanged, direction: recognizer.direction))
+            let centerEnded = recognizer.processEnded(at: CGPoint(x: 80, y: 18), time: 6.25)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: centerEnded, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Quick flick left from center -> left-handed on release.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 140, y: 18), time: 7.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 126, y: 19), time: 7.03), .possible)
+            let flickEnd = recognizer.processEnded(at: CGPoint(x: 114, y: 20), time: 7.06)
+            XCTAssertEqual(flickEnd, .recognized)
+            XCTAssertEqual(recognizer.direction, -1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: flickEnd, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .left)
+
+            // While a modal panel (Settings) is open, toolbar swipes fail without shifting.
+            keyboard.showSettings()
+            let modeWhenSettingsOpened = keyboard.preferences.oneHanded
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 8.00)
+            let blockedMove = recognizer.processMoved(to: CGPoint(x: 160, y: 18), time: 8.10)
+            XCTAssertEqual(blockedMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: blockedMove, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, modeWhenSettingsOpened)
+
+            // A second finger before recognition fails; a second finger after recognition cancels cleanly.
+            keyboard.startEditing()
+            keyboard.setOneHanded(.off)
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 9.00)
+            XCTAssertEqual(recognizer.processAdditionalTouch(), .failed)
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 9.50)
+            let beganForMulti = recognizer.processMoved(to: CGPoint(x: 144, y: 18), time: 9.55)
+            XCTAssertEqual(beganForMulti, .began)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: beganForMulti, direction: recognizer.direction))
+            let cancelledBySecondFinger = recognizer.processAdditionalTouch()
+            XCTAssertEqual(cancelledBySecondFinger, .cancelled)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: cancelledBySecondFinger, direction: recognizer.direction))
+            // Next swipe works cleanly (toolbarSwipeHandled was reset on .cancelled).
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 200, y: 18), time: 10.00)
+            let quickReturn = recognizer.processEnded(at: CGPoint(x: 170, y: 18), time: 10.05)
+            XCTAssertEqual(quickReturn, .recognized)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: quickReturn, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+        }
+    }
+
+    @MainActor
+    func testOneHandedSideRailControlsHitTestingAndPinchExit() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
+        keyboard.layoutIfNeeded()
+
+        let expandButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.expand" })
+        let switchButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.switch" })
+        XCTAssertTrue(expandButton.isHidden)
+        XCTAssertTrue(switchButton.isHidden)
+
+        // Dock to the right side.
+        keyboard.setOneHanded(.right)
+        keyboard.layoutIfNeeded()
+        XCTAssertFalse(expandButton.isHidden)
+        XCTAssertFalse(switchButton.isHidden)
+        XCTAssertEqual(switchButton.accessibilityLabel, "Move keyboard to left")
+
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let qButton = try XCTUnwrap(buttons.first { $0.key == .text("q") })
+        let pButton = try XCTUnwrap(buttons.first { $0.key == .text("p") })
+        XCTAssertGreaterThan(qButton.frame.minX, 400)
+
+        // Empty gutter taps at toolbar height, key-grid height, and bottom padding stay inert on keyboard.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: 18), with: nil) === keyboard)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: qButton.frame.midY), with: nil) === keyboard)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: 50, y: keyboard.bounds.maxY - 2), with: nil) === keyboard)
+
+        // Side-rail buttons receive direct hits cleanly.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: expandButton.frame.midX, y: expandButton.frame.midY), with: nil) === expandButton)
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: switchButton.frame.midX, y: switchButton.frame.midY), with: nil) === switchButton)
+
+        // Outer docked bezel beside P still rescues to P.
+        XCTAssertTrue(keyboard.hitTest(CGPoint(x: pButton.frame.maxX + 3, y: pButton.frame.midY), with: nil) === pButton)
+
+        // Two-finger spread on wide screen exits one-handed mode back to split mode.
+        XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+        XCTAssertTrue(keyboard.preferences.split)
+        XCTAssertTrue(expandButton.isHidden)
+        XCTAssertTrue(switchButton.isHidden)
+    }
+
+    @MainActor
+    func testKeyboardReusesKeyButtonsAcrossStartEditingAndResizes() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        let initialButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(initialButtons.count, 35)
+        let initialQ = try XCTUnwrap(initialButtons.first { $0.key == .text("q") })
+        let initialSpace = try XCTUnwrap(initialButtons.first { $0.key == .space })
+
+        // Repeated presentations should reuse the existing key buttons rather than churning glass views.
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let afterStart = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterStart.first { $0.key == .text("q") } === initialQ)
+        XCTAssertTrue(afterStart.first { $0.key == .space } === initialSpace)
+
+        // Adding the globe key or resizing across Duo widths should reuse unchanged buttons.
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+        let afterGlobe = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterGlobe.contains { $0.key == .globe })
+        XCTAssertTrue(afterGlobe.first { $0.key == .text("q") } === initialQ)
+
+        keyboard.frame = CGRect(x: 0, y: 0, width: 951, height: 255)
+        keyboard.setNeedsLayout()
+        keyboard.layoutIfNeeded()
+        let afterWide = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterWide.first { $0.key == .text("q") } === initialQ)
+        XCTAssertEqual(afterWide.filter { $0.key == .space }.count, 2)
+        XCTAssertTrue(afterWide.contains { $0 === initialSpace })
+
+        // Switching themes recreates only the paste button (whose UIPasteControl snapshots colors at init).
+        let pasteBeforeTheme = try XCTUnwrap(afterWide.first { $0.key == .paste })
+        let nextTheme: KeyboardPreferences.Theme = keyboard.preferences.theme == .adaptive ? .classic : .adaptive
+        keyboard.applyTheme(nextTheme)
+        keyboard.layoutIfNeeded()
+        let afterTheme = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterTheme.first { $0.key == .text("q") } === initialQ)
+        XCTAssertFalse(afterTheme.first { $0.key == .paste } === pasteBeforeTheme)
+    }
+
+    @MainActor
+    func testOffScreenMemoryWarningShedsKeysAndRecoversOnNextLayout() throws {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 466, height: 255))
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        XCTAssertGreaterThan(keyboard.subviews.compactMap { $0 as? KeyButton }.count, 35)
+
+        // While detached (window == nil), memory pressure sheds buttons and reloads cleanly on next layout.
+        keyboard.releaseCachedMemory()
+        XCTAssertTrue(keyboard.subviews.compactMap { $0 as? KeyButton }.isEmpty)
+
+        keyboard.startEditing()
+        keyboard.setNeedsLayout()
+        keyboard.layoutIfNeeded()
+        let recovered = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(recovered.count, 35)
+        XCTAssertTrue(recovered.allSatisfy { !$0.isHidden })
+    }
+
+    @MainActor
+    func testKeyboardViewControllerDidReceiveMemoryWarningBeforeLayout() {
+        let controller = KeyboardViewController()
+        controller.didReceiveMemoryWarning()
+        XCTAssertFalse(controller.isViewLoaded, "Memory warning before viewDidLoad should not force view creation")
+    }
+
+    @MainActor
+    func testDocumentIdentifierBridgesNilObjectiveCProxyWithoutCrashing() {
+        final class StubTextDocumentProxy: NSObject, UITextDocumentProxy {
+            var documentContextBeforeInput: String?
+            var documentContextAfterInput: String?
+            var selectedText: String?
+            var documentInputMode: UITextInputMode?
+            var documentIdentifier: UUID { UUID() }
+            nonisolated(unsafe) var stubIdentifier: NSUUID?
+            var hasText: Bool { false }
+            func adjustTextPosition(byCharacterOffset offset: Int) {}
+            func setMarkedText(_ markedText: String, selectedRange: NSRange) {}
+            func unmarkText() {}
+            func insertText(_ text: String) {}
+            func deleteBackward() {}
+
+            static let installNullableGetter: Void = {
+                let selector = #selector(getter: UITextDocumentProxy.documentIdentifier)
+                let block: @convention(block) (StubTextDocumentProxy) -> NSUUID? = { proxy in
+                    proxy.stubIdentifier
+                }
+                let imp = imp_implementationWithBlock(block)
+                class_replaceMethod(StubTextDocumentProxy.self, selector, imp, "@@:")
+            }()
+        }
+        _ = StubTextDocumentProxy.installNullableGetter
+
+        let proxy = StubTextDocumentProxy()
+        proxy.stubIdentifier = nil
+        XCTAssertNil(KeyboardViewController.documentIdentifier(from: proxy))
+
+        let expected = UUID()
+        proxy.stubIdentifier = expected as NSUUID
+        XCTAssertEqual(KeyboardViewController.documentIdentifier(from: proxy), expected)
+    }
+
+    @MainActor
+    func testKeyboardViewControllerDocumentIdentifierDoesNotCrashBeforeHostConnection() {
+        let controller = KeyboardViewController()
+        // A detached UIInputViewController uses an unpopulated _UITextDocumentInterface
+        // whose Objective-C documentIdentifier returns nil before host state arrives.
+        XCTAssertNil(controller.documentIdentifier)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
+    func testKeyboardViewControllerStartupAndTextDidChangeHandleNilDocumentIdentifier() {
+        let controller = KeyboardViewController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 393, height: 255)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        controller.endAppearanceTransition()
+        controller.textDidChange(nil)
+        controller.selectionDidChange(nil)
+        XCTAssertNil(controller.documentIdentifier)
+    }
+
+    @MainActor
+    func testKeyboardViewControllerMemoryWarningShedsOffScreenKeysAndRecovers() throws {
+        let controller = KeyboardViewController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 466, height: 255)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+
+        let keyboard = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? KeyboardView }.first)
+        let initialKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(initialKeys.count, 35)
+        XCTAssertTrue(initialKeys.allSatisfy { !$0.isHidden })
+
+        // Off-screen memory warning sheds keys; the next layout pass rebuilds them cleanly.
+        controller.didReceiveMemoryWarning()
+        XCTAssertTrue(keyboard.subviews.compactMap { $0 as? KeyButton }.isEmpty)
+
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        let restoredKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(restoredKeys.count, 35)
+        XCTAssertTrue(restoredKeys.allSatisfy { !$0.isHidden })
+
+        NotificationCenter.default.post(name: .NSExtensionHostWillResignActive, object: nil)
+        NotificationCenter.default.post(name: .NSExtensionHostDidBecomeActive, object: nil)
+        controller.view.layoutIfNeeded()
+        XCTAssertGreaterThan(keyboard.subviews.compactMap { $0 as? KeyButton }.count, 35)
+    }
+
+    @MainActor
+    func testOnScreenMemoryWarningKeepsKeyboardVisible() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 466, height: 255))
+        defer { window.isHidden = true }
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        let keyboard = KeyboardView(frame: window.bounds)
+        keyboard.host = host
+        window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+
+        let initialKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(initialKeys.count, 35)
+        XCTAssertTrue(initialKeys.allSatisfy { !$0.isHidden })
+
+        // An on-screen memory warning must keep the visible key grid intact.
+        keyboard.releaseCachedMemory()
+        let duringWarning = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertEqual(duringWarning.count, initialKeys.count)
+        XCTAssertTrue(duringWarning.allSatisfy { !$0.isHidden })
+
+        // Once detached from the window, memory pressure sheds off-screen keys and reattaching restores them.
+        keyboard.removeFromSuperview()
+        keyboard.releaseCachedMemory()
+        XCTAssertTrue(keyboard.subviews.compactMap { $0 as? KeyButton }.isEmpty)
+
+        window.addSubview(keyboard)
+        keyboard.setNeedsLayout()
+        keyboard.layoutIfNeeded()
+        let recoveredKeys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertGreaterThan(recoveredKeys.count, 35)
+        XCTAssertTrue(recoveredKeys.allSatisfy { !$0.isHidden })
+    }
+    #endif
+
+    @MainActor
+    func testDictationCancelReleasesPrewarmedSession() {
+        final class SpyCleaner: DictationTextRefining, @unchecked Sendable {
+            let lock = NSLock()
+            var releasedCount = 0
+            var supportsLocalLLM: Bool { true }
+            func prewarm() {}
+            func releasePrewarmedSession() { lock.withLock { releasedCount += 1 } }
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                DictationCleanupResult(text: raw, raw: raw, usedLocalLLM: false)
+            }
+        }
+        final class DummyEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            func start(input: SpeechInput) async throws {}
+            func finish() async -> String { "" }
+            func cancel() {}
+        }
+
+        let cleaner = SpyCleaner()
+        let controller = DictationController(engine: DummyEngine(), cleaner: cleaner)
+        controller.cancel()
+        XCTAssertEqual(cleaner.lock.withLock { cleaner.releasedCount }, 1)
+    }
+
+    func testPurgeableLexiconContextModelAndEmojiCatalogReloadCleanly() {
+        let contextBefore = SurroundingContext.extract(before: "", after: " you")
+        let nextBefore = ContextLanguageModel.shared.nextWordPredictions(in: contextBefore, limit: 5)
+        let swipeBefore = SwipeLexicon.shared.completions(forPrefix: "th", limit: 5)
+        let emojiBefore = EmojiCatalog.shared.search("monkey")
+
+        ContextLanguageModel.releaseSharedTransientMemory()
+        XCTAssertEqual(ContextLanguageModel.shared.nextWordPredictions(in: contextBefore, limit: 5), nextBefore)
+
+        SwipeLexicon.clearCache()
+        ContextLanguageModel.clearCache()
+        EmojiCatalog.clearCache()
+
+        XCTAssertEqual(ContextLanguageModel.shared.nextWordPredictions(in: contextBefore, limit: 5), nextBefore)
+        XCTAssertEqual(SwipeLexicon.shared.completions(forPrefix: "th", limit: 5).map(\.word), swipeBefore.map(\.word))
+        XCTAssertEqual(EmojiCatalog.shared.search("monkey"), emojiBefore)
     }
 }

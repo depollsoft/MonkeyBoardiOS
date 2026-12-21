@@ -1,8 +1,10 @@
 import UIKit
 
 final class KeyboardViewController: UIInputViewController, KeyboardHost {
-    private let keyboard = KeyboardView()
-    private var height: NSLayoutConstraint!
+    private lazy var keyboard = KeyboardView()
+    private var height: NSLayoutConstraint?
+    private var hasAppeared = false
+    private var applyingEdit = false
     private var cachedConversation: (docID: UUID?, snapshot: ConversationSnapshot?)?
 
     override func viewDidLoad() {
@@ -21,10 +23,11 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         hasDictationKey = false
         keyboard.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(keyboard)
-        height = view.heightAnchor.constraint(equalToConstant: 255)
-        height.priority = .defaultHigh
+        let heightConstraint = view.heightAnchor.constraint(equalToConstant: 255)
+        heightConstraint.priority = UILayoutPriority(999)
+        height = heightConstraint
         NSLayoutConstraint.activate([
-            height,
+            heightConstraint,
             keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             keyboard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             keyboard.topAnchor.constraint(equalTo: view.topAnchor),
@@ -41,41 +44,61 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasAppeared = true
+        keyboard.showsGlobe = needsInputModeSwitchKey
         keyboard.setClipboardActive(true)
     }
 
     @objc private func hostDidBecomeActive() {
-        if viewIfLoaded?.window != nil { keyboard.setClipboardActive(true) }
+        guard viewIfLoaded?.window != nil else { return }
+        applyKeyboardSize(keyboard.preferences)
+        updateAppearance()
+        keyboard.setClipboardActive(true)
+        keyboard.setNeedsLayout()
     }
 
     @objc private func hostWillResignActive() {
         cachedConversation = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelDictation()
+        keyboard.releaseTransientMemory()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         cachedConversation = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelDictation()
+        keyboard.releaseTransientMemory()
         super.viewWillDisappear(animated)
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        guard isViewLoaded else { return }
+        keyboard.releaseCachedMemory()
     }
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         applyKeyboardSize(keyboard.preferences)
-        keyboard.showsGlobe = needsInputModeSwitchKey
+        if hasAppeared {
+            keyboard.showsGlobe = needsInputModeSwitchKey
+        }
     }
 
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {
-        height.constant = KeyboardLayout.preferredHeight(
+        guard let height else { return }
+        let target = KeyboardLayout.preferredHeight(
             width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact,
             height: preferences.height, numberRow: preferences.numbers
         )
+        if height.constant != target {
+            height.constant = target
+        }
     }
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
-        if cachedConversation?.docID != textDocumentProxy.documentIdentifier {
+        if cachedConversation?.docID != documentIdentifier {
             cachedConversation = nil
         }
         updateAppearance()
@@ -83,14 +106,14 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     override func selectionDidChange(_ textInput: (any UITextInput)?) {
-        keyboard.sync(cursorMoved: true)
+        keyboard.selectionDidChange(duringKeyboardEdit: applyingEdit)
     }
 
     #if !targetEnvironment(macCatalyst)
     @available(iOS 18.4, *)
     override func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {
         cachedConversation = (
-            docID: textDocumentProxy.documentIdentifier,
+            docID: documentIdentifier,
             snapshot: context.flatMap(Self.makeConversationSnapshot(from:))
         )
     }
@@ -104,7 +127,21 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
     }
 
-    var documentIdentifier: UUID? { textDocumentProxy.documentIdentifier }
+    var documentIdentifier: UUID? {
+        Self.documentIdentifier(from: textDocumentProxy)
+    }
+
+    static func documentIdentifier(from proxy: any UITextDocumentProxy) -> UUID? {
+        // UIKit declares documentIdentifier as nonnull, but _UITextDocumentInterface
+        // can return nil at runtime during startup or textDidChange. Direct property
+        // access traps in UUID._unconditionallyBridgeFromObjectiveC(_:).
+        let selector = #selector(getter: UITextDocumentProxy.documentIdentifier)
+        guard proxy.responds(to: selector),
+              let raw = proxy.perform(selector)?.takeUnretainedValue() else {
+            return nil
+        }
+        return (raw as? NSUUID) as UUID?
+    }
     var beforeCursor: String? { textDocumentProxy.documentContextBeforeInput }
     var afterCursor: String? { textDocumentProxy.documentContextAfterInput }
     var selectedText: String? { textDocumentProxy.selectedText }
@@ -133,12 +170,13 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
         #if !targetEnvironment(macCatalyst)
         if #available(iOS 18.4, *) {
-            if let cached = cachedConversation, cached.docID == textDocumentProxy.documentIdentifier {
+            let currentDocID = documentIdentifier
+            if let cached = cachedConversation, cached.docID == currentDocID {
                 return cached.snapshot
             }
             if let live = textDocumentProxy.conversationContext ?? nil {
                 let snapshot = Self.makeConversationSnapshot(from: live)
-                cachedConversation = (docID: textDocumentProxy.documentIdentifier, snapshot: snapshot)
+                cachedConversation = (docID: currentDocID, snapshot: snapshot)
                 return snapshot
             }
         }
@@ -234,6 +272,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var smartPeriod: Bool { allowsCorrection && !hasSelection }
 
     func apply(_ edit: TypingState.Edit) {
+        applyingEdit = true
+        defer { applyingEdit = false }
         let proxy = textDocumentProxy
         switch edit {
         case let .insert(text): proxy.insertText(text)

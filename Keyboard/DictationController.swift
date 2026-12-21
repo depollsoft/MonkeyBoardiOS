@@ -82,7 +82,11 @@ final class DictationController {
 
         /// Formats cleaned and raw text against the live cursor context right at insertion time.
         @MainActor
-        func formatted(for context: DictationCleanupContext) -> (inserted: String, raw: String) {
+        func formatted(
+            for context: DictationCleanupContext,
+            isReplacingSelection: Bool? = nil
+        ) -> (inserted: String, raw: String) {
+            let replacing = isReplacingSelection ?? (replacedSelection != nil)
             let preserveCase: Bool
             if mode == .prompt {
                 let plan = PromptContextResolver.resolve(rawPrompt: rawText, context: context)
@@ -94,12 +98,12 @@ final class DictationController {
                 cleanedText,
                 context: context,
                 preserveLeadingCase: preserveCase,
-                isReplacingSelection: replacedSelection != nil
+                isReplacingSelection: replacing
             )
             let formattedRaw = DictationInsertionFormatter.format(
                 RuleBasedDictationCleaner.cleanVerbatim(rawText, sentenceStart: context.isSentenceStart),
                 context: context,
-                isReplacingSelection: replacedSelection != nil
+                isReplacingSelection: replacing
             )
             return (formattedCleaned, formattedRaw)
         }
@@ -123,7 +127,7 @@ final class DictationController {
     private var context = DictationCleanupContext()
     private var testTranscript: String?
     private var isAppPreview = false
-    private var lastPrompt: (raw: String, context: DictationCleanupContext)?
+    private var lastPrompt: (raw: String, context: DictationCleanupContext, variation: Bool)?
     private var generationToken: UInt64 = 0
 
     init(
@@ -184,6 +188,7 @@ final class DictationController {
 
     func start(input: SpeechInput, mode: DictationCleanupMode, context: DictationCleanupContext) {
         if state != .idle { cancel() }
+        self.lastPrompt = nil
         self.mode = mode
         self.context = context
         if case .app = input {
@@ -260,7 +265,7 @@ final class DictationController {
                     self.state = .idle
                     return
                 }
-                self.lastPrompt = (raw: trimmed, context: capturedContext)
+                self.lastPrompt = (raw: trimmed, context: capturedContext, variation: false)
                 await self.executePromptGeneration(raw: trimmed, context: capturedContext, variation: false)
             }
             return
@@ -300,7 +305,7 @@ final class DictationController {
 
     func retryPrompt() {
         guard let saved = lastPrompt else { return }
-        regenerate(rawPrompt: saved.raw, context: saved.context, isAppPreview: isAppPreview, variation: false)
+        regenerate(rawPrompt: saved.raw, context: saved.context, isAppPreview: isAppPreview, variation: saved.variation)
     }
 
     func regenerate(
@@ -318,16 +323,20 @@ final class DictationController {
         self.isAppPreview = isAppPreview
         self.context = DictationCleanupContext()
         self.testTranscript = nil
-        self.lastPrompt = (raw: trimmed, context: context)
+        self.lastPrompt = (raw: trimmed, context: context, variation: variation)
 
         if let blocker = promptPrecheckError(for: context) {
             failPrompt(blocker)
             return
         }
 
+        generationToken &+= 1
+        let token = generationToken
+        state = .generating(prompt: trimmed, draft: "")
+
         work = Task { [weak self] in
-            guard let self else { return }
-            await self.executePromptGeneration(raw: trimmed, context: context, variation: variation)
+            guard !Task.isCancelled, let self, self.generationToken == token else { return }
+            await self.executePromptGeneration(raw: trimmed, context: context, variation: variation, token: token)
         }
     }
 
@@ -354,6 +363,7 @@ final class DictationController {
         testTranscript = nil
         lastPrompt = nil
         engine.cancel()
+        cleaner.releasePrewarmedSession()
         state = .idle
     }
 
@@ -378,10 +388,18 @@ final class DictationController {
     private func executePromptGeneration(
         raw: String,
         context: DictationCleanupContext,
-        variation: Bool
+        variation: Bool,
+        token existingToken: UInt64? = nil
     ) async {
-        generationToken &+= 1
-        let token = generationToken
+        guard !Task.isCancelled else { return }
+        let token: UInt64
+        if let existingToken {
+            guard generationToken == existingToken else { return }
+            token = existingToken
+        } else {
+            generationToken &+= 1
+            token = generationToken
+        }
         state = .generating(prompt: raw, draft: "")
 
         let replaced = context.selectedText.flatMap { $0.isEmpty ? nil : $0 }
