@@ -12,6 +12,35 @@ final class PhraseLearning {
     private var pendingSave: Task<Void, Never>?
     private var state = State()
     private(set) var enabled: Bool
+    private(set) var generation = 0
+
+    /// A keyboard owns its current run. Remember only a short suffix for new
+    /// matches and the positions and fingerprints needed to reverse older ones.
+    final class Input {
+        fileprivate var suffix = ""
+        fileprivate var contributions = [Contribution]()
+        fileprivate(set) var length = 0
+    }
+
+    fileprivate struct Contribution {
+        let offset: Int
+        let hash: Int
+        let fingerprint: Data
+
+        init(offset: Int, phrase: String) {
+            self.offset = offset
+            hash = phrase.hashValue
+            fingerprint = Self.fingerprint(for: phrase)
+        }
+
+        func matches(_ phrase: String) -> Bool {
+            phrase.hashValue == hash && Self.fingerprint(for: phrase) == fingerprint
+        }
+
+        private static func fingerprint(for phrase: String) -> Data {
+            Data(SHA256.hash(data: Data(phrase.utf8)).prefix(16))
+        }
+    }
 
     private struct State: Codable, Sendable {
         // One use is not enough to keep the words or suggest them.
@@ -28,23 +57,34 @@ final class PhraseLearning {
             counts = counts.mapValues { max(2, $0 / 2) }
         }
 
-        mutating func update(_ phrase: String, by delta: Int) {
-            if let count = counts[phrase], count + delta >= 2 {
-                counts[phrase] = min(255, count + delta)
-                return
-            }
-            let fingerprint = Data(SHA256.hash(data: Data(phrase.utf8)).prefix(16))
-            if counts.removeValue(forKey: phrase) != nil {
-                seenOnce.append(fingerprint)
+        mutating func record(_ phrase: String, fingerprint: Data) {
+            if let count = counts[phrase] {
+                counts[phrase] = min(255, count + 1)
             } else if let index = seenOnce.firstIndex(of: fingerprint) {
                 seenOnce.remove(at: index)
-                if delta > 0 {
-                    makeRoom()
-                    counts[phrase] = 2
-                }
-            } else if delta > 0 {
-                seenOnce.append(fingerprint)
+                makeRoom()
+                counts[phrase] = 2
+            } else {
+                rememberOnce(fingerprint)
             }
+        }
+
+        mutating func retract(_ entry: Contribution) {
+            if let index = seenOnce.firstIndex(of: entry.fingerprint) {
+                seenOnce.remove(at: index)
+            } else if let word = counts.keys.first(where: entry.matches),
+                      let count = counts[word] {
+                if count > 2 {
+                    counts[word] = count - 1
+                } else {
+                    counts.removeValue(forKey: word)
+                    rememberOnce(entry.fingerprint)
+                }
+            }
+        }
+
+        private mutating func rememberOnce(_ fingerprint: Data) {
+            seenOnce.append(fingerprint)
             if seenOnce.count > 2048 { seenOnce.removeFirst(256) }
         }
 
@@ -86,6 +126,7 @@ final class PhraseLearning {
         pendingSave = nil
         state = State()
         enabled = value
+        generation += 1
     }
 
     func flush() {
@@ -95,36 +136,44 @@ final class PhraseLearning {
         Self.writer.async { [state, url] in try? state.write(to: url) }
     }
 
-    /// Only the verified suffix typed by this keyboard enters this method.
-    /// Compare completed tokens on either side of the edit so undoing a
-    /// correction or deleting and retyping a space doesn't boost a phrase.
-    @discardableResult
-    func edit(_ typed: String, deleting: Int, inserting text: String) -> String {
-        let retained = String(typed.dropLast(deleting))
+    /// Each contribution belongs to its terminating delimiter. Revisit
+    /// punctuation when the next tap might turn it into part of an address.
+    func edit(_ input: Input = Input(), deleting count: Int = 0, inserting text: String) {
+        guard enabled, count <= input.length else { return }
+        let retained = String(input.suffix.dropLast(count))
         let updated = retained + text
-        // A period might become part of a domain on the next tap. Recheck
-        // the boundary on either side of the edit, including on backspace.
-        let extendsPunctuation = retained.last.map { ".,!?;:…".contains($0) } == true
-        let offset = retained.count - (extendsPunctuation ? 1 : 0)
-        let removed = Self.phrases(in: typed, after: offset)
-        let added = Self.phrases(in: updated, after: offset)
-        if enabled, removed != added {
-            for phrase in removed { state.update(phrase, by: -1) }
-            for phrase in added { state.update(phrase, by: 1) }
-            if storage != nil, pendingSave == nil {
-                pendingSave = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(2))
-                    if !Task.isCancelled { self?.flush() }
-                }
+        let punctuation = retained.last.map { ".,!?;:…".contains($0) } == true
+        let offset = retained.count - (punctuation ? 1 : 0)
+        let start = input.length - count - retained.count
+        var changed = false
+        while let last = input.contributions.last, last.offset >= start + offset {
+            state.retract(input.contributions.removeLast())
+            changed = true
+        }
+        // If the left edge clipped a word, skip it until the next space.
+        let skip = start == 0 ? 0 : updated.prefix(while: { !$0.isWhitespace }).count
+        for (index, phrase) in Self.phrases(in: String(updated.dropFirst(skip)), after: max(0, offset - skip)) {
+            let entry = Contribution(offset: start + skip + index, phrase: phrase)
+            state.record(phrase, fingerprint: entry.fingerprint)
+            input.contributions.append(entry)
+            changed = true
+        }
+        input.length = start + updated.count
+        input.suffix = String(updated.suffix(100))
+        // Bound undo memory separately from the text window and disk cache.
+        if input.contributions.count > 4096 { input.contributions.removeFirst(512) }
+        if changed, storage != nil, pendingSave == nil {
+            pendingSave = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { self?.flush() }
             }
         }
-        return updated
     }
 
-    private static func phrases(in text: String, after offset: Int) -> [String] {
+    private static func phrases(in text: String, after offset: Int) -> [(Int, String)] {
         let delimiters = " .,!?;:…\n"
         guard offset < text.count, text.dropFirst(offset).contains(where: delimiters.contains) else { return [] }
-        var result = [String]()
+        var result = [(Int, String)]()
         var words = [String]()
         var token = ""
         let characters = Array(text)
@@ -143,7 +192,7 @@ final class PhraseLearning {
                 words.append(word)
                 if index >= offset {
                     for length in [2, 3] where words.count >= length {
-                        result.append(words.suffix(length).joined(separator: " "))
+                        result.append((index, words.suffix(length).joined(separator: " ")))
                     }
                 }
             } else {

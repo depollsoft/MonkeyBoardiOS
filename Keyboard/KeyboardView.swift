@@ -106,7 +106,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     // Learning also works with Auto-Correction off and includes accepted
     // suggestions and swipes. It never authorizes a previous-word edit.
     private let phraseLearning: PhraseLearning
-    private var phraseRun: TypedRun?
+    private struct PhraseRun {
+        let input: PhraseLearning.Input
+        let document: UUID?
+        let beforeHash: Int
+        let generation: Int
+
+        func matches(before: String?, document: UUID?, generation: Int) -> Bool {
+            self.document == document && self.generation == generation && before?.hashValue == beforeHash
+        }
+    }
+    private var phraseRun: PhraseRun?
 
     // A visible suggestion can outlive a text or focus change. Preserve its
     // identity only across verified keystrokes in the same editing session.
@@ -1419,7 +1429,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         syncClipboard()
         validateTypedRun(in: host)
         if let run = phraseRun, !canLearn(in: host) ||
-            !run.matches(before: host.beforeCursor, document: host.documentIdentifier) {
+            !run.matches(before: host.beforeCursor, document: host.documentIdentifier, generation: phraseLearning.generation) {
             phraseRun = nil
         }
         let previous = state.shift
@@ -2132,26 +2142,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         phraseRun = nil
         apply()
         guard canLearn(in: host), host.documentIdentifier == document,
-              let after = host.beforeCursor, after.hasSuffix(text),
-              (before.dropLast(count) + text).hasSuffix(after) else { return }
-        let typed: String
-        if let run, run.matches(before: before, document: document), count <= run.text.count {
-            typed = run.text
+              let after = host.beforeCursor, after.hasSuffix(text) else { return }
+        let expected = String(before.dropLast(count)) + text
+        // Deleting can reveal older host text on the left. Verify the entire
+        // overlap but never feed the newly exposed text into the learner.
+        let expanded = count > text.count && !expected.isEmpty && after.hasSuffix(expected)
+        guard !after.isEmpty || expected.isEmpty, expected.hasSuffix(after) || expanded else { return }
+        let input: PhraseLearning.Input
+        if let run, run.matches(before: before, document: document, generation: phraseLearning.generation),
+           count <= run.input.length {
+            input = run.input
         } else {
-            // Never adopt a partial word or previous words supplied by the host.
             guard count == 0, before.last?.isWhitespace != false else { return }
-            typed = ""
+            input = PhraseLearning.Input()
         }
-        var updated = phraseLearning.edit(typed, deleting: count, inserting: text)
-        // Keep only whole words still visible in a sliding host window.
-        let limit = min(100, after.count)
-        if updated.count > limit {
-            let window = updated.suffix(limit)
-            guard let start = window.firstIndex(where: \.isWhitespace) else { return }
-            updated = String(window[start...])
-        }
-        guard after.hasSuffix(updated) else { return }
-        phraseRun = TypedRun(text: updated, document: document, expectedBeforeHash: after.hashValue)
+        phraseLearning.edit(input, deleting: count, inserting: text)
+        phraseRun = PhraseRun(input: input, document: document, beforeHash: after.hashValue,
+                              generation: phraseLearning.generation)
     }
 
     private func recordTap(key: Key, edit: TypingState.Edit, at point: CGPoint?) {
@@ -2260,7 +2267,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func presentPanel(_ view: UIView) {
-        phraseRun = nil
         resetStrokes()
         buttons.forEach {
             $0.cancelAllTracking()

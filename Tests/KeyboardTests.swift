@@ -10082,10 +10082,10 @@ final class PhraseLearningTests: XCTestCase {
         let learning = try makeLearning()
         defer { try? learning.setEnabled(false) }
         let engine = Completions(phraseLearning: learning)
-        learning.edit("", deleting: 0, inserting: "Afternoon coffee break.")
+        learning.edit(inserting: "Afternoon coffee break.")
         XCTAssertEqual(learning.suggestions(for: try context("afternoon ")), [])
-        learning.edit("", deleting: 0, inserting: "afternoon coffee break ")
-        for _ in 0..<3 { learning.edit("", deleting: 0, inserting: "coffee shop ") }
+        learning.edit(inserting: "afternoon coffee break ")
+        for _ in 0..<3 { learning.edit(inserting: "coffee shop ") }
 
         XCTAssertEqual(engine.suggestions(for: try context("Afternoon ")).prefix(2), ["coffee", "coffee break"])
         XCTAssertEqual(engine.suggestions(for: try context("afternoon co")), ["co", "coffee", "coffee break"])
@@ -10099,14 +10099,14 @@ final class PhraseLearningTests: XCTestCase {
         XCTAssertEqual(learning.suggestions(for: try context("coffee break")), [])
 
         // Literal, personal completion and pending correction all fit in three slots.
-        for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "try tehran ") }
+        for _ in 0..<2 { learning.edit(inserting: "try tehran ") }
         let typo = try context("try teh")
         let result = engine.suggestions(for: typo, autoCorrect: true)
         XCTAssertEqual(result.words, ["teh", "the", "tehran"])
         XCTAssertEqual(result.autoCorrectIndex, 1)
         XCTAssertEqual(engine.correction(for: typo), "the")
 
-        for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "teh teh ") }
+        for _ in 0..<2 { learning.edit(inserting: "teh teh ") }
         let opening = try context("Teh")
         XCTAssertEqual(engine.suggestions(for: opening, autoCorrect: true).words, ["Teh", "The", "Teh teh"])
         XCTAssertEqual(engine.suggestions(for: opening, autoCorrect: false).words, ["Teh", "The", "Teh teh"])
@@ -10119,26 +10119,26 @@ final class PhraseLearningTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         defer { try? first.setEnabled(false) }
         let prefix = try context("purple ")
-        first.edit("", deleting: 0, inserting: "purple kayak ")
+        first.edit(inserting: "purple kayak ")
         XCTAssertEqual(first.suggestions(for: prefix), [])
         first.flush()
         let second = try makeLearning(at: url)
         XCTAssertTrue(second.enabled)
         XCTAssertNil(try Data(contentsOf: url).range(of: Data("kayak".utf8)))
-        second.edit("", deleting: 0, inserting: "Purple kayak!")
+        second.edit(inserting: "Purple kayak!")
         second.flush()
         let third = try makeLearning(at: url)
         XCTAssertEqual(third.suggestions(for: prefix), ["kayak"])
-        third.edit("", deleting: 0, inserting: "purple kayak ")
+        third.edit(inserting: "purple kayak ")
         third.flush()
-        third.edit("", deleting: 0, inserting: "purple kayak ")
+        third.edit(inserting: "purple kayak ")
         try third.setEnabled(false)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(third.suggestions(for: prefix), [])
 
         let disabled = try makeLearning(at: url)
         XCTAssertFalse(disabled.enabled)
-        for _ in 0..<2 { disabled.edit("", deleting: 0, inserting: "purple kayak ") }
+        for _ in 0..<2 { disabled.edit(inserting: "purple kayak ") }
         disabled.flush()
         XCTAssertEqual(disabled.suggestions(for: prefix), [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
@@ -10152,11 +10152,11 @@ final class PhraseLearningTests: XCTestCase {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let learning = try makeLearning(at: url)
         defer { try? learning.setEnabled(false) }
-        for _ in 0..<6 { learning.edit("", deleting: 0, inserting: "purple kayak ") }
+        for _ in 0..<6 { learning.edit(inserting: "purple kayak ") }
         let letters = Array("abcdefghijklmnopqrstuvwxyz")
         for index in 0..<520 {
             let suffix = String([letters[index / 26], letters[index % 26]])
-            for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "purple item" + suffix + " ") }
+            for _ in 0..<2 { learning.edit(inserting: "purple item" + suffix + " ") }
         }
         learning.flush()
         let restored = try makeLearning(at: url)
@@ -10173,20 +10173,22 @@ final class PhraseLearningTests: XCTestCase {
             for phrase in ["blue. boat ", "blue\nboat ", "blue, boat ", "blue boat@example.org ",
                            "blue boat.name@example.org ", "blue boat.example ", "blue #boat ",
                            "blue boat123 ", "blue boat_name ", "blue ofthe "] {
-                learning.edit("", deleting: 0, inserting: phrase)
+                learning.edit(inserting: phrase)
             }
-            learning.edit("", deleting: 0, inserting: "we’ll sail ")
+            learning.edit(inserting: "we’ll sail ")
         }
         XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
         XCTAssertEqual(learning.suggestions(for: try context("we'll ")), ["sail"])
         for _ in 0..<2 {
-            let domain = learning.edit("", deleting: 0, inserting: "blue boat.")
+            let domain = PhraseLearning.Input()
+            learning.edit(domain, inserting: "blue boat.")
             learning.edit(domain, deleting: 0, inserting: "org ")
         }
         XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
-        let run = learning.edit("", deleting: 0, inserting: "blue boat ")
-        let undone = learning.edit(run, deleting: 1, inserting: "")
-        learning.edit(undone, deleting: 0, inserting: ".")
+        let run = PhraseLearning.Input()
+        learning.edit(run, inserting: "blue boat ")
+        learning.edit(run, deleting: 1, inserting: "")
+        learning.edit(run, inserting: ".")
         XCTAssertEqual(learning.suggestions(for: try context("blue ")), [])
     }
 
@@ -10288,6 +10290,45 @@ final class PhraseLearningTests: XCTestCase {
         f.host.isSensitiveField = true
         f.keyboard.sync()
         XCTAssertTrue(f.bar.visibleButtons.isEmpty)
+    }
+
+    func testUndoSurvivesSlidingWindowsLongRunsAndSettings() throws {
+        for (limit, text, visitSettings) in [
+            (22, "during the long purple kayak ", false),
+            (0, "purple kayak " + String(repeating: "small boats drift gently ", count: 6), false),
+            (0, "purple kayak ", true)
+        ] {
+            let f = try Fixture(learning: makeLearning())
+            defer { try? f.learning.setEnabled(false) }
+            if limit > 0 { f.host.contextLimit = limit }
+            f.start()
+            let prefix = try context("purple ")
+            for _ in 0..<2 {
+                try f.type(text)
+                if visitSettings {
+                    f.keyboard.showSettings()
+                    let settings = try XCTUnwrap(f.keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+                    settings.onDone?()
+                }
+                for _ in text { try f.press(.backspace) }
+                XCTAssertEqual(f.host.beforeCursor, "")
+            }
+            try f.type("purple kayak ")
+            XCTAssertEqual(f.learning.suggestions(for: prefix), [], text)
+            try f.type("purple kayak ")
+            XCTAssertEqual(f.learning.suggestions(for: prefix).first, "kayak", text)
+        }
+    }
+
+    func testSwitchingLearningOffAndOnBreaksTheCurrentRun() throws {
+        let f = try Fixture(learning: makeLearning())
+        defer { try? f.learning.setEnabled(false) }
+        f.start()
+        try f.type("purple ")
+        try f.learning.setEnabled(false)
+        try f.learning.setEnabled(true)
+        try f.type("kayak purple kayak ")
+        XCTAssertEqual(f.learning.suggestions(for: try context("purple ")), [])
     }
 
     func testDeletingDoubleSpacePeriodRetractsPhrase() throws {
