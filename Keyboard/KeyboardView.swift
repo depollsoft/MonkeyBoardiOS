@@ -38,7 +38,10 @@ extension KeyboardHost {
 
 final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
     weak var host: KeyboardHost? {
-        didSet { applyTheme() }
+        didSet {
+            lastSyncedDocumentID = host?.documentIdentifier
+            applyTheme()
+        }
     }
     var enableInputClicksWhenVisible: Bool { preferences.clicks }
     var showsGlobe = false {
@@ -1239,6 +1242,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             lastSyncedDocumentID = host.documentIdentifier
             promptPreset = .auto
             pendingRewrite = nil
+            dictationInsertion = nil
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
         syncClipboard()
@@ -2298,6 +2302,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let context = dictationContext(for: host)
         let view = presentDictationPanel(mode: initialMode, previewContext: context)
         dictationDocumentID = host.documentIdentifier
+        lastSyncedDocumentID = host.documentIdentifier
         view.microphoneView.isHidden = host.isPreview
         dictation.start(
             input: host.isPreview ? .app : .keyboard(microphoneView: view.microphoneView, hasFullAccess: host.hasFullAccess),
@@ -2434,6 +2439,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let rewriteTarget = pendingRewrite
         pendingRewrite = nil
         guard let host, dictationDocumentID == host.documentIdentifier else { return }
+        lastSyncedDocumentID = host.documentIdentifier
 
         let usedPreset = delivery.promptPreset
         let hadSelection: Bool
