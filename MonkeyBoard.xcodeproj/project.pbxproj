@@ -122,6 +122,11 @@
 		7B0000030000000000000001 /* ItermColorSchemeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0030000000000000001 /* ItermColorSchemeService.swift */; };
 		7B0000030000000000000002 /* ItermColorSchemeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0030000000000000001 /* ItermColorSchemeService.swift */; };
 		7B0000040000000000000001 /* ThemeBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0040000000000000001 /* ThemeBrowserView.swift */; };
+		7B0000050000000000000001 /* AppThemeOverride.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0050000000000000001 /* AppThemeOverride.swift */; };
+		7B0000050000000000000002 /* AppThemeOverride.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0050000000000000001 /* AppThemeOverride.swift */; };
+		7B0000050000000000000003 /* AppThemeOverride.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0050000000000000001 /* AppThemeOverride.swift */; };
+		7B0000060000000000000001 /* KeyboardThemeIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0060000000000000001 /* KeyboardThemeIntents.swift */; };
+		7B0000060000000000000002 /* KeyboardThemeIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0060000000000000001 /* KeyboardThemeIntents.swift */; };
 		FB9EAE8BE864E55041407BAB /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 575DA5DC1870B0FDFE9A8107 /* PrivacyInfo.xcprivacy */; };
 		AACC00110022003300440002 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440001 /* ProAccess.swift */; };
 		AACC00110022003300440003 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440001 /* ProAccess.swift */; };
@@ -213,6 +218,8 @@
 		7B00F0020000000000000001 /* ThemeStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ThemeStore.swift; sourceTree = "<group>"; };
 		7B00F0030000000000000001 /* ItermColorSchemeService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ItermColorSchemeService.swift; sourceTree = "<group>"; };
 		7B00F0040000000000000001 /* ThemeBrowserView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ThemeBrowserView.swift; sourceTree = "<group>"; };
+		7B00F0050000000000000001 /* AppThemeOverride.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppThemeOverride.swift; sourceTree = "<group>"; };
+		7B00F0060000000000000001 /* KeyboardThemeIntents.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardThemeIntents.swift; sourceTree = "<group>"; };
 		D1C7F0050000000000000001 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F5F2E67FC97BE37420CDF040 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AACC00110022003300440001 /* ProAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProAccess.swift; sourceTree = "<group>"; };
@@ -297,6 +304,7 @@
 				BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */,
 				7B00F0010000000000000001 /* KeyboardTheme.swift */,
 				7B00F0020000000000000001 /* ThemeStore.swift */,
+				7B00F0050000000000000001 /* AppThemeOverride.swift */,
 				7B00F0030000000000000001 /* ItermColorSchemeService.swift */,
 				AACC00110022003300440001 /* ProAccess.swift */,
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
@@ -321,6 +329,7 @@
 				39B154558F403E2E4BF49261 /* Assets.xcassets */,
 				90D5BA610510ADA399E49F5A /* MonkeyBoardApp.swift */,
 				7B00F0040000000000000001 /* ThemeBrowserView.swift */,
+				7B00F0060000000000000001 /* KeyboardThemeIntents.swift */,
 				AACC00110022003300440008 /* ProView.swift */,
 				AACC00110022003300440005 /* ProStore.swift */,
 				8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */,
@@ -554,6 +563,7 @@
 				AACC00110022003300440009 /* ProView.swift in Sources */,
 				D7FC3F38B85BE042D36C5E88 /* MonkeyBoardApp.swift in Sources */,
 				7B0000040000000000000001 /* ThemeBrowserView.swift in Sources */,
+				7B0000060000000000000001 /* KeyboardThemeIntents.swift in Sources */,
 				375773DFD483DFEB63C1EF36 /* KeyButton.swift in Sources */,
 				810010D3E539D5FD25B804FB /* KeyboardLayout.swift in Sources */,
 				F870B9029264CCAA0B49AC5C /* KeyboardView.swift in Sources */,
@@ -565,6 +575,7 @@
 				38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */,
 				7B0000010000000000000001 /* KeyboardTheme.swift in Sources */,
 				7B0000020000000000000001 /* ThemeStore.swift in Sources */,
+				7B0000050000000000000001 /* AppThemeOverride.swift in Sources */,
 				7B0000030000000000000001 /* ItermColorSchemeService.swift in Sources */,
 				40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */,
 				40A1B2C3D4E5F60718293B01 /* PhraseLearning.swift in Sources */,
@@ -604,6 +615,8 @@
 				81ED621F054FF1CADED64D60 /* KeyboardSettings.swift in Sources */,
 				7B0000010000000000000002 /* KeyboardTheme.swift in Sources */,
 				7B0000020000000000000002 /* ThemeStore.swift in Sources */,
+				7B0000050000000000000002 /* AppThemeOverride.swift in Sources */,
+				7B0000060000000000000002 /* KeyboardThemeIntents.swift in Sources */,
 				7B0000030000000000000002 /* ItermColorSchemeService.swift in Sources */,
 				40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */,
 				40A1B2C3D4E5F60718293B02 /* PhraseLearning.swift in Sources */,
@@ -650,6 +663,7 @@
 				D3735F460C3755BD78C42E2E /* KeyboardSettings.swift in Sources */,
 				7B0000010000000000000003 /* KeyboardTheme.swift in Sources */,
 				7B0000020000000000000003 /* ThemeStore.swift in Sources */,
+				7B0000050000000000000003 /* AppThemeOverride.swift in Sources */,
 				40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */,
 				40A1B2C3D4E5F60718293B03 /* PhraseLearning.swift in Sources */,
 				C07E00010000000000000003 /* ContextModel.swift in Sources */,

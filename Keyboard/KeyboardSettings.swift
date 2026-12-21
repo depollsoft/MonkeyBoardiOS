@@ -327,9 +327,11 @@ final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
     var onDone: (() -> Void)?
     var onOpenThemeBrowser: (() -> Void)?
+    var onOverrideChange: (() -> Void)?
     private var preferences: KeyboardPreferences
     private let phraseLearning: PhraseLearning
     private let themeStore: ThemeStore
+    private let overrideStore: AppThemeOverrideStore
     private let preview: Bool
     private var appearance: KeyboardAppearance
     private let hasProAccess: Bool
@@ -357,12 +359,14 @@ final class KeyboardSettings: UIView {
         hasProAccess: Bool = true,
         phraseLearning: PhraseLearning = .shared,
         themeStore: ThemeStore = .shared,
+        overrideStore: AppThemeOverrideStore = .shared,
         appearance: KeyboardAppearance? = nil,
         appVersion: AppVersion = .current
     ) {
         self.preferences = preferences
         self.phraseLearning = phraseLearning
         self.themeStore = themeStore
+        self.overrideStore = overrideStore
         self.preview = preview
         self.appearance = appearance ?? KeyboardAppearance(style: preferences.theme)
         self.hasProAccess = hasProAccess
@@ -467,6 +471,11 @@ final class KeyboardSettings: UIView {
         if hasProAccess && tabs.selectedSegmentIndex == 3 {
             buildThemesPage()
         }
+    }
+
+    func refreshOverrides() {
+        guard hasProAccess, tabs.selectedSegmentIndex == 3 else { return }
+        buildThemesPage()
     }
 
     private func applyControlPalette() {
@@ -682,6 +691,51 @@ final class KeyboardSettings: UIView {
         }
 
         themeStore.reload()
+        overrideStore.reload()
+        if let activeOverride = overrideStore.activeOverride(for: currentStyle) {
+            let banner = UIStackView()
+            banner.axis = isAccessibilitySize ? .vertical : .horizontal
+            banner.alignment = isAccessibilitySize ? .fill : .center
+            banner.spacing = 8
+            banner.isLayoutMarginsRelativeArrangement = true
+            banner.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+            banner.layer.cornerRadius = 10
+            banner.layer.cornerCurve = .continuous
+            banner.backgroundColor = appearance.palette?.panelPillFill ?? .secondarySystemFill
+            banner.accessibilityIdentifier = "settings.themes.overrideBanner"
+
+            let themeName = activeOverride.displayThemeName { themeStore.theme(id: $0) }
+            let info = UILabel()
+            info.text = "Active override: \(themeName) (\(activeOverride.displaySourceName))"
+            info.font = .preferredFont(forTextStyle: .footnote)
+            info.adjustsFontForContentSizeCategory = true
+            info.numberOfLines = 0
+            info.textColor = appearance.palette?.panelPillText ?? .label
+            banner.addArrangedSubview(info)
+
+            let reset = UIButton(type: .system)
+            var resetConfig = UIButton.Configuration.plain()
+            resetConfig.title = "Reset"
+            resetConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
+            reset.configuration = resetConfig
+            reset.tintColor = appearance.palette?.accent ?? .monkeyTeal
+            reset.accessibilityIdentifier = "settings.themes.clearOverride"
+            reset.setContentHuggingPriority(.required, for: .horizontal)
+            reset.setContentCompressionResistancePriority(.required, for: .horizontal)
+            reset.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                switch activeOverride.source {
+                case .shortcut:
+                    self.overrideStore.clearShortcutOverride()
+                case .companion:
+                    self.overrideStore.clearCompanionOverride()
+                }
+                self.onOverrideChange?()
+                self.buildThemesPage(columnCount: cols)
+            }, for: .touchUpInside)
+            banner.addArrangedSubview(reset)
+            themesContainer.addArrangedSubview(banner)
+        }
         let matchingCustom = themeStore.customThemes.filter { $0.isDark == isDarkSlot }
         let matchingBuiltIns = isDarkSlot ? ColorThemes.darkThemes : ColorThemes.lightThemes
         var orderedItems: [ColorThemeData?] = [nil]

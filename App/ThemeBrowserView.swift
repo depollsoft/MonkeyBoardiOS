@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ThemeBrowserView: View {
     let themeStore: ThemeStore
+    let overrideStore: AppThemeOverrideStore
     let loadPreferences: () -> KeyboardPreferences
     let onPreferencesChanged: (KeyboardPreferences) -> Void
 
@@ -12,6 +13,7 @@ struct ThemeBrowserView: View {
 
     @State private var preferences: KeyboardPreferences
     @State private var showPro = false
+    @State private var showPerAppGuide = false
     @State private var editingDarkSlot: Bool = false
     @State private var didInitializeSlot = false
     @State private var filter: ThemeBrightnessFilter = .all
@@ -52,11 +54,13 @@ struct ThemeBrowserView: View {
 
     init(
         themeStore: ThemeStore = .shared,
+        overrideStore: AppThemeOverrideStore = .shared,
         initialPreferences: KeyboardPreferences,
         loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() },
         onPreferencesChanged: @escaping (KeyboardPreferences) -> Void
     ) {
         self.themeStore = themeStore
+        self.overrideStore = overrideStore
         self.loadPreferences = loadPreferences
         self.onPreferencesChanged = onPreferencesChanged
         _preferences = State(initialValue: initialPreferences)
@@ -138,6 +142,11 @@ struct ThemeBrowserView: View {
         bannerTheme?.isDark ?? editingDarkSlot
     }
 
+    private var activeOverride: AppThemeOverride? {
+        _ = overrideStore.version
+        return overrideStore.activeOverride(for: activeSlotStyle)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -145,6 +154,9 @@ struct ThemeBrowserView: View {
                     livePreviewBanner
                     if proStore.checkedAccess && proStore.access == nil {
                         proNoticeBanner
+                    }
+                    if let activeOverride {
+                        activeOverrideBanner(activeOverride)
                     }
                     slotAndStyleControls
                     filterBar
@@ -174,7 +186,9 @@ struct ThemeBrowserView: View {
                 }
             }
             .onAppear {
+                AppThemeOverrideNotifier.startObserving()
                 themeStore.reload()
+                overrideStore.reload()
                 preferences = loadPreferences()
                 if !didInitializeSlot {
                     editingDarkSlot = colorScheme == .dark
@@ -185,8 +199,12 @@ struct ThemeBrowserView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     themeStore.reload()
+                    overrideStore.reload()
                     preferences = loadPreferences()
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .appThemeOverrideDidChange)) { _ in
+                overrideStore.reload()
             }
             .onChange(of: searchText) { _, newValue in
                 scheduleLiveSearch(for: newValue)
@@ -225,6 +243,9 @@ struct ThemeBrowserView: View {
             }
             .sheet(isPresented: $showPro) {
                 ProView()
+            }
+            .sheet(isPresented: $showPerAppGuide) {
+                PerAppThemesGuideView()
             }
         }
     }
@@ -392,7 +413,84 @@ struct ThemeBrowserView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                showPerAppGuide = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "bolt.circle")
+                        .font(.body)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Per-App Themes with Shortcuts")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text("Switch themes automatically when any app opens.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityIdentifier("themes.perAppGuide")
         }
+    }
+
+    private func activeOverrideBanner(_ override: AppThemeOverride) -> some View {
+        let themeName = override.displayThemeName { themeStore.theme(id: $0) }
+        let modeSuffix: String
+        switch override.mode {
+        case .all: modeSuffix = ""
+        case .light: modeSuffix = " · Light only"
+        case .dark: modeSuffix = " · Dark only"
+        }
+        return HStack(spacing: 12) {
+            Image(systemName: override.source == .companion ? "terminal" : "bolt.circle.fill")
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Active override: \(themeName)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("From \(override.displaySourceName)\(modeSuffix)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button("Clear") {
+                switch override.source {
+                case .shortcut:
+                    overrideStore.clearShortcutOverride()
+                case .companion:
+                    overrideStore.clearCompanionOverride()
+                }
+                onPreferencesChanged(preferences)
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .accessibilityIdentifier("themes.clearOverride")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("themes.activeOverrideBanner")
     }
 
     private func slotCard(
@@ -1268,5 +1366,92 @@ private struct SwatchDotsRow: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+enum ShortcutsAutomationLauncher {
+    static let candidateURLs: [URL] = [
+        "shortcuts://create-automation",
+        "shortcuts://automations",
+        "shortcuts://"
+    ].compactMap(URL.init(string:))
+
+    static func openAutomations(
+        candidates: [URL] = candidateURLs,
+        open: (URL) async -> Bool = { url in
+            await UIApplication.shared.open(url)
+        }
+    ) async -> Bool {
+        for url in candidates {
+            if await open(url) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+private struct PerAppThemesGuideView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var shortcutsUnavailable = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label(
+                        "MonkeyBoard automatically matches MonkeySSH's active theme while MonkeySSH is open.",
+                        systemImage: "terminal"
+                    )
+                } header: {
+                    Text("MonkeySSH")
+                } footer: {
+                    Text("Requires Allow Full Access and MonkeyBoard Pro. No Shortcuts setup needed.")
+                }
+
+                Section {
+                    step(1, "Tap Open Shortcuts Automations below (or open Shortcuts → Automation and tap +).")
+                    step(2, "Choose App, pick an app, select Is Opened and Run Immediately, and turn Notify When Run off.")
+                    step(3, "Add MonkeyBoard's Set Keyboard Theme action and choose a theme.")
+                    step(4, "Add a matching Is Closed automation with Reset Keyboard Theme to return to your default Light and Dark themes.")
+
+                    Button {
+                        Task {
+                            let opened = await ShortcutsAutomationLauncher.openAutomations()
+                            if !opened {
+                                shortcutsUnavailable = true
+                            }
+                        }
+                    } label: {
+                        Label("Open Shortcuts Automations", systemImage: "arrow.up.forward.app")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityIdentifier("themes.openShortcuts")
+                } header: {
+                    Text("Any app via Apple Shortcuts")
+                } footer: {
+                    Text("iOS does not expose the active app to keyboard extensions or let apps prefill personal automations. Opening Shortcuts takes you to Automations where you pick the app and add Set Keyboard Theme.")
+                }
+            }
+            .navigationTitle("Per-App Themes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("themes.perAppGuide.done")
+                }
+            }
+            .alert("Could not open Shortcuts", isPresented: $shortcutsUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Install or open Apple's Shortcuts app, then go to the Automation tab to add Set Keyboard Theme.")
+            }
+        }
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        Label(text, systemImage: "\(number).circle.fill")
+            .labelStyle(.titleAndIcon)
     }
 }
