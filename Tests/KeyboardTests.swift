@@ -648,6 +648,7 @@ final class KeyboardTests: XCTestCase {
     func testAdaptiveAndClassicThemeRendering() throws {
         final class ThemeHost: KeyboardHost {
             let isPreview: Bool
+            let usesSystemKeyboardBackdrop: Bool
             var returnType: UIReturnKeyType = .send
             var beforeCursor: String? = ""
             var afterCursor: String? = ""
@@ -656,7 +657,10 @@ final class KeyboardTests: XCTestCase {
             var smartPeriod = true
             var allowsCorrection = true
             let hasFullAccess = true
-            init(isPreview: Bool) { self.isPreview = isPreview }
+            init(isPreview: Bool, usesSystemKeyboardBackdrop: Bool? = nil) {
+                self.isPreview = isPreview
+                self.usesSystemKeyboardBackdrop = usesSystemKeyboardBackdrop ?? !isPreview
+            }
             func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
             func dismissKeyboard() {}
             func apply(_ edit: TypingState.Edit) {}
@@ -747,6 +751,19 @@ final class KeyboardTests: XCTestCase {
         XCTAssertNil(extensionKeyboard.backdropView)
         XCTAssertEqual(extensionKeyboard.backgroundColor, .clear)
         XCTAssertNil(extensionLetter.capEffectView)
+
+        // Playground hosted in UIInputView sets isPreview=true and usesSystemKeyboardBackdrop=true,
+        // matching the extension's clear backdrop in both themes.
+        let inputViewKeyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let inputViewHost = ThemeHost(isPreview: true, usesSystemKeyboardBackdrop: true)
+        inputViewKeyboard.host = inputViewHost
+        inputViewKeyboard.layoutIfNeeded()
+        inputViewKeyboard.applyTheme(.adaptive)
+        XCTAssertNil(inputViewKeyboard.backdropView)
+        XCTAssertEqual(inputViewKeyboard.backgroundColor, .clear)
+        inputViewKeyboard.applyTheme(.classic)
+        XCTAssertNil(inputViewKeyboard.backdropView)
+        XCTAssertEqual(inputViewKeyboard.backgroundColor, .clear)
     }
 
     func testAppVersionFormattingAndFallbacks() {
