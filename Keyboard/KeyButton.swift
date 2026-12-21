@@ -135,6 +135,9 @@ final class KeyButton: UIControl {
         control.traitOverrides.preferredContentSizeCategory = inToolbar ? .small : .large
         control.target = allowsPaste ? self : nil
         control.isEnabled = allowsPaste
+        control.isUserInteractionEnabled = allowsPaste
+        control.isAccessibilityElement = allowsPaste
+        control.accessibilityElementsHidden = !allowsPaste
         control.accessibilityLabel = "Paste"
         control.accessibilityIdentifier = "pasteText"
         return control
@@ -154,6 +157,20 @@ final class KeyButton: UIControl {
         }
     }
 
+    private func syncPasteAccessibility(for control: UIPasteControl) {
+        control.isUserInteractionEnabled = allowsPaste
+        control.isAccessibilityElement = allowsPaste
+        control.accessibilityElementsHidden = !allowsPaste
+        isAccessibilityElement = !allowsPaste
+        if allowsPaste {
+            accessibilityHint = nil
+        } else {
+            accessibilityLabel = "Paste"
+            accessibilityIdentifier = "pasteText"
+            accessibilityHint = "Unavailable without Full Access. Activate for instructions."
+        }
+    }
+
     /// Keeps UIPasteControl's enabled/lit-up state in sync with Full Access and external pasteboard updates.
     func refreshPasteControl(allowsPaste: Bool, rebuildControl: Bool = false) {
         guard key == .paste else { return }
@@ -164,6 +181,7 @@ final class KeyButton: UIControl {
             pasteControlNeedsWindowRefresh = false
             existing.target = nil
             existing.isEnabled = false
+            syncPasteAccessibility(for: existing)
             return
         }
         if rebuildControl || availabilityChanged {
@@ -171,6 +189,7 @@ final class KeyButton: UIControl {
                 pasteControlNeedsWindowRefresh = true
                 existing.target = self
                 existing.isEnabled = true
+                syncPasteAccessibility(for: existing)
                 return
             }
             guard !existing.isTracking else { return }
@@ -179,6 +198,7 @@ final class KeyButton: UIControl {
             let replacement = makePasteControl()
             addSubview(replacement)
             pasteControl = replacement
+            syncPasteAccessibility(for: replacement)
             if !bounds.isEmpty {
                 layoutPasteControl(replacement)
             }
@@ -186,6 +206,7 @@ final class KeyButton: UIControl {
         } else {
             if existing.target !== self { existing.target = self }
             if !existing.isEnabled { existing.isEnabled = true }
+            syncPasteAccessibility(for: existing)
         }
     }
 
@@ -340,7 +361,7 @@ final class KeyButton: UIControl {
         icon.tintColor = inToolbar ? .secondaryLabel : .label
         accessibilityLabel = label
         let identifier = label == "?123" ? "123" : (key == .more ? "#+=" : label.lowercased())
-        accessibilityIdentifier = "key." + identifier
+        accessibilityIdentifier = key == .paste ? "pasteText" : "key." + identifier
         if isHighlighted, dismissPopupTask == nil, let popup = pressPopup, let text = title.text, !text.isEmpty {
             popup.updateText(text)
         }
@@ -515,8 +536,11 @@ final class KeyButton: UIControl {
         guard !isHidden, isUserInteractionEnabled, alpha >= 0.01, self.point(inside: point, with: event) else {
             return nil
         }
-        if key == .paste, let pasteControl, allowsPaste, pasteControl.isEnabled {
-            return pasteControl
+        if key == .paste {
+            if let pasteControl, allowsPaste, pasteControl.isEnabled {
+                return pasteControl
+            }
+            return self
         }
         return super.hitTest(point, with: event)
     }
@@ -540,25 +564,26 @@ final class KeyButton: UIControl {
     private static func loadText(from provider: NSItemProvider) async -> String? {
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
            provider.canLoadObject(ofClass: NSString.self),
-           let plain = await loadNSString(from: provider), !plain.isEmpty {
+           let plain = await loadNSString(from: provider), !plain.isEmpty, !plain.contains("\0") {
             return plain
-        }
-        if provider.canLoadObject(ofClass: NSURL.self),
-           let url = await loadNSURLString(from: provider), !url.isEmpty {
-            return url
-        }
-        if provider.canLoadObject(ofClass: NSString.self),
-           let string = await loadNSString(from: provider), !string.isEmpty {
-            return string
-        }
-        if provider.canLoadObject(ofClass: NSAttributedString.self),
-           let attributed = await loadAttributedString(from: provider), !attributed.isEmpty {
-            return attributed
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
            let url = await loadDataString(from: provider, typeIdentifier: UTType.url.identifier, asURL: true),
            !url.isEmpty {
             return url
+        }
+        if provider.canLoadObject(ofClass: NSURL.self),
+           let url = await loadNSURLString(from: provider), !url.isEmpty,
+           !url.hasPrefix("bplist00") {
+            return url
+        }
+        if provider.canLoadObject(ofClass: NSString.self),
+           let string = await loadNSString(from: provider), !string.isEmpty, !string.contains("\0") {
+            return string
+        }
+        if provider.canLoadObject(ofClass: NSAttributedString.self),
+           let attributed = await loadAttributedString(from: provider), !attributed.isEmpty, !attributed.contains("\0") {
+            return attributed
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier),
            let text = await loadDataString(from: provider, typeIdentifier: UTType.text.identifier, asURL: false),
@@ -603,19 +628,67 @@ final class KeyButton: UIControl {
         guard let data, !data.isEmpty else { return nil }
         if asURL {
             if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) {
-                if let list = plist as? [String], let first = list.first, !first.isEmpty {
+                if let list = plist as? [Any], let first = list.first as? String, !first.isEmpty {
                     return first
                 }
                 if let text = plist as? String, !text.isEmpty {
                     return text
                 }
             }
-            if let url = URL(dataRepresentation: data, relativeTo: nil), !url.absoluteString.isEmpty {
+            if data.starts(with: Data("bplist".utf8)) {
+                return nil
+            }
+            if let url = URL(dataRepresentation: data, relativeTo: nil),
+               !url.absoluteString.isEmpty, !url.absoluteString.hasPrefix("bplist00") {
                 return url.absoluteString
             }
         }
+        let prefersUTF16 = provider.registeredTypeIdentifiers.contains {
+            $0 == UTType.utf16PlainText.identifier || $0 == UTType.utf16ExternalPlainText.identifier
+        }
+        return decodeTextData(data, prefersUTF16: prefersUTF16)
+    }
+
+    static func decodeTextData(_ data: Data, prefersUTF16: Bool = false) -> String? {
+        guard !data.isEmpty else { return nil }
+        let bytes = [UInt8](data)
+        // Respect explicit Unicode BOM markers first.
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+            return String(bytes: bytes.dropFirst(3), encoding: .utf8)
+        }
+        if bytes.count >= 2, (bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF) {
+            return String(data: data, encoding: .utf16)
+        }
+        // Detect BOM-less UTF-16 when even-length data contains embedded NUL bytes, which are
+        // valid UTF-8 code points but indicate UTF-16LE/BE encoding for ASCII/Latin text.
+        if bytes.count >= 2, bytes.count.isMultiple(of: 2) {
+            var evenZeros = 0
+            var oddZeros = 0
+            for index in stride(from: 0, to: bytes.count, by: 2) {
+                if bytes[index] == 0 { evenZeros += 1 }
+                if bytes[index + 1] == 0 { oddZeros += 1 }
+            }
+            if oddZeros > evenZeros {
+                if let decoded = String(data: data, encoding: .utf16LittleEndian) { return decoded }
+            } else if evenZeros > oddZeros {
+                if let decoded = String(data: data, encoding: .utf16BigEndian) { return decoded }
+            }
+        }
+        if prefersUTF16, let decoded = String(data: data, encoding: .utf16) {
+            return decoded
+        }
         if let utf8 = String(data: data, encoding: .utf8) {
             return utf8
+        }
+        var converted: NSString?
+        let encoding = NSString.stringEncoding(
+            for: data,
+            encodingOptions: nil,
+            convertedString: &converted,
+            usedLossyConversion: nil
+        )
+        if encoding != 0, let text = converted as String? {
+            return text
         }
         return String(data: data, encoding: .utf16)
     }

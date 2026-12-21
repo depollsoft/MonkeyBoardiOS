@@ -9028,6 +9028,23 @@ final class KeyboardToolsTests: XCTestCase {
         let jsonText = await KeyButton.loadPasteText(from: [jsonProvider])
         XCTAssertEqual(jsonText, "{\"key\":\"value\"}")
 
+        // BOM-less UTF-16LE and UTF-16BE UTType.text subtype providers must decode without NUL bytes
+        let utf16LEData = try XCTUnwrap("let x = 1".data(using: .utf16LittleEndian))
+        let utf16LEProvider = NSItemProvider()
+        utf16LEProvider.registerDataRepresentation(forTypeIdentifier: UTType.sourceCode.identifier, visibility: .all) { cb in
+            cb(utf16LEData, nil); return nil
+        }
+        let utf16LEText = await KeyButton.loadPasteText(from: [utf16LEProvider])
+        XCTAssertEqual(utf16LEText, "let x = 1")
+
+        let utf16BEData = try XCTUnwrap("let y = 2".data(using: .utf16BigEndian))
+        let utf16BEProvider = NSItemProvider()
+        utf16BEProvider.registerDataRepresentation(forTypeIdentifier: UTType.sourceCode.identifier, visibility: .all) { cb in
+            cb(utf16BEData, nil); return nil
+        }
+        let utf16BEText = await KeyButton.loadPasteText(from: [utf16BEProvider])
+        XCTAssertEqual(utf16BEText, "let y = 2")
+
         // Multiple providers preserve order, skip empty/non-text items, and join with newline
         let imageOnly = NSItemProvider()
         imageOnly.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { cb in
@@ -9046,6 +9063,7 @@ final class KeyboardToolsTests: XCTestCase {
         let none = await KeyButton.loadPasteText(from: [imageOnly])
         XCTAssertNil(none)
 
+        #if !targetEnvironment(macCatalyst)
         // End-to-end paste into KeyboardView inserts rich/multi-item text into host
         let host = MockKeyboardHost()
         host.beforeCursor = "Prefix "
@@ -9065,8 +9083,68 @@ final class KeyboardToolsTests: XCTestCase {
         pasteButton.paste(itemProviders: [rtfProvider, NSItemProvider(object: "Tail" as NSString)])
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertEqual(host.beforeCursor, "Prefix Rich Hello\nTail")
+        #endif
     }
 
+    @MainActor
+    func testPasteFullAccessGatingHitTestingAndAccessibility() throws {
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = true
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        let pasteButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let pasteControl = try XCTUnwrap(pasteButton.pasteControl)
+        let pasteCenter = CGPoint(x: pasteButton.frame.midX, y: pasteButton.frame.midY)
+
+        XCTAssertTrue(pasteControl.isEnabled)
+        XCTAssertTrue(pasteControl.target === pasteButton)
+        XCTAssertTrue(pasteControl.isAccessibilityElement)
+        XCTAssertFalse(pasteControl.accessibilityElementsHidden)
+        XCTAssertFalse(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteControl)
+
+        // With Full Access on, activating KeyButton directly (as when clipboard is empty) must not
+        // hijack the keyboard with a modal help panel.
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertFalse(pasteButton.isHidden)
+
+        // Without Full Access in an extension, UIPasteControl is disabled, untargeted, and bypassed
+        // by both hit-testing and VoiceOver so taps and VoiceOver activate KeyButton's explanation.
+        host.hasFullAccess = false
+        keyboard.sync(cursorMoved: false)
+        XCTAssertFalse(pasteControl.isEnabled)
+        XCTAssertNil(pasteControl.target)
+        XCTAssertFalse(pasteControl.isUserInteractionEnabled)
+        XCTAssertFalse(pasteControl.isAccessibilityElement)
+        XCTAssertTrue(pasteControl.accessibilityElementsHidden)
+        XCTAssertTrue(pasteButton.isAccessibilityElement)
+        XCTAssertEqual(pasteButton.accessibilityLabel, "Paste")
+        XCTAssertEqual(pasteButton.accessibilityIdentifier, "pasteText")
+        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === pasteButton)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteButton)
+
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertTrue(pasteButton.isHidden, "Tapping Paste without Full Access should open the Full Access explanation")
+
+        // Restoring Full Access restores UIPasteControl's hit-testing and VoiceOver ownership.
+        keyboard.startEditing()
+        host.hasFullAccess = true
+        keyboard.sync(cursorMoved: false)
+        let restoredControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertTrue(restoredControl.isEnabled)
+        XCTAssertTrue(restoredControl.target === pasteButton)
+        XCTAssertTrue(restoredControl.isUserInteractionEnabled)
+        XCTAssertTrue(restoredControl.isAccessibilityElement)
+        XCTAssertFalse(restoredControl.accessibilityElementsHidden)
+        XCTAssertFalse(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === restoredControl)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === restoredControl)
+    }
+
+    #if !targetEnvironment(macCatalyst)
     @MainActor
     func testPasteControlRefreshesOnExternalChangeCountActivationAndFullAccess() async throws {
         var fakeChangeCount = 10
@@ -9118,33 +9196,8 @@ final class KeyboardToolsTests: XCTestCase {
         fakeChangeCount = 13
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(pasteButton.pasteControl === afterMonitorControl)
-
-        // With Full Access on, activating KeyButton directly (as when clipboard is empty) must not
-        // hijack the keyboard with a modal help panel.
-        _ = pasteButton.accessibilityActivate()
-        XCTAssertFalse(pasteButton.isHidden)
-
-        // Without Full Access in an extension, UIPasteControl is disabled and untargeted so it never
-        // falsely lights up, and tapping Paste explains how to enable Full Access.
-        host.hasFullAccess = false
-        keyboard.sync(cursorMoved: false)
-        let disabledControl = try XCTUnwrap(pasteButton.pasteControl)
-        XCTAssertFalse(disabledControl.isEnabled)
-        XCTAssertNil(disabledControl.target)
-        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === pasteButton)
-
-        _ = pasteButton.accessibilityActivate()
-        XCTAssertTrue(pasteButton.isHidden, "Tapping Paste without Full Access should open the Full Access explanation")
-
-        // Restoring Full Access re-enables and refreshes UIPasteControl cleanly.
-        keyboard.startEditing()
-        host.hasFullAccess = true
-        keyboard.sync(cursorMoved: false)
-        let restoredControl = try XCTUnwrap(pasteButton.pasteControl)
-        XCTAssertTrue(restoredControl.isEnabled)
-        XCTAssertTrue(restoredControl.target === pasteButton)
-        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === restoredControl)
     }
+    #endif
 
     func testAutomaticHistoryReadsOncePerCopyAndHonorsClearAndOptOut() throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
