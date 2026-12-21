@@ -9352,6 +9352,316 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(switchButton.isHidden)
     }
 
+    @MainActor
+    func testSplitPinchGestureOverLetterKeysWithSwipeEnabled() async throws {
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 801, height: 255))
+        keyboard.persistsPreferences = false
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.showsGlobe = true
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+
+        if !keyboard.preferences.split {
+            XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+            keyboard.layoutIfNeeded()
+        }
+        XCTAssertTrue(keyboard.preferences.split)
+        XCTAssertTrue(keyboard.preferences.swipe)
+
+        let recognizer = try XCTUnwrap(keyboard.pinchRecognizer)
+        XCTAssertTrue(recognizer.cancelsTouchesInView)
+
+        // 1. Wide split pinch over letter keys (F and J, ~395pt span): both thumbs cross KeyButton's
+        //    swipe activation threshold (~16pt each) BEFORE the pinch crosses its merge threshold (~28pt each).
+        //    The gesture must still merge cleanly without inserting any swiped word or tapped key.
+        let splitButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let splitF = try XCTUnwrap(splitButtons.first { $0.key == .text("f") })
+        let splitJ = try XCTUnwrap(splitButtons.first { $0.key == .text("j") })
+        let startF = CGPoint(x: splitF.frame.midX, y: splitF.frame.midY)
+        let startJ = CGPoint(x: splitJ.frame.midX, y: splitJ.frame.midY)
+        let touchF = StubTouch(view: keyboard, point: startF)
+        let touchJ = StubTouch(view: keyboard, point: startJ)
+        touchF.stubPhase = .began
+        touchJ.stubPhase = .began
+
+        splitF.touchesBegan([touchF], with: nil)
+        splitJ.touchesBegan([touchJ], with: nil)
+        XCTAssertEqual(recognizer.processPairBegan(first: startF, second: startJ), .possible)
+
+        // Both fingers move 18pt inward (past KeyButton's 11-14pt swipe start threshold).
+        let midF = CGPoint(x: startF.x + 18, y: startF.y)
+        let midJ = CGPoint(x: startJ.x - 18, y: startJ.y)
+        touchF.stubPhase = .moved
+        touchJ.stubPhase = .moved
+        touchF.pointInReference = midF
+        touchJ.pointInReference = midJ
+        splitF.touchesMoved([touchF], with: nil)
+        splitJ.touchesMoved([touchJ], with: nil)
+        XCTAssertEqual(recognizer.processPairMoved(first: midF, second: midJ), .possible)
+
+        // Continue inward to 28pt per thumb (delta = -56pt, scale ~= 0.86 on 801pt split keyboard).
+        let endF = CGPoint(x: startF.x + 28, y: startF.y)
+        let endJ = CGPoint(x: startJ.x - 28, y: startJ.y)
+        touchF.pointInReference = endF
+        touchJ.pointInReference = endJ
+        splitF.touchesMoved([touchF], with: nil)
+        splitJ.touchesMoved([touchJ], with: nil)
+        let mergeBegan = recognizer.processPairMoved(first: endF, second: endJ)
+        XCTAssertEqual(mergeBegan, .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: mergeBegan, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertFalse(keyboard.preferences.split, "Two-thumb pinch over letter keys must merge split keyboard")
+        touchF.stubPhase = .cancelled
+        touchJ.stubPhase = .cancelled
+        splitF.touchesCancelled([touchF], with: nil)
+        splitJ.touchesCancelled([touchJ], with: nil)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.beforeCursor, "", "Pinch merge must cancel active key/swipe touches without typing")
+
+        // 2. Wide unsplit spread over letter keys (D and K, ~395pt span): both thumbs activate swipe
+        //    on the way out, then cross the spread threshold (~28pt each, scale ~= 1.14) and split.
+        let mergedButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let mergedD = try XCTUnwrap(mergedButtons.first { $0.key == .text("d") })
+        let mergedK = try XCTUnwrap(mergedButtons.first { $0.key == .text("k") })
+        let startD = CGPoint(x: mergedD.frame.midX, y: mergedD.frame.midY)
+        let startK = CGPoint(x: mergedK.frame.midX, y: mergedK.frame.midY)
+        let touchD = StubTouch(view: keyboard, point: startD)
+        let touchK = StubTouch(view: keyboard, point: startK)
+        touchD.stubPhase = .began
+        touchK.stubPhase = .began
+
+        mergedD.touchesBegan([touchD], with: nil)
+        mergedK.touchesBegan([touchK], with: nil)
+        XCTAssertEqual(recognizer.processPairBegan(first: startD, second: startK), .possible)
+
+        let midD = CGPoint(x: startD.x - 18, y: startD.y)
+        let midK = CGPoint(x: startK.x + 18, y: startK.y)
+        touchD.stubPhase = .moved
+        touchK.stubPhase = .moved
+        touchD.pointInReference = midD
+        touchK.pointInReference = midK
+        mergedD.touchesMoved([touchD], with: nil)
+        mergedK.touchesMoved([touchK], with: nil)
+        XCTAssertEqual(recognizer.processPairMoved(first: midD, second: midK), .possible)
+
+        let endD = CGPoint(x: startD.x - 28, y: startD.y)
+        let endK = CGPoint(x: startK.x + 28, y: startK.y)
+        touchD.pointInReference = endD
+        touchK.pointInReference = endK
+        mergedD.touchesMoved([touchD], with: nil)
+        mergedK.touchesMoved([touchK], with: nil)
+        let splitBegan = recognizer.processPairMoved(first: endD, second: endK)
+        XCTAssertEqual(splitBegan, .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: splitBegan, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertTrue(keyboard.preferences.split, "Two-thumb spread over letter keys must split merged keyboard")
+        touchD.stubPhase = .cancelled
+        touchK.stubPhase = .cancelled
+        mergedD.touchesCancelled([touchD], with: nil)
+        mergedK.touchesCancelled([touchK], with: nil)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.beforeCursor, "", "Spread split must cancel active key/swipe touches without typing")
+
+        // 3. Staggered pinch start: thumb 1 lands early and drifts 16pt (just past swipe threshold
+        //    but under full word-swipe travel) before thumb 2 lands -> pinch still merges cleanly.
+        let staggeredButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let stagF = try XCTUnwrap(staggeredButtons.first { $0.key == .text("f") })
+        let stagJ = try XCTUnwrap(staggeredButtons.first { $0.key == .text("j") })
+        let stagStartJ = CGPoint(x: stagJ.frame.midX, y: stagJ.frame.midY)
+        let stagStartF = CGPoint(x: stagF.frame.midX, y: stagF.frame.midY)
+        let stagTouchJ = StubTouch(view: keyboard, point: stagStartJ)
+        stagTouchJ.stubPhase = .began
+        stagJ.touchesBegan([stagTouchJ], with: nil)
+        let stagDriftJ = CGPoint(x: stagStartJ.x - 16, y: stagStartJ.y)
+        stagTouchJ.stubPhase = .moved
+        stagTouchJ.pointInReference = stagDriftJ
+        stagJ.touchesMoved([stagTouchJ], with: nil)
+        XCTAssertEqual(recognizer.processPairBegan(first: stagDriftJ, second: stagStartF), .possible)
+        let stagEnded = recognizer.processPairEnded(
+            first: CGPoint(x: stagDriftJ.x - 28, y: stagDriftJ.y),
+            second: CGPoint(x: stagStartF.x + 28, y: stagStartF.y)
+        )
+        XCTAssertEqual(stagEnded, .recognized, "Fast pinch reaching threshold on lift must recognize")
+        XCTAssertTrue(keyboard.handleSplitPinch(state: stagEnded, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertFalse(keyboard.preferences.split)
+        recognizer.reset()
+        keyboard.layoutIfNeeded()
+
+        // 4. Genuine active word swipe blocks pinch when second finger lands for rollover typing.
+        XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        keyboard.layoutIfNeeded()
+        let rolloverButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let rollT = try XCTUnwrap(rolloverButtons.first { $0.key == .text("t") })
+        let rollH = try XCTUnwrap(rolloverButtons.first { $0.key == .text("h") })
+        let rollTouch = StubTouch(view: keyboard, point: CGPoint(x: rollT.frame.midX, y: rollT.frame.midY))
+        rollTouch.stubPhase = .began
+        rollT.touchesBegan([rollTouch], with: nil)
+        rollTouch.stubPhase = .moved
+        rollTouch.pointInReference = CGPoint(x: rollH.frame.midX, y: rollH.frame.midY)
+        rollT.touchesMoved([rollTouch], with: nil)
+        XCTAssertEqual(
+            recognizer.processPairBegan(
+                first: CGPoint(x: rollH.frame.midX, y: rollH.frame.midY),
+                second: CGPoint(x: rollT.frame.midX, y: rollT.frame.midY)
+            ),
+            .failed,
+            "Active mid-word swipe must block pinch when second finger lands"
+        )
+        rollT.cancelAllTracking()
+        recognizer.reset()
+
+        // 5. False-positive guards: stationary anchor + one-finger drag, parallel drag, small drift,
+        //    and wrong direction must all stay .possible.
+        XCTAssertEqual(recognizer.processPairBegan(first: CGPoint(x: 150, y: 150), second: CGPoint(x: 550, y: 150)), .possible)
+        // Stationary left thumb while right thumb drags 90pt inward.
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 150, y: 150), second: CGPoint(x: 460, y: 150)), .possible)
+        // Parallel two-finger drag (both moving right, shrinking span by 60pt).
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 240, y: 150), second: CGPoint(x: 580, y: 150)), .possible)
+        // Small rollover drift (10pt each).
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 160, y: 150), second: CGPoint(x: 540, y: 150)), .possible)
+        // Wrong direction (spreading when already split).
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 110, y: 150), second: CGPoint(x: 590, y: 150)), .possible)
+        XCTAssertTrue(keyboard.preferences.split)
+        recognizer.reset()
+
+        // 6. External recognizers cannot prevent SplitPinchGestureRecognizer; subview controls
+        //    (grid key, toolbar key, globe, toolbar action, one-handed rail, suggestion) allow it.
+        let externalRecognizer = UIPinchGestureRecognizer()
+        let externalView = UIView()
+        externalView.addGestureRecognizer(externalRecognizer)
+        XCTAssertFalse(recognizer.canBePrevented(by: externalRecognizer))
+        XCTAssertTrue(recognizer.canPrevent(externalRecognizer))
+        XCTAssertTrue(recognizer.canBePrevented(by: keyboard.toolbarSwipeRecognizer))
+        XCTAssertFalse(recognizer.canPrevent(keyboard.toolbarSwipeRecognizer))
+        XCTAssertTrue(keyboard.gestureRecognizer(recognizer, shouldRecognizeSimultaneouslyWith: externalRecognizer))
+        XCTAssertFalse(keyboard.gestureRecognizer(recognizer, shouldRecognizeSimultaneouslyWith: keyboard.toolbarSwipeRecognizer))
+
+        let settingsControl = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityLabel == "Keyboard settings" } as? UIControl)
+        let voiceButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .voice })
+        let globeButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .globe })
+        let gridQ = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("q") })
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+
+        let activeSettingsTouch = StubTouch(view: keyboard, point: CGPoint(x: settingsControl.frame.midX, y: settingsControl.frame.midY))
+        activeSettingsTouch.stubPhase = .began
+        settingsControl.touchesBegan([activeSettingsTouch], with: nil)
+        XCTAssertTrue(settingsControl.gestureRecognizerShouldBegin(recognizer))
+        settingsControl.touchesCancelled([activeSettingsTouch], with: nil)
+
+        let activeVoiceTouch = StubTouch(view: keyboard, point: CGPoint(x: voiceButton.frame.midX, y: voiceButton.frame.midY))
+        activeVoiceTouch.stubPhase = .began
+        voiceButton.touchesBegan([activeVoiceTouch], with: nil)
+        XCTAssertTrue(voiceButton.gestureRecognizerShouldBegin(recognizer))
+        voiceButton.touchesCancelled([activeVoiceTouch], with: nil)
+
+        XCTAssertTrue(globeButton.gestureRecognizerShouldBegin(recognizer))
+
+        let activeQTouch = StubTouch(view: keyboard, point: CGPoint(x: gridQ.frame.midX, y: gridQ.frame.midY))
+        activeQTouch.stubPhase = .began
+        gridQ.touchesBegan([activeQTouch], with: nil)
+        XCTAssertTrue(gridQ.gestureRecognizerShouldBegin(recognizer))
+        gridQ.touchesCancelled([activeQTouch], with: nil)
+
+        host.beforeCursor = "hel"
+        keyboard.sync(cursorMoved: true)
+        await bar.pendingUpdate()
+        let suggestionButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "hello" })
+        let sugFrame = keyboard.convert(suggestionButton.bounds, from: suggestionButton)
+        let activeSugTouch = StubTouch(view: keyboard, point: CGPoint(x: sugFrame.midX, y: sugFrame.midY))
+        activeSugTouch.stubPhase = .began
+        suggestionButton.touchesBegan([activeSugTouch], with: nil)
+        XCTAssertTrue(suggestionButton.gestureRecognizerShouldBegin(recognizer))
+        suggestionButton.touchesCancelled([activeSugTouch], with: nil)
+
+        // One-handed wide mode: side-rail controls allow spread recognizer, spread exits to split,
+        // while pinch-in stays ignored.
+        keyboard.setOneHanded(.right)
+        keyboard.layoutIfNeeded()
+        let expandButton = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.oneHanded.expand" } as? UIControl)
+        let activeExpandTouch = StubTouch(view: keyboard, point: CGPoint(x: expandButton.frame.midX, y: expandButton.frame.midY))
+        activeExpandTouch.stubPhase = .began
+        expandButton.touchesBegan([activeExpandTouch], with: nil)
+        XCTAssertTrue(expandButton.gestureRecognizerShouldBegin(recognizer))
+        expandButton.touchesCancelled([activeExpandTouch], with: nil)
+
+        XCTAssertEqual(recognizer.processPairBegan(first: CGPoint(x: 520, y: 150), second: CGPoint(x: 700, y: 150)), .possible)
+        XCTAssertEqual(recognizer.processPairMoved(first: CGPoint(x: 560, y: 150), second: CGPoint(x: 660, y: 150)), .possible)
+        let exitBegan = recognizer.processPairMoved(first: CGPoint(x: 495, y: 150), second: CGPoint(x: 725, y: 150))
+        XCTAssertEqual(exitBegan, .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: exitBegan, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+        XCTAssertTrue(keyboard.preferences.split)
+
+        // Narrow iPhone layout rejects pinch touches and never splits.
+        let narrow = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        narrow.persistsPreferences = false
+        narrow.layoutIfNeeded()
+        let narrowTouch = StubTouch(view: narrow, point: CGPoint(x: 100, y: 150))
+        XCTAssertFalse(narrow.gestureRecognizer(narrow.pinchRecognizer, shouldReceive: narrowTouch))
+        XCTAssertFalse(narrow.canApplyPinch(scale: 1.5, distanceDelta: 80))
+
+        // 7. Direct touch lifecycle on SplitPinchGestureRecognizer:
+        //    rollover ending touch is pruned when a fresh pinch begins, 3-finger touch fails cleanly,
+        //    and handleTouchesBegan/Moved/Ended drive state transitions end-to-end.
+        keyboard.setOneHanded(.off)
+        if !keyboard.preferences.split {
+            XCTAssertTrue(keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        }
+        keyboard.layoutIfNeeded()
+        recognizer.reset()
+        let t1 = StubTouch(view: keyboard, point: CGPoint(x: 200, y: 150))
+        let t2 = StubTouch(view: keyboard, point: CGPoint(x: 600, y: 150))
+        t1.stubPhase = .began
+        t2.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([t1, t2], with: nil), .possible)
+        t1.stubPhase = .moved
+        t2.stubPhase = .moved
+        t1.pointInReference = CGPoint(x: 230, y: 150)
+        t2.pointInReference = CGPoint(x: 570, y: 150)
+        XCTAssertEqual(recognizer.handleTouchesMoved([t1, t2], with: nil), .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: .began, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertFalse(keyboard.preferences.split)
+        t1.stubPhase = .ended
+        t2.stubPhase = .ended
+        XCTAssertEqual(recognizer.handleTouchesEnded([t1, t2], with: nil), .ended)
+        _ = keyboard.handleSplitPinch(state: .ended, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta)
+        recognizer.reset()
+
+        // Three fingers before commit yield to system multi-finger gestures.
+        let g1 = StubTouch(view: keyboard, point: CGPoint(x: 200, y: 150))
+        let g2 = StubTouch(view: keyboard, point: CGPoint(x: 400, y: 150))
+        let g3 = StubTouch(view: keyboard, point: CGPoint(x: 600, y: 150))
+        g1.stubPhase = .began
+        g2.stubPhase = .began
+        g3.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([g1, g2], with: nil), .possible)
+        XCTAssertEqual(recognizer.handleTouchesBegan([g3], with: nil), .failed)
+        recognizer.reset()
+
+        // Stale ended rollover touch is pruned so a new pinch pair still begins cleanly.
+        let r1 = StubTouch(view: keyboard, point: CGPoint(x: 200, y: 150))
+        let r2 = StubTouch(view: keyboard, point: CGPoint(x: 350, y: 150))
+        let r3 = StubTouch(view: keyboard, point: CGPoint(x: 550, y: 150))
+        r1.stubPhase = .began
+        r2.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([r1, r2], with: nil), .possible)
+        r1.stubPhase = .ended
+        r3.stubPhase = .began
+        XCTAssertEqual(recognizer.handleTouchesBegan([r3], with: nil), .possible)
+        r2.stubPhase = .moved
+        r3.stubPhase = .moved
+        r2.pointInReference = CGPoint(x: 320, y: 150)
+        r3.pointInReference = CGPoint(x: 580, y: 150)
+        XCTAssertEqual(recognizer.handleTouchesMoved([r2, r3], with: nil), .began)
+        XCTAssertTrue(keyboard.handleSplitPinch(state: .began, scale: recognizer.scale, distanceDelta: recognizer.distanceDelta))
+        XCTAssertTrue(keyboard.preferences.split)
+        recognizer.reset()
+    }
+
     func testOneHandedClosedAndOpenDuoSafeAreaParity() throws {
         // On a closed Duo (466 pt), the companion app has a 84 pt right safe area for the top vertical bar
         // while the installed extension has 0. One-handed layout must be identical in both.
