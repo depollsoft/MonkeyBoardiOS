@@ -1,12 +1,14 @@
 import CryptoKit
 import Foundation
 
-/// Local to this keyboard's container. The presence of the protected cache
-/// is the opt-in, so neither the switch nor phrases sync via the keychain.
+/// The practice keyboard and extension each have their own switch and cache.
+/// Keep the switch in local preferences so a cache purge preserves opt-outs.
 @MainActor
 final class PhraseLearning {
     static let shared = PhraseLearning()
     private static let writer = DispatchQueue(label: "PhraseLearning", qos: .utility)
+    private static let enabledKey = "learnPhrases"
+    private let defaults: UserDefaults
     private let url: URL
     private var pendingSave: Task<Void, Never>?
     private var state = State()
@@ -52,13 +54,16 @@ final class PhraseLearning {
         }
     }
 
-    init(url: URL = URL.cachesDirectory.appending(path: "PhraseLearning.plist")) {
+    init(url: URL = URL.cachesDirectory.appending(path: "PhraseLearning.plist"),
+         defaults: UserDefaults = .standard) {
         self.url = url
+        self.defaults = defaults
+        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+        guard enabled else { return }
         let saved = Self.writer.sync { () -> State? in
             guard let data = try? Data(contentsOf: url) else { return nil }
             return try? PropertyListDecoder().decode(State.self, from: data)
         }
-        enabled = saved != nil
         state = saved ?? State()
     }
 
@@ -67,15 +72,14 @@ final class PhraseLearning {
         // Serialize deletion with any in-flight write. A delayed save must
         // never recreate the file after the person turns learning off.
         try Self.writer.sync {
-            if value {
-                try State().write(to: url)
-            } else if FileManager.default.fileExists(atPath: url.path) {
+            if FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
             }
         }
         pendingSave?.cancel()
         pendingSave = nil
         state = State()
+        defaults.set(value, forKey: Self.enabledKey)
         enabled = value
     }
 

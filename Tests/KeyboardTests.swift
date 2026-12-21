@@ -10071,9 +10071,15 @@ final class PhraseLearningTests: XCTestCase {
         try XCTUnwrap(WordContext(before: text, after: after, selected: false, shift: .off))
     }
 
+    private func makeLearning(at url: URL = URL.temporaryDirectory.appending(path: UUID().uuidString)) throws -> PhraseLearning {
+        let suite = "PhraseLearningTests." + url.lastPathComponent
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return PhraseLearning(url: url, defaults: defaults)
+    }
+
     func testRepeatedPhrasesPredictWordsAndCompletionsInContext() throws {
-        let learning = PhraseLearning(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
-        try learning.setEnabled(true)
+        let learning = try makeLearning()
         defer { try? learning.setEnabled(false) }
         let engine = Completions(phraseLearning: learning)
         learning.edit("", deleting: 0, inserting: "Afternoon coffee break.")
@@ -10101,24 +10107,22 @@ final class PhraseLearningTests: XCTestCase {
         XCTAssertEqual(engine.correction(for: typo), "the")
     }
 
-    func testOptInPersistenceAndErasureIncludingQueuedWrite() throws {
+    func testDefaultOnPersistenceAndErasureIncludingQueuedWrite() throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        let first = PhraseLearning(url: url)
-        XCTAssertFalse(first.enabled)
-        first.edit("", deleting: 0, inserting: "purple kayak ")
+        let first = try makeLearning(at: url)
+        XCTAssertTrue(first.enabled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-        try first.setEnabled(true)
         defer { try? first.setEnabled(false) }
         let prefix = try context("purple ")
         first.edit("", deleting: 0, inserting: "purple kayak ")
         XCTAssertEqual(first.suggestions(for: prefix), [])
         first.flush()
-        let second = PhraseLearning(url: url)
+        let second = try makeLearning(at: url)
         XCTAssertTrue(second.enabled)
         XCTAssertNil(try Data(contentsOf: url).range(of: Data("kayak".utf8)))
         second.edit("", deleting: 0, inserting: "Purple kayak!")
         second.flush()
-        let third = PhraseLearning(url: url)
+        let third = try makeLearning(at: url)
         XCTAssertEqual(third.suggestions(for: prefix), ["kayak"])
         third.edit("", deleting: 0, inserting: "purple kayak ")
         third.flush()
@@ -10126,14 +10130,22 @@ final class PhraseLearningTests: XCTestCase {
         try third.setEnabled(false)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(third.suggestions(for: prefix), [])
-        try third.setEnabled(true)
-        XCTAssertEqual(third.suggestions(for: prefix), [])
+
+        let disabled = try makeLearning(at: url)
+        XCTAssertFalse(disabled.enabled)
+        for _ in 0..<2 { disabled.edit("", deleting: 0, inserting: "purple kayak ") }
+        disabled.flush()
+        XCTAssertEqual(disabled.suggestions(for: prefix), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try disabled.setEnabled(true)
+        let restarted = try makeLearning(at: url)
+        XCTAssertTrue(restarted.enabled)
+        XCTAssertEqual(restarted.suggestions(for: prefix), [])
     }
 
     func testFrequentPhrasesSurviveCachePruning() throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        let learning = PhraseLearning(url: url)
-        try learning.setEnabled(true)
+        let learning = try makeLearning(at: url)
         defer { try? learning.setEnabled(false) }
         for _ in 0..<6 { learning.edit("", deleting: 0, inserting: "purple kayak ") }
         let letters = Array("abcdefghijklmnopqrstuvwxyz")
@@ -10142,7 +10154,7 @@ final class PhraseLearningTests: XCTestCase {
             for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "purple item" + suffix + " ") }
         }
         learning.flush()
-        let restored = PhraseLearning(url: url)
+        let restored = try makeLearning(at: url)
         XCTAssertEqual(restored.suggestions(for: try context("purple ")).first, "kayak")
         let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
         let counts = try XCTUnwrap((saved as? [String: Any])?["counts"] as? [String: Int])
@@ -10150,8 +10162,7 @@ final class PhraseLearningTests: XCTestCase {
     }
 
     func testBoundariesExclusionsAndUndo() throws {
-        let learning = PhraseLearning(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
-        try learning.setEnabled(true)
+        let learning = try makeLearning()
         defer { try? learning.setEnabled(false) }
         for _ in 0..<2 {
             for phrase in ["blue. boat ", "blue\nboat ", "blue, boat ", "blue boat@example.org ",
@@ -10177,11 +10188,12 @@ final class PhraseLearningTests: XCTestCase {
     @MainActor
     private final class Fixture {
         let host = MockKeyboardHost()
-        let learning = PhraseLearning(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        let learning: PhraseLearning
         let keyboard: KeyboardView
         let bar: SuggestionBar
 
-        init(autoCorrect: Bool = false) throws {
+        init(learning: PhraseLearning, autoCorrect: Bool = false) throws {
+            self.learning = learning
             var settings = KeyboardPreferences()
             settings.autoCorrect = autoCorrect
             settings.swipe = true
@@ -10192,7 +10204,6 @@ final class PhraseLearningTests: XCTestCase {
             keyboard.host = host
             keyboard.layoutIfNeeded()
             bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
-            try learning.setEnabled(true)
         }
 
         func start(_ text: String = "") {
@@ -10214,7 +10225,7 @@ final class PhraseLearningTests: XCTestCase {
     }
 
     func testKeyboardLearnsOnlyItsOwnContinuousTypingAndAcceptsPhrase() async throws {
-        let f = try Fixture()
+        let f = try Fixture(learning: makeLearning())
         defer { try? f.learning.setEnabled(false) }
         for _ in 0..<2 {
             f.start("purple ")
@@ -10275,7 +10286,7 @@ final class PhraseLearningTests: XCTestCase {
     }
 
     func testDeletingDoubleSpacePeriodRetractsPhrase() throws {
-        let f = try Fixture()
+        let f = try Fixture(learning: makeLearning())
         defer { try? f.learning.setEnabled(false) }
         f.start()
         let prefix = try context("purple ")
@@ -10294,7 +10305,7 @@ final class PhraseLearningTests: XCTestCase {
     }
 
     func testKeyboardCountsFinalCorrectionAndSwipeOnly() throws {
-        let f = try Fixture(autoCorrect: true)
+        let f = try Fixture(learning: makeLearning(), autoCorrect: true)
         defer { try? f.learning.setEnabled(false) }
         for _ in 0..<2 {
             f.start()

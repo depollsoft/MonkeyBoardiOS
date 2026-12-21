@@ -45,13 +45,13 @@ Auto-Correction defaults to on and respects an explicit off setting. In ordinary
 
 ## Learn phrases
 
-Open the keyboard’s gear, choose **Typing** and turn on **Learn phrases**. It starts off. The practice keyboard and installed keyboard have separate switches and learn independently.
+**Learn phrases** is on by default. To change it, tap the gear on the keyboard and choose **Typing**. The practice keyboard and installed keyboard have separate switches and learn independently.
 
 Type “afternoon coffee break” twice, ending each time with a space or punctuation. Next time, after “afternoon ” the bar can offer “coffee” and “coffee break”. Type “afternoon coffee br” to complete “break”. The keyboard favors more frequent phrases and matches to both preceding words. Tap to insert a suggestion. Learning leaves Auto-Correction and your saved dictionary alone.
 
 The keyboard learns from completed words you tap, swipe or accept at the end of ordinary text fields. It skips selected text, existing host text, pasted text, dictation and fields that disable correction or are marked sensitive. Learned phrases can appear across apps where you use the installed keyboard.
 
-**Turn Learn phrases off to erase what this keyboard learned.** A protected local cache holds short fingerprints of phrases seen once and counts for up to 512 repeated two- or three-word phrases. It stays on this device. Clearing this cache also turns learning off.
+**Turn Learn phrases off to erase what this keyboard learned.** A protected local cache holds short fingerprints of phrases seen once and counts for up to 512 repeated two- or three-word phrases. It stays on this device. If iOS clears the cache, your switch setting stays the same.
 
 ## Type and edit
 
@@ -116,7 +116,7 @@ If setup is incomplete, the keyboard shows instructions in place. If the mic is 
 
 ## Privacy and iOS constraints
 
-Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. MonkeyBoard stores keyboard preferences locally, processes dictation on device and makes no network requests. It only saves phrases from typing if you enable [Learn phrases](#learn-phrases). The containing app and extension have no third-party dependencies.
+Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. MonkeyBoard stores keyboard preferences locally, processes dictation on device and makes no network requests. [Learn phrases](#learn-phrases) saves repeated phrases on this device by default. Turn it off under **Typing** to erase them and stop learning. The containing app and extension have no third-party dependencies.
 
 The keyboard uses WebKit for microphone input during dictation. A bundled, local document renders the mic icon and passes mono audio buffers to the on-device speech recognizer. The document cannot load remote resources. This approach is experimental and may stop working in future iOS versions. The companion app’s practice keyboard uses native audio capture. Neither path keeps a background recording session or saves transcripts to the shared keychain. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 

@@ -24,7 +24,9 @@ private enum UITestSupport {
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
         try? ClipboardHistory().setEnabled(false)
+        // Erase learned phrases between scenarios and restore the default.
         try? PhraseLearning.shared.setEnabled(false)
+        try? PhraseLearning.shared.setEnabled(true)
         RecentEmoji().clear()
         UIPasteboard.general.items = []
         return clean
