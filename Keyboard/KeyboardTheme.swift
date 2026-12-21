@@ -376,7 +376,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let modifierText = fg.legible(on: modifierCap, minimumContrast: 4.5)
         let pressedKeyText = fg.legible(on: keyCapPressed, minimumContrast: 4.5)
         let hintBase = keyCap.blended(toward: fg, amount: theme.isDark ? 0.68 : 0.62)
-        let hintText = hintBase.legible(on: keyCap, minimumContrast: 3.5)
+        let hintText = hintBase.legible(on: keyCap, minimumContrast: 4.5)
 
         let accent = rawAccent.legible(on: canvas, minimumContrast: 3.0)
         let onAccent = accent.readableOnColor

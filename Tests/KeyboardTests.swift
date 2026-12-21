@@ -11185,6 +11185,22 @@ final class ThemePackTests: XCTestCase {
                 "Key text contrast failed for \(theme.name)"
             )
             XCTAssertGreaterThanOrEqual(
+                palette.hintTextRGB.contrastRatio(with: palette.keyCapRGB),
+                4.5,
+                "Hint text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.keyTextRGB.contrastRatio(with: palette.pasteBackgroundRGB),
+                4.5,
+                "Paste control ink contrast failed for \(theme.name)"
+            )
+            let adaptivePasteSurface = palette.canvasRGB.blended(toward: palette.pasteBackgroundRGB, amount: 0.86)
+            XCTAssertGreaterThanOrEqual(
+                palette.keyTextRGB.contrastRatio(with: adaptivePasteSurface),
+                4.5,
+                "Adaptive paste control ink contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
                 palette.modifierTextRGB.contrastRatio(with: palette.modifierCapRGB),
                 4.5,
                 "Modifier text contrast failed for \(theme.name)"
@@ -11788,6 +11804,85 @@ final class ThemePackTests: XCTestCase {
         let controller = KeyboardViewController()
         XCTAssertFalse(controller.hasProAccess)
         XCTAssertFalse(controller.openURL(try XCTUnwrap(URL(string: "monkeyboard://themes"))))
+    }
+
+    @MainActor
+    func testPasteControlUsesPasteSurfaceInkAndPasteUnavailablePanelRethemes() throws {
+        // Toolbar and key-row UIPasteControl both use keyText checked against the keyCap paste surface.
+        let solarized = ColorThemes.solarizedDark
+        let solarizedAppearance = KeyboardAppearance(style: .classic, colorTheme: solarized)
+        let toolbarPasteConfig = KeyButton.pasteControlConfiguration(for: solarizedAppearance, inToolbar: true)
+        let rowPasteConfig = KeyButton.pasteControlConfiguration(for: solarizedAppearance, inToolbar: false)
+        XCTAssertEqual(toolbarPasteConfig.baseForegroundColor, solarized.keyboardPalette.keyText)
+        XCTAssertEqual(rowPasteConfig.baseForegroundColor, solarized.keyboardPalette.keyText)
+        XCTAssertEqual(toolbarPasteConfig.baseBackgroundColor, solarized.keyboardPalette.pasteBackground)
+        XCTAssertEqual(rowPasteConfig.baseBackgroundColor, solarized.keyboardPalette.pasteBackground)
+
+        // Paste unavailable helper panel updates heading and message ink when Light/Dark mode changes while open.
+        let suite = "PastePanelRetheme.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        prefs.theme = .classic
+        prefs.lightThemeID = ColorThemes.monkeyLight.id
+        prefs.darkThemeID = ColorThemes.monkeyDark.id
+        prefs.save(to: defaults, syncShared: false)
+
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = false
+        host.hasProAccess = true
+
+        let store = ThemeStore(defaults: defaults, sharedStore: InMemoryThemeSharedStore())
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            themeStore: store,
+            loadPreferences: { KeyboardPreferences(defaults: defaults) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.overrideUserInterfaceStyle = .light
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        func labels(in view: UIView) -> [UILabel] {
+            var found: [UILabel] = []
+            if let label = view as? UILabel { found.append(label) }
+            for child in view.subviews { found.append(contentsOf: labels(in: child)) }
+            return found
+        }
+
+        func pasteButton(in view: UIView) -> KeyButton? {
+            if let button = view as? KeyButton, button.key == .paste { return button }
+            for child in view.subviews {
+                if let found = pasteButton(in: child) { return found }
+            }
+            return nil
+        }
+
+        let paste = try XCTUnwrap(pasteButton(in: keyboard))
+        paste.onPress?(.paste, nil)
+
+        let allLabels = labels(in: keyboard)
+        let heading = try XCTUnwrap(allLabels.first { $0.text == "Paste unavailable" })
+        let message = try XCTUnwrap(allLabels.first { ($0.text ?? "").contains("Allow Full Access") })
+
+        let lightPalette = ColorThemes.monkeyLight.keyboardPalette
+        XCTAssertEqual(heading.textColor, lightPalette.suggestionText)
+        XCTAssertEqual(message.textColor, lightPalette.panelSecondaryText)
+
+        keyboard.overrideUserInterfaceStyle = .dark
+        keyboard.applyTheme()
+        let darkPalette = ColorThemes.monkeyDark.keyboardPalette
+        XCTAssertEqual(heading.textColor, darkPalette.suggestionText)
+        XCTAssertEqual(message.textColor, darkPalette.panelSecondaryText)
+
+        // Switching back to System restores dynamic .label ink.
+        host.hasProAccess = false
+        keyboard.applyTheme()
+        XCTAssertEqual(heading.textColor, .label)
+        XCTAssertEqual(message.textColor, .label)
     }
 
     private func sampleItermPlist(

@@ -452,6 +452,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             clipboard.applyAppearance(appearance)
         } else if let dictation = panel as? DictationPanel {
             dictation.applyAppearance(appearance)
+        } else if let message = panel as? MessagePanel {
+            message.applyAppearance(appearance)
         }
     }
 
@@ -2636,52 +2638,76 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         sync(cursorMoved: true)
     }
 
+    private final class MessagePanel: UIView {
+        let content = UIStackView()
+        let heading = UILabel()
+        private let messageLabel: UILabel?
+
+        init(title: String, message: String?, onClose: @escaping () -> Void) {
+            if let message {
+                let label = UILabel()
+                label.text = message
+                label.textAlignment = .center
+                label.font = .preferredFont(forTextStyle: .subheadline)
+                label.numberOfLines = 0
+                self.messageLabel = label
+            } else {
+                self.messageLabel = nil
+            }
+            super.init(frame: .zero)
+
+            let close = UIButton(type: .close)
+            close.accessibilityLabel = "Back to keyboard"
+            close.addAction(UIAction { _ in onClose() }, for: .touchUpInside)
+            close.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(close)
+
+            content.axis = .vertical
+            content.alignment = .fill
+            content.spacing = 8
+            content.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(content)
+
+            heading.text = title
+            heading.font = .preferredFont(forTextStyle: .headline)
+            heading.textAlignment = .center
+            heading.accessibilityTraits = .header
+            content.addArrangedSubview(heading)
+
+            if let messageLabel {
+                content.addArrangedSubview(messageLabel)
+                content.setCustomSpacing(14, after: messageLabel)
+            }
+
+            let width = content.widthAnchor.constraint(equalToConstant: 370)
+            width.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                close.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+                close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                close.heightAnchor.constraint(equalToConstant: 44),
+                close.widthAnchor.constraint(equalToConstant: 44),
+                content.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -36),
+                width, content.centerXAnchor.constraint(equalTo: centerXAnchor),
+                content.centerYAnchor.constraint(equalTo: centerYAnchor)
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        func applyAppearance(_ appearance: KeyboardAppearance) {
+            heading.textColor = appearance.palette?.suggestionText ?? .label
+            messageLabel?.textColor = appearance.palette?.panelSecondaryText ?? .label
+        }
+    }
+
     private func panelContent(_ title: String, message: String? = nil) -> UIStackView {
         dismissPanel()
-        let container = UIView()
-        presentPanel(container)
-
-        let close = UIButton(type: .close)
-        close.accessibilityLabel = "Back to keyboard"
-        close.addAction(UIAction { [weak self] _ in self?.dismissPanel() }, for: .touchUpInside)
-        close.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(close)
-        let content = UIStackView()
-        content.axis = .vertical
-        content.alignment = .fill
-        content.spacing = 8
-        content.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(content)
-        let heading = UILabel()
-        heading.text = title
-        heading.font = .preferredFont(forTextStyle: .headline)
-        heading.textAlignment = .center
-        heading.textColor = currentAppearance.palette?.suggestionText ?? .label
-        heading.accessibilityTraits = .header
-        content.addArrangedSubview(heading)
-        if let message {
-            let label = UILabel()
-            label.text = message
-            label.textAlignment = .center
-            label.font = .preferredFont(forTextStyle: .subheadline)
-            label.textColor = currentAppearance.palette?.panelSecondaryText ?? .label
-            label.numberOfLines = 0
-            content.addArrangedSubview(label)
-            content.setCustomSpacing(14, after: label)
+        let container = MessagePanel(title: title, message: message) { [weak self] in
+            self?.dismissPanel()
         }
-        let width = content.widthAnchor.constraint(equalToConstant: 370)
-        width.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            close.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-            close.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
-            close.heightAnchor.constraint(equalToConstant: 44),
-            close.widthAnchor.constraint(equalToConstant: 44),
-            content.widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor, constant: -36),
-            width, content.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            content.centerYAnchor.constraint(equalTo: container.centerYAnchor)
-        ])
-        UIAccessibility.post(notification: .screenChanged, argument: heading)
-        return content
+        presentPanel(container)
+        UIAccessibility.post(notification: .screenChanged, argument: container.heading)
+        return container.content
     }
 
     private func prepareHaptics() {

@@ -99,11 +99,19 @@ private extension Color {
 }
 
 private struct Playground: View {
+    private enum ActiveSheet: Identifiable, Equatable {
+        case pro
+        case setup
+        case dictionary
+        case themes
+
+        var id: Self { self }
+    }
+
     let sample: SampleDocument
-    @State private var showPro = false
-    @State private var showSetup = false
-    @State private var showDictionary = false
-    @State private var showThemes = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var pendingSheet: ActiveSheet?
+    @State private var presentedSheet: ActiveSheet?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -146,9 +154,7 @@ private struct Playground: View {
                                 }
                             }
                             Button("Pro") {
-                                sample.keyboard.cancelDictation()
-                                sample.editor.resignFirstResponder()
-                                showPro = true
+                                presentSheet(.pro)
                             }
                             .font(.subheadline.bold())
                             .buttonStyle(.bordered)
@@ -170,49 +176,39 @@ private struct Playground: View {
         .tint(activeTint)
         .onAppear {
             sample.keyboard.onOpenThemeBrowser = {
-                sample.keyboard.cancelDictation()
-                sample.editor.resignFirstResponder()
-                showThemes = true
+                presentSheet(.themes)
             }
             sample.reloadPreferences()
             sample.focus()
         }
         .onOpenURL { url in
             if url.scheme?.lowercased() == "monkeyboard", url.host?.lowercased() == "themes" {
-                sample.keyboard.cancelDictation()
-                sample.editor.resignFirstResponder()
-                showThemes = true
+                presentSheet(.themes)
             }
         }
-        .onChange(of: scenePhase == .active && !showSetup && !showDictionary && !showThemes && !showPro, initial: true) { _, active in
-            sample.setSceneClipboardActive(active, coveredBySheet: showSetup || showDictionary || showThemes || showPro)
+        .onChange(of: scenePhase == .active && activeSheet == nil && pendingSheet == nil, initial: true) { _, active in
+            sample.setSceneClipboardActive(active, coveredBySheet: activeSheet != nil || pendingSheet != nil)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }
             if phase == .inactive { sample.keyboard.cancelDictation(unlessRequestingPermission: true) }
             if phase == .background { sample.keyboard.cancelDictation() }
         }
-        .sheet(isPresented: $showPro, onDismiss: sample.focus) {
-            ProView()
-        }
-        .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
-            SetupGuide()
-        }
-        .sheet(isPresented: $showDictionary, onDismiss: {
-            sample.reloadUserDictionary()
-            sample.focus()
-        }) {
-            UserDictionaryView(dictionary: UserDictionary.shared)
-        }
-        .sheet(isPresented: $showThemes, onDismiss: {
-            sample.reloadPreferences()
-            sample.focus()
-        }) {
-            ThemeBrowserView(
-                themeStore: ThemeStore.shared,
-                initialPreferences: sample.keyboard.preferences
-            ) { _ in
-                sample.reloadPreferences()
+        .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+            switch sheet {
+            case .pro:
+                ProView()
+            case .setup:
+                SetupGuide()
+            case .dictionary:
+                UserDictionaryView(dictionary: UserDictionary.shared)
+            case .themes:
+                ThemeBrowserView(
+                    themeStore: ThemeStore.shared,
+                    initialPreferences: sample.keyboard.preferences
+                ) { _ in
+                    sample.reloadPreferences()
+                }
             }
         }
     }
@@ -334,10 +330,8 @@ private struct Playground: View {
                     .frame(width: 2, height: 2)
                     .allowsHitTesting(false)
                 Button {
-                    showPro = false
-                    showSetup = false
-                    showDictionary = false
-                    showThemes = false
+                    pendingSheet = nil
+                    activeSheet = nil
                     sample.resetForUITest()
                 } label: {
                     Color.black.opacity(0.001)
@@ -353,9 +347,7 @@ private struct Playground: View {
 
     private var setupButton: some View {
         Button("Set Up") {
-            sample.keyboard.cancelDictation()
-            sample.editor.resignFirstResponder()
-            showSetup = true
+            presentSheet(.setup)
         }
         .font(.headline)
         .fixedSize()
@@ -396,16 +388,49 @@ private struct Playground: View {
         }
     }
 
-    private func openThemesSheet() {
+    private func presentSheet(_ sheet: ActiveSheet) {
         sample.keyboard.cancelDictation()
         sample.editor.resignFirstResponder()
-        showThemes = true
+        if activeSheet == sheet {
+            pendingSheet = nil
+            return
+        }
+        if activeSheet != nil {
+            pendingSheet = sheet
+            activeSheet = nil
+        } else {
+            pendingSheet = nil
+            presentedSheet = sheet
+            activeSheet = sheet
+        }
+    }
+
+    private func handleSheetDismiss() {
+        let dismissed = presentedSheet
+        presentedSheet = nil
+        switch dismissed {
+        case .dictionary:
+            sample.reloadUserDictionary()
+        case .themes:
+            sample.reloadPreferences()
+        case .pro, .setup, nil:
+            break
+        }
+        if let next = pendingSheet {
+            pendingSheet = nil
+            presentedSheet = next
+            activeSheet = next
+        } else {
+            sample.focus()
+        }
+    }
+
+    private func openThemesSheet() {
+        presentSheet(.themes)
     }
 
     private func openDictionarySheet() {
-        sample.keyboard.cancelDictation()
-        sample.editor.resignFirstResponder()
-        showDictionary = true
+        presentSheet(.dictionary)
     }
 
     private func openKeyboardSettings() {

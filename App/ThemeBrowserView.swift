@@ -30,6 +30,9 @@ struct ThemeBrowserView: View {
     @State private var previewTask: Task<Void, Never>?
 
     @State private var importingSchemeID: String?
+    @State private var importingDestinationStyle: UIUserInterfaceStyle?
+    @State private var importTask: Task<Void, Never>?
+    @State private var slotSelectionRevision = [UIUserInterfaceStyle: Int]()
     @State private var importError: String?
     @State private var themePendingDelete: ColorThemeData?
 
@@ -159,8 +162,11 @@ struct ThemeBrowserView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("themes.done")
+                    Button("Done") {
+                        cancelPendingTasks()
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("themes.done")
                 }
             }
             .onAppear {
@@ -175,8 +181,7 @@ struct ThemeBrowserView: View {
                 scheduleLiveSearch(for: newValue)
             }
             .onDisappear {
-                liveSearchTask?.cancel()
-                previewTask?.cancel()
+                cancelPendingTasks()
             }
             .alert(
                 "Could not import theme",
@@ -394,6 +399,7 @@ struct ThemeBrowserView: View {
                     Image(systemName: symbol)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        .accessibilityHidden(true)
                     Text(title)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(isSelected ? Color.accentColor : .secondary)
@@ -402,6 +408,7 @@ struct ThemeBrowserView: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
                     }
                 }
                 Text(theme?.name ?? "System")
@@ -479,12 +486,17 @@ struct ThemeBrowserView: View {
         [GridItem(.adaptive(minimum: 156), spacing: 12)]
     }
 
+    private var isImportingActiveSlot: Bool {
+        importingSchemeID != nil && importingDestinationStyle == activeSlotStyle
+    }
+
     @ViewBuilder
     private var installedThemesSections: some View {
         let primaryBuiltIns = editingDarkSlot ? filteredDarkBuiltIns : filteredLightBuiltIns
         let primaryTitle = editingDarkSlot ? "Dark Themes" : "Light Themes"
         let secondaryBuiltIns = editingDarkSlot ? filteredLightBuiltIns : filteredDarkBuiltIns
         let secondaryTitle = editingDarkSlot ? "Light Themes" : "Dark Themes"
+        let cardsDisabled = isImportingActiveSlot
 
         if showSystemCard {
             VStack(alignment: .leading, spacing: 8) {
@@ -496,6 +508,7 @@ struct ThemeBrowserView: View {
                         darkFallback: editingDarkSlot,
                         isSelected: resolvedSelectedThemeID == nil,
                         isCustom: false,
+                        isDisabled: cardsDisabled,
                         onSelect: { selectTheme(nil) }
                     )
                     .accessibilityIdentifier("themes.card.system")
@@ -514,6 +527,7 @@ struct ThemeBrowserView: View {
                             darkFallback: theme.isDark,
                             isSelected: theme.id == resolvedSelectedThemeID,
                             isCustom: true,
+                            isDisabled: cardsDisabled,
                             onSelect: { selectTheme(theme) },
                             onDelete: { themePendingDelete = theme }
                         )
@@ -534,6 +548,7 @@ struct ThemeBrowserView: View {
                             darkFallback: theme.isDark,
                             isSelected: theme.id == resolvedSelectedThemeID,
                             isCustom: false,
+                            isDisabled: cardsDisabled,
                             onSelect: { selectTheme(theme) }
                         )
                         .accessibilityIdentifier("themes.card.\(theme.id)")
@@ -553,6 +568,7 @@ struct ThemeBrowserView: View {
                             darkFallback: theme.isDark,
                             isSelected: theme.id == resolvedSelectedThemeID,
                             isCustom: false,
+                            isDisabled: cardsDisabled,
                             onSelect: { selectTheme(theme) }
                         )
                         .accessibilityIdentifier("themes.card.\(theme.id)")
@@ -787,6 +803,7 @@ struct ThemeBrowserView: View {
 
     private func selectTheme(_ theme: ColorThemeData?) {
         clearLivePreview()
+        slotSelectionRevision[activeSlotStyle, default: 0] += 1
         preferences.setColorThemeID(theme?.id, for: activeSlotStyle)
         persistAndNotify()
     }
@@ -797,10 +814,12 @@ struct ThemeBrowserView: View {
         var updated = false
         if preferences.lightThemeID == theme.id {
             preferences.lightThemeID = nil
+            slotSelectionRevision[.light, default: 0] += 1
             updated = true
         }
         if preferences.darkThemeID == theme.id {
             preferences.darkThemeID = nil
+            slotSelectionRevision[.dark, default: 0] += 1
             updated = true
         }
         if updated {
@@ -811,6 +830,17 @@ struct ThemeBrowserView: View {
     private func persistAndNotify() {
         preferences.save(syncShared: true)
         onPreferencesChanged(preferences)
+    }
+
+    private func cancelPendingTasks() {
+        liveSearchTask?.cancel()
+        liveSearchTask = nil
+        previewTask?.cancel()
+        previewTask = nil
+        importTask?.cancel()
+        importTask = nil
+        importingSchemeID = nil
+        importingDestinationStyle = nil
     }
 
     private func clearLivePreview() {
@@ -910,21 +940,35 @@ struct ThemeBrowserView: View {
     private func importAndSelect(_ scheme: ItermColorSchemeMetadata) {
         guard importingSchemeID == nil else { return }
         let destinationStyle = activeSlotStyle
+        let startRevision = slotSelectionRevision[destinationStyle, default: 0]
         importingSchemeID = scheme.id
-        Task {
-            defer { importingSchemeID = nil }
+        importingDestinationStyle = destinationStyle
+        importTask?.cancel()
+        importTask = Task {
+            defer {
+                if importingSchemeID == scheme.id {
+                    importingSchemeID = nil
+                    importingDestinationStyle = nil
+                    importTask = nil
+                }
+            }
             do {
                 let loaded = try await service.loadTheme(for: scheme)
+                guard !Task.isCancelled else { return }
                 knownLiveDarkByID[scheme.id] = loaded.isDark
                 let saved = themeStore.saveCustomTheme(loaded)
+                guard !Task.isCancelled else { return }
                 clearLivePreview()
-                preferences.setColorThemeID(saved.id, for: destinationStyle)
-                if activeSlotStyle == destinationStyle,
-                   (filter == .dark && !saved.isDark) || (filter == .light && saved.isDark) {
-                    filter = .all
+                if slotSelectionRevision[destinationStyle, default: 0] == startRevision {
+                    preferences.setColorThemeID(saved.id, for: destinationStyle)
+                    if activeSlotStyle == destinationStyle,
+                       (filter == .dark && !saved.isDark) || (filter == .light && saved.isDark) {
+                        filter = .all
+                    }
+                    persistAndNotify()
                 }
-                persistAndNotify()
             } catch {
+                guard !Task.isCancelled else { return }
                 importError = error.localizedDescription
             }
         }
@@ -937,6 +981,7 @@ private struct ThemePreviewTile: View {
     let darkFallback: Bool
     let isSelected: Bool
     let isCustom: Bool
+    var isDisabled: Bool = false
     let onSelect: () -> Void
     var onDelete: (() -> Void)? = nil
 
@@ -961,11 +1006,13 @@ private struct ThemePreviewTile: View {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                     }
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
                     }
                 }
                 .padding(.horizontal, 9)
@@ -980,11 +1027,13 @@ private struct ThemePreviewTile: View {
                         lineWidth: isSelected ? 2 : 0.75
                     )
             )
+            .opacity(isDisabled ? 0.6 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
-            if let onDelete {
+            if !isDisabled, let onDelete {
                 Button("Delete Theme", systemImage: "trash", role: .destructive, action: onDelete)
             }
         }
@@ -1161,6 +1210,7 @@ private struct MiniKeyboardArtwork: View {
             }
             .padding(compact ? 7 : 10)
         }
+        .accessibilityHidden(true)
     }
 
     private func miniKey(
@@ -1202,5 +1252,6 @@ private struct SwatchDotsRow: View {
                     .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
             }
         }
+        .accessibilityHidden(true)
     }
 }

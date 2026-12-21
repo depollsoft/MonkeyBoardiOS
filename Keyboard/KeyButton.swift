@@ -146,11 +146,14 @@ final class KeyButton: UIControl {
             || provider.hasItemConformingToTypeIdentifier(UTType.url.identifier)
     }
 
-    private func makePasteControl() -> UIPasteControl {
+    static func pasteControlConfiguration(
+        for appearance: KeyboardAppearance,
+        inToolbar: Bool
+    ) -> UIPasteControl.Configuration {
         let config = UIPasteControl.Configuration()
         config.displayMode = .iconOnly
         if let palette = appearance.palette {
-            config.baseForegroundColor = inToolbar ? palette.toolbarIcon : palette.modifierText
+            config.baseForegroundColor = palette.keyText
             config.baseBackgroundColor = appearance.usesAdaptiveMaterial
                 ? palette.adaptivePasteBackground
                 : palette.pasteBackground
@@ -159,6 +162,11 @@ final class KeyButton: UIControl {
             config.baseBackgroundColor = appearance.usesAdaptiveMaterial ? Self.adaptivePasteColor : Self.classicCapColor
         }
         config.cornerRadius = inToolbar ? 9 : 12
+        return config
+    }
+
+    private func makePasteControl() -> UIPasteControl {
+        let config = Self.pasteControlConfiguration(for: appearance, inToolbar: inToolbar)
         let control = UIPasteControl(configuration: config)
         // Keep the icon-only control compact and independent of Dynamic Type.
         control.traitOverrides.preferredContentSizeCategory = inToolbar ? .small : .large
