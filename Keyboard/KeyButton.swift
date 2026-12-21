@@ -561,11 +561,27 @@ final class KeyButton: UIControl {
         return parts.joined(separator: "\n")
     }
 
+    private static let richTextTypeIdentifiers: [String] = [
+        UTType.rtf.identifier,
+        UTType.rtfd.identifier,
+        UTType.flatRTFD.identifier,
+        UTType.html.identifier,
+        UTType.webArchive.identifier,
+        "com.apple.uikit.attributedstring"
+    ]
+
+    private static func hasRichTextRepresentation(_ provider: NSItemProvider) -> Bool {
+        richTextTypeIdentifiers.contains { provider.hasItemConformingToTypeIdentifier($0) }
+    }
+
     private static func loadText(from provider: NSItemProvider) async -> String? {
+        let isRichText = hasRichTextRepresentation(provider)
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
            provider.canLoadObject(ofClass: NSString.self),
-           let plain = await loadNSString(from: provider), !plain.isEmpty, !plain.contains("\0") {
-            return plain
+           let plain = await loadNSString(from: provider), !plain.contains("\0") {
+            let normalized = isRichText ? plain.replacingOccurrences(of: "\u{FFFC}", with: "") : plain
+            if !normalized.isEmpty { return normalized }
+            if isRichText { return nil }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
            let url = await loadDataString(from: provider, typeIdentifier: UTType.url.identifier, asURL: true),
@@ -578,14 +594,19 @@ final class KeyButton: UIControl {
             return url
         }
         if provider.canLoadObject(ofClass: NSString.self),
-           let string = await loadNSString(from: provider), !string.isEmpty, !string.contains("\0") {
-            return string
+           let string = await loadNSString(from: provider), !string.contains("\0") {
+            let normalized = isRichText ? string.replacingOccurrences(of: "\u{FFFC}", with: "") : string
+            if !normalized.isEmpty { return normalized }
+            if isRichText { return nil }
         }
         if provider.canLoadObject(ofClass: NSAttributedString.self),
-           let attributed = await loadAttributedString(from: provider), !attributed.isEmpty, !attributed.contains("\0") {
-            return attributed
+           let attributed = await loadAttributedString(from: provider), !attributed.contains("\0") {
+            // Return even when stripping attachment placeholders leaves an empty string so
+            // rich-text items never fall through to raw UTType.text serialization (e.g. RTF markup).
+            return attributed.isEmpty ? nil : attributed
         }
-        if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier),
+        if !isRichText,
+           provider.hasItemConformingToTypeIdentifier(UTType.text.identifier),
            let text = await loadDataString(from: provider, typeIdentifier: UTType.text.identifier, asURL: false),
            !text.isEmpty {
             return text
@@ -649,6 +670,37 @@ final class KeyButton: UIControl {
         return decodeTextData(data, prefersUTF16: prefersUTF16)
     }
 
+    private static func utf16Validation(_ bytes: [UInt8], littleEndian: Bool) -> (valid: Bool, surrogatePairs: Int, asciiCount: Int) {
+        guard bytes.count >= 2, bytes.count.isMultiple(of: 2) else { return (false, 0, 0) }
+        var index = 0
+        var surrogatePairs = 0
+        var asciiCount = 0
+        while index < bytes.count {
+            let unit: UInt16 = littleEndian
+                ? (UInt16(bytes[index]) | (UInt16(bytes[index + 1]) << 8))
+                : ((UInt16(bytes[index]) << 8) | UInt16(bytes[index + 1]))
+            if unit == 0 { return (false, 0, 0) }
+            if (0xD800...0xDBFF).contains(unit) {
+                guard index + 2 < bytes.count else { return (false, 0, 0) }
+                let low: UInt16 = littleEndian
+                    ? (UInt16(bytes[index + 2]) | (UInt16(bytes[index + 3]) << 8))
+                    : ((UInt16(bytes[index + 2]) << 8) | UInt16(bytes[index + 3]))
+                guard (0xDC00...0xDFFF).contains(low) else { return (false, 0, 0) }
+                surrogatePairs += 1
+                index += 4
+                continue
+            }
+            if (0xDC00...0xDFFF).contains(unit) {
+                return (false, 0, 0)
+            }
+            if unit == 0x0009 || unit == 0x000A || unit == 0x000D || (0x0020...0x007E).contains(unit) {
+                asciiCount += 1
+            }
+            index += 2
+        }
+        return (true, surrogatePairs, asciiCount)
+    }
+
     static func decodeTextData(_ data: Data, prefersUTF16: Bool = false) -> String? {
         guard !data.isEmpty else { return nil }
         let bytes = [UInt8](data)
@@ -659,26 +711,34 @@ final class KeyButton: UIControl {
         if bytes.count >= 2, (bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF) {
             return String(data: data, encoding: .utf16)
         }
-        // Detect BOM-less UTF-16 when even-length data contains embedded NUL bytes, which are
-        // valid UTF-8 code points but indicate UTF-16LE/BE encoding for ASCII/Latin text.
+        let hasEmbeddedNul = bytes.contains(0)
+        let utf8Decoded = hasEmbeddedNul ? nil : String(data: data, encoding: .utf8)
+        if !prefersUTF16, let utf8Decoded {
+            return utf8Decoded
+        }
         if bytes.count >= 2, bytes.count.isMultiple(of: 2) {
-            var evenZeros = 0
-            var oddZeros = 0
-            for index in stride(from: 0, to: bytes.count, by: 2) {
-                if bytes[index] == 0 { evenZeros += 1 }
-                if bytes[index + 1] == 0 { oddZeros += 1 }
-            }
-            if oddZeros > evenZeros {
-                if let decoded = String(data: data, encoding: .utf16LittleEndian) { return decoded }
-            } else if evenZeros > oddZeros {
-                if let decoded = String(data: data, encoding: .utf16BigEndian) { return decoded }
+            let le = utf16Validation(bytes, littleEndian: true)
+            let be = utf16Validation(bytes, littleEndian: false)
+            if le.valid || be.valid {
+                let useLE: Bool
+                if le.valid && !be.valid {
+                    useLE = true
+                } else if be.valid && !le.valid {
+                    useLE = false
+                } else if le.surrogatePairs != be.surrogatePairs {
+                    useLE = le.surrogatePairs > be.surrogatePairs
+                } else if le.asciiCount != be.asciiCount {
+                    useLE = le.asciiCount > be.asciiCount
+                } else {
+                    useLE = true
+                }
+                if let decoded = String(data: data, encoding: useLE ? .utf16LittleEndian : .utf16BigEndian) {
+                    return decoded
+                }
             }
         }
-        if prefersUTF16, let decoded = String(data: data, encoding: .utf16) {
-            return decoded
-        }
-        if let utf8 = String(data: data, encoding: .utf8) {
-            return utf8
+        if let utf8Decoded {
+            return utf8Decoded
         }
         var converted: NSString?
         let encoding = NSString.stringEncoding(

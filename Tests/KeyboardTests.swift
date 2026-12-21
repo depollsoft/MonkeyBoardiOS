@@ -9020,6 +9020,29 @@ final class KeyboardToolsTests: XCTestCase {
         let rtfText = await KeyButton.loadPasteText(from: [rtfProvider])
         XCTAssertEqual(rtfText, "Rich Hello")
 
+        // Attachment-only RTF must return nil rather than falling through to raw {\rtf1...} markup
+        let attachmentOnlyRTF = try NSAttributedString(string: "\u{FFFC}").data(
+            from: NSRange(location: 0, length: 1),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+        let attachmentOnlyProvider = NSItemProvider()
+        attachmentOnlyProvider.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { cb in
+            cb(attachmentOnlyRTF, nil); return nil
+        }
+        let attachmentOnlyText = await KeyButton.loadPasteText(from: [attachmentOnlyProvider])
+        XCTAssertNil(attachmentOnlyText)
+
+        // Rich-text provider that also exposes plain text strips U+FFFC attachment placeholders
+        let dualProvider = NSItemProvider()
+        dualProvider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { cb in
+            cb(Data("Before\u{FFFC}After".utf8), nil); return nil
+        }
+        dualProvider.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { cb in
+            cb(rtfData, nil); return nil
+        }
+        let dualText = await KeyButton.loadPasteText(from: [dualProvider])
+        XCTAssertEqual(dualText, "BeforeAfter")
+
         // Generic UTType.text subtype (e.g. JSON without plain-text representation)
         let jsonProvider = NSItemProvider()
         jsonProvider.registerDataRepresentation(forTypeIdentifier: UTType.json.identifier, visibility: .all) { cb in
@@ -9028,7 +9051,7 @@ final class KeyboardToolsTests: XCTestCase {
         let jsonText = await KeyButton.loadPasteText(from: [jsonProvider])
         XCTAssertEqual(jsonText, "{\"key\":\"value\"}")
 
-        // BOM-less UTF-16LE and UTF-16BE UTType.text subtype providers must decode without NUL bytes
+        // BOM-less UTF-16LE and UTF-16BE (ASCII and non-ASCII surrogate emoji) decode accurately
         let utf16LEData = try XCTUnwrap("let x = 1".data(using: .utf16LittleEndian))
         let utf16LEProvider = NSItemProvider()
         utf16LEProvider.registerDataRepresentation(forTypeIdentifier: UTType.sourceCode.identifier, visibility: .all) { cb in
@@ -9044,6 +9067,22 @@ final class KeyboardToolsTests: XCTestCase {
         }
         let utf16BEText = await KeyButton.loadPasteText(from: [utf16BEProvider])
         XCTAssertEqual(utf16BEText, "let y = 2")
+
+        let emojiLEData = try XCTUnwrap("😀".data(using: .utf16LittleEndian))
+        let emojiLEProvider = NSItemProvider()
+        emojiLEProvider.registerDataRepresentation(forTypeIdentifier: UTType.text.identifier, visibility: .all) { cb in
+            cb(emojiLEData, nil); return nil
+        }
+        let emojiLEText = await KeyButton.loadPasteText(from: [emojiLEProvider])
+        XCTAssertEqual(emojiLEText, "😀")
+
+        let emojiBEData = try XCTUnwrap("😀".data(using: .utf16BigEndian))
+        let emojiBEProvider = NSItemProvider()
+        emojiBEProvider.registerDataRepresentation(forTypeIdentifier: UTType.text.identifier, visibility: .all) { cb in
+            cb(emojiBEData, nil); return nil
+        }
+        let emojiBEText = await KeyButton.loadPasteText(from: [emojiBEProvider])
+        XCTAssertEqual(emojiBEText, "😀")
 
         // Multiple providers preserve order, skip empty/non-text items, and join with newline
         let imageOnly = NSItemProvider()
