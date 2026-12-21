@@ -79,9 +79,14 @@ final class ProStore {
             }
             products = loaded
             if let subscription = loaded[.annual]?.subscription,
-               let offer = subscription.introductoryOffer, offer.paymentMode == .freeTrial,
-               offer.period.unit == .week, offer.period.value == 1, offer.periodCount == 1 {
-                offersFreeWeek = await subscription.isEligibleForIntroOffer
+               let offer = subscription.introductoryOffer, offer.paymentMode == .freeTrial {
+                // StoreKit can express the same free week as P1W or P7D.
+                switch (offer.period.unit, offer.period.value * offer.periodCount) {
+                case (.week, 1), (.day, 7):
+                    offersFreeWeek = await subscription.isEligibleForIntroOffer
+                default:
+                    break
+                }
             }
         } catch {
             products = [:]

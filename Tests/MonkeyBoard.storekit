@@ -79,7 +79,7 @@
             "internalID": "B7C01693",
             "numberOfPeriods": 1,
             "paymentMode": "free",
-            "subscriptionPeriod": "P1W"
+            "subscriptionPeriod": "P7D"
           },
           "recurringSubscriptionPeriod": "P1Y",
           "subscriptionGroupID": "22735584"
