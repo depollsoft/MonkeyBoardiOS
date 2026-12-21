@@ -480,6 +480,7 @@ private struct SetupGuide: View {
 private final class KeyboardInputView: UIInputView {
     let keyboard: KeyboardView
     var onAttachToWindow: (() -> Void)?
+    var onDetachFromWindow: (() -> Void)?
     private var heightConstraint: NSLayoutConstraint!
     private var preferences: KeyboardPreferences
 
@@ -511,6 +512,13 @@ private final class KeyboardInputView: UIInputView {
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {
         self.preferences = preferences
         updateHeight()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil {
+            onDetachFromWindow?()
+        }
+        super.willMove(toWindow: newWindow)
     }
 
     override func didMoveToWindow() {
@@ -572,6 +580,8 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private var clipboardAllowedByScene = false
     private var applyingEdit = false
     @ObservationIgnored private var lexiconReady = false
+    @ObservationIgnored private var keyboardDidShow = false
+    @ObservationIgnored private var keyboardTransitioning = false
 
     override init() {
         let initialPreferences = KeyboardPreferences.load()
@@ -579,6 +589,9 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         super.init()
         inputView.onAttachToWindow = { [weak self] in
             self?.syncClipboardActivation()
+        }
+        inputView.onDetachFromWindow = { [weak self] in
+            self?.keyboardDidShow = false
         }
         editor.accessibilityIdentifier = "sample"
         editor.accessibilityLabel = "Try MonkeyBoard"
@@ -599,12 +612,41 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         keyboard.startEditing()
         inputView.applyKeyboardSize(keyboard.preferences)
         if UITestSupport.isEnabled {
+            let center = NotificationCenter.default
+            center.addObserver(
+                self,
+                selector: #selector(handleKeyboardWillShow),
+                name: UIResponder.keyboardWillShowNotification,
+                object: nil
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleKeyboardDidShow),
+                name: UIResponder.keyboardDidShowNotification,
+                object: nil
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleKeyboardWillHide),
+                name: UIResponder.keyboardWillHideNotification,
+                object: nil
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleKeyboardDidHide),
+                name: UIResponder.keyboardDidHideNotification,
+                object: nil
+            )
             Task.detached(priority: .userInitiated) { [weak self] in
                 _ = SwipeLexicon.shared
                 _ = ContextLanguageModel.shared
                 await MainActor.run { self?.lexiconReady = true }
             }
         }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     private func configureWritingArea() {
@@ -683,6 +725,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     }
 
     func resetForUITest() {
+        UIView.setAnimationsEnabled(false)
         resetCopy?.cancel()
         resetCopy = nil
         copyButton.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
@@ -698,22 +741,50 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         keyboard.layoutIfNeeded()
     }
 
+    @objc private func handleKeyboardWillShow() {
+        keyboardTransitioning = true
+    }
+
+    @objc private func handleKeyboardDidShow() {
+        keyboardTransitioning = false
+        if keyboard.window != nil, editor.isFirstResponder {
+            keyboardDidShow = true
+        }
+    }
+
+    @objc private func handleKeyboardWillHide() {
+        keyboardTransitioning = true
+        keyboardDidShow = false
+    }
+
+    @objc private func handleKeyboardDidHide() {
+        keyboardTransitioning = false
+        keyboardDidShow = false
+    }
+
     func keyFramesSnapshot() -> String {
-        guard keyboard.window != nil else { return "lexicon\t\(lexiconReady ? 1 : 0)" }
+        let header = "lexicon\t\(lexiconReady ? 1 : 0)"
+        guard let window = keyboard.window,
+              editor.isFirstResponder,
+              keyboardDidShow,
+              !keyboardTransitioning else {
+            return header
+        }
         inputView.layoutIfNeeded()
         keyboard.layoutIfNeeded()
-        var entries = [String]()
-        entries.append("lexicon\t\(lexiconReady ? 1 : 0)")
+        let keyboardFrameInWindow = keyboard.convert(keyboard.bounds, to: window)
+        guard keyboardFrameInWindow.width > 0,
+              keyboardFrameInWindow.height > 0,
+              keyboardFrameInWindow.minY >= -2,
+              keyboardFrameInWindow.maxY <= window.bounds.maxY + 2 else {
+            return header
+        }
+        var entries = [header]
         func collect(from view: UIView) {
             guard !view.isHidden, view.alpha > 0.01 else { return }
             if let id = view.accessibilityIdentifier,
                id.hasPrefix("key.") || id == "pasteText" || id.hasPrefix("completion.") {
-                let rect: CGRect
-                if let window = view.window {
-                    rect = window.convert(view.convert(view.bounds, to: window), to: nil)
-                } else {
-                    rect = view.convert(view.bounds, to: nil)
-                }
+                let rect = window.convert(view.convert(view.bounds, to: window), to: nil)
                 if rect.width > 0, rect.height > 0 {
                     entries.append("\(id)\t\(rect.minX),\(rect.minY),\(rect.width),\(rect.height)")
                 }

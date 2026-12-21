@@ -100,6 +100,36 @@ private final class KeyboardDriver {
         frames.removeAll(keepingCapacity: true)
     }
 
+    func waitForKeyboardReady(
+        key: String = "a",
+        timeout: TimeInterval = 8,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        invalidateFrames()
+        let deadline = Date().addingTimeInterval(timeout)
+        let clipboard = app.buttons["key.clipboard"]
+        let targetID = key.hasPrefix("key.") ? key : "key." + key
+        let targetKey = app.keys[targetID].firstMatch
+        if !(clipboard.exists && clipboard.isHittable && targetKey.exists && targetKey.isHittable) {
+            let hittable = NSPredicate(format: "exists == true AND hittable == true")
+            let ready = [
+                XCTNSPredicateExpectation(predicate: hittable, object: clipboard),
+                XCTNSPredicateExpectation(predicate: hittable, object: targetKey)
+            ]
+            XCTAssertEqual(
+                XCTWaiter.wait(for: ready, timeout: max(0.5, deadline.timeIntervalSinceNow)),
+                .completed,
+                "Keyboard did not become hittable (clipboard exists=\(clipboard.exists) hittable=\(clipboard.isHittable), \(targetID) exists=\(targetKey.exists) hittable=\(targetKey.isHittable))",
+                file: file,
+                line: line
+            )
+        }
+        let refreshed = refreshFrames(timeout: max(1, deadline.timeIntervalSinceNow), file: file, line: line)
+        XCTAssertNotNil(refreshed["key.clipboard"], "Missing refreshed frame for key.clipboard", file: file, line: line)
+        XCTAssertNotNil(refreshed[targetID], "Missing refreshed frame for \(targetID)", file: file, line: line)
+    }
+
     func frame(for id: String, file: StaticString = #filePath, line: UInt = #line) -> CGRect {
         let fullID = (id.hasPrefix("key.") || id == "pasteText" || id.hasPrefix("completion.")) ? id : "key." + id
         if let cached = frames[fullID] { return cached }
@@ -475,11 +505,16 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let app = kb.app
         kb.tapKey("clipboard")
         app.switches["Save copied text"].tap()
+        var expected = ""
         for (index, buttons) in [("Set Up", "Done"), ("openDictionary", "dictionary.done")].enumerated() {
             app.buttons[buttons.0].tap()
-            app.buttons[buttons.1].tap()
-            XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
+            let close = app.buttons[buttons.1]
+            XCTAssertTrue(waitFor(close, timeout: 4))
+            close.tap()
+            kb.waitForKeyboardReady(key: "a")
             kb.tapKey("a")
+            expected += index == 0 ? "A" : "a"
+            kb.assertEditor(expected)
             app.buttons["Copy"].tap()
             kb.tapKey("clipboard")
             XCTAssertTrue(waitFor(app.cells["clipboard.item.\(index)"]))
@@ -489,9 +524,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(app.buttons["Hide keyboard"]))
         app.buttons["Hide keyboard"].tap()
         kb.editor.tap()
-        XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
-        kb.invalidateFrames()
+        kb.waitForKeyboardReady(key: "b")
         kb.tapKey("b")
+        let insertedB = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS[c] 'b'"),
+            object: kb.editor
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [insertedB], timeout: 4), .completed)
         app.buttons["Copy"].tap()
         kb.tapKey("clipboard")
         XCTAssertTrue(waitFor(app.cells["clipboard.item.2"]))
@@ -695,6 +734,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         // Close Dictionary and verify the edited capitalization takes effect in the playground.
         app.buttons["dictionary.done"].tap()
         app.buttons["Clear"].tap()
+        kb.waitForKeyboardReady(key: "a")
         kb.typeWord("a ")
         kb.typeWord("zqx")
         XCTAssertTrue(waitFor(suggestion, timeout: 4))
