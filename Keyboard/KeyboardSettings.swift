@@ -332,6 +332,7 @@ final class KeyboardSettings: UIView {
     private let themeStore: ThemeStore
     private let preview: Bool
     private var appearance: KeyboardAppearance
+    private let hasProAccess: Bool
     private let tabs = UISegmentedControl(items: ["Layout", "Typing", "Feedback", "Themes"])
     private let done = UIButton(type: .system)
     private let footnote = UILabel()
@@ -353,6 +354,7 @@ final class KeyboardSettings: UIView {
         preferences: KeyboardPreferences,
         preview: Bool,
         fullAccess: Bool = true,
+        hasProAccess: Bool = true,
         phraseLearning: PhraseLearning = .shared,
         themeStore: ThemeStore = .shared,
         appearance: KeyboardAppearance? = nil,
@@ -363,6 +365,7 @@ final class KeyboardSettings: UIView {
         self.themeStore = themeStore
         self.preview = preview
         self.appearance = appearance ?? KeyboardAppearance(style: preferences.theme)
+        self.hasProAccess = hasProAccess
         super.init(frame: .zero)
         tintColor = self.appearance.palette?.accent ?? .monkeyTeal
         accessibilityViewIsModal = true
@@ -577,7 +580,7 @@ final class KeyboardSettings: UIView {
         case 1:
             toggle(first, "Auto-Correction", \.autoCorrect)
             toggle(first, "Auto-Capitalization", \.autoCapitalize)
-            toggle(first, "Smart dictation", \.smartDictation)
+            if hasProAccess { toggle(first, "Smart dictation", \.smartDictation) }
             toggle(second, "Swipe typing", \.swipe)
             toggle(second, "Double-space period", \.doubleSpace)
             addPhraseLearningControl()

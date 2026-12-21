@@ -4,6 +4,28 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private lazy var keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
     private var height: NSLayoutConstraint?
     private var hasAppeared = false
+    private var access: ProAccess?
+    private var expirationTask: Task<Void, Never>?
+
+    var hasProAccess: Bool { access?.isActive(at: .now) == true }
+
+    // StoreKit runs only in the containing app. Refresh on entry and at the
+    // signed expiration date, never on the keystroke or pasteboard hot paths.
+    private func refreshProAccess() {
+        expirationTask?.cancel()
+        let previouslyEnabled = access != nil
+        access = SharedProAccess.read().flatMap { $0.isActive(at: .now) ? $0 : nil }
+        if previouslyEnabled != (access != nil) {
+            keyboard.proAccessDidChange()
+        }
+        guard let expiration = access?.expiration else { return }
+        expirationTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, expiration.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            self?.refreshProAccess()
+        }
+    }
+
     private var applyingEdit = false
     private var cachedConversation: (docID: UUID?, snapshot: ConversationSnapshot?)?
 
@@ -39,6 +61,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshProAccess()
         keyboard.startEditing()
         applyKeyboardSize(keyboard.preferences)
         updateAppearance()
@@ -53,6 +76,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     @objc private func hostDidBecomeActive() {
         guard viewIfLoaded?.window != nil else { return }
+        refreshProAccess()
         applyKeyboardSize(keyboard.preferences)
         updateAppearance()
         keyboard.setClipboardActive(true)
@@ -71,6 +95,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.setClipboardActive(false)
         keyboard.cancelDictation()
         keyboard.releaseTransientMemory()
+        expirationTask?.cancel()
         super.viewWillDisappear(animated)
     }
 

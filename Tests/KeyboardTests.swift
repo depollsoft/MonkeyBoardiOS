@@ -5,6 +5,232 @@ import UniformTypeIdentifiers
 import WebKit
 import Security
 
+final class ProTests: XCTestCase {
+    func testSubscriptionRequiresFutureExpiryAndLifetimeWins() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let monthly = ProAccess(plan: .monthly, expiration: now.addingTimeInterval(10))
+        let annual = ProAccess(plan: .annual, expiration: now.addingTimeInterval(20))
+        let lifetime = ProAccess(plan: .lifetime, expiration: nil)
+        XCTAssertNil(ProAccess.current(from: [], at: now))
+        XCTAssertNil(ProAccess.current(from: [.init(plan: .monthly, expiration: nil)], at: now))
+        XCTAssertNil(ProAccess.current(from: [monthly], at: now.addingTimeInterval(10)))
+        XCTAssertEqual(ProAccess.current(from: [monthly, annual], at: now), annual)
+        XCTAssertEqual(ProAccess.current(from: [annual, lifetime, monthly], at: now), lifetime)
+        let data = try JSONEncoder().encode(annual)
+        XCTAssertEqual(try JSONDecoder().decode(ProAccess.self, from: data), annual)
+    }
+
+    @MainActor
+    func testSupersededRefreshSharesTheLatestSaveResult() async {
+        let refresh = ProAccessRefresh()
+        let lifetime = ProAccess(plan: .lifetime, expiration: nil)
+        for succeeds in [true, false] {
+            var writes = [ProAccess?]()
+            let canFinish = await refresh.run {
+                let newer = await refresh.run { lifetime } save: { access in
+                    writes.append(access)
+                    return succeeds
+                }
+                XCTAssertEqual(newer, succeeds)
+                return nil
+            } save: { access in
+                writes.append(access)
+                return true
+            }
+            XCTAssertEqual(canFinish, succeeds)
+            XCTAssertEqual(writes, [lifetime])
+        }
+    }
+
+    @MainActor
+    func testRefreshRetriesWhenNewerCallerCancels() async {
+        let refresh = ProAccessRefresh()
+        let lifetime = ProAccess(plan: .lifetime, expiration: nil)
+        var reads = 0
+        let canFinish = await refresh.run {
+            reads += 1
+            if reads == 1 {
+                let cancelled = Task { @MainActor in
+                    await refresh.run {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        return nil
+                    } save: { _ in
+                        XCTFail("Cancelled callers must not write access")
+                        return true
+                    }
+                }
+                let value = await cancelled.value
+                XCTAssertFalse(value)
+                return nil
+            }
+            return lifetime
+        } save: { access in
+            XCTAssertEqual(access, lifetime)
+            return true
+        }
+        XCTAssertTrue(canFinish)
+        XCTAssertEqual(reads, 2)
+    }
+
+    @MainActor
+    func testRawRecordingSurvivesAccessChanges() throws {
+        final class Recording: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var cancelled = false
+            func start(input: SpeechInput) async throws {}
+            func finish() async -> String { "keep these words" }
+            func cancel() { cancelled = true }
+        }
+        func modeControl(in view: UIView) -> UISegmentedControl? {
+            if let control = view as? UISegmentedControl, control.accessibilityIdentifier == "dictation.mode" {
+                return control
+            }
+            for child in view.subviews {
+                if let control = modeControl(in: child) { return control }
+            }
+            return nil
+        }
+
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        let engine = Recording()
+        let controller = DictationController(engine: engine, cleaner: RuleBasedDictationCleaner())
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, dictation: controller)
+        keyboard.host = host
+        keyboard.startDictation(mode: .verbatim)
+        defer { keyboard.cancelDictation() }
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? DictationPanel }.first)
+        let modes = try XCTUnwrap(modeControl(in: panel))
+        let transcript = SpeechTranscriptUpdate(volatileText: "keep these words")
+        engine.onUpdate?(transcript)
+        for enabled in [false, true] {
+            host.hasProAccess = enabled
+            keyboard.proAccessDidChange()
+            keyboard.layoutIfNeeded()
+            XCTAssertTrue(panel.superview === keyboard)
+            XCTAssertEqual(modes.isHidden, !enabled)
+            XCTAssertEqual(controller.state, .listening(transcript))
+            XCTAssertEqual(controller.mode, .verbatim)
+            XCTAssertFalse(engine.cancelled)
+        }
+    }
+
+    @MainActor
+    func testDictationUndoSurvivesProChangesWithoutExposingPaidActions() throws {
+        func button(_ label: String, in view: UIView) -> UIButton? {
+            guard !view.isHidden else { return nil }
+            if let control = view as? UIButton, control.accessibilityLabel == label { return control }
+            for child in view.subviews {
+                if let match = button(label, in: child) { return match }
+            }
+            return nil
+        }
+        for mode in [DictationCleanupMode.verbatim, .smart, .prompt] {
+            for useBackspace in [false, true] {
+                let host = MockKeyboardHost()
+                host.isPreview = false
+                host.hasProAccess = mode != .verbatim || !useBackspace
+                host.beforeCursor = "Hello "
+                host.afterCursor = "!"
+                host.selectedText = "original"
+                host.hasSelection = true
+                let controller = DictationController()
+                let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                            userDictionary: .shared, dictation: controller)
+                keyboard.host = host
+                keyboard.layoutIfNeeded()
+                controller.onDeliver?(.init(cleanedText: "new words", rawText: mode == .verbatim ? "new words" : "other",
+                                            mode: mode, usedLocalLLM: false, replacedSelection: "original"))
+                XCTAssertNotEqual(host.beforeCursor, "Hello ")
+                host.hasProAccess.toggle()
+                keyboard.proAccessDidChange()
+                keyboard.layoutIfNeeded()
+                XCTAssertNil(button("Rewrite with model", in: keyboard))
+                XCTAssertNil(button("Use raw transcript", in: keyboard))
+                if useBackspace {
+                    let keys = keyboard.subviews.compactMap { $0 as? KeyButton }
+                    try XCTUnwrap(keys.first { $0.key == .backspace }).onPress?(.backspace, nil)
+                } else {
+                    try XCTUnwrap(button("Undo dictation", in: keyboard)).sendActions(for: .touchUpInside)
+                }
+                XCTAssertEqual(host.beforeCursor, "Hello original", "\(mode), backspace = \(useBackspace)")
+                XCTAssertEqual(host.afterCursor, "!")
+            }
+        }
+    }
+
+    @MainActor
+    func testInstalledKeyboardUsesRawUntilProIsActive() throws {
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasProAccess = false
+        let controller = DictationController()
+        let history = ClipboardHistory(url: .temporaryDirectory.appending(path: UUID().uuidString))
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, dictation: controller, clipboard: history)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        let clipboard = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
+        let voice = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .voice })
+        XCTAssertTrue(clipboard.isHidden)
+        XCTAssertNil(voice.onPromptDictation)
+        keyboard.startDictation(mode: .prompt)
+        XCTAssertEqual(controller.mode, .verbatim)
+        keyboard.cancelDictation()
+        keyboard.startDictation(mode: .smart)
+        XCTAssertEqual(controller.mode, .verbatim)
+        keyboard.cancelDictation()
+        host.hasProAccess = true
+        keyboard.proAccessDidChange()
+        keyboard.layoutIfNeeded()
+        XCTAssertFalse(clipboard.isHidden)
+        XCTAssertNotNil(voice.onPromptDictation)
+        keyboard.startDictation(mode: .smart)
+        XCTAssertEqual(controller.mode, .smart)
+        host.hasProAccess = false
+        keyboard.proAccessDidChange()
+        XCTAssertEqual(controller.state, .idle)
+        keyboard.layoutIfNeeded()
+        XCTAssertTrue(clipboard.isHidden)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    // Clipboard capture requires a live window, unavailable to the hostless Catalyst runner.
+    @MainActor
+    func testHistoryCanBeErasedButNotReadOrCapturedAfterExpiry() throws {
+        let history = ClipboardHistory(url: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? history.setEnabled(false) }
+        try history.setEnabled(true)
+        try history.capture(changeCount: 1) { "private" }
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasProAccess = false
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, clipboard: history,
+                                    pasteboard: { XCTFail("Read clipboard after expiration"); return .general })
+        keyboard.host = host
+        let window = UIWindow(frame: keyboard.bounds)
+        window.addSubview(keyboard)
+        defer { keyboard.removeFromSuperview() }
+        keyboard.layoutIfNeeded()
+        keyboard.setClipboardActive(true)
+        XCTAssertNotNil(keyboard.window)
+        let button = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
+        XCTAssertTrue(button.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? ClipboardPanel }.first)
+        let table = try XCTUnwrap(panel.subviews.compactMap { $0 as? UITableView }.first)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        let toggle = try XCTUnwrap(panel.subviews.compactMap { $0 as? UISwitch }.first)
+        toggle.isOn = false
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertFalse(history.enabled)
+        XCTAssertFalse(toggle.isEnabled)
+    }
+    #endif
+}
+
 final class KeyboardTests: XCTestCase {
     func testPixelMappingInBothLayouts() {
         let expected = zip("qwertyuiopasdfghjklzxcvbnm", "%\\|=[]<>{}@#$_&-+()*\"':;!?")
@@ -1863,6 +2089,72 @@ final class SwipeTests: XCTestCase {
         return trace
     }
 
+    func testOffCenterSwipesAcrossKeyboardWidths() throws {
+        for width in [390.0, 801.0, 951.0] {
+            let keys = geometry(width)
+            let decoder = SwipeDecoder(keys: keys)
+            let pitch = keys[0].1.width
+            var misses = [String]()
+            // Touch down or lift just across the border with a neighbor.
+            // For example, "hello" ends nearer P than O, also plausible for "help".
+            for (target, start, end) in [
+                ("as", 0.0, 0.64), ("hello", 0, 0.64), ("words", 0, 0.64),
+                ("of", -0.58, 0), ("have", -0.58, 0)
+            ] {
+                var path = [CGPoint]()
+                for letter in target {
+                    let frame = try XCTUnwrap(keys.first { $0.0 == String(letter) }).1
+                    let point = CGPoint(x: frame.midX, y: frame.midY)
+                    if let last = path.last {
+                        if last == point { continue }
+                        for fraction in [0.25, 0.5, 0.75] {
+                            path.append(CGPoint(x: last.x + fraction * (point.x - last.x),
+                                                y: last.y + fraction * (point.y - last.y)))
+                        }
+                    }
+                    path.append(point)
+                }
+                path[0].x += pitch * start
+                path[path.count - 1].x += pitch * end
+                let matches = decoder.candidates(for: path)
+                XCTAssertTrue(matches.contains(target), "\(width) \(target) -> \(matches)")
+                if matches.first != target { misses.append(target) }
+            }
+            XCTAssertLessThanOrEqual(misses.count, 1, "Off-center misses on \(width): \(misses)")
+        }
+    }
+
+    func testSwipeModelCanBeShedWithoutLosingGeometryOrReloadingOnTouch() {
+        let keys = geometry(390)
+        let decoder = SwipeDecoder(keys: keys)
+        let path = gesture("hello", keys: keys)
+        weak var previous: SwipeModel?
+        previous = SwipeLexicon.shared.swipeModel
+        XCTAssertNotNil(previous)
+        SwipeLexicon.dropPredictor()
+        XCTAssertNil(previous)
+        XCTAssertEqual(decoder.candidates(for: path).first, "hello")
+        XCTAssertNil(SwipeLexicon.shared.swipeModel)
+        SwipeLexicon.warmUp()
+        XCTAssertNotNil(SwipeLexicon.shared.swipeModel)
+        XCTAssertEqual(decoder.candidates(for: path).first, "hello")
+    }
+
+    func testSwipeModelAlignmentAndInvalidInput() throws {
+        XCTAssertNil(SwipeModel(data: Data("MKS1".utf8)))
+        let model = try XCTUnwrap(SwipeLexicon.shared.swipeModel)
+        XCTAssertNil(model.predict([], split: false))
+        XCTAssertNil(model.predict([.zero, .zero], split: false))
+        let path = [CGPoint(x: 6, y: 1.5), CGPoint(x: 2.5, y: 0.5),
+                    CGPoint(x: 9, y: 1.5), CGPoint(x: 8.5, y: 0.5)]
+        let prediction = try XCTUnwrap(model.predict(path, split: false))
+        // Independent forward sum on the exported PyTorch weights.
+        XCTAssertEqual(prediction.cost(for: "hello"), 0.05245, accuracy: 0.001)
+        XCTAssertEqual(prediction.cost(for: "hello"), prediction.cost(for: "helo"))
+        XCTAssertLessThan(prediction.cost(for: "hello"), prediction.cost(for: "help"))
+        XCTAssertEqual(prediction.likelyEnd, Int(Character("o").asciiValue! - 97))
+    }
+
     func testRecognitionAcrossDisplays() {
         XCTAssertGreaterThan(SwipeLexicon.shared.buckets.reduce(0) { $0 + $1.count }, 45_000)
         for width in [390.0, 466, 669, 951, 1194] {
@@ -2806,6 +3098,7 @@ private final class MockKeyboardHost: KeyboardHost {
     var isSensitiveField = false
     var conversationContext: ConversationSnapshot?
     var isPreview = true
+    var hasProAccess = true
     var hasFullAccess = true
     var contentType: UITextContentType?
     var allowsClipboardHistory: Bool {
@@ -9179,7 +9472,11 @@ final class KeyboardToolsTests: XCTestCase {
         let host = MockKeyboardHost()
         host.isPreview = false
         host.hasFullAccess = true
-        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            pasteHasImageOnly: { false }
+        )
         keyboard.host = host
         keyboard.layoutIfNeeded()
 
@@ -9232,6 +9529,99 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === restoredControl)
     }
 
+    @MainActor
+    func testPasteImageOnlyClipboardShowsTransientSuggestionBarHint() async throws {
+        var fakeChangeCount = 1
+        var fakeImageOnly = false
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = true
+        host.beforeCursor = "Hel"
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            pasteChangeCount: { fakeChangeCount },
+            pasteHasImageOnly: { fakeImageOnly },
+            pasteHintDuration: .milliseconds(80)
+        )
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        keyboard.sync()
+        await bar.pendingUpdate()
+        XCTAssertFalse(bar.visibleButtons.isEmpty)
+
+        let pasteButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let pasteControl = try XCTUnwrap(pasteButton.pasteControl)
+        let pasteCenter = CGPoint(x: pasteButton.frame.midX, y: pasteButton.frame.midY)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteControl)
+
+        // Switching to an image-only clipboard keeps Paste dimmed and routes taps/VoiceOver to KeyButton.
+        fakeImageOnly = true
+        fakeChangeCount = 2
+        keyboard.sync(cursorMoved: true)
+        await bar.pendingUpdate()
+        XCTAssertFalse(pasteControl.isEnabled)
+        XCTAssertNil(pasteControl.target)
+        XCTAssertFalse(pasteControl.isUserInteractionEnabled)
+        XCTAssertTrue(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === pasteButton)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteButton)
+
+        // Tapping Paste shows a non-blocking hint in the suggestion bar instead of hiding the keyboard.
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertFalse(pasteButton.isHidden)
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+
+        // After the transient duration, the hint clears and restores suggestions.
+        try await Task.sleep(for: .milliseconds(160))
+        await bar.pendingUpdate()
+        XCTAssertNil(bar.activeHint)
+        XCTAssertFalse(bar.visibleButtons.isEmpty)
+
+        // Typing/updating suggestions clears an active hint immediately.
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        host.beforeCursor = "Hell"
+        keyboard.sync()
+        XCTAssertNil(bar.activeHint)
+        await bar.pendingUpdate()
+        XCTAssertFalse(bar.visibleButtons.isEmpty)
+
+        // When no suggestions were visible before the hint, dismissing the hint must not resurrect stale slots.
+        host.allowsCorrection = false
+        keyboard.sync(cursorMoved: true)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertNil(bar.activeHint)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+
+        // Preserving showingSwipe across a hint ensures startEditing() clears stale dictation actions
+        // even in a field where corrections are disabled (context stays nil).
+        bar.showDictationActions([("Undo", "Undo dictation")]) { _ in }
+        XCTAssertEqual(bar.visibleButtons.count, 1)
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        keyboard.startEditing()
+        XCTAssertNil(bar.activeHint)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+
+        // Copying text again restores UIPasteControl ownership immediately.
+        fakeImageOnly = false
+        fakeChangeCount = 3
+        keyboard.sync(cursorMoved: true)
+        let restoredControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertTrue(restoredControl.isEnabled)
+        XCTAssertTrue(restoredControl.target === pasteButton)
+        XCTAssertTrue(restoredControl.isUserInteractionEnabled)
+        XCTAssertFalse(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === restoredControl)
+    }
+
     #if !targetEnvironment(macCatalyst)
     @MainActor
     func testPasteControlRefreshesOnExternalChangeCountActivationAndFullAccess() async throws {
@@ -9244,6 +9634,7 @@ final class KeyboardToolsTests: XCTestCase {
             frame: window.bounds,
             userDictionary: .shared,
             pasteChangeCount: { fakeChangeCount },
+            pasteHasImageOnly: { false },
             pasteMonitorInterval: .milliseconds(30)
         )
         keyboard.host = host
