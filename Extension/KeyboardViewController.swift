@@ -48,6 +48,11 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
             self, selector: #selector(hostDidBecomeActive),
             name: .NSExtensionHostDidBecomeActive, object: nil
         )
+        AppThemeOverrideNotifier.startObserving()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(themeOverrideDidChange),
+            name: .appThemeOverrideDidChange, object: nil
+        )
         // iOS skips fully transparent parts of the remote keyboard before hitTest
         // runs. Cover the entire input view, including toolbar gaps and the split,
         // with one alpha step so the system material still shows through.
@@ -102,6 +107,12 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.releaseTransientMemory()
         expirationTask?.cancel()
         expirationTask = nil
+        AppThemeOverrideStore.shared.suspendExpirationTimer()
+    }
+
+    @objc private func themeOverrideDidChange() {
+        guard viewIfLoaded?.window != nil else { return }
+        keyboard.reloadPreferences()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -111,6 +122,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.releaseTransientMemory()
         expirationTask?.cancel()
         expirationTask = nil
+        AppThemeOverrideStore.shared.suspendExpirationTimer()
         super.viewWillDisappear(animated)
     }
 

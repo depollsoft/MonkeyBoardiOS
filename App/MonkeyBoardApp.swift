@@ -24,6 +24,7 @@ private enum UITestSupport {
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
         ThemeStore.shared.removeAllCustomThemes()
+        AppThemeOverrideStore.shared.clearAll()
         try? ClipboardHistory().setEnabled(false)
         // Erase learned phrases between scenarios and restore the default.
         try? PhraseLearning.shared.setEnabled(false)
@@ -179,11 +180,15 @@ private struct Playground: View {
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .tint(activeTint)
         .onAppear {
+            AppThemeOverrideNotifier.startObserving()
             sample.keyboard.onOpenThemeBrowser = {
                 presentSheet(.themes)
             }
             sample.reloadPreferences()
             sample.focus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .appThemeOverrideDidChange)) { _ in
+            sample.reloadPreferences()
         }
         .onOpenURL { url in
             if url.scheme?.lowercased() == "monkeyboard", url.host?.lowercased() == "themes" {

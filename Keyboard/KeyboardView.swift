@@ -78,6 +78,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let loadPreferences: () -> KeyboardPreferences
     private let userDictionary: UserDictionary
     private let themeStore: ThemeStore
+    private let overrideStore: AppThemeOverrideStore
     private(set) var backdropView: UIVisualEffectView?
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
@@ -253,6 +254,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
          clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
          themeStore: ThemeStore = .shared,
+         overrideStore: AppThemeOverrideStore = .shared,
          pasteboard: @escaping () -> UIPasteboard = { .general },
          pasteChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
          pasteHasImageOnly: @escaping () -> Bool = {
@@ -270,6 +272,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         self.clipboard = clipboard
         self.dictation = dictation
         self.themeStore = themeStore
+        self.overrideStore = overrideStore
         self.loadPreferences = loadPreferences
         self.preferences = loadPreferences()
         self.userDictionary = userDictionary
@@ -382,16 +385,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             : traitCollection.userInterfaceStyle
     }
 
-    private func resolvedColorTheme(for preferences: KeyboardPreferences) -> ColorThemeData? {
-        guard hasProAccess else { return nil }
-        let activeThemeID = preferences.colorThemeID(for: effectiveUserInterfaceStyle)
-        return themeStore.theme(id: activeThemeID)
+    private func resolvedAppearance(for preferences: KeyboardPreferences) -> KeyboardAppearance {
+        overrideStore.resolveAppearance(
+            preferences: preferences,
+            interfaceStyle: effectiveUserInterfaceStyle,
+            hasProAccess: hasProAccess,
+            themeStore: themeStore
+        )
     }
 
     func applyTheme(_ theme: KeyboardPreferences.Theme? = nil) {
         if let theme { preferences.theme = theme }
-        let activeColorTheme = resolvedColorTheme(for: preferences)
-        let appearance = KeyboardAppearance(style: preferences.theme, colorTheme: activeColorTheme)
+        let appearance = resolvedAppearance(for: preferences)
         currentAppearance = appearance
 
         let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
@@ -484,6 +489,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if hasProAccess {
             themeStore.reload()
         }
+        overrideStore.reload()
         applyTheme()
         if dictationInsertion != nil {
             sync()
@@ -1488,9 +1494,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if hasProAccess {
             themeStore.reload()
         }
+        overrideStore.reload()
         let latest = loadPreferences()
-        let resolvedColorTheme = resolvedColorTheme(for: latest)
-        let latestAppearance = KeyboardAppearance(style: latest.theme, colorTheme: resolvedColorTheme)
+        let latestAppearance = resolvedAppearance(for: latest)
         if latest != preferences {
             preferences = latest
             impact = nil
@@ -1501,6 +1507,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             refreshKeys()
         } else if latestAppearance != currentAppearance {
             applyTheme()
+        } else if let settings = panel as? KeyboardSettings {
+            settings.refreshOverrides()
         }
         if currentSwipe == nil, dictationInsertion == nil {
             let context = wordContext
@@ -2744,7 +2752,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                                         hasProAccess: hasProAccess,
                                         phraseLearning: phraseLearning,
                                         themeStore: themeStore,
+                                        overrideStore: overrideStore,
                                         appearance: currentAppearance)
+        settings.onOverrideChange = { [weak self] in
+            self?.applyTheme()
+        }
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences

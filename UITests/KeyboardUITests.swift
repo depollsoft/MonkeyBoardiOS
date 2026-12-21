@@ -1113,6 +1113,14 @@ final class KeyboardFeaturesUITests: XCTestCase {
         app.buttons["pro.done"].tap()
         XCTAssertTrue(waitFor(lightSlot, timeout: 4))
 
+        // The Per-App Themes Shortcuts guide opens cleanly from the Theme Browser.
+        let perAppGuide = app.buttons["themes.perAppGuide"]
+        XCTAssertTrue(waitFor(perAppGuide, timeout: 4))
+        perAppGuide.tap()
+        XCTAssertTrue(waitFor(app.buttons["themes.openShortcuts"], timeout: 4))
+        app.buttons["themes.perAppGuide.done"].tap()
+        XCTAssertTrue(waitFor(lightSlot, timeout: 4))
+
         lightSlot.tap()
         let lightFilter = app.buttons["themes.filter.light"]
         XCTAssertTrue(waitFor(lightFilter, timeout: 4))
