@@ -162,6 +162,30 @@ module Delivery
     end
   end
 
+  # Stage a copy of an unsigned archive with expanded target entitlements
+  # embedded so xcodebuild -exportArchive preserves keychain-access-groups
+  # when re-signing with distribution profiles, without mutating the source.
+  def self.with_entitled_archive(archive)
+    script = File.join(ROOT, 'Scripts/archive-entitlements.py')
+    Dir.mktmpdir('keyboard-entitled-archive-') do |directory|
+      staged = File.join(directory, File.basename(archive))
+      unless system('ditto', archive, staged)
+        raise "Failed to copy archive #{archive} for entitlement staging"
+      end
+      unless system('python3', script, 'embed', staged, '--team-id', TEAM_ID)
+        raise "Failed to embed entitlements into staged archive #{staged}"
+      end
+      yield staged
+    end
+  end
+
+  def self.verify_ipa_entitlements!(ipa)
+    script = File.join(ROOT, 'Scripts/archive-entitlements.py')
+    return if system('python3', script, 'verify-ipa', ipa, '--team-id', TEAM_ID)
+
+    raise "Exported IPA #{ipa} failed shared Keychain entitlement verification"
+  end
+
   # Pass distinct profile names through the target-specific Release settings.
   # The checked-in project can still use automatic signing in Xcode.
   def self.signing_arguments(profiles, build_number)

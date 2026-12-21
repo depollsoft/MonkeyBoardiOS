@@ -417,3 +417,23 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
   end
 end
 puts 'Verified archive build-number stamping.'
+
+fastfile = File.read(File.join(Delivery::ROOT, 'fastlane/Fastfile'))
+assert(
+  fastfile.include?('Delivery.with_entitled_archive(archive)'),
+  'export_archive_ipa must stage an archive with embedded target entitlements before -exportArchive'
+)
+assert(
+  fastfile.scan('Delivery.verify_ipa_entitlements!').length >= 2,
+  'Both export_archive_ipa and match_ipa must verify exported IPA entitlements'
+)
+pbxproj = File.read(File.join(Delivery::ROOT, 'MonkeyBoard.xcodeproj/project.pbxproj'))
+assert(
+  pbxproj.scan('CODE_SIGN_ENTITLEMENTS = App/MonkeyBoard.entitlements;').length == 2,
+  'MonkeyBoard Debug and Release must wire App/MonkeyBoard.entitlements'
+)
+assert(
+  pbxproj.scan('CODE_SIGN_ENTITLEMENTS = Extension/KeyboardExtension.entitlements;').length == 2,
+  'KeyboardExtension Debug and Release must wire Extension/KeyboardExtension.entitlements'
+)
+puts 'Verified Keychain entitlement wiring and export verification.'
