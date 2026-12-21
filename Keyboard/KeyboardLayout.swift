@@ -87,6 +87,8 @@ struct KeyboardLayout {
     let showsGlobe: Bool
     var tools: ToolPlacement = .toolbar
     var safeInset: CGFloat = 0
+    var leftSafeInset: CGFloat?
+    var rightSafeInset: CGFloat?
     var splitEnabled = true
     var numberRow = true
     var bottomPadding: CGFloat = 0
@@ -103,35 +105,38 @@ struct KeyboardLayout {
     var usesToolbarTools: Bool { tools == .toolbar && !(activeOneHanded != .off && contentFrame.width < 296) }
     private var usesWideToolbar: Bool { wide && activeOneHanded == .off }
     private var inset: CGFloat { wide ? max(5, safeInset) : 0 }
-    private var oneHandedEdgeInset: CGFloat { wide ? max(5, safeInset) : safeInset }
+    private var oneHandedLeftEdge: CGFloat { wide ? max(5, leftSafeInset ?? safeInset) : 0 }
+    private var oneHandedRightEdge: CGFloat { wide ? max(5, rightSafeInset ?? safeInset) : 0 }
 
     /// Horizontal region occupied by the active keyboard (full width normally, docked in one-handed mode).
     var contentFrame: CGRect {
         guard activeOneHanded != .off else {
             return CGRect(x: 0, y: 0, width: size.width, height: size.height)
         }
-        let edge = oneHandedEdgeInset
-        let usable = max(0, size.width - 2 * edge)
+        let leftEdge = oneHandedLeftEdge
+        let rightEdge = oneHandedRightEdge
+        let usable = max(0, size.width - leftEdge - rightEdge)
         let minGutter: CGFloat = 56
         let maxWidth: CGFloat = 336
         let availableForKeys = max(0, usable - minGutter)
         let targetWidth = min(maxWidth, floor(usable * 0.80))
         let contentWidth = min(availableForKeys, max(min(264, availableForKeys), targetWidth))
-        let originX = activeOneHanded == .left ? edge : size.width - edge - contentWidth
+        let originX = activeOneHanded == .left ? leftEdge : size.width - rightEdge - contentWidth
         return CGRect(x: originX, y: 0, width: contentWidth, height: size.height)
     }
 
     /// Empty side gutter beside the docked one-handed keyboard, below the toolbar strip.
     var oneHandedGutterFrame: CGRect {
         guard activeOneHanded != .off else { return .zero }
-        let edge = oneHandedEdgeInset
+        let leftEdge = oneHandedLeftEdge
+        let rightEdge = oneHandedRightEdge
         let content = contentFrame
         let top = keyGridTop
         let height = max(0, size.height - bottomPadding - top)
         if activeOneHanded == .left {
-            return CGRect(x: content.maxX, y: top, width: max(0, size.width - edge - content.maxX), height: height)
+            return CGRect(x: content.maxX, y: top, width: max(0, size.width - rightEdge - content.maxX), height: height)
         }
-        return CGRect(x: edge, y: top, width: max(0, content.minX - edge), height: height)
+        return CGRect(x: leftEdge, y: top, width: max(0, content.minX - leftEdge), height: height)
     }
 
     /// Frames for the expand and switch-side buttons inside the one-handed gutter.
@@ -288,7 +293,11 @@ struct KeyboardLayout {
             if inline { place(rightTool, bottom, 5 - returnSpan - voiceSpan, span: voiceSpan, onRight: true) }
             place(.enter, bottom, 5 - returnSpan, span: returnSpan, onRight: true)
         } else {
-            let modeWidth: CGFloat = 1.3
+            let compactInlinePaste = inline && activeOneHanded != .off && pitch < 36
+            let modeWidth: CGFloat = compactInlinePaste ? 1.2 : 1.3
+            let pasteSpan: CGFloat = compactInlinePaste ? min(1.5, max(1.0, ceil(36 / max(1, pitch) * 10) / 10)) : 1.0
+            let punctSpan: CGFloat = compactInlinePaste ? 0.9 : 1.0
+            let enterSpan: CGFloat = compactInlinePaste ? 1.3 : 1.4
             place(layer == .letters ? .symbols : .letters, bottom, 0, span: modeWidth)
             var column = modeWidth
             if showsGlobe {
@@ -296,17 +305,17 @@ struct KeyboardLayout {
                 column += 1
             }
             if inline {
-                place(leftTool, bottom, column)
-                column += 1
+                place(leftTool, bottom, column, span: pasteSpan)
+                column += pasteSpan
             }
-            place(.text(layer == .more ? "<" : ","), bottom, column)
-            let start = column + 1
-            let end: CGFloat = 8.6
-            let period = end - (inline ? 2 : 1)
+            place(.text(layer == .more ? "<" : ","), bottom, column, span: punctSpan)
+            let start = column + punctSpan
+            let end: CGFloat = 10 - enterSpan
+            let period = end - (inline ? 1 + punctSpan : punctSpan)
             place(.space, bottom, start, span: period - start)
-            place(.text(layer == .more ? ">" : "."), bottom, period)
+            place(.text(layer == .more ? ">" : "."), bottom, period, span: punctSpan)
             if inline { place(rightTool, bottom, end - 1) }
-            place(.enter, bottom, end, span: 1.4)
+            place(.enter, bottom, end, span: enterSpan)
         }
         return result
     }

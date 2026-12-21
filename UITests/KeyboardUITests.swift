@@ -830,8 +830,17 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.tapKey("a")
         kb.assertEditor("A")
 
-        // Tap the side-rail switch button to jump to left-handed mode.
+        // Emoji keyboard follows one-handed mode and keeps side-rail controls accessible.
+        kb.tapKey("emoji")
+        let emojiSearch = app.buttons["emoji.search"]
+        XCTAssertTrue(waitFor(emojiSearch, timeout: 4))
+        XCTAssertTrue(expand.exists)
+        XCTAssertTrue(switchSide.exists)
+        let rightEmojiSearchX = emojiSearch.frame.minX
         switchSide.tap()
+        let leftEmojiSearchX = emojiSearch.frame.minX
+        XCTAssertLessThan(leftEmojiSearchX, rightEmojiSearchX - 30)
+        app.buttons["Back to keyboard"].tap()
         kb.invalidateFrames()
         let leftDockedP = kb.frame(for: "p")
         XCTAssertLessThan(leftDockedP.maxX, initialP.maxX - 40)

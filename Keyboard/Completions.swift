@@ -2475,6 +2475,11 @@ private final class SuggestionButton: UIButton {
         isHighlighted = true
     }
 
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
         let point = activeTouch.location(in: self)

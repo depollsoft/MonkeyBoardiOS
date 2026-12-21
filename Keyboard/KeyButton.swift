@@ -272,8 +272,8 @@ final class KeyButton: UIControl {
                 pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
                                             width: width, height: height)
             } else {
-                let width = min(bounds.width, max(44, cap.bounds.width))
-                let height = min(bounds.height, max(44, cap.bounds.height))
+                let width = min(bounds.width, max(36, cap.bounds.width))
+                let height = min(bounds.height, max(36, cap.bounds.height))
                 pasteControl.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
                                             width: width, height: height)
             }
@@ -442,6 +442,11 @@ final class KeyButton: UIControl {
         if key == .globe { return super.accessibilityActivate() }
         onPress?(key, nil)
         return true
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
