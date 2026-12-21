@@ -266,6 +266,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             backdropView = nil
             backgroundColor = Self.classicBackgroundColor
         }
+        if buttons.contains(where: { $0.key == .paste && $0.theme != preferences.theme }) {
+            needsPasteRebuild = true
+            setNeedsLayout()
+        }
         for button in buttons {
             button.applyTheme(preferences.theme)
         }
@@ -347,7 +351,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
             reusable.reserveCapacity(buttons.count)
             for existing in buttons {
                 existing.cancelAllTracking()
-                if rebuildPaste && existing.key == .paste {
+                if (rebuildPaste || existing.theme != preferences.theme) && existing.key == .paste {
                     existing.removeFromSuperview()
                     continue
                 }
@@ -2062,6 +2066,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback {
         suggestions.completions.releaseMemory()
         if window == nil {
             dismissPanel()
+            suggestions.update(nil)
             resetStrokes()
             buttons.forEach { $0.removeFromSuperview() }
             buttons.removeAll()

@@ -6463,6 +6463,15 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(afterWide.first { $0.key == .text("q") } === initialQ)
         XCTAssertEqual(afterWide.filter { $0.key == .space }.count, 2)
         XCTAssertTrue(afterWide.contains { $0 === initialSpace })
+
+        // Switching themes recreates only the paste button (whose UIPasteControl snapshots colors at init).
+        let pasteBeforeTheme = try XCTUnwrap(afterWide.first { $0.key == .paste })
+        let nextTheme: KeyboardPreferences.Theme = keyboard.preferences.theme == .adaptive ? .classic : .adaptive
+        keyboard.applyTheme(nextTheme)
+        keyboard.layoutIfNeeded()
+        let afterTheme = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertTrue(afterTheme.first { $0.key == .text("q") } === initialQ)
+        XCTAssertFalse(afterTheme.first { $0.key == .paste } === pasteBeforeTheme)
     }
 
     @MainActor
