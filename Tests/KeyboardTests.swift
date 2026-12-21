@@ -5409,8 +5409,17 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(EnglishPredictor.history(in: "Ignore this.\nNow let’s "), ["now", "let's"])
         XCTAssertEqual(EnglishPredictor.history(in: "Half-price tickets cost $50, down 20% "),
                        ["half", "price", "tickets", "cost", "<num>", "<comma>", "down", "<num>"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Discuss 'the plan.' Now I "), ["now", "i"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Discuss ‘the plan.’ Now I "), ["now", "i"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Thanks.Now I’m here "), ["now", "i'm", "here"])
         XCTAssertEqual(EnglishPredictor.history(in: "Meet Zoë at a@example.com "),
                        ["meet", "<unk>", "at", "<unk>"])
+        XCTAssertEqual(EnglishPredictor.history(in: "A well-known site, foo-bar.example.com has 25% "),
+                       ["a", "well", "known", "site", "<comma>", "<unk>", "has", "<num>"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Open https://some-site.org/a-b. Now "),
+                       ["now"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Try foo-bar@Example.COM, then "),
+                       ["try", "<unk>", "<comma>", "then"])
         XCTAssertEqual(EnglishPredictor.history(in: "one two three four five six seven eight nine ten "),
                        ["three", "four", "five", "six", "seven", "eight", "nine", "ten"])
         XCTAssertEqual(model.predict(history: ["i", "dont"]).mostLikely(limit: 6),
@@ -6320,6 +6329,35 @@ final class ContextualPredictionTests: XCTestCase {
         let filtered = model.nextWordPredictions(in: context, limit: 1) { $0 == "understand" }
         XCTAssertEqual(filtered, ["understand"])
         XCTAssertFalse(all.prefix(1).contains("understand"))
+    }
+
+    @MainActor
+    func testCanonicalWordScoringAndTypedPrefixUseLexicalSpellings() throws {
+        let engine = Completions()
+        for key in SwipeLexicon.canonicalCompletions.keys {
+            XCTAssertEqual(SwipeLexicon.lexicalKey(SwipeLexicon.displayWord(key)), key)
+        }
+        let phrase = SurroundingContext.extract(before: "GPS and ", after: "")
+        let model = ContextLanguageModel.shared
+        XCTAssertEqual(model.contextualFit(for: "Wi-Fi", in: phrase), model.contextualFit(for: "wifi", in: phrase))
+        XCTAssertGreaterThan(model.contextualFit(for: "Wi-Fi", in: phrase), 0)
+        let lexicon = SwipeLexicon.shared
+        let base = lexicon.nextKeyPrediction(for: "wi")
+        let contextual = lexicon.nextKeyPrediction(for: "wi", in: phrase)
+        XCTAssertGreaterThan(contextual.probability(for: "f"), base.probability(for: "f"))
+        for text in ["GPS and ", "GPS and wi", "GPS and wif", "GPS and wifi"] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(strip.words.filter { $0 == "Wi-Fi" }.count, 1, "\(text) → \(strip.words)")
+            let expected = ctx.prefix.count >= 3 ? "Wi-Fi" : nil
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected, text)
+            XCTAssertEqual(engine.correction(for: ctx), expected, text)
+        }
+        let literal = try XCTUnwrap(WordContext(before: "GPS and wife", after: "", selected: false, shift: .off))
+        XCTAssertNil(engine.correction(for: literal))
+        XCTAssertNil(engine.suggestions(for: literal, autoCorrect: true).autoCorrectIndex)
+        XCTAssertTrue(Completions.matchesTypedPrefix("Wi-Fi", typed: "wif", extending: "wi"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("Wi-Fi", typed: "wig", extending: "wi"))
     }
 
     @MainActor

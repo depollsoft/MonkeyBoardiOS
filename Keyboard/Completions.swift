@@ -227,7 +227,7 @@ final class Completions {
     /// an extended typed prefix during suggestion-bar debounce, including split-part substitutions,
     /// apostrophe normalization, and bottom-row space separators.
     static func matchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
-        let lowerCompletion = completion.replacingOccurrences(of: "’", with: "'").lowercased()
+        let lowerCompletion = SwipeLexicon.lexicalKey(completion.replacingOccurrences(of: "’", with: "'"))
         let lowerTyped = typed.replacingOccurrences(of: "’", with: "'").lowercased()
         // Only the proposed spelling may supply missing apostrophes. Consume
         // every apostrophe the person actually typed at its original position.
@@ -912,7 +912,7 @@ final class Completions {
                     // of a longer word ("at the airp" → "airport").
                     for match in SwipeLexicon.shared.completions(forPrefix: lower, limit: 4)
                         where match.word.count >= lower.count + 2 {
-                        let word = match.word.lowercased()
+                        let word = SwipeLexicon.lexicalKey(match.word)
                         let fit = contextModel.contextualFit(for: word, in: surrounding)
                         if learned.languageScore(word, rank: ranks[word], fit: fit) > top.likelihood + 2.5 {
                             return nil
@@ -920,14 +920,15 @@ final class Completions {
                     }
                 }
                 for completion in request.prefixRepairs {
-                    let word = completion.word.lowercased()
+                    let word = SwipeLexicon.lexicalKey(completion.word)
                     // A swap can complete a word and still be a prefix of
                     // another word ("ltae" → "late" or "later").
                     let swapped = completion.cost <= 0.30
                     let sameStem = word.hasPrefix(top.word)
-                    if swapped, sameStem, top.word.count >= lower.count { continue }
+                    let ending = learned.endingBonus(for: word)
+                    if swapped, sameStem, top.word.count >= lower.count, ending < 0.5 { continue }
                     let fit = contextModel.contextualFit(for: word, in: surrounding)
-                    let score = learned.languageScore(word, rank: ranks[word], fit: fit)
+                    let score = learned.languageScore(word, rank: ranks[word], fit: fit) + ending
                     // Avoid deleting a letter from a likely continuation
                     // ("adrd" in "send me the address" → "add").
                     if swapped, sameStem, score > top.likelihood { return nil }
@@ -1237,7 +1238,7 @@ final class Completions {
                     for match in contextModel.bigramCompletions(after: p1.key, prefix: rightPrefix,
                                                                 in: surrounding, limit: 3) {
                         guard match.gain >= minGain else { continue }
-                        let key2 = match.word.lowercased()
+                        let key2 = SwipeLexicon.lexicalKey(match.word)
                         let rank2 = ranks[key2] ?? 4_000
                         guard rank2 < 6_000 else { continue }
                         foundInModel = true
@@ -1248,7 +1249,7 @@ final class Completions {
                 }
                 if !foundInModel && left.count >= 2 && rightPrefix.count >= 2 {
                     for match in lexicon.completions(forPrefix: rightPrefix, limit: 2) where match.rank < 2_500 {
-                        let key2 = match.word.lowercased()
+                        let key2 = SwipeLexicon.lexicalKey(match.word)
                         let gain = useContext ? contextModel.bigramGain(p1.key, key2) : 0
                         recordCompletion(display1: p1.display, key1: p1.key, rank1: p1.rank,
                                          display2: match.word, key2: key2, rank2: match.rank,
@@ -1275,7 +1276,7 @@ final class Completions {
                     for match in contextModel.bigramCompletions(after: p1.key, prefix: rightPrefix,
                                                                 in: surrounding, limit: 3) {
                         guard match.gain >= minGain else { continue }
-                        let key2 = match.word.lowercased()
+                        let key2 = SwipeLexicon.lexicalKey(match.word)
                         let rank2 = ranks[key2] ?? 4_000
                         guard rank2 < 5_000 else { continue }
                         recordCompletion(display1: p1.display, key1: p1.key, rank1: p1.rank,
@@ -1793,7 +1794,7 @@ final class Completions {
                 !editing || resemblesInput($0)
             }
             for candidate in candidates {
-                let lower = candidate.lowercased()
+                let lower = SwipeLexicon.lexicalKey(candidate)
                 guard editing || resemblesInput(lower) else { continue }
                 let fit = contextModel.contextualFit(for: lower, in: surrounding)
                 if fit >= 6.5 && fit >= literal + 3 { add(candidate, 0.5) }
@@ -1827,11 +1828,12 @@ final class Completions {
         let ranks = SwipeLexicon.shared.commonWords
         var scores = [String: Double]()
         for word in phrases + prediction.mostLikely(limit: 24) {
-            let lower = word.lowercased()
+            let lower = SwipeLexicon.lexicalKey(word)
             guard scores[lower] == nil else { continue }
             if !context.afterClauseBreak && lower == context.previous1 { continue }
             let fit = contextModel.contextualFit(for: lower, in: context)
-            scores[lower] = prediction.continuationScore(lower, rank: ranks[lower], fit: fit, contextModel: contextModel)
+            scores[lower] = prediction.continuationScore(lower, rank: ranks[lower], fit: fit,
+                                                          context: context, contextModel: contextModel)
         }
         let winners = scores.sorted { lhs, rhs in
             if lhs.value != rhs.value { return lhs.value > rhs.value }
@@ -1916,8 +1918,10 @@ final class Completions {
             let word = context.styled(value)
             guard words.count < 3, !word.isEmpty else { return }
             if !allowExcluded && Self.isExcludedPhrase(word) { return }
-            guard word != raw,
-                  !words.dropFirst().contains(where: { $0.lowercased() == word.lowercased() }) else { return }
+            let key = SwipeLexicon.lexicalKey(word)
+            guard word != raw, !words.dropFirst().contains(where: { SwipeLexicon.lexicalKey($0) == key }) else {
+                return
+            }
             words.append(word)
         }
         if raw.contains(where: \.isNumber) {
@@ -1961,12 +1965,13 @@ final class Completions {
         // Show the exact spelling fix that Space would apply so autocorrection never surprises the user.
         if let pending, !pending.isEmpty, pending != raw,
            (!Self.isExcludedPhrase(pending) || userDictionary.contains(pending)) {
-            if !words.dropFirst().contains(where: { $0.lowercased() == pending.lowercased() }) {
-                if words.count < 3 {
-                    words.append(pending)
-                } else {
-                    words[2] = pending
-                }
+            let key = SwipeLexicon.lexicalKey(pending)
+            if let index = words.dropFirst().firstIndex(where: { SwipeLexicon.lexicalKey($0) == key }) {
+                words[index] = pending
+            } else if words.count < 3 {
+                words.append(pending)
+            } else {
+                words[2] = pending
             }
         } else if !autoCorrect || !context.canCorrect {
             if !userDictionary.contains(prefix), let capitalized = capitalizationFix(for: raw, request: request) {
@@ -1997,7 +2002,7 @@ final class Completions {
             let familiar = following[context.surrounding.previous1 ?? context.previous] ?? []
             var pool = [String: (display: String, score: Double)]()
             func addCompletion(_ display: String, knownFit: Double? = nil, penalty: Double = 0) {
-                let lower = display.lowercased()
+                let lower = SwipeLexicon.lexicalKey(display)
                 guard !SwipeLexicon.isExcludedCompletion(lower), lower != normalizedPrefix, pool[lower] == nil else { return }
                 let fit = knownFit ?? contextModel.contextualFit(for: lower, in: context.surrounding,
                                                                  matchingPrefixLength: penalty == 0 ? normalizedPrefix.count : 0)
@@ -2005,8 +2010,9 @@ final class Completions {
                 if let prediction {
                     let rank = lexicon.commonWords[lower]
                     score = normalizedPrefix.count <= 2
-                        ? -prediction.continuationScore(lower, rank: rank, fit: fit, contextModel: contextModel)
-                        : -prediction.languageScore(lower, rank: rank, fit: fit)
+                        ? -prediction.continuationScore(lower, rank: rank, fit: fit,
+                                                        context: context.surrounding, contextModel: contextModel)
+                        : -prediction.languageScore(lower, rank: rank, fit: fit) - prediction.endingBonus(for: lower)
                 } else {
                     score = completionScore(rank: lexicon.commonWords[lower] ?? 16_000, fit: fit)
                 }
@@ -2110,8 +2116,8 @@ final class Completions {
             if words.count < 3 {
                 let matches = checker.completions(forPartialWordRange: range, in: prefix, language: language) ?? []
                 let sorted = matches.prefix(20).sorted { a, b in
-                    let ra = lexicon.commonWords[a.lowercased()] ?? Int.max
-                    let rb = lexicon.commonWords[b.lowercased()] ?? Int.max
+                    let ra = lexicon.commonWords[SwipeLexicon.lexicalKey(a)] ?? Int.max
+                    let rb = lexicon.commonWords[SwipeLexicon.lexicalKey(b)] ?? Int.max
                     if contextModel.isLoaded && context.surrounding.hasNeighborWords {
                         let fa = contextModel.contextualFit(for: a, in: context.surrounding, matchingPrefixLength: prefix.count)
                         let fb = contextModel.contextualFit(for: b, in: context.surrounding, matchingPrefixLength: prefix.count)

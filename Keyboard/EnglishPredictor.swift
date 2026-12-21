@@ -17,6 +17,7 @@ final class EnglishPredictor: Sendable {
     private let index: [String: Int]
     private let aliases: [String: Int]
     private let byInitial: [[Int]]
+    private let ingWords: [Int]
     private let prior: [Float]
     private let historySize: Int
     private let embeddings: ByteMatrix
@@ -83,39 +84,75 @@ final class EnglishPredictor: Sendable {
         }
         self.aliases = aliases
         self.byInitial = buckets
+        self.ingWords = words.indices.filter { words[$0].count >= 5 && words[$0].hasSuffix("ing") }
     }
 
-    /// Extract only the last few tokens in the current sentence. Never form
-    /// fragments from an identifier, address or non-English word.
+    // Keep addresses whole, including punctuation that would otherwise
+    // split a token. An unspaced boundary such as "Thanks.Now" is a
+    // sentence break. A dot before a lowercase label in "example.org"
+    // belongs to the address. Keep these rules in sync with the trainer.
+    private static func isAddress(_ chunk: Substring) -> Bool {
+        if chunk.utf8.contains(64) { return true } // @
+        if chunk.utf8.contains(58), chunk.contains("://") { return true }
+        guard chunk.utf8.contains(46) else { return false }
+        if chunk.prefix(4).lowercased() == "www." { return true }
+        let bytes = Array(chunk.utf8)
+        guard bytes.count >= 3 else { return false }
+        for i in 1..<(bytes.count - 1) where bytes[i] == 46 {
+            let left = bytes[i - 1], right = bytes[i + 1]
+            if ((97...122).contains(left | 32) || (48...57).contains(left)),
+               (97...122).contains(right) || (48...57).contains(right) { return true }
+        }
+        return false
+    }
+
+    /// Extract only the last few tokens in the current sentence. Never
+    /// train or predict on fragments of identifiers and non-English words.
     static func history(in before: String) -> [String] {
+        let window = before.suffix(160)
+        let line = window.lastIndex(where: \.isNewline).map { window[window.index(after: $0)...] } ?? window
+        let chunks = line.split { $0.isWhitespace || "[](){}“”\"".contains($0) }
         var result = [String]()
         var token = ""
         func finish() {
             guard !token.isEmpty else { return }
             let word = String(token.reversed()).trimmingCharacters(in: CharacterSet(charactersIn: "'"))
             token.removeAll(keepingCapacity: true)
-            if !word.isEmpty {
-                let numeric = word.trimmingCharacters(in: CharacterSet(charactersIn: "$£€%"))
-                if !numeric.isEmpty, numeric.allSatisfy(\.isNumber) { result.append("<num>") }
-                else if word.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) {
-                    result.append(word.lowercased())
-                } else { result.append("<unk>") }
+            guard !word.isEmpty else { return }
+            let numeric = word.trimmingCharacters(in: CharacterSet(charactersIn: "$£€%"))
+            if !numeric.isEmpty && numeric.utf8.allSatisfy({ (48...57).contains($0) }) {
+                result.append("<num>")
+            } else if word.utf8.allSatisfy({ (97...122).contains($0 | 32) || $0 == 39 }) {
+                result.append(word.lowercased())
+            } else {
+                result.append("<unk>")
             }
         }
-        for ch in before.suffix(160).reversed() {
-            // Treat periods inside addresses as part of an unknown token.
-            if ch.isNewline || "!?…".contains(ch) || (ch == "." && token.isEmpty) { break }
-            if ch.isWhitespace || "[](){}“”\"-".contains(ch) {
-                finish()
-            } else if ",:;—–".contains(ch) {
-                finish()
-                if result.last != "<comma>" { result.append("<comma>") }
-            } else {
-                token.append(ch == "’" ? "'" : ch)
+        scan: for chunk in chunks.reversed() {
+            let address = isAddress(chunk)
+            for ch in chunk.reversed() {
+                if ".!?…".contains(ch) {
+                    finish()
+                    break scan
+                }
+                if ",:;—–".contains(ch) {
+                    finish()
+                    if result.last != "<comma>" { result.append("<comma>") }
+                } else if address {
+                    if !"'‘’".contains(ch) {
+                        result.append("<unk>")
+                        break
+                    }
+                } else if ch == "-" {
+                    finish()
+                } else {
+                    token.append(ch == "’" || ch == "‘" ? "'" : ch)
+                }
+                if result.count >= 8 { break scan }
             }
+            finish()
             if result.count >= 8 { break }
         }
-        finish()
         return result.prefix(8).reversed()
     }
 
@@ -137,7 +174,7 @@ final class EnglishPredictor: Sendable {
 
     func recognizes(_ token: String) -> Bool { index[token] != nil || aliases[token] != nil }
 
-    var unconditioned: Prediction { Prediction(model: self, scores: prior, contracted: nil) }
+    var unconditioned: Prediction { Prediction(model: self, scores: prior, contracted: nil, ingMass: 0) }
 
     // The short phrase model can only see "will be" in "I will be".
     // Also consult everyday equivalents like "I'll be" and "don't know".
@@ -180,6 +217,15 @@ final class EnglishPredictor: Sendable {
         fileprivate let model: EnglishPredictor
         fileprivate let scores: [Float]
         fileprivate let contracted: (String, String)?
+        fileprivate let ingMass: Double
+
+        // Related words share evidence even if a particular phrase is
+        // rare. A strong preference for "helping", "letting", "asking"…
+        // after "thanks for" also favors "reading" over "ready".
+        func endingBonus(for word: String) -> Double {
+            guard ingMass > 0.10, word.count >= 5, word.hasSuffix("ing") else { return 0 }
+            return min(1, 2.5 * (ingMass - 0.10))
+        }
 
         func logProbabilities(for lower: String) -> (context: Double, prior: Double)? {
             guard let i = model.index[lower] else { return nil }
@@ -205,17 +251,31 @@ final class EnglishPredictor: Sendable {
         // While the prefix is short, either model can have decisive
         // evidence. Mix their probabilities before taking a logarithm.
         func continuationScore(_ lower: String, rank: Int?, fit: Double,
-                               contextModel: ContextLanguageModel) -> Double {
+                               context: SurroundingContext, contextModel: ContextLanguageModel) -> Double {
+            var evidence = fit
+            var specificity = 0.0
+            if let previous = context.previous1, !context.afterClauseBreak {
+                // A missing "she'll …" pair can borrow evidence from "will …".
+                if previous.hasSuffix("'ll") {
+                    evidence = max(evidence, contextModel.bigramGain("will", lower))
+                }
+                // Reward strong, specific triples such as "GPS and Wi-Fi"
+                // over words that follow almost any use of "and".
+                if context.previous2 != nil, fit >= 7 {
+                    let pair = contextModel.bigramGain(previous, lower)
+                    specificity = min(1.2, 0.20 * max(0, fit - pair - 2))
+                }
+            }
             // Fit can include an extra point for a recently used word.
-            // Keep phrase evidence within the log-probability range.
-            var phraseLogProbability = min(0, fit + contextModel.logMin)
+            var phraseLogProbability = min(0, evidence + contextModel.logMin)
             if let contracted,
                let alternative = contextModel.trigramLogProbability(contracted.0, contracted.1, lower) {
                 phraseLogProbability = max(phraseLogProbability, alternative)
             }
             let frequency = logFrequency(lower, rank: rank)
             let neural = logProbabilities(for: lower)?.context ?? (frequency - 1.2)
-            return log(0.65 * exp(neural) + 0.35 * exp(phraseLogProbability)) + 0.04 * frequency
+            let mixture = log(0.65 * exp(neural) + 0.35 * exp(phraseLogProbability))
+            return mixture + 0.04 * frequency + 0.04 * evidence + specificity
         }
 
         func mostLikely(prefix: String = "", limit: Int) -> [String] {
@@ -249,15 +309,18 @@ final class EnglishPredictor: Sendable {
         let peak = vDSP.maximum(scores)
         var n = Int32(scores.count)
         var exponentials = [Float](repeating: 0, count: scores.count)
+        var ingMass = 0.0
         scores.withUnsafeMutableBufferPointer { buffer in
             let values = buffer.baseAddress!
             var offset = -peak
             vDSP_vsadd(values, 1, &offset, values, 1, vDSP_Length(n))
             vvexpf(&exponentials, values, &n)
-            offset = -log(vDSP.sum(exponentials))
+            let sum = vDSP.sum(exponentials)
+            ingMass = Double(ingWords.reduce(Float.zero) { $0 + exponentials[$1] } / sum)
+            offset = -log(sum)
             vDSP_vsadd(values, 1, &offset, values, 1, vDSP_Length(n))
         }
-        return Prediction(model: self, scores: scores, contracted: Self.contractedPair(history))
+        return Prediction(model: self, scores: scores, contracted: Self.contractedPair(history), ingMass: ingMass)
     }
 
     private func logits(history: [String], using bytes: UnsafeBufferPointer<Int8>) -> [Float] {

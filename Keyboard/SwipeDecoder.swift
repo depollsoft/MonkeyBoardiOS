@@ -563,7 +563,7 @@ struct SwipeLexicon: Sendable {
         let prefixLength = lookupBytes.count
         let matches = contextModel.prefixPredictions(for: lookup, in: context, limit: 10)
         for item in matches {
-            let lower = item.word.lowercased()
+            let lower = Self.lexicalKey(item.word)
             let utf8 = lower.utf8
             guard utf8.count > prefixLength else { continue }
             var idx = utf8.index(utf8.startIndex, offsetBy: prefixLength)
@@ -602,6 +602,18 @@ struct SwipeLexicon: Sendable {
             return remainingMass * (0.50 * baseNorm + 0.50 * contextNorm)
         }
         return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb)
+    }
+
+    // Most display spellings differ only in case. For the remainder
+    // (e.g. "Wi-Fi"), restore the vocabulary spelling before lookup.
+    private static let lexicalForms = canonicalCompletions.reduce(into: [String: String]()) { result, pair in
+        let display = pair.value.lowercased()
+        if display != pair.key { result[display] = pair.key }
+    }
+
+    static func lexicalKey(_ display: String) -> String {
+        let lower = display.lowercased()
+        return lexicalForms[lower] ?? lower
     }
 
     static func displayWord(_ lower: String) -> String {

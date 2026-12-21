@@ -26,7 +26,11 @@ from torch import nn
 TRAIN_SHA256 = "39a079d8464ea5f44f0fd78dbc85fd4eed96303347cbf4f9301f823e3c0f437f"
 SPECIAL = ["<bos>", "<unk>", "<num>", "<comma>"]
 BOS, UNKNOWN, NUMBER, CLAUSE = range(len(SPECIAL))
-TOKEN = re.compile(r"[a-z]+(?:'[a-z]+)*|[0-9]+|[.,!?:;…—–\n]+")
+# Match EnglishPredictor.history. Keep punctuation until address and
+# sentence boundaries are known. Lowercasing first loses "Thanks.Now".
+CHUNKS = re.compile(r'[\r\n\v\f\x85\u2028\u2029]+|[^\s\[\](){}“”"]+')
+PARTS = re.compile(r"[.!?…,;:—–]|[^.!?…,;:—–-]+")
+DOMAIN = re.compile(r"[A-Za-z0-9]\.[a-z0-9]")
 RULES = run_path(str(Path(__file__).with_name("prepare-context-model.py")))
 CONTRACTIONS = set(RULES["CONTRACTION_JOINS"].values()) | set(
     "it'd where's when's that'll it'll there'll what'll who'll y'all would've could've "
@@ -178,9 +182,48 @@ i don't know what -> to i you
 """
 
 
+def tokens(message):
+    """Yield whole tokens including sentence and clause markers.
+
+    >>> list(tokens("Meet Zoë at a@example.com"))
+    ['meet', '<unk>', 'at', '<unk>']
+    >>> list(tokens("Discuss 'the plan.' Now I"))
+    ['discuss', 'the', 'plan', '<bos>', 'now', 'i']
+    >>> list(tokens("Thanks.Now I’m here"))
+    ['thanks', '<bos>', 'now', "i'm", 'here']
+    >>> list(tokens("A well-known site, foo-bar.example.com has 25%"))
+    ['a', 'well', 'known', 'site', '<comma>', '<unk>', 'has', '<num>']
+    """
+    message = message.replace("‘", "'").replace("’", "'")
+    for chunk in CHUNKS.findall(message):
+        if chunk.isspace():
+            yield SPECIAL[BOS]
+            continue
+        if "@" in chunk or "://" in chunk or chunk.lower().startswith("www.") or DOMAIN.search(chunk):
+            # Retain only punctuation outside the address.
+            core = chunk.rstrip("'.!?…,;:—–")
+            chunk = "@" + chunk[len(core):]
+        for part in PARTS.findall(chunk):
+            if part[0] in ".!?…":
+                yield SPECIAL[BOS]
+            elif part[0] in ",;:—–":
+                yield SPECIAL[CLAUSE]
+            else:
+                word = part.strip("'")
+                if not word:
+                    continue
+                number = word.strip("$£€%")
+                if number.isascii() and number.isdigit():
+                    yield SPECIAL[NUMBER]
+                elif word.isascii() and all(c.isalpha() or c == "'" for c in word):
+                    yield word.lower()
+                else:
+                    yield SPECIAL[UNKNOWN]
+
+
 def messages(conversation):
     for turn in conversation["content"]:
-        yield turn["message"].lower().replace("’", "'")
+        yield turn["message"]
 
 
 def vocabulary(lexicon, conversations):
@@ -194,7 +237,7 @@ def vocabulary(lexicon, conversations):
     for conversation in conversations.values():
         seen = set()
         for message in messages(conversation):
-            for token in TOKEN.findall(message):
+            for token in tokens(message):
                 if token in allowed:
                     seen.add(token)
                     frequency[token] += 1
@@ -232,18 +275,13 @@ def examples(words, conversations):
     for conversation in conversations.values():
         for message in messages(conversation):
             history = [BOS] * HISTORY
-            for token in TOKEN.findall(message):
-                if token[0] in ".,!?:;…—–\n":
-                    if any(char in ".!?…\n" for char in token):
-                        history = [BOS] * HISTORY
-                        continue
-                    if history[-1] == CLAUSE:
-                        continue
-                    index = CLAUSE
-                elif token[0].isdigit():
-                    index = NUMBER
-                else:
-                    index = ids.get(token, UNKNOWN)
+            for token in tokens(message):
+                index = ids.get(token, UNKNOWN)
+                if index == BOS:
+                    history = [BOS] * HISTORY
+                    continue
+                if index == CLAUSE and history[-1] == CLAUSE:
+                    continue
                 if index >= len(SPECIAL):
                     rows.append(history + [index])
                 history = history[1:] + [index]

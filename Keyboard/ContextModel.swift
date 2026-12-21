@@ -760,7 +760,7 @@ struct ContextLanguageModel: Sendable {
     /// Zero means neutral/no contextual evidence; negative values indicate mild grammatical clash.
     func contextualFit(for candidate: String, in context: SurroundingContext, matchingPrefixLength: Int = 0) -> Double {
         guard isLoaded else { return 0 }
-        let lower = candidate.replacingOccurrences(of: "’", with: "'").lowercased()
+        let lower = SwipeLexicon.lexicalKey(candidate.replacingOccurrences(of: "’", with: "'"))
         var total = 0.0
 
         // Document-local repetition boost for content words already mentioned nearby.

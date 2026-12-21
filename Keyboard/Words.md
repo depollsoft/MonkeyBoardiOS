@@ -19,13 +19,13 @@ Tap correction uses a smaller frequency penalty when a word fits the phrase well
 
 ## English tap predictions
 
-`EnglishPredictor.bin` is an offline neural word model. It scores a vocabulary of 10,464 English words plus four internal tokens. Its input is up to eight tokens from the current sentence, with markers for the beginning, unknown words, numbers and clause breaks. It can distinguish similar short phrases using earlier words in the sentence. It uses only the live cursor context for each request. It never records typing history or trains on your text.
+`EnglishPredictor.bin` is an offline neural word model. It scores a vocabulary of 10,452 English words plus four internal tokens. Its input is up to eight tokens from the current sentence, with markers for the beginning, unknown words, numbers and clause breaks. It can distinguish similar short phrases using earlier words in the sentence. It uses only the live cursor context for each request. It never records typing history or trains on your text.
 
 Short completions and next words mix the neural distribution with the phrase model. Longer prefixes and spelling alternatives also use word frequency, the type of edit and available touch positions. A word can appear as a suggestion even when the scores are too close for Space to choose it. For longer misspellings, the keyboard checks letter counts before searching for two edits. A strong two-edit match can block a weak single-edit replacement. Choosing the wider match requires a tap. If the predictor is unavailable, the keyboard keeps the original dictionary and phrase ranking. A known following word still uses two-sided phrase scoring when editing existing text.
 
 The network concatenates eight 64-value embeddings, then applies a 384-unit ReLU layer, a 96-unit tanh layer and a vocabulary projection. All weight matrices use signed 8-bit values with a floating-point scale per row. They stay in mapped storage, and clearing the swipe lexicon also releases the predictor. The Swift reader checks the format and uses Accelerate to multiply the weights in small blocks. The app and keyboard extension each bundle a copy of the 2.16 MB file.
 
-Training uses only the Topical-Chat **training** split linked above, the bundled English vocabulary and hand-written message examples from `Scripts/prepare-context-model.py` and `Scripts/train-english-predictor.py`. The trainer starts with words that occur in at least six training conversations or belong to the first 1,500 lexicon entries. It skips filtered terms and broken contraction stems. It adds “a”, “I”, supported contractions, and ambiguous spellings such as “wed” and “we’d” with separate IDs. The scripts keep the source conversations out of the app. The examples help with short messages such as “I’ll be home” that are less common in conversations about articles.
+Training uses only the Topical-Chat **training** split linked above, the bundled English vocabulary and hand-written message examples from `Scripts/prepare-context-model.py` and `Scripts/train-english-predictor.py`. The trainer starts with words that occur in at least six training conversations or belong to the first 1,500 lexicon entries. It skips filtered terms and broken contraction stems. It adds “a”, “I”, supported contractions, and ambiguous spellings such as “wed” and “we’d” with separate IDs. The trainer and keyboard keep names with non-ASCII letters and whole addresses as unknown tokens. A period before a capital starts a new sentence in unspaced prose such as “Thanks.Now”. The tokenizer preserves explicit addresses and URLs as single units. The scripts keep the source conversations out of the app. The examples help with short messages such as “I’ll be home” that are less common in conversations about articles.
 
 ## Rebuild the phrase model
 
@@ -52,6 +52,7 @@ Ordinary builds use the bundled weights. To retrain, use `train.json` from the c
 ```bash
 python3 -m venv "$data/training"
 "$data/training/bin/python3" -m pip install numpy==1.26.4 torch==2.7.1
+"$data/training/bin/python3" -m doctest Scripts/train-english-predictor.py
 "$data/training/bin/python3" Scripts/train-english-predictor.py "$data/train.json" \
     --output "$data/EnglishPredictor.bin"
 shasum -a 256 "$data/EnglishPredictor.bin" Keyboard/EnglishPredictor.bin
