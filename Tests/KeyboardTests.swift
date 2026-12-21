@@ -12161,12 +12161,39 @@ final class ThemePackTests: XCTestCase {
         }
 
         // Verify tray-level chrome colors remain WCAG legible on both light and dark
-        // system keyboard backdrops for every built-in theme, including mismatched slots.
+        // system keyboard backdrops for every built-in theme (plus mid-gray custom imports),
+        // including mismatched slots.
+        let midGrayDarkImport = ColorThemeData(
+            id: "custom-mid-gray-dark",
+            name: "Mid Gray Dark",
+            isDark: true,
+            isCustom: true,
+            foreground: .white,
+            background: RGBColor(argb: 0xFF808080),
+            cursor: RGBColor(argb: 0xFFFFFF00),
+            selection: RGBColor(argb: 0xFF555555),
+            black: .black,
+            red: RGBColor(argb: 0xFFFF5555),
+            green: RGBColor(argb: 0xFF50FA7B),
+            yellow: RGBColor(argb: 0xFFFFFF00),
+            blue: RGBColor(argb: 0xFF6272A4),
+            magenta: RGBColor(argb: 0xFFFF79C6),
+            cyan: RGBColor(argb: 0xFF8BE9FD),
+            white: .white,
+            brightBlack: RGBColor(argb: 0xFF6272A4),
+            brightRed: RGBColor(argb: 0xFFFF6E6E),
+            brightGreen: RGBColor(argb: 0xFF69FF94),
+            brightYellow: RGBColor(argb: 0xFFFFFFA5),
+            brightBlue: RGBColor(argb: 0xFFD6ACFF),
+            brightMagenta: RGBColor(argb: 0xFFFF92DF),
+            brightCyan: RGBColor(argb: 0xFFA4FFFF),
+            brightWhite: .white
+        )
         for systemDark in [false, true] {
             let backdrop = systemDark
                 ? KeyboardPalette.darkSystemBackdropRGB
                 : KeyboardPalette.lightSystemBackdropRGB
-            for theme in ColorThemes.all {
+            for theme in ColorThemes.all + [midGrayDarkImport] {
                 let basePalette = theme.keyboardPalette
                 let palette = KeyboardPalette(theme: theme, systemBackdropIsDark: systemDark)
                 XCTAssertEqual(

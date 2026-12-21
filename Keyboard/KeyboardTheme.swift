@@ -423,9 +423,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
             let baseToolbarIcon = canvas.blended(toward: fg, amount: 0.74).legible(on: canvas, minimumContrast: 3.5)
             let baseSuggestionText = fg.legible(on: canvas, minimumContrast: 4.5)
             let baseSuggestionSelected = rawAccent.legible(on: canvas, minimumContrast: 4.5)
-            let baseSwipeTrail = rawAccent.withAlpha(0.84)
-                .legible(on: canvas, minimumContrast: 3.0)
-                .legible(on: keyCap, minimumContrast: 3.0)
+            let baseSwipeTrail = rawAccent.withAlpha(0.84).legible(on: canvas, minimumContrast: 3.0)
             let basePanelSecondary = canvas.blended(toward: fg, amount: 0.68).legible(on: canvas, minimumContrast: 4.5)
 
             if let systemSurface {
@@ -433,9 +431,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
                 toolbarIcon = baseToolbarIcon.legible(on: systemSurface, minimumContrast: 3.5)
                 suggestionText = baseSuggestionText.legible(on: systemSurface, minimumContrast: 4.5)
                 suggestionSelected = baseSuggestionSelected.legible(on: systemSurface, minimumContrast: 4.5)
-                swipeTrail = baseSwipeTrail
-                    .legible(on: systemSurface, minimumContrast: 3.0)
-                    .legible(on: keyCap, minimumContrast: 3.0)
+                swipeTrail = baseSwipeTrail.legible(on: systemSurface, minimumContrast: 3.0)
                 panelSecondaryText = basePanelSecondary.legible(on: systemSurface, minimumContrast: 4.5)
             } else {
                 accent = themeAccent
@@ -453,20 +449,31 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
                 .legible(on: panelPillFill, minimumContrast: 4.5)
         }
 
+        let swipeTraySurface = systemSurface ?? canvas
+        if swipeTrail.composited(over: keyCap).contrastRatio(with: keyCap) < 3.0 {
+            let keyCapAdjusted = swipeTrail.legible(on: keyCap, minimumContrast: 3.0)
+            if keyCapAdjusted.composited(over: swipeTraySurface).contrastRatio(with: swipeTraySurface) >= 3.0 {
+                swipeTrail = keyCapAdjusted
+            }
+        }
+
         let swipeTrailOutline: RGBColor?
         if swipeTrail.composited(over: keyCap).contrastRatio(with: keyCap) < 3.0 {
-            let whiteMin = min(
-                swipeTrail.composited(over: .white).contrastRatio(with: .white),
-                RGBColor.white.contrastRatio(with: keyCap)
-            )
-            let blackMin = min(
-                swipeTrail.composited(over: .black).contrastRatio(with: .black),
-                RGBColor.black.contrastRatio(with: keyCap)
-            )
-            let chosen: RGBColor = whiteMin >= blackMin ? .white : .black
-            let outline = chosen.legible(on: keyCap, minimumContrast: 3.0)
-            swipeTrail = swipeTrail.legible(on: outline, minimumContrast: 3.0)
-            swipeTrailOutline = outline
+            func scoreOutline(_ baseOutline: RGBColor) -> (trail: RGBColor, outline: RGBColor, minContrast: Double) {
+                let outline = baseOutline.legible(on: keyCap, minimumContrast: 3.0)
+                let adjustedTrail = swipeTrail.legible(on: outline, minimumContrast: 3.0)
+                let minContrast = min(
+                    adjustedTrail.composited(over: swipeTraySurface).contrastRatio(with: swipeTraySurface),
+                    adjustedTrail.composited(over: outline).contrastRatio(with: outline),
+                    outline.contrastRatio(with: keyCap)
+                )
+                return (adjustedTrail, outline, minContrast)
+            }
+            let whiteOption = scoreOutline(.white)
+            let blackOption = scoreOutline(.black)
+            let best = whiteOption.minContrast >= blackOption.minContrast ? whiteOption : blackOption
+            swipeTrail = best.trail
+            swipeTrailOutline = best.outline
         } else {
             swipeTrailOutline = nil
         }
