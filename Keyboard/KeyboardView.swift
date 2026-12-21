@@ -2100,7 +2100,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                   liveContext.atEnd == context.atEnd,
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
-                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix, extending: context.prefix) {
+                  Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix, extending: context.prefix,
+                                                    tapPoints: activeTapPoints(for: liveContext), keyMap: keyMap) {
             // The verified run proves continuity even if the visible window
             // dropped a word on its left as the prefix grew.
             effectiveContext = liveContext
@@ -2117,8 +2118,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
     }
 
-    static func completionMatchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
-        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous)
+    static func completionMatchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil,
+                                             tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> Bool {
+        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous, tapPoints: tapPoints, keyMap: keyMap)
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {

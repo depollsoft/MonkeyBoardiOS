@@ -636,6 +636,46 @@ struct SwipeLexicon: Sendable {
         word.utf8.contains(39) ? word.replacingOccurrences(of: "'", with: "") : word
     }
 
+    // The swipe index groups words by their first and last letters.
+    // Reuse it for uncommon exact spellings and longer prefixes without
+    // building another dictionary in the keyboard extension.
+    private func matchingEntries(_ lower: String, exact: Bool) -> [CompactEntry] {
+        let bytes = Array(lower.utf8)
+        guard bytes.count >= (exact ? 2 : 4), let first = bytes.first, let last = bytes.last,
+              bytes.allSatisfy({ (97...122).contains($0) }) else { return [] }
+        let firstBucket = Int(first - 97) * 26
+        let bucket = firstBucket + Int(last - 97)
+        let start = bucketOffsets[exact ? bucket : firstBucket]
+        let end = bucketOffsets[exact ? bucket + 1 : firstBucket + 26]
+        var matches = [CompactEntry]()
+        utf8Data.withUnsafeBytes { raw in
+            let words = raw.bindMemory(to: UInt8.self)
+            search: for i in start..<end {
+                let entry = entries[i]
+                guard exact ? entry.wordLength == bytes.count : entry.wordLength > bytes.count else { continue }
+                let offset = Int(entry.wordOffset)
+                for j in bytes.indices where (words[offset + j] | 32) != bytes[j] { continue search }
+                matches.append(entry)
+                if exact { break }
+            }
+        }
+        return matches
+    }
+
+    // The first/last index includes spellings beyond commonWords.
+    func containsSpelling(_ lower: String) -> Bool {
+        !matchingEntries(lower, exact: true).isEmpty
+    }
+
+    func longerSpellings(for prefix: String) -> [String] {
+        // Byte offset is frequency order in English.txt.
+        let ordered = matchingEntries(prefix, exact: false).sorted { $0.wordOffset < $1.wordOffset }
+        return ordered.prefix(6).compactMap {
+            let lower = word(atOffset: $0.wordOffset, length: $0.wordLength).lowercased()
+            return Self.isExcludedCompletion(lower) ? nil : Self.displayWord(lower)
+        }
+    }
+
     // Two bits per letter encode presence and repetition. One edit can
     // add or remove at most one bit in each direction. The mask only
     // rules words out. The caller still verifies the actual spelling.
