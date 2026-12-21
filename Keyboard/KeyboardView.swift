@@ -2651,8 +2651,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     private var startPoint: CGPoint = .zero
     private var startTime: TimeInterval = 0
     private var samples = [(point: CGPoint, time: TimeInterval)]()
-    private var peakLeftVelocity: CGFloat = 0
-    private var peakRightVelocity: CGFloat = 0
+    private var velocitySamples = [(velocity: CGFloat, time: TimeInterval)]()
     private var committed = false
 
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -2711,8 +2710,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
         startPoint = .zero
         startTime = 0
         samples.removeAll(keepingCapacity: true)
-        peakLeftVelocity = 0
-        peakRightVelocity = 0
+        velocitySamples.removeAll(keepingCapacity: true)
         direction = 0
         committed = false
     }
@@ -2721,8 +2719,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
         startPoint = point
         startTime = time
         samples = [(point, time)]
-        peakLeftVelocity = 0
-        peakRightVelocity = 0
+        velocitySamples.removeAll(keepingCapacity: true)
         direction = 0
         committed = false
     }
@@ -2782,35 +2779,46 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     }
 
     private func appendSample(point: CGPoint, time: TimeInterval) {
+        let isDuplicateTime: Bool
         if let last = samples.last, abs(time - last.time) <= 0.0005 {
             samples[samples.count - 1] = (point, time)
+            isDuplicateTime = true
         } else {
             samples.append((point, time))
             if samples.count > 24 {
                 samples.removeFirst(samples.count - 24)
             }
+            isDuplicateTime = false
         }
-        let v = recentVelocity(at: point, time: time)
-        if v > peakRightVelocity { peakRightVelocity = v }
-        if -v > peakLeftVelocity { peakLeftVelocity = -v }
+        if !isDuplicateTime, let v = recentVelocity(at: point, time: time) {
+            velocitySamples.append((v, time))
+            if velocitySamples.count > 24 {
+                velocitySamples.removeFirst(velocitySamples.count - 24)
+            }
+        }
     }
 
-    private func recentVelocity(at point: CGPoint, time: TimeInterval) -> CGFloat {
-        guard samples.count >= 2 else { return 0 }
+    private func recentVelocity(at point: CGPoint, time: TimeInterval) -> CGFloat? {
+        guard samples.count >= 2 else { return nil }
         let cutoff = time - 0.12
         let reference = samples.first(where: { $0.time >= cutoff && $0.time < time - 0.001 })
             ?? samples.last(where: { $0.time < time - 0.001 })
-        guard let reference else { return 0 }
+        guard let reference else { return nil }
         let dt = time - reference.time
-        guard dt > 0.001 else { return 0 }
+        guard dt > 0.001 else { return nil }
         return (point.x - reference.point.x) / CGFloat(dt)
     }
 
     private func directionalSpeed(for dx: CGFloat, at point: CGPoint, time: TimeInterval) -> CGFloat {
         guard abs(dx) > 0 else { return 0 }
-        let recent = recentVelocity(at: point, time: time)
+        let recent = recentVelocity(at: point, time: time) ?? 0
         let recentAligned = dx > 0 ? max(0, recent) : max(0, -recent)
-        let peakAligned = dx > 0 ? peakRightVelocity : peakLeftVelocity
+        let windowStart = time - 0.14
+        var peakAligned: CGFloat = 0
+        for sample in velocitySamples where sample.time >= windowStart {
+            let aligned = dx > 0 ? max(0, sample.velocity) : max(0, -sample.velocity)
+            if aligned > peakAligned { peakAligned = aligned }
+        }
         let totalDt = time - startTime
         let averageAligned = totalDt > 0.001 ? abs(dx) / CGFloat(totalDt) : 0
         return max(recentAligned, peakAligned, averageAligned)

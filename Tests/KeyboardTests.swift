@@ -6963,6 +6963,15 @@ final class KeyboardToolsTests: XCTestCase {
             XCTAssertFalse(keyboard.handleToolbarSwipe(state: mediumEnd, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .off)
 
+            // Fast 24 pt roll followed by a stationary hold expires its peak speed and fails on release.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 2.50)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 124, y: 18), time: 2.56), .possible)
+            let heldEnd = recognizer.processEnded(at: CGPoint(x: 124, y: 18), time: 4.56)
+            XCTAssertEqual(heldEnd, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: heldEnd, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
             // Steep vertical drag fails without shifting.
             recognizer.reset()
             recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 3.00)
