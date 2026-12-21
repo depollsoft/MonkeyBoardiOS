@@ -12167,7 +12167,23 @@ final class ThemePackTests: XCTestCase {
                 ? KeyboardPalette.darkSystemBackdropRGB
                 : KeyboardPalette.lightSystemBackdropRGB
             for theme in ColorThemes.all {
+                let basePalette = theme.keyboardPalette
                 let palette = KeyboardPalette(theme: theme, systemBackdropIsDark: systemDark)
+                XCTAssertEqual(
+                    palette.actionCapRGB,
+                    basePalette.actionCapRGB,
+                    "Action cap should preserve theme accent for \(theme.name)"
+                )
+                XCTAssertEqual(
+                    palette.actionTextRGB,
+                    basePalette.actionTextRGB,
+                    "Action text should preserve theme accent ink for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    palette.panelCardAccentRGB.contrastRatio(with: palette.panelCardRGB),
+                    4.5,
+                    "Panel card accent contrast failed for \(theme.name)"
+                )
                 XCTAssertGreaterThanOrEqual(
                     palette.suggestionTextRGB.contrastRatio(with: backdrop),
                     4.5,
@@ -12194,12 +12210,32 @@ final class ThemePackTests: XCTestCase {
                     "Accent contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
                 )
                 XCTAssertGreaterThanOrEqual(
+                    palette.swipeTrailRGB.composited(over: backdrop).contrastRatio(with: backdrop),
+                    3.0,
+                    "Swipe trail composited contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                )
+                XCTAssertGreaterThanOrEqual(
                     palette.panelPillTextRGB.contrastRatio(with: palette.panelPillFillRGB),
                     4.5,
                     "Panel pill text contrast failed for \(theme.name)"
                 )
             }
         }
+
+        // Verify DictationPanel status dot uses the card-compatible accent on mismatched trays (e.g. Nord on Light).
+        let nordOnLight = KeyboardAppearance(style: .adaptive, colorTheme: ColorThemes.nord, systemBackdropIsDark: false)
+        let dictationPanel = DictationPanel(mode: .smart, hasProAccess: true)
+        dictationPanel.applyAppearance(nordOnLight)
+        dictationPanel.apply(state: .starting)
+        let statusDot = dictationPanel.subviews.flatMap { allSubviews(in: $0) }.first {
+            $0.layer.cornerRadius == 4 && $0.backgroundColor == nordOnLight.palette?.panelCardAccent
+        }
+        XCTAssertNotNil(statusDot)
+    }
+
+    @MainActor
+    private func allSubviews(in view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap { allSubviews(in: $0) }
     }
 
     private func sampleItermPlist(
