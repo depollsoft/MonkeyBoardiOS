@@ -690,7 +690,7 @@ final class KeyButton: UIControl {
     private func moveSecondaryTouch(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) {
         guard var state = secondaryStrokes[id], let start = state.points.first else { return }
         if state.canSwipe {
-            for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+            for sample in touch.keyboardSamples(in: event) {
                 let point = sample.location(in: superview)
                 if let last = state.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
                 if state.points.count >= 512 {
@@ -1000,7 +1000,7 @@ final class KeyButton: UIControl {
     }
 
     private func recordStrokeSamples(_ touch: UITouch, event: UIEvent?) {
-        for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+        for sample in touch.keyboardSamples(in: event) {
             let point = sample.location(in: superview)
             if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
             if stroke.count >= 512 { stroke = stride(from: 0, to: stroke.count, by: 2).map { stroke[$0] } }
@@ -1010,7 +1010,7 @@ final class KeyButton: UIControl {
 
     private func trace(_ touch: UITouch, event: UIEvent?) {
         guard let start = stroke.first else { return }
-        for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+        for sample in touch.keyboardSamples(in: event) {
             let point = sample.location(in: superview)
             if let last = stroke.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
             // Limit retained samples even if the user keeps tracing indefinitely.

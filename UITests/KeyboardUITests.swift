@@ -45,7 +45,9 @@ private final class KeyboardDriver {
     let app: XCUIApplication
     let editor: XCUIElement
     private var frames = [String: CGRect]()
-    private lazy var origin = app.coordinate(withNormalizedOffset: .zero)
+    // On the unfolded Duo the application still reports portrait coordinates.
+    // The main window uses the same display coordinates as the key frame probe.
+    private lazy var origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
 
     init(app: XCUIApplication) {
         self.app = app
@@ -323,6 +325,78 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("Hello ")
         kb.holdKey("n", duration: 0.5)
         kb.assertEditor("Hello!")
+    }
+
+    private func switchToSystemKeyboard(in app: XCUIApplication) {
+        let inline = app.keys["key.next keyboard"].firstMatch
+        let globe = inline.exists ? inline : app.buttons["Use system keyboard"]
+        // During rotation the switch can move from the dock to the header.
+        XCTAssertTrue(globe.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        globe.tap()
+    }
+
+    func testPlaygroundSwitchRemainsReachableInLandscape() {
+        let kb = makeDriver()
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original == .unknown ? .portrait : original }
+        device.orientation = .landscapeLeft
+        switchToSystemKeyboard(in: kb.app)
+        let back = kb.app.buttons["Back to playground"]
+        XCTAssertTrue(waitFor(back))
+        back.tap()
+        XCTAssertTrue(waitFor(kb.app.keys["key.q"].firstMatch))
+    }
+
+    func testPlaygroundGlobePreservesTextAndRestoresPracticeKeyboard() {
+        let kb = makeDriver()
+        let app = kb.app
+        let initial = kb.frame(for: "q")
+        kb.tapKey("q")
+        switchToSystemKeyboard(in: app)
+        let back = app.buttons["Back to playground"]
+        XCTAssertTrue(waitFor(back))
+        kb.assertEditor("Q")
+
+        // On a simulator with MonkeyBoard selected, exercise the actual remote
+        // view. The top of the button is transparent, above the painted icon.
+        let clipboard = app.buttons["key.clipboard"]
+        if clipboard.waitForExistence(timeout: 3) {
+            let start = clipboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
+            let end = start.withOffset(CGVector(dx: 90, dy: 0))
+            start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            let expand = app.buttons["key.oneHanded.expand"]
+            XCTAssertTrue(waitFor(expand))
+            expand.tap()
+        }
+        back.tap()
+        kb.invalidateFrames()
+        XCTAssertEqual(kb.frame(for: "q").minY, initial.minY, accuracy: 1)
+        kb.tapKey("q")
+        kb.assertEditor("Qq")
+    }
+
+    func testPlaygroundHeightChangesResizeTheLiveKeyboard() {
+        let kb = makeDriver()
+        let app = kb.app
+        let standard = kb.frame(for: "q")
+        let bottom = kb.frame(for: "space").maxY
+
+        for height in ["Short", "Tall", "Standard"] {
+            app.buttons["Keyboard settings"].tap()
+            app.buttons[height].tap()
+            app.buttons["Done"].tap()
+            kb.invalidateFrames()
+            let q = kb.frame(for: "q")
+            switch height {
+            case "Short": XCTAssertGreaterThan(q.minY, standard.minY + 10)
+            case "Tall": XCTAssertLessThan(q.minY, standard.minY - 10)
+            default: XCTAssertEqual(q.minY, standard.minY, accuracy: 1)
+            }
+            XCTAssertEqual(kb.frame(for: "space").maxY, bottom, accuracy: 1)
+            kb.tapKey("q")
+        }
+        kb.assertEditor("Qqq")
     }
 
     func testSwipeAlternativesAndDelete() {

@@ -1,5 +1,14 @@
 import UIKit
 
+extension UITouch {
+    /// Coalescing is optional. Always include the delivered position, even if the
+    /// event has no samples or its last sample predates this move or lift.
+    func keyboardSamples(in event: UIEvent?) -> [UITouch] {
+        guard let samples = event?.coalescedTouches(for: self), let last = samples.last else { return [self] }
+        return last.timestamp < timestamp ? samples + [self] : samples
+    }
+}
+
 /// A swipe inserts one word. Alternatives and whole-word delete are valid only
 /// while that insertion is still immediately before the unchanged cursor.
 struct SwipeInsertion {

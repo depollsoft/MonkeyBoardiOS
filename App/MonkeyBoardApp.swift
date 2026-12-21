@@ -132,12 +132,27 @@ private struct Playground: View {
                         .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
                         .accessibilityIdentifier("openDictionary")
-                        Button("Settings", systemImage: "slider.horizontal.3") {
-                            sample.focus()
-                            sample.keyboard.showSettings()
+                        if sample.usingSystemKeyboard {
+                            Button("Back") { sample.returnToPlayground() }
+                                .fixedSize()
+                                .frame(minWidth: 44, minHeight: 44)
+                                .accessibilityLabel("Back to playground")
+                        } else {
+                            if sample.needsHeaderGlobe {
+                                Button(action: sample.useSystemKeyboard) {
+                                    Label("Use system keyboard", systemImage: "globe")
+                                        .labelStyle(.iconOnly)
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                            }
+                            Button("Settings", systemImage: "slider.horizontal.3") {
+                                sample.focus()
+                                sample.keyboard.showSettings()
+                            }
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
                         }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
                     }
                     Button("Set Up") {
                         sample.keyboard.cancelDictation()
@@ -475,32 +490,39 @@ private struct SetupGuide: View {
     }
 }
 
-// Hosts KeyboardView inside iOS's real system keyboard window via UIInputView so the
-// playground matches the installed extension's backdrop, bottom dock, and Duo geometry.
+// Ask UIKit for the same switch-key policy as the extension. Returning nil lets
+// the user try the installed keyboard in the very same document via the globe.
+private final class PlaygroundTextView: UITextView {
+    var practiceController: UIInputViewController?
+    override var inputViewController: UIInputViewController? { practiceController }
+}
+
 private final class KeyboardInputView: UIInputView {
     let keyboard: KeyboardView
     var onAttachToWindow: (() -> Void)?
+    var onHeaderGlobeChange: ((Bool) -> Void)?
+    let dockGlobe = UIButton(type: .system)
     private var heightConstraint: NSLayoutConstraint!
     private var preferences: KeyboardPreferences
 
     init(keyboard: KeyboardView, preferences: KeyboardPreferences) {
         self.keyboard = keyboard
         self.preferences = preferences
-        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 255), inputViewStyle: .keyboard)
+        super.init(frame: .zero, inputViewStyle: .keyboard)
         allowsSelfSizing = true
-        autoresizingMask = .flexibleWidth
+        // An autoresizing-mask constraint would pin the initial height even
+        // after a change to the height setting, number row or display.
+        translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = .clear
-        keyboard.translatesAutoresizingMaskIntoConstraints = false
         addSubview(keyboard)
-        heightConstraint = heightAnchor.constraint(equalToConstant: 255)
+        let symbol = UIImage.SymbolConfiguration(pointSize: 25)
+        dockGlobe.setImage(UIImage(systemName: "globe", withConfiguration: symbol), for: .normal)
+        dockGlobe.tintColor = .label
+        dockGlobe.accessibilityLabel = "Use system keyboard"
+        addSubview(dockGlobe)
+        heightConstraint = heightAnchor.constraint(equalToConstant: targetHeight())
         heightConstraint.priority = UILayoutPriority(999)
-        NSLayoutConstraint.activate([
-            heightConstraint,
-            keyboard.leadingAnchor.constraint(equalTo: leadingAnchor),
-            keyboard.trailingAnchor.constraint(equalTo: trailingAnchor),
-            keyboard.topAnchor.constraint(equalTo: topAnchor),
-            keyboard.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        heightConstraint.isActive = true
         registerForTraitChanges([UITraitVerticalSizeClass.self]) { (view: KeyboardInputView, _: UITraitCollection) in
             view.updateHeight()
         }
@@ -517,12 +539,33 @@ private final class KeyboardInputView: UIInputView {
         super.didMoveToWindow()
         if window != nil {
             onAttachToWindow?()
+            updateHeight()
         }
+    }
+
+    private var panelInsets: UIEdgeInsets {
+        guard #available(iOS 27.0, *), traitCollection.userInterfaceIdiom == .phone,
+              let window else {
+            return UIEdgeInsets(top: 0, left: 0, bottom: safeAreaInsets.bottom, right: 0)
+        }
+        return KeyboardLayout.playgroundInsets(
+            display: window.bounds.size, compactHeight: traitCollection.verticalSizeClass == .compact,
+            showsGlobe: keyboard.showsGlobe, safeArea: safeAreaInsets
+        )
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         updateHeight()
+        let insets = panelInsets
+        // UIKit propagates any remaining bottom safe area into KeyboardView.
+        keyboard.frame = bounds.inset(by: insets)
+        // Compact landscape and fallback layouts have no separate system dock.
+        // Keep the switch in the app header there without moving any keys.
+        let hasDock = insets.bottom > safeAreaInsets.bottom
+        dockGlobe.isHidden = keyboard.showsGlobe || !hasDock
+        onHeaderGlobeChange?(!keyboard.showsGlobe && !hasDock)
+        dockGlobe.frame = CGRect(x: 8, y: keyboard.frame.maxY, width: 68, height: insets.bottom)
     }
 
     override func safeAreaInsetsDidChange() {
@@ -535,14 +578,15 @@ private final class KeyboardInputView: UIInputView {
     }
 
     private func targetHeight() -> CGFloat {
+        let insets = panelInsets
         let width = bounds.width > 0 ? bounds.width : (window?.bounds.width ?? 390)
         let contentHeight = KeyboardLayout.preferredHeight(
-            width: width,
+            width: width - insets.left - insets.right,
             compactHeight: traitCollection.verticalSizeClass == .compact,
             height: preferences.height,
             numberRow: preferences.numbers
         )
-        return contentHeight + safeAreaInsets.bottom
+        return insets.top + contentHeight + insets.bottom
     }
 
     private func updateHeight() {
@@ -558,7 +602,10 @@ private final class KeyboardInputView: UIInputView {
 @MainActor
 @Observable
 private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
-    let editor = UITextView()
+    let editor = PlaygroundTextView()
+    private let inputController = UIInputViewController()
+    private(set) var usingSystemKeyboard = false
+    private(set) var needsHeaderGlobe = false
     let writingArea = UIView()
     private let placeholder = UILabel()
     private let actions = UIStackView()
@@ -577,9 +624,16 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         let initialPreferences = KeyboardPreferences.load()
         inputView = KeyboardInputView(keyboard: keyboard, preferences: initialPreferences)
         super.init()
+        inputController.inputView = inputView
         inputView.onAttachToWindow = { [weak self] in
-            self?.syncClipboardActivation()
+            guard let self else { return }
+            self.keyboard.showsGlobe = self.inputController.needsInputModeSwitchKey
+            self.syncClipboardActivation()
         }
+        inputView.onHeaderGlobeChange = { [weak self] needed in
+            if self?.needsHeaderGlobe != needed { self?.needsHeaderGlobe = needed }
+        }
+        configureGlobe(inputView.dockGlobe)
         editor.accessibilityIdentifier = "sample"
         editor.accessibilityLabel = "Try MonkeyBoard"
         editor.font = .preferredFont(forTextStyle: .title2)
@@ -587,7 +641,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         editor.textContainer.lineFragmentPadding = 0
         editor.textContainerInset = .zero
         editor.backgroundColor = .clear
-        editor.inputView = inputView
+        editor.practiceController = inputController
         editor.inputAssistantItem.leadingBarButtonGroups = []
         editor.inputAssistantItem.trailingBarButtonGroups = []
         editor.autocorrectionType = .no
@@ -683,6 +737,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     }
 
     func resetForUITest() {
+        if usingSystemKeyboard { returnToPlayground() }
         resetCopy?.cancel()
         resetCopy = nil
         copyButton.setImage(UIImage(systemName: "doc.on.doc"), for: .normal)
@@ -786,11 +841,12 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
 
     func setSceneClipboardActive(_ active: Bool, coveredBySheet: Bool) {
         clipboardAllowedByScene = active && !coveredBySheet
-        keyboard.setClipboardActive(clipboardAllowedByScene && keyboard.window != nil, coveredBySheet: coveredBySheet)
+        keyboard.setClipboardActive(clipboardAllowedByScene && !usingSystemKeyboard && keyboard.window != nil,
+                                    coveredBySheet: coveredBySheet)
     }
 
     private func syncClipboardActivation() {
-        guard clipboardAllowedByScene, keyboard.window != nil else { return }
+        guard clipboardAllowedByScene, !usingSystemKeyboard, keyboard.window != nil else { return }
         keyboard.setClipboardActive(true)
     }
 
@@ -803,15 +859,39 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         return true
     }
 
-    func configureGlobe(_ button: UIControl) {}
+    func configureGlobe(_ button: UIControl) {
+        button.addAction(UIAction { [weak self] _ in self?.useSystemKeyboard() }, for: .touchUpInside)
+    }
+
+    func useSystemKeyboard() {
+        keyboard.cancelDictation()
+        keyboard.setClipboardActive(false)
+        // Begin a fresh system input session so the document proxy gets
+        // the text and selection that are already in the practice editor.
+        editor.resignFirstResponder()
+        usingSystemKeyboard = true
+        editor.practiceController = nil
+        editor.autocorrectionType = .default
+        focus()
+    }
+
+    func returnToPlayground() {
+        usingSystemKeyboard = false
+        editor.practiceController = inputController
+        editor.autocorrectionType = .no
+        keyboard.startEditing()
+        inputView.applyKeyboardSize(keyboard.preferences)
+        editor.reloadInputViews()
+        focus()
+    }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
-        keyboard.selectionDidChange(duringKeyboardEdit: applyingEdit)
+        if !usingSystemKeyboard { keyboard.selectionDidChange(duringKeyboardEdit: applyingEdit) }
     }
 
     func textViewDidChange(_ textView: UITextView) {
         updateEditor()
-        if !applyingEdit { keyboard.sync() }
+        if !applyingEdit && !usingSystemKeyboard { keyboard.sync() }
     }
 }
 

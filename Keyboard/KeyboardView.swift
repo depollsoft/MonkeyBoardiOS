@@ -1612,7 +1612,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let swipeThreshold: CGFloat = isRecentSwipe
             ? max(6.5, min(8.5, minSide * 0.18))
             : max(8, min(10, minSide * 0.22))
-        for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+        for sample in touch.keyboardSamples(in: event) {
             let point = sample.location(in: self)
             if let last = gap.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
             if gap.points.count >= 512 {
@@ -3061,8 +3061,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
         guard let activeTouch, touches.contains(activeTouch), let view else { return }
-        let coalesced = event.coalescedTouches(for: activeTouch) ?? [activeTouch]
-        for sample in coalesced {
+        for sample in activeTouch.keyboardSamples(in: event) {
             let result = processMoved(to: sample.location(in: view), time: sample.timestamp)
             if result == .failed || result == .cancelled { break }
         }
