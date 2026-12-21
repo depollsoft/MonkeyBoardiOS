@@ -2291,7 +2291,7 @@ final class SuggestionBar: UIView {
         stack.arrangedSubviews.contains { ($0 as? SuggestionButton)?.isTrackingTouch == true }
     }
 
-    private func cancelActiveTracking() {
+    func cancelActiveTracking() {
         for case let button as SuggestionButton in stack.arrangedSubviews {
             button.cancelActiveTouch()
         }
@@ -2448,7 +2448,7 @@ private final class SuggestionButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let rect = CGRect(x: 2, y: 1, width: max(0, bounds.width - 4), height: max(0, bounds.height - 4))
+        let rect = CGRect(x: 2, y: 3, width: max(0, bounds.width - 4), height: max(0, bounds.height - 4))
         highlightView.frame = rect
         highlightView.layer.cornerRadius = min(rect.height * 0.31, rect.width * 0.31)
     }
@@ -2468,7 +2468,11 @@ private final class SuggestionButton: UIButton {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard isEnabled, activeTouch == nil, let touch = touches.first else { return }
+        guard isEnabled else { return }
+        if let existing = activeTouch, KeyButton.isStaleTouch(existing, in: event) {
+            cancelActiveTouch()
+        }
+        guard activeTouch == nil, let touch = touches.first else { return }
         activeTouch = touch
         localOrigin = touch.location(in: self)
         cancelled = false
@@ -2477,6 +2481,7 @@ private final class SuggestionButton: UIButton {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        if activeTouch != nil { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
