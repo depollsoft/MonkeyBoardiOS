@@ -7172,7 +7172,65 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertFalse(controller.isViewLoaded, "Memory warning before viewDidLoad should not force view creation")
     }
 
+    @MainActor
+    func testDocumentIdentifierBridgesNilObjectiveCProxyWithoutCrashing() {
+        final class StubTextDocumentProxy: NSObject, UITextDocumentProxy {
+            var documentContextBeforeInput: String?
+            var documentContextAfterInput: String?
+            var selectedText: String?
+            var documentInputMode: UITextInputMode?
+            var documentIdentifier: UUID { UUID() }
+            nonisolated(unsafe) var stubIdentifier: NSUUID?
+            var hasText: Bool { false }
+            func adjustTextPosition(byCharacterOffset offset: Int) {}
+            func setMarkedText(_ markedText: String, selectedRange: NSRange) {}
+            func unmarkText() {}
+            func insertText(_ text: String) {}
+            func deleteBackward() {}
+
+            static let installNullableGetter: Void = {
+                let selector = #selector(getter: UITextDocumentProxy.documentIdentifier)
+                let block: @convention(block) (StubTextDocumentProxy) -> NSUUID? = { proxy in
+                    proxy.stubIdentifier
+                }
+                let imp = imp_implementationWithBlock(block)
+                class_replaceMethod(StubTextDocumentProxy.self, selector, imp, "@@:")
+            }()
+        }
+        _ = StubTextDocumentProxy.installNullableGetter
+
+        let proxy = StubTextDocumentProxy()
+        proxy.stubIdentifier = nil
+        XCTAssertNil(KeyboardViewController.documentIdentifier(from: proxy))
+
+        let expected = UUID()
+        proxy.stubIdentifier = expected as NSUUID
+        XCTAssertEqual(KeyboardViewController.documentIdentifier(from: proxy), expected)
+    }
+
+    @MainActor
+    func testKeyboardViewControllerDocumentIdentifierDoesNotCrashBeforeHostConnection() {
+        let controller = KeyboardViewController()
+        // A detached UIInputViewController uses an unpopulated _UITextDocumentInterface
+        // whose Objective-C documentIdentifier returns nil before host state arrives.
+        XCTAssertNil(controller.documentIdentifier)
+    }
+
     #if !targetEnvironment(macCatalyst)
+    @MainActor
+    func testKeyboardViewControllerStartupAndTextDidChangeHandleNilDocumentIdentifier() {
+        let controller = KeyboardViewController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 393, height: 255)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        controller.endAppearanceTransition()
+        controller.textDidChange(nil)
+        controller.selectionDidChange(nil)
+        XCTAssertNil(controller.documentIdentifier)
+    }
+
     @MainActor
     func testKeyboardViewControllerMemoryWarningShedsOffScreenKeysAndRecovers() throws {
         let controller = KeyboardViewController()
