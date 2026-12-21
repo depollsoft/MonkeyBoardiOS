@@ -3127,6 +3127,7 @@ private final class StubTouch: UITouch {
     private let targetView: UIView
     var pointInReference: CGPoint
     var stubPhase: UITouch.Phase = .moved
+    var stubTimestamp: TimeInterval = 0
 
     init(view: UIView, point: CGPoint) {
         self.targetView = view
@@ -3136,6 +3137,7 @@ private final class StubTouch: UITouch {
 
     override var view: UIView? { targetView }
     override var phase: UITouch.Phase { stubPhase }
+    override var timestamp: TimeInterval { stubTimestamp }
 
     override func location(in view: UIView?) -> CGPoint {
         guard let view else { return pointInReference }
@@ -4309,6 +4311,171 @@ final class TouchDisambiguationTests: XCTestCase {
         touch.pointInReference.x = o.frame.midX
         t.touchesEnded([touch], with: event)
         XCTAssertEqual(host.beforeCursor, "to")
+    }
+
+    /// Reproduces a swipe whose lift never reaches the keyboard, then types on other keys.
+    @MainActor
+    func testLostSwipeTouchDoesNotBlockOtherKeys() throws {
+        final class StubEvent: UIEvent {
+            let stubTouches: Set<UITouch>
+            let stubTime: TimeInterval
+            var samples: [UITouch]?
+            override func coalescedTouches(for touch: UITouch) -> [UITouch]? { samples }
+            init(_ touches: Set<UITouch>, at time: TimeInterval) {
+                stubTouches = touches
+                stubTime = time
+                super.init()
+            }
+            override var allTouches: Set<UITouch>? { stubTouches }
+            override var timestamp: TimeInterval { stubTime }
+        }
+
+        func center(_ letter: String, _ keyboard: KeyboardView) -> CGPoint {
+            let frame = button(.text(letter), in: keyboard).frame
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        func trailVisible(_ keyboard: KeyboardView) -> Bool {
+            keyboard.layer.sublayers?.contains {
+                ($0 as? CAShapeLayer)?.lineWidth == 6 && $0.opacity > 0
+            } ?? false
+        }
+        func send(_ touch: StubTouch, _ phase: UITouch.Phase, to view: UIView, at point: CGPoint,
+                  time: TimeInterval, alongside others: Set<UITouch> = []) {
+            touch.stubPhase = phase
+            touch.pointInReference = point
+            touch.stubTimestamp = time
+            let event = StubEvent(others.union([touch]), at: time)
+            switch phase {
+            case .began: view.touchesBegan([touch], with: event)
+            case .moved: view.touchesMoved([touch], with: event)
+            default: view.touchesEnded([touch], with: event)
+            }
+        }
+        func swipeTo(_ keyboard: KeyboardView, time: TimeInterval, alongside others: Set<UITouch> = [],
+                     touch: StubTouch? = nil) {
+            let start = center("t", keyboard), end = center("o", keyboard)
+            let touch = touch ?? StubTouch(view: keyboard, point: start)
+            let key = button(.text("t"), in: keyboard)
+            send(touch, .began, to: key, at: start, time: time, alongside: others)
+            send(touch, .moved, to: key, at: end, time: time + 0.05, alongside: others)
+            send(touch, .ended, to: key, at: end, time: time + 0.06, alongside: others)
+        }
+
+        for fromGap in [false, true] {
+            let host = MockKeyboardHost()
+            host.capitalization = .none
+            let keyboard = makeKeyboard(width: 801, height: 237, host: host)
+            keyboard.startEditing()
+            let m = center("m", keyboard), n = center("n", keyboard)
+            let origin = fromGap ? CGPoint(x: keyboard.bounds.midX, y: center("t", keyboard).y) : m
+            let owner: UIView = fromGap ? keyboard : button(.text("m"), in: keyboard)
+
+            func strandSwipe() -> StubTouch {
+                keyboard.startEditing()
+                host.beforeCursor = ""
+                let touch = StubTouch(view: keyboard, point: origin)
+                send(touch, .began, to: owner, at: origin, time: 1)
+                send(touch, .moved, to: owner, at: n, time: 1.05)
+                XCTAssertTrue(trailVisible(keyboard))
+                return touch
+            }
+
+            // The lift was dropped, and the touch is gone from later events.
+            let ended = strandSwipe()
+            ended.stubPhase = .ended
+            swipeTo(keyboard, time: 1.3)
+            XCTAssertEqual(host.beforeCursor, "to")
+            XCTAssertFalse(trailVisible(keyboard))
+
+            // UIKit reuses the lost UITouch for the next finger.
+            let reused = strandSwipe()
+            swipeTo(keyboard, time: 1.3, touch: reused)
+            XCTAssertEqual(host.beforeCursor, "to")
+            XCTAssertFalse(trailVisible(keyboard))
+
+            // iOS still lists the touch as down long after it went quiet.
+            let stationary = strandSwipe()
+            stationary.stubPhase = .stationary
+            swipeTo(keyboard, time: 4, alongside: [stationary])
+            XCTAssertEqual(host.beforeCursor, "to")
+            XCTAssertFalse(trailVisible(keyboard))
+
+            // Later taps arrive as moves of the stuck touch.
+            let merged = strandSwipe()
+            send(merged, .moved, to: owner, at: center("p", keyboard), time: 2)
+            XCTAssertFalse(trailVisible(keyboard))
+            send(merged, .moved, to: owner, at: center("u", keyboard), time: 3)
+            XCTAssertFalse(trailVisible(keyboard))
+            send(merged, .ended, to: owner, at: center("u", keyboard), time: 3.1)
+            XCTAssertEqual(host.beforeCursor, "")
+
+            // The first report after the stuck touch is a lift somewhere else.
+            let lifted = strandSwipe()
+            send(lifted, .ended, to: owner, at: center("p", keyboard), time: 2)
+            XCTAssertFalse(trailVisible(keyboard))
+            XCTAssertEqual(host.beforeCursor, "")
+
+            // The jump hides behind an ordinary sample in the same coalesced batch.
+            let batched = strandSwipe()
+            let near = StubTouch(view: keyboard, point: CGPoint(x: n.x - 4, y: n.y))
+            near.stubTimestamp = 1.06
+            batched.pointInReference = center("p", keyboard)
+            batched.stubTimestamp = 2
+            batched.stubPhase = .moved
+            let batch = StubEvent([batched], at: 2)
+            batch.samples = [near, batched]
+            owner.touchesMoved([batched], with: batch)
+            XCTAssertFalse(trailVisible(keyboard))
+
+            // A paused swipe moves in the same event that lands a second thumb.
+            let resumed = strandSwipe()
+            resumed.stubPhase = .moved
+            resumed.stubTimestamp = 5
+            swipeTo(keyboard, time: 5, alongside: [resumed])
+            XCTAssertTrue(trailVisible(keyboard))
+
+            // A second thumb landing mid-swipe leaves a live swipe alone, as does a pause.
+            let live = strandSwipe()
+            live.stubPhase = .stationary
+            swipeTo(keyboard, time: 1.3, alongside: [live])
+            XCTAssertTrue(trailVisible(keyboard))
+            send(live, .moved, to: owner, at: CGPoint(x: n.x - 12, y: n.y), time: 6)
+            XCTAssertTrue(trailVisible(keyboard))
+
+            keyboard.cancelActiveTouches()
+            XCTAssertFalse(trailVisible(keyboard))
+
+            // A second finger's stroke on the same key is checked on both moves and lifts.
+            for phase in [UITouch.Phase.moved, .ended] {
+                host.beforeCursor = ""
+                let mKey = button(.text("m"), in: keyboard)
+                let resting = StubTouch(view: keyboard, point: m)
+                send(resting, .began, to: mKey, at: m, time: 1)
+                resting.stubPhase = .stationary
+                let second = StubTouch(view: keyboard, point: m)
+                send(second, .began, to: mKey, at: m, time: 1.1, alongside: [resting])
+                send(second, .moved, to: mKey, at: n, time: 1.15, alongside: [resting])
+                XCTAssertTrue(trailVisible(keyboard))
+                send(second, phase, to: mKey, at: center("p", keyboard), time: 2, alongside: [resting])
+                XCTAssertFalse(trailVisible(keyboard))
+                XCTAssertEqual(host.beforeCursor, "")
+                keyboard.cancelActiveTouches()
+            }
+
+            // Space cursor drags may pause and jump; they can't become a swipe.
+            let space = button(.space, in: keyboard)
+            let cap = space.capFrameInSuperview
+            let start = CGPoint(x: cap.minX + 20, y: cap.maxY - 4)
+            let drag = StubTouch(view: keyboard, point: start)
+            host.cursorMoves.removeAll()
+            send(drag, .began, to: space, at: start, time: 1)
+            send(drag, .moved, to: space, at: CGPoint(x: start.x + 40, y: start.y), time: 1.05)
+            let moves = host.cursorMoves.count
+            XCTAssertGreaterThan(moves, 0)
+            send(drag, .moved, to: space, at: CGPoint(x: start.x + 160, y: start.y), time: 2)
+            XCTAssertGreaterThan(host.cursorMoves.count, moves)
+            send(drag, .ended, to: space, at: CGPoint(x: start.x + 160, y: start.y), time: 2.1)
+        }
     }
 
     @MainActor
