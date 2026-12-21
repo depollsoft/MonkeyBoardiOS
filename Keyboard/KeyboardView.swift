@@ -1,4 +1,5 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 @MainActor
 protocol KeyboardHost: AnyObject {
@@ -105,8 +106,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         maxIconPointSize: 19
     )
     private var oneHandedButtons: [ToolbarActionButton] { [oneHandedExpandButton, oneHandedSwitchButton] }
-    private var toolbarPan: UIPanGestureRecognizer!
-    private var toolbarPanHandled = false
+    private(set) var toolbarSwipeRecognizer: ToolbarSwipeGestureRecognizer!
+    private var toolbarSwipeHandled = false
     private var pinchStartDistance: CGFloat = 0
     private var pinchHandled = false
     private var pinchBlockedByActiveSwipe = false
@@ -191,14 +192,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let opposite: KeyboardPreferences.OneHanded = self.preferences.oneHanded == .left ? .right : .left
             self.setOneHanded(opposite, animated: true)
         }
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(toolbarPanRecognized(_:)))
-        pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = true
-        pan.delaysTouchesBegan = false
-        pan.delaysTouchesEnded = false
-        pan.delegate = self
-        addGestureRecognizer(pan)
-        toolbarPan = pan
+        let toolbarSwipe = ToolbarSwipeGestureRecognizer(target: self, action: #selector(toolbarSwipeRecognized(_:)))
+        toolbarSwipe.cancelsTouchesInView = true
+        toolbarSwipe.delaysTouchesBegan = false
+        toolbarSwipe.delaysTouchesEnded = false
+        toolbarSwipe.delegate = self
+        toolbarSwipe.canShift = { [weak self] direction in
+            guard let self, self.panel == nil, self.bounds.width >= 300 else { return false }
+            return self.preferences.oneHanded.shifted(by: direction) != self.preferences.oneHanded
+        }
+        addGestureRecognizer(toolbarSwipe)
+        toolbarSwipeRecognizer = toolbarSwipe
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesBegan = false
@@ -336,6 +340,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let rebuild = lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
             || preferences.tools != lastLayout?.tools || layout.split != lastLayout?.split
             || layout.atEdges != lastLayout?.atEdges
+            || layout.usesToolbarTools != lastLayout?.usesToolbarTools
             || layout.numberRow != lastLayout?.numberRow
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
             || layout.emojiSearch != lastLayout?.emojiSearch
@@ -379,7 +384,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if rebuild {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = placements.map { placement in
-                let inToolbar = preferences.tools == .toolbar && [.voice, .paste].contains(placement.key)
+                let inToolbar = layout.usesToolbarTools && [.voice, .paste].contains(placement.key)
                 let button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
                 if layout.layer == .letters && preferences.swipe {
                     if placement.key.isLetter || placement.key.isNumber {
@@ -897,60 +902,30 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard gestureRecognizer === toolbarPan else { return true }
+        guard gestureRecognizer === toolbarSwipeRecognizer else { return true }
         guard panel == nil, bounds.width >= 300 else { return false }
         let maxY = (lastLayout?.keyGridTop ?? 37) + 4
         return touch.location(in: self).y <= maxY
     }
 
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === toolbarPan else {
-            return super.gestureRecognizerShouldBegin(gestureRecognizer)
-        }
-        guard panel == nil, bounds.width >= 300 else { return false }
-        let translation = toolbarPan.translation(in: self)
-        let velocity = toolbarPan.velocity(in: self)
-        let dx = abs(translation.x)
-        let dy = abs(translation.y)
-        if dx >= 2 || dy >= 2 {
-            return dx > dy * 1.25
-        }
-        return abs(velocity.x) > abs(velocity.y) * 1.25
-    }
-
-    @objc private func toolbarPanRecognized(_ recognizer: UIPanGestureRecognizer) {
-        handleToolbarPan(
-            state: recognizer.state,
-            translation: recognizer.translation(in: self),
-            velocity: recognizer.velocity(in: self)
-        )
+    @objc private func toolbarSwipeRecognized(_ recognizer: ToolbarSwipeGestureRecognizer) {
+        handleToolbarSwipe(state: recognizer.state, direction: recognizer.direction)
     }
 
     @discardableResult
-    func handleToolbarPan(state: UIGestureRecognizer.State, translation: CGPoint, velocity: CGPoint) -> Bool {
-        guard panel == nil, bounds.width >= 300 else { return false }
+    func handleToolbarSwipe(state: UIGestureRecognizer.State, direction: Int) -> Bool {
         switch state {
         case .began:
-            toolbarPanHandled = false
-            return false
-        case .changed:
-            guard !toolbarPanHandled else { return false }
-            guard abs(translation.x) >= 44, abs(translation.x) > abs(translation.y) * 1.25 else { return false }
-            let direction = translation.x < 0 ? -1 : 1
-            toolbarPanHandled = true
+            toolbarSwipeHandled = true
             return shiftOneHanded(direction: direction)
         case .ended:
-            defer { toolbarPanHandled = false }
-            guard !toolbarPanHandled else { return false }
-            let isHorizontal = abs(translation.x) > abs(translation.y) * 1.25
-            let passedDistance = abs(translation.x) >= 36
-            let passedFlick = abs(translation.x) >= 22 && abs(velocity.x) >= 220
-                && (translation.x * velocity.x > 0)
-            guard isHorizontal && (passedDistance || passedFlick) else { return false }
-            let direction = translation.x < 0 ? -1 : 1
-            return shiftOneHanded(direction: direction)
+            let shifted = !toolbarSwipeHandled ? shiftOneHanded(direction: direction) : false
+            toolbarSwipeHandled = false
+            return shifted
+        case .cancelled, .failed:
+            toolbarSwipeHandled = false
+            return false
         default:
-            toolbarPanHandled = false
             return false
         }
     }
@@ -980,6 +955,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             && UIView.areAnimationsEnabled
             && previous?.split == nextLayout.split
             && previous?.atEdges == nextLayout.atEdges
+            && previous?.usesToolbarTools == nextLayout.usesToolbarTools
         if !canAnimate {
             lastLayout = nil
         }
@@ -2385,5 +2361,143 @@ private final class ToolbarActionButton: UIControl {
         cancelled = true
         localOrigin = nil
         isHighlighted = false
+    }
+}
+
+/// Horizontal single-finger swipe recognizer for the toolbar strip that stays `.possible`
+/// until a qualifying notch swipe occurs, so short thumb rolls never cancel toolbar or
+/// suggestion taps within their forgiving tracking bounds.
+final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
+    private static let liveCommitDistance: CGFloat = 40
+    private static let endCommitDistance: CGFloat = 36
+    private static let flickMinDistance: CGFloat = 22
+    private static let flickMinVelocity: CGFloat = 220
+    private static let horizontalRatio: CGFloat = 1.25
+
+    var canShift: ((Int) -> Bool)?
+    private(set) var direction = 0
+    private var activeTouch: UITouch?
+    private var startPoint: CGPoint = .zero
+    private var samples = [(point: CGPoint, time: TimeInterval)]()
+    private var committed = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if activeTouch != nil || touches.count > 1 {
+            state = .failed
+            return
+        }
+        guard let touch = touches.first, let view else {
+            state = .failed
+            return
+        }
+        activeTouch = touch
+        processBegan(at: touch.location(in: view), time: touch.timestamp)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let activeTouch, touches.contains(activeTouch), let view else { return }
+        processMoved(to: activeTouch.location(in: view), time: activeTouch.timestamp)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let activeTouch, touches.contains(activeTouch), let view else { return }
+        processEnded(at: activeTouch.location(in: view), time: activeTouch.timestamp)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        state = (state == .began || state == .changed) ? .cancelled : .failed
+    }
+
+    override func reset() {
+        super.reset()
+        activeTouch = nil
+        startPoint = .zero
+        samples.removeAll(keepingCapacity: true)
+        direction = 0
+        committed = false
+    }
+
+    func processBegan(at point: CGPoint, time: TimeInterval) {
+        startPoint = point
+        samples = [(point, time)]
+        direction = 0
+        committed = false
+    }
+
+    @discardableResult
+    func processMoved(to point: CGPoint, time: TimeInterval) -> UIGestureRecognizer.State {
+        appendSample(point: point, time: time)
+        if committed {
+            state = .changed
+            return .changed
+        }
+        let dx = point.x - startPoint.x
+        let dy = point.y - startPoint.y
+        if abs(dy) >= 16 && abs(dx) <= abs(dy) * Self.horizontalRatio {
+            state = .failed
+            return .failed
+        }
+        if abs(dx) >= Self.liveCommitDistance && abs(dx) > abs(dy) * Self.horizontalRatio {
+            let dir = dx < 0 ? -1 : 1
+            if canShift?(dir) ?? true {
+                direction = dir
+                committed = true
+                state = .began
+                return .began
+            } else {
+                state = .failed
+                return .failed
+            }
+        }
+        return .possible
+    }
+
+    @discardableResult
+    func processEnded(at point: CGPoint, time: TimeInterval) -> UIGestureRecognizer.State {
+        appendSample(point: point, time: time)
+        if committed {
+            state = .ended
+            return .ended
+        }
+        let dx = point.x - startPoint.x
+        let dy = point.y - startPoint.y
+        let vx = horizontalVelocity(at: point, time: time)
+        let isHorizontal = abs(dx) > abs(dy) * Self.horizontalRatio
+        let passedDistance = abs(dx) >= Self.endCommitDistance
+        let passedFlick = abs(dx) >= Self.flickMinDistance
+            && abs(vx) >= Self.flickMinVelocity
+            && (dx * vx > 0)
+        if isHorizontal && (passedDistance || passedFlick) {
+            let dir = dx < 0 ? -1 : 1
+            if canShift?(dir) ?? true {
+                direction = dir
+                committed = true
+                state = .recognized
+                return .recognized
+            }
+        }
+        state = .failed
+        return .failed
+    }
+
+    private func appendSample(point: CGPoint, time: TimeInterval) {
+        samples.append((point, time))
+        if samples.count > 8 {
+            samples.removeFirst(samples.count - 8)
+        }
+    }
+
+    private func horizontalVelocity(at point: CGPoint, time: TimeInterval) -> CGFloat {
+        guard samples.count >= 2 else { return 0 }
+        let cutoff = time - 0.12
+        let reference = samples.first(where: { $0.time >= cutoff && $0.time < time })
+            ?? samples[samples.count - 2]
+        let dt = time - reference.time
+        guard dt > 0.001 else { return 0 }
+        return (point.x - reference.point.x) / CGFloat(dt)
     }
 }

@@ -1640,7 +1640,7 @@ final class SuggestionBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        applyConsistentFonts()
+        applyVisibleSlots()
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -1749,8 +1749,7 @@ final class SuggestionBar: UIView {
         }
         for (index, view) in stack.arrangedSubviews.enumerated() {
             guard let button = view as? UIButton else { continue }
-            button.isHidden = index >= displayedTitles.count
-            guard !button.isHidden else { continue }
+            guard index < displayedTitles.count else { continue }
             let word = words[index]
             let literal = quoteFirst && index == 0
             let isSelected = index == selected
@@ -1769,8 +1768,32 @@ final class SuggestionBar: UIView {
             button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
             button.addAction(UIAction(identifier: .init("choose")) { _ in choose(index) }, for: .touchUpInside)
         }
-        applyConsistentFonts()
+        applyVisibleSlots()
         stack.isUserInteractionEnabled = true
+    }
+
+    private var maxVisibleSlots: Int {
+        let width = bounds.width
+        guard width > 0 else { return stack.arrangedSubviews.count }
+        if width < 72 { return 1 }
+        if width < 108 { return 2 }
+        return stack.arrangedSubviews.count
+    }
+
+    private var activeVisibleSlotCount: Int {
+        var limit = maxVisibleSlots
+        if let selected = selectedIndex, selected >= limit {
+            limit = min(stack.arrangedSubviews.count, selected + 1)
+        }
+        return min(displayedTitles.count, limit)
+    }
+
+    private func applyVisibleSlots() {
+        let visibleCount = activeVisibleSlotCount
+        for (index, view) in stack.arrangedSubviews.enumerated() {
+            view.isHidden = index >= visibleCount
+        }
+        applyConsistentFonts(visibleCount: visibleCount)
     }
 
     private func fontWeight(at index: Int) -> UIFont.Weight {
@@ -1779,8 +1802,8 @@ final class SuggestionBar: UIView {
         return .regular
     }
 
-    private func applyConsistentFonts() {
-        let visibleCount = min(displayedTitles.count, stack.arrangedSubviews.count)
+    private func applyConsistentFonts(visibleCount: Int? = nil) {
+        let visibleCount = visibleCount ?? activeVisibleSlotCount
         guard visibleCount > 0 else { return }
         let height = bounds.height > 0 ? bounds.height : 32
         let baseSize = min(14.5, max(12, (height * 0.44 * 2).rounded() / 2))

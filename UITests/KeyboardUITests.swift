@@ -720,6 +720,17 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let switchSide = app.buttons["key.oneHanded.switch"]
         XCTAssertFalse(expand.exists)
 
+        // A short slow horizontal thumb roll (~18 pt) on a toolbar button still triggers its tap
+        // instead of being cancelled by the toolbar swipe recognizer.
+        let settings = app.buttons["Keyboard settings"]
+        XCTAssertTrue(waitFor(settings, timeout: 4))
+        let settingsStart = settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let shortRollEnd = settingsStart.withOffset(CGVector(dx: 18, dy: 0))
+        settingsStart.press(forDuration: 0.01, thenDragTo: shortRollEnd, withVelocity: .slow, thenHoldForDuration: 0.02)
+        XCTAssertTrue(waitFor(app.buttons["Done"], timeout: 4))
+        app.buttons["Done"].tap()
+        XCTAssertFalse(expand.exists)
+
         // Swipe right across the toolbar to dock one notch to the right.
         let leftToolbar = kb.coordinate(for: "clipboard")
         let rightToolbar = kb.coordinate(for: "dismiss")

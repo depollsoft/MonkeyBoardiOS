@@ -99,6 +99,8 @@ struct KeyboardLayout {
     // Match Apple's stock split Duo geometry: 57 pt pitch, 0.5-key home-row
     // stagger, and a 221 pt top/bottom center hit gap.
     var atEdges: Bool { activeOneHanded == .off && tools == .sides && size.width - 2 * safeInset >= 720 }
+    /// Keep Paste and Dictate in the toolbar unless compact one-handed width needs that room for readable suggestions.
+    var usesToolbarTools: Bool { tools == .toolbar && !(activeOneHanded != .off && contentFrame.width < 296) }
     private var usesWideToolbar: Bool { wide && activeOneHanded == .off }
     private var inset: CGFloat { wide ? max(5, safeInset) : 0 }
     private var oneHandedEdgeInset: CGFloat { wide ? max(5, safeInset) : safeInset }
@@ -177,13 +179,13 @@ struct KeyboardLayout {
     private var pasteWidth: CGFloat { max(40, toolbarButtonWidth) }
     var settingsFrame: CGRect {
         let width = toolbarButtonWidth
-        let offset: CGFloat = tools == .toolbar ? (usesWideToolbar ? (width + toolbarSpacing) * 2 : pasteWidth) : 0
+        let offset: CGFloat = usesToolbarTools ? (usesWideToolbar ? (width + toolbarSpacing) * 2 : pasteWidth) : 0
         return CGRect(x: contentFrame.minX + toolbarInset + offset, y: toolbarTop, width: width, height: toolbarHeight)
     }
     var clipboardFrame: CGRect {
         // Give both new tools 44 points unless a very narrow screen needs
         // that space for three suggestions and the system Paste control.
-        let available = dismissFrame.minX - settingsFrame.maxX - (tools == .toolbar && !usesWideToolbar ? toolbarButtonWidth : 0)
+        let available = dismissFrame.minX - settingsFrame.maxX - (usesToolbarTools && !usesWideToolbar ? toolbarButtonWidth : 0)
         let width = min(44, max(32, floor((available - 108) / 2)))
         return CGRect(x: settingsFrame.maxX + toolbarSpacing, y: toolbarTop, width: width, height: toolbarHeight)
     }
@@ -201,7 +203,7 @@ struct KeyboardLayout {
             let width = min(340, target, rightEdge - emojiFrame.maxX - 4)
             return CGRect(x: rightEdge - width, y: toolbarTop, width: max(0, width), height: toolbarHeight)
         }
-        let rightEdge = tools == .toolbar ? dismissFrame.minX - toolbarButtonWidth : dismissFrame.minX - 2
+        let rightEdge = usesToolbarTools ? dismissFrame.minX - toolbarButtonWidth : dismissFrame.minX - 2
         return CGRect(x: emojiFrame.maxX, y: toolbarTop, width: max(0, rightEdge - emojiFrame.maxX), height: toolbarHeight)
     }
 
@@ -243,7 +245,7 @@ struct KeyboardLayout {
         place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1.5)
         place(.backspace, bottom - 1, split ? 3.5 : 8.5, span: 1.5, onRight: split)
         // Beside the thumb groups when there is room, in the last row on a narrow display.
-        let inline = tools != .toolbar && !atEdges
+        let inline = !usesToolbarTools && !atEdges
         // Preserve the user's thumb positions. The search strip replaces the
         // toolbar, and inline tools become punctuation used in emoji names.
         let leftTool: Key = emojiSearch ? .text("-") : .paste
@@ -251,7 +253,7 @@ struct KeyboardLayout {
         if atEdges {
             place(leftTool, bottom, -1)
             place(rightTool, bottom, 5, onRight: true)
-        } else if tools == .toolbar && !emojiSearch {
+        } else if usesToolbarTools && !emojiSearch {
             let toolWidth = toolbarButtonWidth
             let inset = contentFrame.minX + toolbarInset
             result.append(Placement(key: .paste, frame: CGRect(x: inset, y: toolbarTop, width: pasteWidth, height: toolbarHeight)))

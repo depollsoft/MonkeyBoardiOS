@@ -6154,6 +6154,12 @@ final class KeyboardToolsTests: XCTestCase {
 
                         let placements = layout.placements()
                         XCTAssertEqual(placements.filter { $0.key == .space }.count, 1)
+                        XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 90,
+                                                    "Suggestions too narrow (\(layout.suggestionFrame.width)) at width \(width), tools \(tools), mode \(mode)")
+                        if width == 320 && tools == .toolbar {
+                            XCTAssertFalse(layout.usesToolbarTools, "320pt one-handed toolbar should move Paste/Voice inline to preserve suggestions")
+                            XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 106)
+                        }
                         for item in placements {
                             XCTAssertGreaterThanOrEqual(item.frame.minX, content.minX - 0.01)
                             XCTAssertLessThanOrEqual(item.frame.maxX, content.maxX + 0.01)
@@ -6208,55 +6214,126 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     @MainActor
-    func testToolbarSwipeShiftsOneHandedOneNotchAtATime() {
+    func testSuggestionBarAdaptsVisibleSlotsToCompactWidth() {
+        let bar = SuggestionBar(frame: CGRect(x: 0, y: 0, width: 140, height: 34))
+        let swipe = SwipeInsertion(words: ["hello", "helps", "heels"], before: nil, after: nil, shift: .off, selected: false)!
+        bar.showSwipe(swipe) { _ in }
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 3)
+
+        // Compact one-handed width (< 108 pt) reduces to 2 slots so each word stays readable.
+        bar.frame = CGRect(x: 0, y: 0, width: 96, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 2)
+
+        // Very narrow width (< 72 pt) shows 1 slot.
+        bar.frame = CGRect(x: 0, y: 0, width: 64, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 1)
+
+        // Expanding back restores all 3 slots.
+        bar.frame = CGRect(x: 0, y: 0, width: 140, height: 34)
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.visibleButtons.count, 3)
+    }
+
+    @MainActor
+    func testToolbarSwipeShiftsOneHandedOneNotchAtATime() throws {
         for width in [390.0, 801.0] {
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255))
             keyboard.persistsPreferences = false
             keyboard.applyTheme(.classic)
             keyboard.layoutIfNeeded()
+            let recognizer = try XCTUnwrap(keyboard.toolbarSwipeRecognizer)
             XCTAssertEqual(keyboard.preferences.oneHanded, .off)
 
-            // Short drag or vertical-leaning drag does not trigger.
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 18, y: 0), velocity: .zero))
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 18, y: 0), velocity: CGPoint(x: 50, y: 0)))
+            // Slow 18 pt horizontal thumb roll stays .possible while moving (never cancelling
+            // underlying toolbar/suggestion taps) and fails cleanly on release.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 1.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 118, y: 18), time: 1.25), .possible)
+            let shortEnd = recognizer.processEnded(at: CGPoint(x: 118, y: 18), time: 1.30)
+            XCTAssertEqual(shortEnd, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: shortEnd, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .off)
 
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 42, y: 40), velocity: CGPoint(x: 300, y: 300)))
+            // Slow 28 pt horizontal thumb roll (still inside buttons' 36 pt tracking tolerance)
+            // also stays .possible while moving and fails on release without cancelling taps.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 2.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 128, y: 19), time: 2.30), .possible)
+            let mediumEnd = recognizer.processEnded(at: CGPoint(x: 128, y: 19), time: 2.36)
+            XCTAssertEqual(mediumEnd, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: mediumEnd, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .off)
 
-            // Swipe right from center -> right-handed, and continuing the same gesture stays one notch.
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
-            XCTAssertTrue(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 48, y: 2), velocity: CGPoint(x: 200, y: 0)))
+            // Diagonal / vertical-leaning drag fails without shifting.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 3.00)
+            let diagonalMove = recognizer.processMoved(to: CGPoint(x: 118, y: 38), time: 3.08)
+            XCTAssertEqual(diagonalMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: diagonalMove, direction: recognizer.direction))
+            XCTAssertEqual(keyboard.preferences.oneHanded, .off)
+
+            // Deliberate drag right from center -> right-handed, and continuing the same gesture stays one notch.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 4.00)
+            let rightBegan = recognizer.processMoved(to: CGPoint(x: 144, y: 20), time: 4.10)
+            XCTAssertEqual(rightBegan, .began)
+            XCTAssertEqual(recognizer.direction, 1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: rightBegan, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .right)
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 120, y: 0), velocity: CGPoint(x: 200, y: 0)))
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 120, y: 0), velocity: CGPoint(x: 200, y: 0)))
+            let rightChanged = recognizer.processMoved(to: CGPoint(x: 220, y: 20), time: 4.20)
+            XCTAssertEqual(rightChanged, .changed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: rightChanged, direction: recognizer.direction))
+            let rightEnded = recognizer.processEnded(at: CGPoint(x: 220, y: 20), time: 4.25)
+            XCTAssertEqual(rightEnded, .ended)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: rightEnded, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .right)
 
-            // Swiping right again at the right edge does nothing.
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: 50, y: 0), velocity: CGPoint(x: 200, y: 0)))
+            // Swiping right again at the right edge fails without shifting.
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 5.00)
+            let edgeMove = recognizer.processMoved(to: CGPoint(x: 150, y: 18), time: 5.10)
+            XCTAssertEqual(edgeMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: edgeMove, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .right)
 
-            // Swipe left from right-handed -> back to center (one notch, never skipping to left).
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
-            XCTAssertTrue(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: -50, y: 0), velocity: CGPoint(x: -200, y: 0)))
+            // Deliberate drag left from right-handed -> back to center (one notch, never skipping to left).
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 220, y: 18), time: 6.00)
+            let centerBegan = recognizer.processMoved(to: CGPoint(x: 170, y: 18), time: 6.10)
+            XCTAssertEqual(centerBegan, .began)
+            XCTAssertEqual(recognizer.direction, -1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: centerBegan, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .off)
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .changed, translation: CGPoint(x: -140, y: 0), velocity: CGPoint(x: -200, y: 0)))
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: -140, y: 0), velocity: CGPoint(x: -200, y: 0)))
+            let centerChanged = recognizer.processMoved(to: CGPoint(x: 80, y: 18), time: 6.20)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: centerChanged, direction: recognizer.direction))
+            let centerEnded = recognizer.processEnded(at: CGPoint(x: 80, y: 18), time: 6.25)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: centerEnded, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .off)
 
             // Quick flick left from center -> left-handed on release.
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
-            XCTAssertTrue(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: -26, y: 2), velocity: CGPoint(x: -280, y: 0)))
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 140, y: 18), time: 7.00)
+            XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 126, y: 19), time: 7.03), .possible)
+            let flickEnd = recognizer.processEnded(at: CGPoint(x: 114, y: 20), time: 7.06)
+            XCTAssertEqual(flickEnd, .recognized)
+            XCTAssertEqual(recognizer.direction, -1)
+            XCTAssertTrue(keyboard.handleToolbarSwipe(state: flickEnd, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, .left)
 
-            // While a modal panel (Settings) is open, toolbar swipes are ignored.
+            // While a modal panel (Settings) is open, toolbar swipes fail without shifting.
             keyboard.showSettings()
             let modeWhenSettingsOpened = keyboard.preferences.oneHanded
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .began, translation: .zero, velocity: .zero))
-            XCTAssertFalse(keyboard.handleToolbarPan(state: .ended, translation: CGPoint(x: 60, y: 0), velocity: CGPoint(x: 300, y: 0)))
+            recognizer.reset()
+            recognizer.processBegan(at: CGPoint(x: 100, y: 18), time: 8.00)
+            let blockedMove = recognizer.processMoved(to: CGPoint(x: 160, y: 18), time: 8.10)
+            XCTAssertEqual(blockedMove, .failed)
+            XCTAssertFalse(keyboard.handleToolbarSwipe(state: blockedMove, direction: recognizer.direction))
             XCTAssertEqual(keyboard.preferences.oneHanded, modeWhenSettingsOpened)
         }
     }
