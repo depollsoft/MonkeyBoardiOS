@@ -91,6 +91,9 @@ struct ProView: View {
                 }
             }
         }
+        .task {
+            await store.refresh()
+        }
         .task(id: store.access) {
             if store.access == nil { await store.loadProducts() }
         }
