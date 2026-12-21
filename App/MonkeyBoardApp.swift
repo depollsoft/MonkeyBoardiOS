@@ -35,6 +35,9 @@ private enum UITestSupport {
 
 @main
 struct MonkeyBoardApp: App {
+    @State private var store = ProStore()
+    @Environment(\.scenePhase) private var phase
+
     init() {
         Task.detached(priority: .utility) { LegacyDictationMigration.run() }
         if UITestSupport.isEnabled {
@@ -49,6 +52,19 @@ struct MonkeyBoardApp: App {
         WindowGroup {
             PlaygroundScene()
                 .tint(Color.tealInk)
+                .environment(store)
+                .task { await store.listen() }
+                .task(id: phase) {
+                    if phase == .active { await store.refresh() }
+                }
+                .task(id: store.access?.expiration) {
+                    guard let expiration = store.access?.expiration else { return }
+                    try? await Task.sleep(for: .seconds(max(0, expiration.timeIntervalSinceNow)))
+                    if !Task.isCancelled { await store.refresh() }
+                }
+        }
+        .backgroundTask(.appRefresh(ProStore.refreshID)) { [store] in
+            await store.refresh()
         }
     }
 }
@@ -83,6 +99,7 @@ private extension Color {
 
 private struct Playground: View {
     let sample: SampleDocument
+    @State private var showPro = false
     @State private var showSetup = false
     @State private var showDictionary = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -105,6 +122,7 @@ private struct Playground: View {
                                 .frame(width: 2, height: 2)
                                 .allowsHitTesting(false)
                             Button {
+                                showPro = false
                                 showSetup = false
                                 showDictionary = false
                                 sample.resetForUITest()
@@ -192,6 +210,16 @@ private struct Playground: View {
                                     .padding(.leading, 6)
                                 }
                             }
+                            Button("Pro") {
+                                sample.keyboard.cancelDictation()
+                                sample.editor.resignFirstResponder()
+                                showPro = true
+                            }
+                            .font(.subheadline.bold())
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .accessibilityLabel("MonkeyBoard Pro")
+                            .accessibilityIdentifier("openPro")
                         }
                         .font(.subheadline)
                         .padding(.top, 12)
@@ -208,13 +236,16 @@ private struct Playground: View {
             sample.reloadPreferences()
             sample.focus()
         }
-        .onChange(of: scenePhase == .active && !showSetup && !showDictionary, initial: true) { _, active in
-            sample.setSceneClipboardActive(active, coveredBySheet: showSetup || showDictionary)
+        .onChange(of: scenePhase == .active && !showSetup && !showDictionary && !showPro, initial: true) { _, active in
+            sample.setSceneClipboardActive(active, coveredBySheet: showSetup || showDictionary || showPro)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }
             if phase == .inactive { sample.keyboard.cancelDictation(unlessRequestingPermission: true) }
             if phase == .background { sample.keyboard.cancelDictation() }
+        }
+        .sheet(isPresented: $showPro, onDismiss: sample.focus) {
+            ProView()
         }
         .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
             SetupGuide()
@@ -385,6 +416,7 @@ private struct UserDictionaryView: View {
 private struct SetupGuide: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var permissionIssue = DictationPermissions.issue
+    @State private var showPro = false
     @State private var requesting = false
     private let appVersion = AppVersion.current
     @Environment(\.dismiss) private var dismiss
@@ -405,7 +437,7 @@ private struct SetupGuide: View {
                 } header: {
                     Text("Use MonkeyBoard in other apps")
                 } footer: {
-                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Everything stays on your device.")
+                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Typing and speech stay on your device.")
                 }
                 Section {
                     if permissionIssue == .setupRequired {
@@ -439,12 +471,18 @@ private struct SetupGuide: View {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { permissionIssue = DictationPermissions.issue }
                 }
+                Section {
+                    Button("MonkeyBoard Pro", systemImage: "sparkles") { showPro = true }
+                        .sheet(isPresented: $showPro) { ProView() }
+                } footer: {
+                    Text("Try cleanup, spoken edits, Prompt, Rewrite and clipboard history free in the practice editor. Pro enables them in the installed keyboard.")
+                }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
                     Label("Tap the gear or hold ?123 for layout, typing and feedback.", systemImage: "slider.horizontal.3")
-                    Label("Tap the microphone to dictate with automatic cleanup, or hold it to prompt the on-device model to write for you.", systemImage: "mic")
+                    Label("Tap the microphone to dictate. With Pro, hold it to give writing instructions on supported devices.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
                     Label("Swipe left or right across the toolbar for one-handed mode.", systemImage: "keyboard.onehanded.right")

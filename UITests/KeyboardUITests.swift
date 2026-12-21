@@ -1,4 +1,5 @@
 import XCTest
+import StoreKitTest
 
 @MainActor
 private func waitFor(_ element: XCUIElement, timeout: TimeInterval = 4) -> Bool {
@@ -485,6 +486,84 @@ final class KeyboardFeaturesUITests: XCTestCase {
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
+    }
+
+    private func makeStoreSession() throws -> SKTestSession {
+        SharedAppSession.app?.terminate()
+        SharedAppSession.app = nil
+        let session = try SKTestSession(configurationFileNamed: "MonkeyBoard")
+        session.resetToDefaultState()
+        session.disableDialogs = true
+        session.clearTransactions()
+        return session
+    }
+
+    func testProAnnualTrialAndRestore() throws {
+        let session = try makeStoreSession()
+        defer { session.clearTransactions() }
+        let app = makeDriver().app
+        app.buttons["openPro"].tap()
+        XCTAssertTrue(waitFor(app.buttons["pro.annual"], timeout: 12))
+        app.buttons["pro.purchase"].tap()
+        XCTAssertTrue(waitFor(app.buttons["Manage Subscription"], timeout: 10))
+        XCTAssertTrue(session.allTransactions().contains { $0.productIdentifier.hasSuffix(".annual") })
+        app.buttons["pro.restore"].tap()
+        XCTAssertTrue(waitFor(app.staticTexts["pro.message"], timeout: 10))
+        XCTAssertEqual(app.staticTexts["pro.message"].label, "Purchases restored.")
+        app.buttons["pro.done"].tap()
+    }
+
+    func testProPurchasesExpirationAndRefund() throws {
+        let session = try makeStoreSession()
+        session.timeRate = .oneRenewalEveryTenSeconds
+        defer {
+            session.clearTransactions()
+            SharedAppSession.app?.terminate()
+            SharedAppSession.app = nil
+        }
+        let app = makeDriver().app
+        app.buttons["openPro"].tap()
+        XCTAssertTrue(waitFor(app.buttons["pro.monthly"]))
+        app.buttons["pro.monthly"].tap()
+        app.buttons["pro.purchase"].tap()
+        XCTAssertTrue(waitFor(app.buttons["Manage Subscription"], timeout: 10))
+        let monthly = try XCTUnwrap(session.allTransactions().first { $0.productIdentifier.hasSuffix(".monthly") })
+        try session.disableAutoRenewForTransaction(identifier: monthly.identifier)
+        XCTAssertTrue(waitFor(app.buttons["pro.lifetime"], timeout: 25))
+        app.buttons["pro.lifetime"].tap()
+        app.buttons["pro.purchase"].tap()
+        XCTAssertTrue(waitFor(app.descendants(matching: .any)["pro.active"], timeout: 10))
+        XCTAssertFalse(app.buttons["Manage Subscription"].exists)
+        let lifetime = try XCTUnwrap(session.allTransactions().first { $0.productIdentifier.hasSuffix(".lifetime") })
+        try session.refundTransaction(identifier: lifetime.identifier)
+        XCTAssertTrue(waitFor(app.buttons["pro.annual"], timeout: 10))
+    }
+
+    func testProOffersAreInCompanionAndEditorRemainsFree() throws {
+        let session = try makeStoreSession()
+        defer { session.clearTransactions() }
+        let kb = makeDriver()
+        let app = kb.app
+        app.buttons["openPro"].tap()
+        XCTAssertTrue(waitFor(app.buttons["pro.annual"], timeout: 12))
+        XCTAssertTrue(app.buttons["pro.annual"].isSelected)
+        XCTAssertTrue(app.buttons["pro.restore"].exists)
+        XCTAssertTrue(app.buttons["pro.purchase"].label.contains("7 days"))
+        capturePanel("Pro annual")
+        app.buttons["pro.monthly"].tap()
+        XCTAssertTrue(app.buttons["pro.monthly"].isSelected)
+        XCTAssertFalse(app.buttons["pro.purchase"].label.contains("7 days"))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        capturePanel("Pro monthly")
+        app.buttons["pro.lifetime"].tap()
+        XCTAssertTrue(app.buttons["pro.purchase"].label.hasPrefix("Buy"))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        capturePanel("Pro lifetime")
+        app.buttons["pro.done"].tap()
+        XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
+        kb.tapKey("clipboard")
+        XCTAssertTrue(waitFor(app.switches["Save copied text"]))
+        app.buttons["Back to keyboard"].tap()
     }
 
     func testEmojiSearchVariantsAndRecents() {

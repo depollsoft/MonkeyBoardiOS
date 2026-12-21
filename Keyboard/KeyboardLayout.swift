@@ -115,6 +115,7 @@ struct KeyboardLayout {
     var bottomPadding: CGFloat = 0
     var emojiSearch = false
     var oneHanded: KeyboardPreferences.OneHanded = .off
+    var showsHistory = true
     var wide: Bool { size.width >= 640 }
     var activeOneHanded: KeyboardPreferences.OneHanded { size.width >= 300 ? oneHanded : .off }
     var split: Bool { wide && splitEnabled && activeOneHanded == .off }
@@ -216,7 +217,7 @@ struct KeyboardLayout {
         return CGRect(x: settingsFrame.maxX + toolbarSpacing, y: toolbarTop, width: width, height: toolbarHeight)
     }
     var emojiFrame: CGRect {
-        clipboardFrame.offsetBy(dx: clipboardFrame.width + toolbarSpacing, dy: 0)
+        showsHistory ? clipboardFrame.offsetBy(dx: clipboardFrame.width + toolbarSpacing, dy: 0) : clipboardFrame
     }
     var dismissFrame: CGRect {
         let width = toolbarButtonWidth

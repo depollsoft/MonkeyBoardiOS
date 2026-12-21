@@ -16,9 +16,11 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
     private let explanation = UIScrollView()
     private var clips = [String]()
 
-    init(history: ClipboardHistory, allowed: Bool, fullAccess: Bool, preview: Bool) {
+    init(history: ClipboardHistory, allowed: Bool, fullAccess: Bool, preview: Bool, hasProAccess: Bool = true) {
         self.history = history
-        if !fullAccess && !preview {
+        if !hasProAccess {
+            unavailable = "History is paused. Turn it off to erase saved clips."
+        } else if !fullAccess && !preview {
             unavailable = "Turn on Allow Full Access for MonkeyBoard in Keyboard Settings to use clipboard history."
         } else if !allowed {
             unavailable = "Clipboard history is unavailable in this field."

@@ -16,6 +16,16 @@ A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English 
 4. For other apps, go to **Settings → General → Keyboard → Keyboards → Add New Keyboard**. Choose **MonkeyBoard**. In a text field, hold the globe and select it.
 5. Tap the globe on the practice keyboard or in the app header to switch to the current system keyboard. If needed, hold the system globe and choose **MonkeyBoard** to try the installed extension in the same text field. Tap **Back** to return to practice with your text intact.
 
+## MonkeyBoard Pro
+
+The practice keyboard includes every tool for free. In other apps, typing, swipe, split and one-handed layouts, correction, the dictionary, phrase learning, emoji, Paste and raw dictation remain free. Pro adds Clean and spoken edits, Prompt and Rewrite on supported devices, and opt-in clipboard history. These features need Allow Full Access in the installed keyboard. Prompt and Rewrite also require Apple Intelligence on iOS 26 or later.
+
+Tap **Pro** below the editor or **Set Up → MonkeyBoard Pro**. Choose a monthly or annual subscription, or buy lifetime access once. Apple shows local prices. Eligible customers can start with seven days free on annual. Subscriptions renew automatically unless canceled. To change plans, use **Manage Subscription**. To recover a purchase with the same Apple Account, tap **Restore Purchases**.
+
+The app requests a background check at renewal. If iOS defers it, reopen MonkeyBoard to update access, then switch back to the keyboard. If Pro expires, previously enabled clipboard history pauses. Its switch remains available to erase saved clips.
+
+[Privacy policy](PRIVACY.md) · [Terms of use](https://www.apple.com/legal/internet-services/itunes/dev/stdeula/)
+
 ## Keyboard settings
 
 In any app where MonkeyBoard is active, tap the gear or hold **?123**, then tap **Done** to return to typing. These choices persist across apps. The companion app has separate preview settings for trying changes.
@@ -103,7 +113,7 @@ The clock shows the last 30 emoji you chose on this device. Tap the trash can in
 
 Tap the clock with the arrow in the toolbar and turn on **Clipboard history** to save up to 20 recently copied text clips automatically. The installed keyboard needs **Allow Full Access** for this. The practice keyboard has its own switch and history. Both start off.
 
-- Turning history on includes the current clipboard. iOS may ask for paste permission. When MonkeyBoard is active it checks for changed text. When you return, it can pick up only the latest copy. Copies overwritten in the meantime are unavailable. The practice keyboard ignores copies made while Set Up or Dictionary is open.
+- Turning history on includes the current clipboard. iOS may ask for paste permission. When MonkeyBoard is active it checks for changed text. When you return, it can pick up only the latest copy. Copies overwritten in the meantime are unavailable. The practice keyboard ignores copies made while Set Up, Dictionary or Pro is open.
 - Tap a saved clip to insert it. Use the × beside a clip to remove it, or the trash can to clear history. Turning history off deletes all saved clips. These actions leave the system clipboard alone.
 - Clips stay in a protected local cache that iOS can purge. Duplicate clips move to the top. Blank text and clips larger than 4,096 UTF-8 bytes are skipped. In recognized sensitive fields such as one-time codes, the keyboard hides saved clips and pauses capture. When you move to an eligible field, it checks the current clipboard again. **Copied text can still contain secrets**, so leave history off when handling sensitive information.
 
@@ -117,7 +127,7 @@ If setup is incomplete, the keyboard shows instructions in place. If the mic is 
 
 ## Privacy and iOS constraints
 
-Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. MonkeyBoard stores keyboard preferences locally, processes dictation on device and makes no network requests. [Learn phrases](#learn-phrases) saves repeated phrases on this device by default. Turn it off under **Typing** to erase them and stop learning. The containing app and extension have no third-party dependencies.
+Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. MonkeyBoard stores keyboard preferences locally and processes dictation on device. The keyboard makes no network requests. The companion app uses Apple’s StoreKit for products, purchases and entitlement checks. It shares only the Pro plan and expiration date for purchase verification through the existing device Keychain. [Learn phrases](#learn-phrases) saves repeated phrases on this device by default. Turn it off under **Typing** to erase them and stop learning. The containing app and extension have no third-party dependencies.
 
 The keyboard uses WebKit for microphone input during dictation. A bundled, local document renders the mic icon and passes mono audio buffers to the on-device speech recognizer. The document cannot load remote resources. This approach is experimental and may stop working in future iOS versions. The companion app’s practice keyboard uses native audio capture. Neither path keeps a background recording session or saves transcripts to the shared keychain. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 
