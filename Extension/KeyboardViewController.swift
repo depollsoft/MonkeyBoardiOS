@@ -111,7 +111,21 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
     }
 
-    var documentIdentifier: UUID? { textDocumentProxy.documentIdentifier }
+    var documentIdentifier: UUID? {
+        Self.documentIdentifier(from: textDocumentProxy)
+    }
+
+    static func documentIdentifier(from proxy: any UITextDocumentProxy) -> UUID? {
+        // UIKit declares documentIdentifier as nonnull, but _UITextDocumentInterface
+        // can return nil at runtime during startup or textDidChange. Direct property
+        // access traps in UUID._unconditionallyBridgeFromObjectiveC(_:).
+        let selector = #selector(getter: UITextDocumentProxy.documentIdentifier)
+        guard proxy.responds(to: selector),
+              let raw = proxy.perform(selector)?.takeUnretainedValue() else {
+            return nil
+        }
+        return (raw as? NSUUID) as UUID?
+    }
     var beforeCursor: String? { textDocumentProxy.documentContextBeforeInput }
     var afterCursor: String? { textDocumentProxy.documentContextAfterInput }
     var hasSelection: Bool { textDocumentProxy.selectedText?.isEmpty == false }
