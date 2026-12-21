@@ -191,7 +191,7 @@ private struct Playground: View {
             sample.focus()
         }
         .onChange(of: scenePhase == .active && !showSetup && !showDictionary, initial: true) { _, active in
-            sample.keyboard.setClipboardActive(active, coveredBySheet: showSetup || showDictionary)
+            sample.setSceneClipboardActive(active, coveredBySheet: showSetup || showDictionary)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }
@@ -479,6 +479,7 @@ private struct SetupGuide: View {
 // playground matches the installed extension's backdrop, bottom dock, and Duo geometry.
 private final class KeyboardInputView: UIInputView {
     let keyboard: KeyboardView
+    var onAttachToWindow: (() -> Void)?
     private var heightConstraint: NSLayoutConstraint!
     private var preferences: KeyboardPreferences
 
@@ -510,6 +511,13 @@ private final class KeyboardInputView: UIInputView {
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {
         self.preferences = preferences
         updateHeight()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            onAttachToWindow?()
+        }
     }
 
     override func layoutSubviews() {
@@ -561,6 +569,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     let isPreview = true
     let usesSystemKeyboardBackdrop = true
     let hasFullAccess = true
+    private var clipboardAllowedByScene = false
     private var applyingEdit = false
     @ObservationIgnored private var lexiconReady = false
 
@@ -568,6 +577,9 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         let initialPreferences = KeyboardPreferences.load()
         inputView = KeyboardInputView(keyboard: keyboard, preferences: initialPreferences)
         super.init()
+        inputView.onAttachToWindow = { [weak self] in
+            self?.syncClipboardActivation()
+        }
         editor.accessibilityIdentifier = "sample"
         editor.accessibilityLabel = "Try MonkeyBoard"
         editor.font = .preferredFont(forTextStyle: .title2)
@@ -770,6 +782,16 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
 
     func reloadUserDictionary() {
         keyboard.reloadUserDictionary()
+    }
+
+    func setSceneClipboardActive(_ active: Bool, coveredBySheet: Bool) {
+        clipboardAllowedByScene = active && !coveredBySheet
+        keyboard.setClipboardActive(clipboardAllowedByScene && keyboard.window != nil, coveredBySheet: coveredBySheet)
+    }
+
+    private func syncClipboardActivation() {
+        guard clipboardAllowedByScene, keyboard.window != nil else { return }
+        keyboard.setClipboardActive(true)
     }
 
     func dismissKeyboard() {

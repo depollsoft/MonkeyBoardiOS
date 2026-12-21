@@ -484,6 +484,17 @@ final class KeyboardFeaturesUITests: XCTestCase {
             kb.tapKey("clipboard")
             XCTAssertTrue(waitFor(app.cells["clipboard.item.\(index)"]))
         }
+        // Hiding the keyboard detaches the UIInputView; tapping the editor again must resume capture.
+        app.buttons["Back to keyboard"].tap()
+        XCTAssertTrue(waitFor(app.buttons["Hide keyboard"]))
+        app.buttons["Hide keyboard"].tap()
+        kb.editor.tap()
+        XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
+        kb.invalidateFrames()
+        kb.tapKey("b")
+        app.buttons["Copy"].tap()
+        kb.tapKey("clipboard")
+        XCTAssertTrue(waitFor(app.cells["clipboard.item.2"]))
         app.switches["Save copied text"].tap()
         app.buttons["Back to keyboard"].tap()
     }
