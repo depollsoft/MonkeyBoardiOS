@@ -16,6 +16,7 @@ protocol KeyboardHost: AnyObject {
     var isSensitiveField: Bool { get }
     var conversationContext: ConversationSnapshot? { get }
     var isPreview: Bool { get }
+    var hasProAccess: Bool { get }
     var usesSystemKeyboardBackdrop: Bool { get }
     var hasFullAccess: Bool { get }
     var allowsClipboardHistory: Bool { get }
@@ -33,6 +34,7 @@ extension KeyboardHost {
     var keyboardType: UIKeyboardType { .default }
     var isSensitiveField: Bool { false }
     var conversationContext: ConversationSnapshot? { nil }
+    var hasProAccess: Bool { isPreview }
     var usesSystemKeyboardBackdrop: Bool { !isPreview }
     var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
     func openURL(_ url: URL) -> Bool { false }
@@ -42,6 +44,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     weak var host: KeyboardHost? {
         didSet {
             lastSyncedDocumentID = host?.documentIdentifier
+            hasPausedHistory = !hasProAccess && clipboard.enabled
             phraseRun = nil
             applyTheme()
             refreshPasteButton(force: false)
@@ -398,6 +401,24 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - bottomPadding))
     }
 
+    func proAccessDidChange() {
+        hasPausedHistory = !hasProAccess && clipboard.enabled
+        if panel is DictationPanel || panel is ClipboardPanel || panel is KeyboardSettings {
+            dismissPanel()
+        }
+        pendingRewrite = nil
+        dictationInsertion = nil
+        lastLayout = nil
+        setNeedsLayout()
+        syncClipboard(forceRefresh: true)
+    }
+
+    private var hasProAccess: Bool { host?.hasProAccess == true }
+    // Keep the erase control available after expiration without checking the
+    // filesystem on every layout or keystroke.
+    private var hasPausedHistory = false
+    private var showsHistory: Bool { hasProAccess || hasPausedHistory }
+
     private func makeLayout() -> KeyboardLayout {
         KeyboardLayout(
             size: bounds.size,
@@ -411,7 +432,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             numberRow: preferences.numbers,
             bottomPadding: bottomPadding,
             emojiSearch: emojiSearch != nil,
-            oneHanded: preferences.oneHanded
+            oneHanded: preferences.oneHanded,
+            showsHistory: showsHistory
         )
     }
 
@@ -437,6 +459,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
         }
         toolbarButtons.forEach { $0.isHidden = panel != nil }
+        clipboardButton.isHidden = panel != nil || !layout.showsHistory
         let showsOneHandedRail = panel == nil || panel is EmojiPanel
         if showsOneHandedRail, let rail = layout.oneHandedRailFrames {
             oneHandedExpandButton.isHidden = false
@@ -575,7 +598,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.showsPressPopup = preferences.keyPreview
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
-                button.onPromptDictation = { [weak self] in self?.startDictation(mode: .prompt) }
+                if placement.key == .voice {
+                    button.onPromptDictation = hasProAccess ? { [weak self] in self?.startDictation(mode: .prompt) } : nil
+                }
                 // An asynchronous paste may outlive the clipboard item and its
                 // concealment marker. Only capture history from the pasteboard itself.
                 button.onPaste = { [weak self] text in self?.insertToolText(text) }
@@ -2288,9 +2313,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 dictation.cancel()
             }
         }
+        if panel is ClipboardPanel { hasPausedHistory = !hasProAccess && clipboard.enabled }
         toolDocumentID = nil
         suggestions.isHidden = false
         toolbarButtons.forEach { $0.isHidden = false }
+        clipboardButton.isHidden = !showsHistory
         setNeedsLayout()
         panel?.removeFromSuperview()
         panel = nil
@@ -2406,7 +2433,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func syncClipboard(forceRefresh: Bool = false) {
         guard let host, forceRefresh || clipboardActive || panel is ClipboardPanel else { return }
         let documentID = host.documentIdentifier
-        let allowed = host.allowsClipboardHistory
+        let allowed = hasProAccess && host.allowsClipboardHistory
         // Field traits can change without the host assigning a new document ID.
         if clipboardContext?.documentID != documentID || clipboardContext?.allowed != allowed {
             clipboardContext = (documentID, allowed)
@@ -2458,19 +2485,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func showClipboard() {
-        guard let host else { return }
+        guard let host, showsHistory else { return }
         dismissPanel()
         toolDocumentID = host.documentIdentifier
         refreshClipboard()
         let view = ClipboardPanel(history: clipboard, allowed: host.allowsClipboardHistory,
-                                  fullAccess: host.hasFullAccess, preview: host.isPreview)
+                                  fullAccess: host.hasFullAccess, preview: host.isPreview, hasProAccess: hasProAccess)
         view.onClose = { [weak self] in
             guard let self else { return }
             self.closeTool(returningTo: self.clipboardButton)
         }
         view.onEnable = { [weak self] in self?.refreshClipboard() }
         view.onInsert = { [weak self] text in
-            guard let self, self.host?.allowsClipboardHistory == true,
+            guard let self, self.hasProAccess, self.host?.allowsClipboardHistory == true,
                   self.toolDocumentID == self.host?.documentIdentifier else { return }
             self.closeTool(returningTo: self.clipboardButton)
             self.insertToolText(text)
@@ -2563,7 +2590,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         reloadPreferences()
         dismissPanel()
         let settings = KeyboardSettings(preferences: preferences, preview: host?.isPreview == true,
-                                        fullAccess: host?.hasFullAccess ?? true, phraseLearning: phraseLearning)
+                                        fullAccess: host?.hasFullAccess ?? true, hasProAccess: hasProAccess,
+                                        phraseLearning: phraseLearning)
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences
@@ -2649,7 +2677,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         reloadPreferences()
         promptPreset = .auto
         pendingRewrite = nil
-        let initialMode = mode ?? (preferences.smartDictation ? .smart : .verbatim)
+        let preferred = mode ?? (preferences.smartDictation ? .smart : .verbatim)
+        let initialMode: DictationCleanupMode = hasProAccess ? preferred : .verbatim
         let context = dictationContext(for: host)
         let view = presentDictationPanel(mode: initialMode, previewContext: context)
         dictationDocumentID = host.documentIdentifier
@@ -2710,7 +2739,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         previewContext: DictationCleanupContext? = nil
     ) -> DictationPanel {
         dismissPanel()
-        let view = DictationPanel(mode: mode)
+        let view = DictationPanel(mode: mode, hasProAccess: hasProAccess)
         if let previewContext {
             promptPreset = previewContext.explicitPreset
             syncPromptPreview(on: view, context: previewContext)
@@ -2738,7 +2767,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.dictation.setPromptContext(updated)
         }
         view.onSelectMode = { [weak self, weak view] selectedMode in
-            guard let self else { return }
+            guard let self, self.hasProAccess else { return }
             self.keyFeedback()
             if selectedMode != .prompt {
                 self.preferences.smartDictation = selectedMode == .smart
@@ -2927,6 +2956,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard let self, let host = self.host, let current = self.dictationInsertion else { return }
             self.keyFeedback()
             if let promptRaw = current.promptRaw, index == 0 {
+                guard self.hasProAccess else { return }
                 let before = host.beforeCursor ?? ""
                 let after = host.afterCursor ?? ""
                 self.dictationInsertion = nil

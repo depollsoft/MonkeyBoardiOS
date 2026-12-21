@@ -42,7 +42,17 @@ final class KeyButton: UIControl {
     }
     private var secondaryStrokes = [ObjectIdentifier: SecondaryStroke]()
     var onSettings: (() -> Void)?
-    var onPromptDictation: (() -> Void)?
+    var onPromptDictation: (() -> Void)? {
+        didSet {
+            guard key == .voice else { return }
+            accessibilityCustomActions = onPromptDictation == nil ? nil : [
+                UIAccessibilityCustomAction(name: "Prompt to write") { [weak self] _ in
+                    self?.onPromptDictation?()
+                    return true
+                }
+            ]
+        }
+    }
     var onFeedback: (() -> Void)?
     var holdMilliseconds = 300
     var showsPressPopup = true
@@ -273,11 +283,6 @@ final class KeyButton: UIControl {
                 self?.onSettings?()
                 return true
             }]
-        } else if key == .voice {
-            accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Prompt to write") { [weak self] _ in
-                self?.onPromptDictation?()
-                return true
-            }]
         }
         if let alternate = key.alternate {
             hint.text = alternate
@@ -330,7 +335,7 @@ final class KeyButton: UIControl {
         case .voice:
             label = "Dictate"
             symbol = "mic"
-            accessibilityHint = "Tap to dictate, or hold to prompt the on-device model"
+            accessibilityHint = onPromptDictation == nil ? "Tap to dictate" : "Tap to dictate, or hold to prompt the on-device model"
         case .backspace:
             label = "Delete"
             symbol = "delete.left"
@@ -1168,7 +1173,7 @@ final class KeyButton: UIControl {
                 self?.resetTracking()
                 self?.onSettings?()
             }
-        } else if key == .voice {
+        } else if key == .voice, onPromptDictation != nil {
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(420))
                 guard !Task.isCancelled else { return }

@@ -48,12 +48,13 @@ final class DictationPanel: UIView {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let primaryButton = UIButton(type: .system)
 
-    init(mode: DictationCleanupMode) {
-        self.mode = mode
+    init(mode: DictationCleanupMode, hasProAccess: Bool = true) {
+        self.mode = hasProAccess ? mode : .verbatim
         super.init(frame: .zero)
         accessibilityIdentifier = "dictation.panel"
         accessibilityViewIsModal = true
         setupViews()
+        modeControl.isHidden = !hasProAccess
         syncModeControl()
         apply(state: .starting)
     }

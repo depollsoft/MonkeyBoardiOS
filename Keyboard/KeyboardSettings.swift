@@ -289,6 +289,7 @@ final class KeyboardSettings: UIView {
     private var preferences: KeyboardPreferences
     private let phraseLearning: PhraseLearning
     private let preview: Bool
+    private let hasProAccess: Bool
     private let tabs = UISegmentedControl(items: ["Layout", "Typing", "Feedback"])
     private let scroll = UIScrollView()
     private let columns = UIStackView()
@@ -300,12 +301,14 @@ final class KeyboardSettings: UIView {
         preferences: KeyboardPreferences,
         preview: Bool,
         fullAccess: Bool = true,
+        hasProAccess: Bool = true,
         phraseLearning: PhraseLearning = .shared,
         appVersion: AppVersion = .current
     ) {
         self.preferences = preferences
         self.phraseLearning = phraseLearning
         self.preview = preview
+        self.hasProAccess = hasProAccess
         super.init(frame: .zero)
         tintColor = .monkeyTeal
         accessibilityViewIsModal = true
@@ -445,7 +448,7 @@ final class KeyboardSettings: UIView {
         case 1:
             toggle(first, "Auto-Correction", \.autoCorrect)
             toggle(first, "Auto-Capitalization", \.autoCapitalize)
-            toggle(first, "Smart dictation", \.smartDictation)
+            if hasProAccess { toggle(first, "Smart dictation", \.smartDictation) }
             toggle(second, "Swipe typing", \.swipe)
             toggle(second, "Double-space period", \.doubleSpace)
             addPhraseLearningControl()

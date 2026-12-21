@@ -13,6 +13,20 @@ Both identifiers are registered on team `43AWMS3YJX`. Only the host app has a st
 
 Firebase App Distribution uses project `monkeykeyboard` (`https://console.firebase.google.com/project/monkeykeyboard/overview`) and iOS app ID `1:419328133307:ios:8fae6075214d4f38f4c19e`. The app itself does not embed any Firebase SDK; Firebase is used only for distributing ad hoc builds to testers.
 
+## Pro purchases
+
+The companion app owns StoreKit transactions. The extension reads the current plan and access expiration from the existing shared Keychain group. It does not display purchase UI. The [MonkeyBoard Pro subscription group](https://appstoreconnect.apple.com/apps/6848937481/distribution/subscriptions/22735584) has two subscriptions at the same service level. Lifetime is a separate non-consumable.
+
+| Product ID | Apple ID | US price | Offer |
+| --- | --- | --- | --- |
+| `xyz.depollsoft.monkeykeyboard.pro.monthly` | 6850289268 | $0.99/month | None |
+| `xyz.depollsoft.monkeykeyboard.pro.annual` | 6850289399 | $7.99/year | Seven days free for eligible accounts |
+| `xyz.depollsoft.monkeykeyboard.pro.lifetime` | 6850289430 | $24.99 once | None |
+
+The UI test target uses `Tests/MonkeyBoard.storekit`. Run `Scripts/ci.sh --ui --only-testing KeyboardUITests/KeyboardFeaturesUITests` to exercise plan selection, purchase, restore, expiration and refund. The local file does not set live prices. Match it to App Store Connect after pricing changes.
+
+Before the first release, test the signed app and installed keyboard with a sandbox account. Confirm that unlocking and restoring Pro update the keyboard, that expiry pauses clipboard history, and that basic typing works with Full Access off. Verify the [privacy policy](../PRIVACY.md) link on main and the app’s privacy URL, include the terms link in the App Store description, and attach all three products to the first app version for review. CI and TestFlight uploads do not submit them.
+
 ## What runs
 
 Pull requests to main and merge queues run [CI](https://github.com/depollsoft/MonkeyBoardiOS/actions/workflows/ci.yml) without signing secrets. On pushes to main, [Deploy TestFlight](https://github.com/depollsoft/MonkeyBoardiOS/actions/workflows/deploy-testflight.yml) builds one unsigned release archive right away and delivers it to Firebase App Distribution without waiting for simulator UI tests or TestFlight processing. CI runs in parallel and gates internal TestFlight delivery, which reuses the same unsigned archive once tests pass. Changes confined to Markdown and screenshots skip these push and pull request runs. You can run CI alone manually, or dispatch **Deploy TestFlight** with `target` set to `all`, `testflight` or `firebase` (dispatching `firebase` skips CI).

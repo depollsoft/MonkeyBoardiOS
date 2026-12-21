@@ -1,0 +1,20 @@
+# MonkeyBoard privacy policy
+
+MonkeyBoard does not send the developer your typing, voice recordings, clipboard, prompts or drafts. It has no ads or tracking SDKs. The app where you type receives what you insert and handles it under its own privacy policy.
+
+## What stays on the device
+
+- The keyboard uses text near your cursor for suggestions and corrections. Learn phrases is on by default and stores a limited cache of phrase fingerprints and repeated short phrases. Turn it off under **Keyboard settings → Typing** to erase that cache. The installed keyboard and practice editor learn separately.
+- You can remove saved words in **Dictionary** in the companion app and clear recent emoji in the emoji panel. The app and keyboard use the shared Keychain for settings and dictionary entries.
+- Clipboard history is off by default. When enabled it can save the current clipboard and up to 20 recent text clips, including sensitive material you copy. Turn history off in the clock panel to delete the saved clips. History pauses if Pro expires. You can still turn it off. The practice editor has its own history.
+- Dictation uses your microphone and on-device speech recognition. Cleanup, Prompt and Rewrite can process the recording’s transcript, nearby text, selected text and available conversation context locally. MonkeyBoard does not save audio or keep a transcript archive.
+
+Ordinary typing works with **Allow Full Access** off. You can change this setting in iOS under **Settings → General → Keyboard → Keyboards → MonkeyBoard**. The installed keyboard needs Full Access for dictation, clipboard history and sharing some settings with the app. You can also revoke microphone and speech recognition permissions in iOS Settings.
+
+## Purchases
+
+The companion app uses Apple’s StoreKit to load prices, process purchases and check Pro access. Apple handles payment details under [Apple’s privacy policy](https://www.apple.com/legal/privacy/). The app saves your current plan and, for a subscription, its access expiration date in the device’s Keychain for the installed keyboard. The keyboard does not receive payment details. Purchase checks do not include keyboard content.
+
+## Questions
+
+Contact the developer through [the MonkeyBoard project](https://github.com/depollsoft/MonkeyBoardiOS). Project issues are public. Please omit private text, clips and purchase details.
