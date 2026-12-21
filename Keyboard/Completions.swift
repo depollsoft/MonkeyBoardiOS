@@ -149,7 +149,17 @@ final class Completions {
     let userDictionary: UserDictionary
     private let injectedContextModel: ContextLanguageModel?
     var contextModel: ContextLanguageModel { injectedContextModel ?? .shared }
-    private lazy var checker = UITextChecker()
+    private var cachedChecker: UITextChecker?
+    private var checker: UITextChecker {
+        if let cachedChecker { return cachedChecker }
+        let created = UITextChecker()
+        cachedChecker = created
+        return created
+    }
+
+    func releaseMemory() {
+        cachedChecker = nil
+    }
 
     init(userDictionary: UserDictionary = .shared, contextModel: ContextLanguageModel? = nil) {
         self.userDictionary = userDictionary
@@ -1774,6 +1784,16 @@ final class SuggestionBar: UIView {
         await updateTask?.value
     }
 
+    func cancelPendingUpdate() {
+        updateTask?.cancel()
+        updateTask = nil
+        pendingDisplay = nil
+        context = nil
+        lastTapPoints = nil
+        lastKeyMap = nil
+        lastDictionaryVersion = -1
+    }
+
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
         updateTask?.cancel()
         pendingDisplay = nil
@@ -1817,6 +1837,22 @@ final class SuggestionBar: UIView {
             // Coalesce typing bursts before consulting the system dictionary.
             try? await Task.sleep(for: .milliseconds(55))
             guard !Task.isCancelled, let self else { return }
+            // Load the lexicon and context model off the main actor on cold launch
+            // or after a memory-warning purge instead of blocking the UI synchronously.
+            if !SwipeLexicon.isLoaded || !ContextLanguageModel.isSharedLoaded {
+                let loader = Task.detached(priority: .utility) {
+                    guard !Task.isCancelled else { return }
+                    _ = SwipeLexicon.shared
+                    guard !Task.isCancelled else { return }
+                    _ = ContextLanguageModel.shared
+                }
+                await withTaskCancellationHandler {
+                    await loader.value
+                } onCancel: {
+                    loader.cancel()
+                }
+                guard !Task.isCancelled else { return }
+            }
             let result = completions.suggestions(for: newContext, autoCorrect: autoCorrect,
                                                  tapPoints: tapPoints, keyMap: keyMap)
             let quoteFirst = !newContext.prefix.isEmpty

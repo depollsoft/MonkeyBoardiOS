@@ -146,8 +146,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let leftClusterMaxX: CGFloat
         let rightClusterMinX: CGFloat
     }
+    private struct ButtonReuseKey: Hashable {
+        let key: Key
+        let inToolbar: Bool
+    }
     private var hitTestGrid: HitTestGrid?
     private var lastLayout: KeyboardLayout?
+    private var needsPasteRebuild = false
+    private var warmupTask: Task<Void, Never>?
     private var lastReturnType = UIReturnKeyType.default
     private var letterTop: CGFloat = 0
     private var toolbarBottom: CGFloat = 0
@@ -190,8 +196,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary)
         super.init(frame: frame)
         isMultipleTouchEnabled = true
-        Task.detached(priority: .userInitiated) { _ = SwipeLexicon.shared }
-        Task.detached(priority: .utility) { _ = ContextLanguageModel.shared }
         for button in toolbarButtons + oneHandedButtons {
             button.onFeedback = { [weak self] in self?.keyFeedback() }
             addSubview(button)
@@ -226,6 +230,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         // UIKit's paste control snapshots its colors and size when it is created.
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (view: KeyboardView, _: UITraitCollection) in
+            view.needsPasteRebuild = true
             view.lastLayout = nil
             view.setNeedsLayout()
         }
@@ -259,6 +264,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     @objc private func reduceTransparencyChanged() {
         applyTheme()
+        needsPasteRebuild = true
         lastLayout = nil
         setNeedsLayout()
     }
@@ -293,6 +299,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             backdropView?.removeFromSuperview()
             backdropView = nil
             backgroundColor = Self.classicBackgroundColor
+        }
+        if buttons.contains(where: { $0.key == .paste && $0.theme != preferences.theme }) {
+            needsPasteRebuild = true
+            setNeedsLayout()
         }
         for button in buttons {
             button.applyTheme(preferences.theme)
@@ -352,7 +362,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         settingsButton.frame = layout.settingsFrame
         dismissButton.frame = layout.dismissFrame
         suggestions.frame = layout.suggestionFrame
-        let rebuild = lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
+        let rebuild = buttons.isEmpty || needsPasteRebuild
+            || lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
             || preferences.tools != lastLayout?.tools || layout.split != lastLayout?.split
             || layout.atEdges != lastLayout?.atEdges
             || layout.usesToolbarTools != lastLayout?.usesToolbarTools
@@ -397,10 +408,42 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             keyMap = nil
         }
         if rebuild {
-            buttons.forEach { $0.removeFromSuperview() }
+            let rebuildPaste = needsPasteRebuild
+            needsPasteRebuild = false
+            var reusable = [ButtonReuseKey: [KeyButton]]()
+            reusable.reserveCapacity(buttons.count)
+            for existing in buttons {
+                existing.cancelAllTracking()
+                if (rebuildPaste || existing.theme != preferences.theme) && existing.key == .paste {
+                    existing.removeFromSuperview()
+                    continue
+                }
+                let reuseKey = ButtonReuseKey(key: existing.key, inToolbar: existing.inToolbar)
+                reusable[reuseKey, default: []].append(existing)
+            }
             buttons = placements.map { placement in
                 let inToolbar = layout.usesToolbarTools && [.voice, .paste].contains(placement.key)
-                let button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
+                let reuseKey = ButtonReuseKey(key: placement.key, inToolbar: inToolbar)
+                let button: KeyButton
+                let isNew: Bool
+                if var bucket = reusable[reuseKey], !bucket.isEmpty {
+                    button = bucket.removeFirst()
+                    reusable[reuseKey] = bucket
+                    isNew = false
+                    if button.theme != preferences.theme {
+                        button.applyTheme(preferences.theme)
+                    }
+                } else {
+                    button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
+                    isNew = true
+                }
+                button.onTouchStarted = nil
+                button.onStroke = nil
+                button.onSecondaryStroke = nil
+                button.prefersFastSwipeStart = nil
+                button.shouldPromoteCancelledPreviewSwipe = nil
+                button.canBeginRescueStroke = nil
+                button.shouldStartRescueSwipe = nil
                 if layout.layer == .letters && preferences.swipe {
                     if placement.key.isLetter || placement.key.isNumber {
                         let sourceID = ObjectIdentifier(button)
@@ -444,14 +487,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     self?.host?.moveCursor(by: offset)
                     self?.cursorDidMove()
                 }
-                if placement.key == .globe { host?.configureGlobe(button) }
-                addSubview(button)
+                if isNew {
+                    if placement.key == .globe { host?.configureGlobe(button) }
+                    addSubview(button)
+                }
                 return button
+            }
+            for leftovers in reusable.values {
+                leftovers.forEach { $0.removeFromSuperview() }
             }
             if let panel {
                 buttons.forEach { $0.isHidden = !layout.emojiSearch }
                 bringSubviewToFront(panel)
             } else {
+                buttons.forEach { $0.isHidden = false }
                 toolbarButtons.forEach { bringSubviewToFront($0) }
                 oneHandedButtons.forEach { bringSubviewToFront($0) }
             }
@@ -476,6 +525,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
+            warmupTask?.cancel()
+            warmupTask = nil
             setClipboardActive(false)
             cancelGapSwipe()
             cancelDictation()
@@ -487,8 +538,26 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         super.didMoveToWindow()
         if window != nil {
             prepareHaptics()
+            scheduleLanguageModelWarmup()
             // Attachment alone does not mean the practice keyboard is active.
             if clipboardActive { refreshClipboard() }
+        }
+    }
+
+    private func scheduleLanguageModelWarmup() {
+        guard warmupTask == nil else { return }
+        guard !SwipeLexicon.isLoaded || !ContextLanguageModel.isSharedLoaded else { return }
+        let needsModels = preferences.swipe || host?.allowsCorrection != false
+        guard needsModels else { return }
+        warmupTask = Task.detached(priority: .utility) { [weak self] in
+            // Load sequentially off the main thread so launch memory peaks do not overlap.
+            guard !Task.isCancelled else { return }
+            _ = SwipeLexicon.shared
+            guard !Task.isCancelled else { return }
+            _ = ContextLanguageModel.shared
+            await MainActor.run { [weak self] in
+                self?.warmupTask = nil
+            }
         }
     }
 
@@ -1107,7 +1176,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         resetStrokes()
         lastSwipeCommittedAt = -.infinity
         tapsSinceLastSwipe = 0
-        lastLayout = nil
+        if buttons.isEmpty { lastLayout = nil }
         autoSpaceContext = nil
         swipeInsertion = nil
         dictationInsertion = nil
@@ -2145,7 +2214,42 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if unlessRequestingPermission, dictation.state == .starting, DictationPermissions.issue == .setupRequired {
             return
         }
-        if dictation.state != .idle { dictation.cancel() }
+        if dictation.state != .idle {
+            dictation.cancel()
+        } else if dictationPanel != nil {
+            dismissPanel()
+        }
+    }
+
+    /// Releases transient caches when the keyboard goes off-screen or backgrounded.
+    func releaseTransientMemory() {
+        DictationCleaner.shared.releasePrewarmedSession()
+        if !(panel is EmojiPanel) { EmojiCatalog.clearCache() }
+        impact = nil
+    }
+
+    /// Sheds purgeable caches under memory pressure to avoid extension Jetsam termination.
+    func releaseCachedMemory() {
+        warmupTask?.cancel()
+        warmupTask = nil
+        suggestions.cancelPendingUpdate()
+        releaseTransientMemory()
+        suggestions.completions.releaseMemory()
+        if window == nil {
+            dismissPanel()
+            suggestions.update(nil)
+            resetStrokes()
+            buttons.forEach { $0.removeFromSuperview() }
+            buttons.removeAll()
+            hitTestGrid = nil
+            decoder = nil
+            keyMap = nil
+            lastLayout = nil
+            SwipeLexicon.clearCache()
+            ContextLanguageModel.clearCache()
+        } else {
+            ContextLanguageModel.releaseSharedTransientMemory()
+        }
     }
 
     func startDictation() {

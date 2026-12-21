@@ -178,6 +178,7 @@ final class DictationController {
         context = DictationCleanupContext()
         testTranscript = nil
         engine.cancel()
+        cleaner.releasePrewarmedSession()
         state = .idle
     }
 

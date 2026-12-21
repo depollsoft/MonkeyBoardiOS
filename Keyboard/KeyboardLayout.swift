@@ -1,6 +1,6 @@
 import UIKit
 
-enum Key: Equatable {
+enum Key: Equatable, Hashable {
     case text(String)
     case shift, backspace, space, enter, globe, paste, voice, symbols, more, letters
 

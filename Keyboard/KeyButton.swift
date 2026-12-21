@@ -40,7 +40,7 @@ final class KeyButton: UIControl {
     var showsPressPopup = true
     var onPaste: ((String) -> Void)?
     private var pasteControl: UIPasteControl?
-    private let inToolbar: Bool
+    let inToolbar: Bool
     var onMoveCursor: ((Int) -> Void)?
 
     private static let classicCapColor = UIColor { traits in
