@@ -10102,9 +10102,14 @@ final class PhraseLearningTests: XCTestCase {
         for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "try tehran ") }
         let typo = try context("try teh")
         let result = engine.suggestions(for: typo, autoCorrect: true)
-        XCTAssertEqual(result.words, ["teh", "tehran", "the"])
-        XCTAssertEqual(result.autoCorrectIndex, 2)
+        XCTAssertEqual(result.words, ["teh", "the", "tehran"])
+        XCTAssertEqual(result.autoCorrectIndex, 1)
         XCTAssertEqual(engine.correction(for: typo), "the")
+
+        for _ in 0..<2 { learning.edit("", deleting: 0, inserting: "teh teh ") }
+        let opening = try context("Teh")
+        XCTAssertEqual(engine.suggestions(for: opening, autoCorrect: true).words, ["Teh", "The", "Teh teh"])
+        XCTAssertEqual(engine.suggestions(for: opening, autoCorrect: false).words, ["Teh", "The", "Teh teh"])
     }
 
     func testDefaultOnPersistenceAndErasureIncludingQueuedWrite() throws {

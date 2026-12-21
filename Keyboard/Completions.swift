@@ -1952,12 +1952,12 @@ final class Completions {
         for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
             append(match, allowExcluded: true)
         }
-        for match in learned { append(match) }
         if !userDictionary.contains(prefix),
            let value = substitutions[prefix] ?? suggestedContractions[prefix]
                 ?? Self.openingPronoun(prefix, in: context.surrounding) ?? Self.contractionPrefixes[prefix] {
             append(value)
         }
+        for match in learned { append(match) }
         for choice in request.manualChoices { append(choice) }
         if prefix == "hel" { append("hello") }
         if context.atEnd {

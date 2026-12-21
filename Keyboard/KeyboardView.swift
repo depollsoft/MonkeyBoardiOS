@@ -217,7 +217,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
-         clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = .shared,
+         clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
          pasteboard: @escaping () -> UIPasteboard = { .general },
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
         self.pasteboard = pasteboard

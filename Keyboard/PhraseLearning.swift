@@ -5,11 +5,10 @@ import Foundation
 /// Keep the switch in local preferences so a cache purge preserves opt-outs.
 @MainActor
 final class PhraseLearning {
-    static let shared = PhraseLearning()
+    static let shared = PhraseLearning(url: URL.cachesDirectory.appending(path: "PhraseLearning.plist"), defaults: .standard)
     private static let writer = DispatchQueue(label: "PhraseLearning", qos: .utility)
     private static let enabledKey = "learnPhrases"
-    private let defaults: UserDefaults
-    private let url: URL
+    private let storage: (url: URL, defaults: UserDefaults)?
     private var pendingSave: Task<Void, Never>?
     private var state = State()
     private(set) var enabled: Bool
@@ -54,10 +53,14 @@ final class PhraseLearning {
         }
     }
 
-    init(url: URL = URL.cachesDirectory.appending(path: "PhraseLearning.plist"),
-         defaults: UserDefaults = .standard) {
-        self.url = url
-        self.defaults = defaults
+    /// Standalone keyboards can learn without sharing or persisting their input.
+    init() {
+        storage = nil
+        enabled = true
+    }
+
+    init(url: URL, defaults: UserDefaults) {
+        storage = (url, defaults)
         enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
         guard enabled else { return }
         let saved = Self.writer.sync { () -> State? in
@@ -71,20 +74,22 @@ final class PhraseLearning {
         guard enabled != value else { return }
         // Serialize deletion with any in-flight write. A delayed save must
         // never recreate the file after the person turns learning off.
-        try Self.writer.sync {
-            if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
+        if let (url, defaults) = storage {
+            try Self.writer.sync {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
             }
+            defaults.set(value, forKey: Self.enabledKey)
         }
         pendingSave?.cancel()
         pendingSave = nil
         state = State()
-        defaults.set(value, forKey: Self.enabledKey)
         enabled = value
     }
 
     func flush() {
-        guard pendingSave != nil else { return }
+        guard let url = storage?.url, pendingSave != nil else { return }
         pendingSave?.cancel()
         pendingSave = nil
         Self.writer.async { [state, url] in try? state.write(to: url) }
@@ -106,7 +111,7 @@ final class PhraseLearning {
         if enabled, removed != added {
             for phrase in removed { state.update(phrase, by: -1) }
             for phrase in added { state.update(phrase, by: 1) }
-            if pendingSave == nil {
+            if storage != nil, pendingSave == nil {
                 pendingSave = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(2))
                     if !Task.isCancelled { self?.flush() }

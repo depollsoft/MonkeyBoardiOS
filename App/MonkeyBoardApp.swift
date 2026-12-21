@@ -567,7 +567,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private let actions = UIStackView()
     private let copyButton = UIButton(type: .system)
     private var resetCopy: Task<Void, Never>?
-    let keyboard = KeyboardView()
+    let keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
     private let inputView: KeyboardInputView
     let isPreview = true
     let usesSystemKeyboardBackdrop = true
