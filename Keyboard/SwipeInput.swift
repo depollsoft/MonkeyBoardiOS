@@ -9,6 +9,47 @@ extension UITouch {
     }
 }
 
+/// When and where a tracked touch last reported, used to spot touches whose lift never
+/// arrived. iOS can keep such a touch "down" and append later taps to it as moves.
+struct TouchActivity {
+    /// A swipe silent for this long is abandoned once another finger lands.
+    static let abandonedSwipeAge: TimeInterval = 1.5
+    private static let restartPause: TimeInterval = 0.2
+
+    private(set) var point: CGPoint
+    private(set) var time: TimeInterval
+
+    @MainActor
+    init(_ touch: UITouch, in view: UIView?) {
+        point = touch.location(in: view)
+        time = touch.timestamp
+    }
+
+    /// Records a move or lift. Returns false when the touch paused and then teleported: a resting
+    /// finger speeds up through nearby samples, so a distant one is a different contact.
+    @MainActor
+    mutating func follow(_ touch: UITouch, event: UIEvent?, in view: UIView?, keyPitch: CGFloat) -> Bool {
+        let jump = max(48, keyPitch * 1.25)
+        var continuous = true
+        for sample in touch.keyboardSamples(in: event) {
+            let next = TouchActivity(sample, in: view)
+            if next.time - time >= Self.restartPause,
+               hypot(next.point.x - point.x, next.point.y - point.y) >= jump {
+                continuous = false
+            }
+            self = next
+        }
+        return continuous
+    }
+
+    /// The touch can hold a newer time than the last move handled here, because UIKit may
+    /// deliver another finger's landing before this one's move in the same event.
+    @MainActor
+    func isAbandoned(_ touch: UITouch, at now: TimeInterval) -> Bool {
+        now - max(time, touch.timestamp) >= Self.abandonedSwipeAge
+    }
+}
+
 /// A swipe inserts one word. Alternatives and whole-word delete are valid only
 /// while that insertion is still immediately before the unchanged cursor.
 struct SwipeInsertion {
@@ -49,9 +90,18 @@ struct SwipeInsertion {
 @MainActor
 final class SwipeTrail {
     private static let defaultStrokeColor = UIColor(red: 0.02, green: 0.63, blue: 0.57, alpha: 0.78)
+    private let outline = CAShapeLayer()
     private let line = CAShapeLayer()
 
     init() {
+        outline.strokeColor = nil
+        outline.fillColor = nil
+        outline.lineWidth = 9
+        outline.lineCap = .round
+        outline.lineJoin = .round
+        outline.zPosition = 2.9
+        outline.isHidden = true
+
         line.strokeColor = Self.defaultStrokeColor.cgColor
         line.fillColor = nil
         line.lineWidth = 6
@@ -62,6 +112,14 @@ final class SwipeTrail {
 
     func applyAppearance(_ appearance: KeyboardAppearance) {
         line.strokeColor = (appearance.palette?.swipeTrail ?? Self.defaultStrokeColor).cgColor
+        if let outlineColor = appearance.palette?.swipeTrailOutline {
+            outline.strokeColor = outlineColor.cgColor
+            outline.isHidden = false
+        } else {
+            outline.strokeColor = nil
+            outline.isHidden = true
+            outline.path = nil
+        }
     }
 
     func draw(_ points: [CGPoint], over view: UIView) {
@@ -77,6 +135,12 @@ final class SwipeTrail {
         path.addLine(to: last)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if !outline.isHidden {
+            if outline.superlayer == nil { view.layer.addSublayer(outline) }
+            outline.removeAllAnimations()
+            outline.opacity = 1
+            outline.path = path
+        }
         if line.superlayer == nil { view.layer.addSublayer(line) }
         line.removeAllAnimations()
         line.opacity = 1
@@ -87,14 +151,20 @@ final class SwipeTrail {
     func clear(animated: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        outline.opacity = 0
         line.opacity = 0
         if animated && !UIAccessibility.isReduceMotionEnabled {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 1
             fade.toValue = 0
             fade.duration = 0.18
+            if !outline.isHidden {
+                outline.add(fade, forKey: "fade")
+            }
             line.add(fade, forKey: "fade")
         } else {
+            outline.removeAllAnimations()
+            outline.path = nil
             line.removeAllAnimations()
             line.path = nil
         }

@@ -103,6 +103,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     @objc private func hostWillResignActive() {
         cachedConversation = nil
         keyboard.setClipboardActive(false)
+        keyboard.cancelActiveTouches()
         keyboard.cancelDictation()
         keyboard.releaseTransientMemory()
         expirationTask?.cancel()
@@ -118,6 +119,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewWillDisappear(_ animated: Bool) {
         cachedConversation = nil
         keyboard.setClipboardActive(false)
+        keyboard.cancelActiveTouches()
         keyboard.cancelDictation()
         keyboard.releaseTransientMemory()
         expirationTask?.cancel()

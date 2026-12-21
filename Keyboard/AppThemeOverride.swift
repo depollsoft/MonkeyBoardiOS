@@ -407,6 +407,7 @@ final class AppThemeOverrideStore {
         interfaceStyle: UIUserInterfaceStyle,
         hasProAccess: Bool,
         themeStore: ThemeStore,
+        systemBackdropIsDark: Bool? = nil,
         at date: Date = .now
     ) -> KeyboardAppearance {
         let override = activeOverride(
@@ -415,7 +416,7 @@ final class AppThemeOverrideStore {
         )
         let style = override?.style ?? preferences.theme
         guard hasProAccess else {
-            return KeyboardAppearance(style: style, colorTheme: nil)
+            return KeyboardAppearance(style: style, colorTheme: nil, systemBackdropIsDark: systemBackdropIsDark)
         }
         let defaultTheme = themeStore.theme(id: preferences.colorThemeID(for: interfaceStyle))
         let colorTheme: ColorThemeData?
@@ -432,7 +433,7 @@ final class AppThemeOverrideStore {
         } else {
             colorTheme = defaultTheme
         }
-        return KeyboardAppearance(style: style, colorTheme: colorTheme)
+        return KeyboardAppearance(style: style, colorTheme: colorTheme, systemBackdropIsDark: systemBackdropIsDark)
     }
 
     private func notifyChange() {

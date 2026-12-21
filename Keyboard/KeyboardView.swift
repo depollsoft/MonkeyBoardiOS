@@ -245,6 +245,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var activeSwipeStrokes = [ObjectIdentifier: ActiveSwipeStroke]()
     private var pendingSwipeEndings = [PendingSwipeEnding]()
     private struct GapStroke {
+        weak var touch: UITouch?
+        var activity: TouchActivity
         var points: [CGPoint]
         var swiping: Bool
         let sequence: Int
@@ -386,29 +388,29 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func resolvedAppearance(for preferences: KeyboardPreferences) -> KeyboardAppearance {
-        overrideStore.resolveAppearance(
+        let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
+        return overrideStore.resolveAppearance(
             preferences: preferences,
             interfaceStyle: effectiveUserInterfaceStyle,
             hasProAccess: hasProAccess,
-            themeStore: themeStore
+            themeStore: themeStore,
+            systemBackdropIsDark: usesSystemBackdrop ? (effectiveUserInterfaceStyle == .dark) : nil
         )
     }
 
     func applyTheme(_ theme: KeyboardPreferences.Theme? = nil) {
         if let theme { preferences.theme = theme }
+        let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
         let appearance = resolvedAppearance(for: preferences)
         currentAppearance = appearance
 
-        let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
         let palette = appearance.palette
         if usesSystemBackdrop {
             backdropView?.removeFromSuperview()
             backdropView = nil
-            if let palette {
-                backgroundColor = appearance.usesAdaptiveMaterial ? palette.adaptiveCanvas : palette.canvas
-            } else {
-                backgroundColor = .clear
-            }
+            // Keep the system keyboard tray continuous edge-to-edge; iOS clips
+            // keyboard extensions to the inner key area.
+            backgroundColor = .clear
         } else if appearance.usesAdaptiveMaterial {
             backgroundColor = .clear
             if backdropView == nil {
@@ -643,6 +645,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 } else {
                     button = KeyButton(key: placement.key, inToolbar: inToolbar, appearance: currentAppearance)
                     isNew = true
+                }
+                button.onTouchesBegan = { [weak self] touches, event in
+                    self?.dropLostTouches(began: touches, event: event)
                 }
                 button.onTouchStarted = nil
                 button.onStroke = nil
@@ -1353,7 +1358,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
-    private func cancelActiveTouchesForGesture() {
+    func cancelActiveTouches() {
         resetStrokes()
         buttons.forEach { $0.cancelAllTracking() }
         toolbarButtons.forEach { $0.cancelTracking(with: nil) }
@@ -1376,14 +1381,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard !pinchHandled else { return false }
             if applyPinch(scale: scale, distanceDelta: distanceDelta) {
                 pinchHandled = true
-                cancelActiveTouchesForGesture()
+                cancelActiveTouches()
                 return true
             }
             return false
         case .ended:
             let applied = !pinchHandled ? applyPinch(scale: scale, distanceDelta: distanceDelta) : false
             if applied {
-                cancelActiveTouchesForGesture()
+                cancelActiveTouches()
             }
             pinchHandled = false
             return applied
@@ -1409,7 +1414,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let delta = span - pinchStartDistance
             if applyPinch(scale: scale, distanceDelta: delta) {
                 pinchHandled = true
-                cancelActiveTouchesForGesture()
+                cancelActiveTouches()
                 return true
             }
             return false
@@ -1417,7 +1422,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let applied: Bool
             if !pinchHandled, !pinchBlockedByActiveSwipe, touchCount >= 2 {
                 applied = applyPinch(scale: scale, distanceDelta: span - pinchStartDistance)
-                if applied { cancelActiveTouchesForGesture() }
+                if applied { cancelActiveTouches() }
             } else {
                 applied = false
             }
@@ -1778,19 +1783,42 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         trail.clear(animated: false)
     }
 
+    /// iOS can drop a touch without ending or cancelling it. Its swipe would otherwise keep
+    /// redrawing its trail and hold back later words until the key it began on was pressed again.
+    private func dropLostTouches(began: Set<UITouch>, event: UIEvent?) {
+        buttons.forEach { $0.pruneLostTouches(began: began, event: event) }
+        let lost = activeGapStrokes.filter { _, gap in
+            guard let touch = gap.touch else { return true }
+            return KeyButton.isLostTouch(touch, activity: gap.activity, swiping: gap.swiping,
+                                         began: began, event: event)
+        }
+        cancelGapStrokes(lost.keys)
+    }
+
     private func cancelGapSwipe() {
-        let active = activeGapStrokes
-        activeGapStrokes.removeAll()
+        cancelGapStrokes(activeGapStrokes.keys)
+    }
+
+    private func cancelGapStrokes(_ ids: some Sequence<ObjectIdentifier>) {
         var clearedAny = false
-        for (id, stroke) in active where stroke.swiping {
-            activeSwipeStrokes.removeValue(forKey: id)
+        for id in Array(ids) {
+            guard let stroke = activeGapStrokes.removeValue(forKey: id) else { continue }
             strokeStartSequences.removeValue(forKey: id)
+            guard stroke.swiping else { continue }
+            activeSwipeStrokes.removeValue(forKey: id)
             clearedAny = true
         }
         if clearedAny {
             refreshTrail(animated: false)
             flushPendingSwipeEndingsIfReady()
         }
+    }
+
+    /// Cancels a gap stroke and returns false when its touch jumped to a different contact.
+    private func gapStrokeContinues(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) -> Bool {
+        if activeGapStrokes[id]?.activity.follow(touch, event: event, in: self, keyPitch: keyPitch) == true { return true }
+        cancelGapStrokes([id])
+        return false
     }
 
     private func traceGapSwipe(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) {
@@ -1828,6 +1856,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        dropLostTouches(began: touches, event: event)
         guard gridState.layer == .letters, preferences.swipe, gridVisible else { return }
         let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
         guard let minY = gridButtons.map(\.frame.minY).min(),
@@ -1842,7 +1871,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let sequence = nextStrokeSequence
             nextStrokeSequence += 1
             strokeStartSequences[id] = sequence
-            activeGapStrokes[id] = GapStroke(points: [origin], swiping: false, sequence: sequence)
+            activeGapStrokes[id] = GapStroke(touch: touch, activity: TouchActivity(touch, in: self),
+                                             points: [origin], swiping: false, sequence: sequence)
         }
     }
 
@@ -1851,6 +1881,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         for touch in touches {
             let id = ObjectIdentifier(touch)
             if activeGapStrokes[id] != nil {
+                guard gapStrokeContinues(touch, id: id, event: event) else { continue }
                 traceGapSwipe(touch, id: id, event: event)
             }
         }
@@ -1867,6 +1898,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         endings.sort { $0.sequence < $1.sequence }
         for item in endings {
+            guard gapStrokeContinues(item.touch, id: item.id, event: event) else { continue }
             traceGapSwipe(item.touch, id: item.id, event: event)
             guard let gap = activeGapStrokes.removeValue(forKey: item.id) else { continue }
             if gap.swiping {

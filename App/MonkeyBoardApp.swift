@@ -767,11 +767,12 @@ private final class KeyboardInputView: UIInputView {
     }
 
     func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {
+        // Match the installed keyboard extension: let the system Liquid Glass
+        // tray show through edge-to-edge without painting a tinted canvas.
+        backgroundColor = .clear
         if let palette = appearance.palette {
-            backgroundColor = appearance.usesAdaptiveMaterial ? palette.adaptiveCanvas : palette.canvas
             dockGlobe.tintColor = palette.toolbarIcon
         } else {
-            backgroundColor = .clear
             dockGlobe.tintColor = .label
         }
     }

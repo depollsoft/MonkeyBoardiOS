@@ -293,6 +293,10 @@ struct ColorThemeData: Equatable, Hashable, Codable, Identifiable, Sendable {
 
 /// High-contrast UI roles derived from a `ColorThemeData` for keyboard rendering.
 struct KeyboardPalette: Equatable, Hashable, Sendable {
+    /// Approximate opaque surfaces for iOS's light and dark system keyboard backdrops.
+    static let lightSystemBackdropRGB = RGBColor(argb: 0xFFE0E2E6)
+    static let darkSystemBackdropRGB = RGBColor(argb: 0xFF262629)
+
     let themeID: String
     let isDark: Bool
 
@@ -312,6 +316,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let actionCapRGB: RGBColor
     let actionTextRGB: RGBColor
     let swipeTrailRGB: RGBColor
+    let swipeTrailOutlineRGB: RGBColor?
 
     let toolbarIconRGB: RGBColor
     let toolbarHighlightRGB: RGBColor
@@ -338,7 +343,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let pasteBackgroundRGB: RGBColor
     let errorDotRGB: RGBColor
 
-    init(theme: ColorThemeData) {
+    init(theme: ColorThemeData, systemBackdropIsDark: Bool? = nil) {
         themeID = theme.id
         isDark = theme.isDark
 
@@ -381,20 +386,111 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let pressedHintBase = keyCapPressed.blended(toward: fg, amount: theme.isDark ? 0.68 : 0.62)
         let pressedHintText = pressedHintBase.legible(on: keyCapPressed, minimumContrast: 4.5)
 
-        let accent = rawAccent.legible(on: canvas, minimumContrast: 3.0)
+        let systemSurface = systemBackdropIsDark.map { $0 ? Self.darkSystemBackdropRGB : Self.lightSystemBackdropRGB }
+        let backdropMatchesTheme = systemBackdropIsDark.map { $0 == theme.isDark } ?? true
+        let themeAccent = rawAccent.legible(on: canvas, minimumContrast: 3.0)
+
+        let accent: RGBColor
+        let toolbarIcon: RGBColor
+        let toolbarHighlight: RGBColor
+        let suggestionText: RGBColor
+        let suggestionSelected: RGBColor
+        let suggestionDivider: RGBColor
+        var swipeTrail: RGBColor
+        let panelSecondaryText: RGBColor
+        let panelPillFill: RGBColor
+        let panelPillText: RGBColor
+        let panelPillSecondaryText: RGBColor
+
+        if let systemSurface, !backdropMatchesTheme {
+            let systemDark = systemBackdropIsDark == true
+            let systemInk = fg.legible(on: systemSurface, minimumContrast: 4.5)
+            toolbarIcon = systemSurface.blended(toward: systemInk, amount: 0.78)
+                .legible(on: systemSurface, minimumContrast: 3.5)
+            toolbarHighlight = systemInk.withAlpha(systemDark ? 0.16 : 0.12)
+            suggestionText = systemInk
+            suggestionSelected = rawAccent.legible(on: systemSurface, minimumContrast: 4.5)
+            suggestionDivider = systemInk.withAlpha(0.24)
+            swipeTrail = rawAccent.withAlpha(0.84).legible(on: systemSurface, minimumContrast: 3.0)
+            panelSecondaryText = systemSurface.blended(toward: systemInk, amount: 0.72)
+                .legible(on: systemSurface, minimumContrast: 4.5)
+            panelPillFill = systemSurface.blended(toward: systemInk, amount: systemDark ? 0.14 : 0.09)
+            panelPillText = systemInk.legible(on: panelPillFill, minimumContrast: 4.5)
+            panelPillSecondaryText = panelPillFill.blended(toward: systemInk, amount: 0.72)
+                .legible(on: panelPillFill, minimumContrast: 4.5)
+            accent = rawAccent
+                .legible(on: systemSurface, minimumContrast: 4.5)
+                .legible(on: panelPillFill, minimumContrast: 4.5)
+        } else {
+            let baseToolbarIcon = canvas.blended(toward: fg, amount: 0.74).legible(on: canvas, minimumContrast: 3.5)
+            let baseSuggestionText = fg.legible(on: canvas, minimumContrast: 4.5)
+            let baseSuggestionSelected = rawAccent.legible(on: canvas, minimumContrast: 4.5)
+            let baseSwipeTrail = rawAccent.withAlpha(0.84).legible(on: canvas, minimumContrast: 3.0)
+            let basePanelSecondary = canvas.blended(toward: fg, amount: 0.68).legible(on: canvas, minimumContrast: 4.5)
+
+            if let systemSurface {
+                let systemDark = systemBackdropIsDark == true
+                let systemInk = fg.legible(on: systemSurface, minimumContrast: 4.5)
+                toolbarIcon = baseToolbarIcon.legible(on: systemSurface, minimumContrast: 3.5)
+                suggestionText = baseSuggestionText.legible(on: systemSurface, minimumContrast: 4.5)
+                suggestionSelected = baseSuggestionSelected.legible(on: systemSurface, minimumContrast: 4.5)
+                swipeTrail = baseSwipeTrail.legible(on: systemSurface, minimumContrast: 3.0)
+                panelSecondaryText = basePanelSecondary.legible(on: systemSurface, minimumContrast: 4.5)
+                panelPillFill = systemSurface.blended(toward: systemInk, amount: systemDark ? 0.14 : 0.09)
+                panelPillText = systemInk.legible(on: panelPillFill, minimumContrast: 4.5)
+                panelPillSecondaryText = panelPillFill.blended(toward: systemInk, amount: 0.72)
+                    .legible(on: panelPillFill, minimumContrast: 4.5)
+                accent = themeAccent
+                    .legible(on: systemSurface, minimumContrast: 4.5)
+                    .legible(on: panelPillFill, minimumContrast: 4.5)
+            } else {
+                accent = themeAccent
+                toolbarIcon = baseToolbarIcon
+                suggestionText = baseSuggestionText
+                suggestionSelected = baseSuggestionSelected
+                swipeTrail = baseSwipeTrail
+                panelSecondaryText = basePanelSecondary
+                panelPillFill = canvas.blended(toward: fg, amount: theme.isDark ? 0.14 : 0.09)
+                panelPillText = fg.legible(on: panelPillFill, minimumContrast: 4.5)
+                panelPillSecondaryText = panelPillFill.blended(toward: fg, amount: 0.72)
+                    .legible(on: panelPillFill, minimumContrast: 4.5)
+            }
+            toolbarHighlight = fg.withAlpha(theme.isDark ? 0.16 : 0.12)
+            suggestionDivider = fg.withAlpha(0.24)
+        }
+
+        let swipeTraySurface = systemSurface ?? canvas
+        if swipeTrail.composited(over: keyCap).contrastRatio(with: keyCap) < 3.0 {
+            let keyCapAdjusted = swipeTrail.legible(on: keyCap, minimumContrast: 3.0)
+            if keyCapAdjusted.composited(over: swipeTraySurface).contrastRatio(with: swipeTraySurface) >= 3.0 {
+                swipeTrail = keyCapAdjusted
+            }
+        }
+
+        let swipeTrailOutline: RGBColor?
+        if swipeTrail.composited(over: keyCap).contrastRatio(with: keyCap) < 3.0 {
+            func scoreOutline(_ baseOutline: RGBColor) -> (trail: RGBColor, outline: RGBColor, minContrast: Double) {
+                let outline = baseOutline.legible(on: keyCap, minimumContrast: 3.0)
+                let adjustedTrail = swipeTrail.legible(on: outline, minimumContrast: 3.0)
+                let minContrast = min(
+                    adjustedTrail.composited(over: swipeTraySurface).contrastRatio(with: swipeTraySurface),
+                    adjustedTrail.composited(over: outline).contrastRatio(with: outline),
+                    outline.contrastRatio(with: keyCap)
+                )
+                return (adjustedTrail, outline, minContrast)
+            }
+            let whiteOption = scoreOutline(.white)
+            let blackOption = scoreOutline(.black)
+            let best = whiteOption.minContrast >= blackOption.minContrast ? whiteOption : blackOption
+            swipeTrail = best.trail
+            swipeTrailOutline = best.outline
+        } else {
+            swipeTrailOutline = nil
+        }
+
         let onAccent = accent.readableOnColor
-        let actionCap = accent
+        let actionCap = themeAccent
         let actionText = actionCap.readableOnColor
-
-        let toolbarIconBase = canvas.blended(toward: fg, amount: 0.74)
-        let toolbarIcon = toolbarIconBase.legible(on: canvas, minimumContrast: 3.5)
-        let toolbarHighlight = fg.withAlpha(theme.isDark ? 0.16 : 0.12)
-
-        let suggestionText = fg.legible(on: canvas, minimumContrast: 4.5)
-        let suggestionSelected = rawAccent.legible(on: canvas, minimumContrast: 4.5)
-        let suggestionDivider = fg.withAlpha(0.24)
-
-        let swipeTrail = rawAccent.legible(on: canvas, minimumContrast: 3.0).withAlpha(0.84)
 
         let pressPopupFill = theme.isDark
             ? keyCap.blended(toward: fg, amount: 0.12)
@@ -418,12 +514,6 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let panelCardAccent = rawAccent
             .legible(on: panelCard, minimumContrast: 4.5)
             .legible(on: manualChipSurface, minimumContrast: 4.5)
-        let panelSecondaryBase = canvas.blended(toward: fg, amount: 0.68)
-        let panelSecondaryText = panelSecondaryBase.legible(on: canvas, minimumContrast: 4.5)
-        let panelPillFill = canvas.blended(toward: fg, amount: theme.isDark ? 0.14 : 0.09)
-        let panelPillText = fg.legible(on: panelPillFill, minimumContrast: 4.5)
-        let panelPillSecondaryBase = panelPillFill.blended(toward: fg, amount: 0.72)
-        let panelPillSecondaryText = panelPillSecondaryBase.legible(on: panelPillFill, minimumContrast: 4.5)
         let errorDot = theme.red.opaque.legible(on: panelCard, minimumContrast: 3.0)
 
         self.canvasRGB = canvas
@@ -441,6 +531,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         self.actionCapRGB = actionCap
         self.actionTextRGB = actionText
         self.swipeTrailRGB = swipeTrail
+        self.swipeTrailOutlineRGB = swipeTrailOutline
         self.toolbarIconRGB = toolbarIcon
         self.toolbarHighlightRGB = toolbarHighlight
         self.suggestionTextRGB = suggestionText
@@ -480,6 +571,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     var actionCap: UIColor { actionCapRGB.uiColor }
     var actionText: UIColor { actionTextRGB.uiColor }
     var swipeTrail: UIColor { swipeTrailRGB.uiColor }
+    var swipeTrailOutline: UIColor? { swipeTrailOutlineRGB?.uiColor }
 
     var toolbarIcon: UIColor { toolbarIconRGB.uiColor }
     var toolbarHighlight: UIColor { toolbarHighlightRGB.uiColor }
@@ -529,10 +621,14 @@ struct KeyboardAppearance: Equatable, Hashable, Sendable {
     var colorTheme: ColorThemeData?
     let palette: KeyboardPalette?
 
-    init(style: KeyboardPreferences.Theme = .adaptive, colorTheme: ColorThemeData? = nil) {
+    init(
+        style: KeyboardPreferences.Theme = .adaptive,
+        colorTheme: ColorThemeData? = nil,
+        systemBackdropIsDark: Bool? = nil
+    ) {
         self.style = style
         self.colorTheme = colorTheme
-        self.palette = colorTheme?.keyboardPalette
+        self.palette = colorTheme.map { KeyboardPalette(theme: $0, systemBackdropIsDark: systemBackdropIsDark) }
     }
 
     static let defaultAdaptive = KeyboardAppearance(style: .adaptive, colorTheme: nil)
