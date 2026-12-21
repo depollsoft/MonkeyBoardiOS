@@ -316,6 +316,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let actionCapRGB: RGBColor
     let actionTextRGB: RGBColor
     let swipeTrailRGB: RGBColor
+    let swipeTrailOutlineRGB: RGBColor?
 
     let toolbarIconRGB: RGBColor
     let toolbarHighlightRGB: RGBColor
@@ -395,7 +396,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let suggestionText: RGBColor
         let suggestionSelected: RGBColor
         let suggestionDivider: RGBColor
-        let swipeTrail: RGBColor
+        var swipeTrail: RGBColor
         let panelSecondaryText: RGBColor
         let panelPillFill: RGBColor
         let panelPillText: RGBColor
@@ -404,7 +405,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         if let systemSurface, !backdropMatchesTheme {
             let systemDark = systemBackdropIsDark == true
             let systemInk = fg.legible(on: systemSurface, minimumContrast: 4.5)
-            accent = rawAccent.legible(on: systemSurface, minimumContrast: 3.0)
+            accent = rawAccent.legible(on: systemSurface, minimumContrast: 4.5)
             toolbarIcon = systemSurface.blended(toward: systemInk, amount: 0.78)
                 .legible(on: systemSurface, minimumContrast: 3.5)
             toolbarHighlight = systemInk.withAlpha(systemDark ? 0.16 : 0.12)
@@ -422,15 +423,19 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
             let baseToolbarIcon = canvas.blended(toward: fg, amount: 0.74).legible(on: canvas, minimumContrast: 3.5)
             let baseSuggestionText = fg.legible(on: canvas, minimumContrast: 4.5)
             let baseSuggestionSelected = rawAccent.legible(on: canvas, minimumContrast: 4.5)
-            let baseSwipeTrail = rawAccent.withAlpha(0.84).legible(on: canvas, minimumContrast: 3.0)
+            let baseSwipeTrail = rawAccent.withAlpha(0.84)
+                .legible(on: canvas, minimumContrast: 3.0)
+                .legible(on: keyCap, minimumContrast: 3.0)
             let basePanelSecondary = canvas.blended(toward: fg, amount: 0.68).legible(on: canvas, minimumContrast: 4.5)
 
             if let systemSurface {
-                accent = themeAccent.legible(on: systemSurface, minimumContrast: 3.0)
+                accent = themeAccent.legible(on: systemSurface, minimumContrast: 4.5)
                 toolbarIcon = baseToolbarIcon.legible(on: systemSurface, minimumContrast: 3.5)
                 suggestionText = baseSuggestionText.legible(on: systemSurface, minimumContrast: 4.5)
                 suggestionSelected = baseSuggestionSelected.legible(on: systemSurface, minimumContrast: 4.5)
-                swipeTrail = baseSwipeTrail.legible(on: systemSurface, minimumContrast: 3.0)
+                swipeTrail = baseSwipeTrail
+                    .legible(on: systemSurface, minimumContrast: 3.0)
+                    .legible(on: keyCap, minimumContrast: 3.0)
                 panelSecondaryText = basePanelSecondary.legible(on: systemSurface, minimumContrast: 4.5)
             } else {
                 accent = themeAccent
@@ -446,6 +451,24 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
             panelPillText = fg.legible(on: panelPillFill, minimumContrast: 4.5)
             panelPillSecondaryText = panelPillFill.blended(toward: fg, amount: 0.72)
                 .legible(on: panelPillFill, minimumContrast: 4.5)
+        }
+
+        let swipeTrailOutline: RGBColor?
+        if swipeTrail.composited(over: keyCap).contrastRatio(with: keyCap) < 3.0 {
+            let whiteMin = min(
+                swipeTrail.composited(over: .white).contrastRatio(with: .white),
+                RGBColor.white.contrastRatio(with: keyCap)
+            )
+            let blackMin = min(
+                swipeTrail.composited(over: .black).contrastRatio(with: .black),
+                RGBColor.black.contrastRatio(with: keyCap)
+            )
+            let chosen: RGBColor = whiteMin >= blackMin ? .white : .black
+            let outline = chosen.legible(on: keyCap, minimumContrast: 3.0)
+            swipeTrail = swipeTrail.legible(on: outline, minimumContrast: 3.0)
+            swipeTrailOutline = outline
+        } else {
+            swipeTrailOutline = nil
         }
 
         let onAccent = accent.readableOnColor
@@ -491,6 +514,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         self.actionCapRGB = actionCap
         self.actionTextRGB = actionText
         self.swipeTrailRGB = swipeTrail
+        self.swipeTrailOutlineRGB = swipeTrailOutline
         self.toolbarIconRGB = toolbarIcon
         self.toolbarHighlightRGB = toolbarHighlight
         self.suggestionTextRGB = suggestionText
@@ -530,6 +554,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     var actionCap: UIColor { actionCapRGB.uiColor }
     var actionText: UIColor { actionTextRGB.uiColor }
     var swipeTrail: UIColor { swipeTrailRGB.uiColor }
+    var swipeTrailOutline: UIColor? { swipeTrailOutlineRGB?.uiColor }
 
     var toolbarIcon: UIColor { toolbarIconRGB.uiColor }
     var toolbarHighlight: UIColor { toolbarHighlightRGB.uiColor }

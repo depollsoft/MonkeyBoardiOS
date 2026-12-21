@@ -12206,14 +12206,35 @@ final class ThemePackTests: XCTestCase {
                 )
                 XCTAssertGreaterThanOrEqual(
                     palette.accentRGB.contrastRatio(with: backdrop),
-                    3.0,
-                    "Accent contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
+                    4.5,
+                    "Accent text contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
                 )
                 XCTAssertGreaterThanOrEqual(
                     palette.swipeTrailRGB.composited(over: backdrop).contrastRatio(with: backdrop),
                     3.0,
                     "Swipe trail composited contrast failed on \(systemDark ? "dark" : "light") system tray for \(theme.name)"
                 )
+                let trailVsKeyCap = palette.swipeTrailRGB.composited(over: palette.keyCapRGB)
+                    .contrastRatio(with: palette.keyCapRGB)
+                if let outline = palette.swipeTrailOutlineRGB {
+                    let outlineOverCap = outline.composited(over: palette.keyCapRGB)
+                    XCTAssertGreaterThanOrEqual(
+                        outlineOverCap.contrastRatio(with: palette.keyCapRGB),
+                        3.0,
+                        "Swipe trail outline contrast against keycap failed on \(systemDark ? "dark" : "light") tray for \(theme.name)"
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        palette.swipeTrailRGB.composited(over: outlineOverCap).contrastRatio(with: outlineOverCap),
+                        3.0,
+                        "Swipe trail contrast against its outline failed on \(systemDark ? "dark" : "light") tray for \(theme.name)"
+                    )
+                } else {
+                    XCTAssertGreaterThanOrEqual(
+                        trailVsKeyCap,
+                        3.0,
+                        "Unoutlined swipe trail contrast against keycap failed on \(systemDark ? "dark" : "light") tray for \(theme.name)"
+                    )
+                }
                 XCTAssertGreaterThanOrEqual(
                     palette.panelPillTextRGB.contrastRatio(with: palette.panelPillFillRGB),
                     4.5,
