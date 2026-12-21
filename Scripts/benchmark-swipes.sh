@@ -16,10 +16,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+flags=(-O -swift-version 6)
 sources=(SwipeDecoder.swift EnglishPredictor.swift ContextModel.swift)
 resources=(English.txt ContextModel.bin EnglishPredictor.bin)
 if [[ -z "$revision" && -f "$root/Keyboard/SwipeModel.swift" ]] ||
     { [[ -n "$revision" ]] && git -C "$root" cat-file -e "$revision:Keyboard/SwipeModel.swift" 2>/dev/null; }; then
+    flags+=(-D HAS_SWIPE_MODEL)
     sources+=(SwipeModel.swift)
     resources+=(SwipeModel.bin)
 fi
@@ -33,5 +35,5 @@ for name in "${sources[@]}" "${resources[@]}"; do
     fi
 done
 
-swiftc -O -swift-version 6 "${sources[@]/#/$work/}" "$root/Scripts/benchmark-swipes.swift" -o "$work/benchmark"
+swiftc "${flags[@]}" "${sources[@]/#/$work/}" "$root/Scripts/benchmark-swipes.swift" -o "$work/benchmark"
 "$work/benchmark" "$@"

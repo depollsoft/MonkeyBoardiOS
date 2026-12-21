@@ -91,8 +91,7 @@ struct SwipeBenchmark {
         let decoder = SwipeDecoder(keys: Self.keyboard(split: false))
         let json = JSONDecoder()
         let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
-        let lines = data.split(separator: 10)
-        for (index, line) in lines.enumerated() {
+        for (index, line) in data.split(separator: 10).enumerated() {
             let row: Recording
             do {
                 row = try json.decode(Recording.self, from: line)
@@ -121,19 +120,35 @@ struct SwipeBenchmark {
         }
     }
 
-    private mutating func synthetic() {
-        let messages = [
-            "can you give me five minutes", "we're going to meet at the station",
-            "I'll bring coffee and eggs", "there was too much traffic on the bridge",
-            "thanks for the lovely evening", "please save the file on my laptop",
-            "they have a very good view", "what's the address again",
-            "she's already waiting outside", "that sounds like a great idea",
-            "did you get my message", "I'll see you tomorrow morning",
-            "don't forget your phone charger", "it's sunny but getting colder",
-            "he left his keys in the kitchen", "let's pick up pizza after work",
-            "this keyboard feels different", "the meeting moved to next Friday",
-            "which movie should we watch", "call when you're on your way home"
-        ]
+    private static let messages = [
+        "can you give me five minutes", "we're going to meet at the station",
+        "I'll bring coffee and eggs", "there was too much traffic on the bridge",
+        "thanks for the lovely evening", "please save the file on my laptop",
+        "they have a very good view", "what's the address again",
+        "she's already waiting outside", "that sounds like a great idea",
+        "did you get my message", "I'll see you tomorrow morning",
+        "don't forget your phone charger", "it's sunny but getting colder",
+        "he left his keys in the kitchen", "let's pick up pizza after work",
+        "this keyboard feels different", "the meeting moved to next Friday",
+        "which movie should we watch", "call when you're on your way home"
+    ]
+
+    private mutating func synthetic(vocabulary: Bool) throws {
+        var messages = Self.messages
+        if vocabulary {
+            // Use the harness checkout for both runs so a revision's word
+            // list cannot change the targets, or hide missing words.
+            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            let list = try String(contentsOf: root.appendingPathComponent("Keyboard/English.txt"), encoding: .utf8)
+                .split(separator: "\n")
+            guard list.count >= 4000 else {
+                print("Need at least 4,000 vocabulary entries")
+                exit(2)
+            }
+            let common = list.prefix(2000).map(String.init)
+            let rest = (0..<2000).map { String(list[2000 + $0 * (list.count - 2000) / 2000]) }
+            messages = common + rest
+        }
         for split in [false, true] {
             let keys = Self.keyboard(split: split)
             let decoder = SwipeDecoder(keys: keys)
@@ -152,62 +167,81 @@ struct SwipeBenchmark {
                     let word = token.lowercased()
                     defer { before += token + " " }
                     guard word.count > 1 else { continue }
-                    for variant in 0..<4 {
-                        var centers = [CGPoint]()
-                        for ch in word where ch.isLetter {
-                            let choices = keys.filter { $0.0 == String(ch) }
-                            let frame = (variant.isMultiple(of: 2) ? choices.first! : choices.last!).1
-                            let center = CGPoint(x: frame.midX, y: frame.midY)
-                            if centers.last != center { centers.append(center) }
-                        }
-                        var points = [CGPoint]()
-                        for (i, center) in centers.enumerated() {
-                            // Round interior turns and add repeatable independent
-                            // aim errors. Interpolate in physical space across the gap.
-                            let phase = Double(index * 79 + before.count * 43 + variant * 29 + i * 17)
-                            var p = center
-                            if variant > 0 {
-                                p.x += 15 * sin(phase)
-                                p.y += 14 * cos(phase * 3.7)
-                                if i > 0 && i + 1 < centers.count {
-                                    let dx = (centers[i - 1].x + centers[i + 1].x) / 2 - center.x
-                                    let dy = (centers[i - 1].y + centers[i + 1].y) / 2 - center.y
-                                    let scale = min(0.25, 19 / max(1, hypot(dx, dy)))
-                                    p.x += dx * scale
-                                    p.y += dy * scale
-                                }
-                            }
-                            if let last = points.last {
-                                let count = max(1, Int(ceil(hypot(p.x - last.x, p.y - last.y) / 14)))
-                                for j in 1..<count {
-                                    let t = Double(j) / Double(count)
-                                    points.append(CGPoint(x: last.x + t * (p.x - last.x), y: last.y + t * (p.y - last.y)))
-                                }
-                            }
-                            points.append(p)
-                        }
+                    for variant in 0..<(vocabulary ? 3 : 4) {
+                        let seed = index * 79 + before.count * 43
+                        let points = Self.trace(word, keys: keys, seed: seed, variant: variant)
                         let group = variant == 0 ? "centered" : "drift"
+                        let frequency = index < 2000 ? "common" : "less frequent"
+                        let name = "\(layout) \(group)"
                         score(points, decoder: decoder, word: word, before: before,
                               id: "\(layout)-\(index)-\(position)-\(variant)",
-                              groups: ["\(layout) \(group)"])
+                              groups: vocabulary ? [name, "\(name) \(frequency)"] : [name])
                     }
                 }
             }
         }
     }
 
+    private static func trace(_ word: String, keys: [(String, CGRect)], seed: Int, variant: Int) -> [CGPoint] {
+        var centers = [CGPoint]()
+        for ch in word where ch.isLetter {
+            let choices = keys.filter { $0.0 == String(ch) }
+            let frame = (variant.isMultiple(of: 2) ? choices.first! : choices.last!).1
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            if centers.last != center { centers.append(center) }
+        }
+        var points = [CGPoint]()
+        for (i, center) in centers.enumerated() {
+            // Round interior turns and add repeatable independent
+            // aim errors. Interpolate in physical space across the gap.
+            let phase = Double(seed + variant * 29 + i * 17)
+            var p = center
+            if variant > 0 {
+                p.x += 15 * sin(phase)
+                p.y += 14 * cos(phase * 3.7)
+                if i > 0 && i + 1 < centers.count {
+                    let dx = (centers[i - 1].x + centers[i + 1].x) / 2 - center.x
+                    let dy = (centers[i - 1].y + centers[i + 1].y) / 2 - center.y
+                    let scale = min(0.25, 19 / max(1, hypot(dx, dy)))
+                    p.x += dx * scale
+                    p.y += dy * scale
+                }
+            }
+            if let last = points.last {
+                let count = max(1, Int(ceil(hypot(p.x - last.x, p.y - last.y) / 14)))
+                for j in 1..<count {
+                    let t = Double(j) / Double(count)
+                    points.append(CGPoint(x: last.x + t * (p.x - last.x), y: last.y + t * (p.y - last.y)))
+                }
+            }
+            points.append(p)
+        }
+        return points
+    }
+
     static func main() throws {
         var args = Array(CommandLine.arguments.dropFirst())
         var run = SwipeBenchmark(verbose: args.contains("--verbose"), useContext: !args.contains("--no-context"))
-        args.removeAll { ["--verbose", "--no-context"].contains($0) }
-        guard args.count <= 1, args.first?.hasPrefix("-") != true else {
-            print("Usage: Scripts/benchmark-swipes.sh [--revision REV] [--no-context] [--verbose] [FILE.jsonl]")
+        let vocabulary = args.contains("--vocabulary")
+        args.removeAll { ["--verbose", "--no-context", "--vocabulary"].contains($0) }
+        guard args.count <= (vocabulary ? 0 : 1), args.first?.hasPrefix("-") != true else {
+            print("Usage: Scripts/benchmark-swipes.sh [--revision REV] [--no-context] [--verbose] [--vocabulary | FILE.jsonl]")
+            exit(2)
+        }
+        #if HAS_SWIPE_MODEL
+        guard run.lexicon.swipeModel != nil else {
+            print("Could not load SwipeModel.bin")
+            exit(2)
+        }
+        #endif
+        guard run.model.isLoaded, run.lexicon.predictor != nil, !run.words.isEmpty else {
+            print("Missing vocabulary or language models")
             exit(2)
         }
         print(run.useContext ? "Using left context" : "No context")
-        if let path = args.first { try run.replay(path) } else { run.synthetic() }
-        guard !run.times.isEmpty, run.model.isLoaded, !run.words.isEmpty else {
-            print("Missing resources or no swipe examples")
+        if let path = args.first { try run.replay(path) } else { try run.synthetic(vocabulary: vocabulary) }
+        guard !run.times.isEmpty else {
+            print("No swipe examples")
             exit(2)
         }
         for key in run.scores.keys.sorted() { print("\(key): \(run.scores[key]!.summary)") }
