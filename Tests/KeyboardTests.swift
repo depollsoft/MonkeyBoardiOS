@@ -8008,6 +8008,9 @@ final class ContextualPredictionTests: XCTestCase {
             let points = try taps(context.prefix, toward: context.prefix, on: map)
             XCTAssertNotEqual(engine.correction(for: context, tapPoints: points, keyMap: map), rival, before)
         }
+        // The first word has no earlier edit search to reuse. "Wild" stays in play.
+        let opening = try XCTUnwrap(WordContext(before: "ild", after: "", selected: false, shift: .off))
+        XCTAssertNotEqual(engine.correction(for: opening, tapPoints: try taps("ild", toward: "old", on: map), keyMap: map), "old")
     }
 
     func testNearbySpellingLookupHandlesLengthApostrophesAndLimits() {

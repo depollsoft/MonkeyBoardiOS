@@ -61,6 +61,7 @@ def prepare(folder, conversations=None, stride=20):
             taps.setdefault((key, index), (int(row["timestamp_ms"]), order, point))
 
     words = []
+    misses = []
     skipped = 0
     for key, prompt in sorted(prompts.items()):
         for match in re.finditer("[a-z]+", prompt):
@@ -68,6 +69,12 @@ def prepare(folder, conversations=None, stride=20):
             if None in aligned:
                 skipped += 1
                 continue
+            # Measure each miss before sorting, while taps still match their
+            # letters. Larger offsets are usually alignment errors.
+            for letter, (_, _, (x, y)) in zip(match.group(), aligned):
+                dx, dy = x - centers[letter][0], y - centers[letter][1]
+                if (dx / pitch) ** 2 + (dy / height) ** 2 <= 1.5:
+                    misses.append((dx, dy))
             # Restore time order so the alignment cannot undo a transposition.
             points = [point for _, _, point in sorted(aligned)]
             words.append(dict(before=prompt[:match.start()], target=match.group(),
@@ -75,14 +82,7 @@ def prepare(folder, conversations=None, stride=20):
     if not words:
         raise ValueError("No complete words")
     if conversations:
-        # Borrow only the size and direction of each miss. Larger offsets are
-        # mostly swapped taps, which alignment reports as distant ones.
-        misses = []
-        for word in words:
-            for letter, (x, y) in zip(word["target"], word["points"]):
-                dx, dy = x - centers[letter][0], y - centers[letter][1]
-                if (dx / pitch) ** 2 + (dy / height) ** 2 <= 1.5:
-                    misses.append((dx, dy))
+        # Borrow only the size and direction of each miss.
         rng = random.Random(20261221)
         words, skipped = [], 0
         for before, target in conversation_words(conversations, stride):

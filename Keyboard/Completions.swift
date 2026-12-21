@@ -1869,7 +1869,13 @@ final class Completions {
         }
         // Tap positions can't account for a missed or extra letter. Those
         // spellings compete on the likelihood of the edit instead.
-        let edits = request.singleEditMatches ?? []
+        // First words and valid words get here without an earlier edit search.
+        // Skip that work when the taps already fall short.
+        guard best.score > threshold else { return nil }
+        let edits = request.singleEditMatches ?? Self.scoredCandidates(
+            for: typed, ranks: SwipeLexicon.shared.commonWords, checkerGuesses: [], tapPoints: tapPoints, keyMap: keyMap,
+            surrounding: surrounding, contextModel: contextModel, prediction: prediction, alternatives: true)
+        request.singleEditMatches = edits
         if let rival = edits.first(where: { $0.word.utf8.count != typed.utf8.count }) {
             threshold = max(threshold, rival.likelihood + 1.5)
         }

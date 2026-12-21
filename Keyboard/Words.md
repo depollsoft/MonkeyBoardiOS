@@ -119,7 +119,7 @@ Scripts/benchmark-predictions.sh "$data/replay.json" --recorded
 
 The converter uses only English phrase trials. For each intended letter it takes the first aligned tap, including attempts later deleted, skips incomplete words and restores time order. The nearest letter center in key-width and row-height units supplies the input. The converter discards participant IDs and leaves out the study’s language scores. The engine receives those letters, the recorded coordinates, the study layout and the correct preceding text. The target is used only for segmentation and scoring. All complete words count regardless of vocabulary. The replay isolates letter errors within known word boundaries. It cannot model missing spaces, unaligned extra taps, actual iOS hit testing or errors carried over from earlier words.
 
-The prompts repeat only 80 phrases. To try the same finger errors on more varied text, add `--conversations`. It applies tap offsets drawn at random from the study to every twentieth word of a Topical-Chat split, with the nearest key supplying each letter. It leaves out offsets of more than about 1.2 keys, which are mostly swapped taps, and words with apostrophes. The result has near misses and correct words in realistic proportions. It has no missed or extra taps.
+The prompts repeat only 80 phrases. To try the same finger errors on more varied text, add `--conversations`. It applies tap offsets drawn at random from the study to every twentieth word of a Topical-Chat split, with the nearest key supplying each letter. Offsets are measured from the letter each tap was aligned to. It leaves out offsets of more than about 1.2 keys, which are usually alignment errors, and words with apostrophes. The result has near misses and correct words in realistic proportions. It has no missed or extra taps.
 
 ```bash
 python3 Scripts/prepare-typing-replay.py "$data" --conversations path/to/test_freq.json > "$data/near-misses.json"
@@ -140,8 +140,8 @@ We used the offline messages, `valid_freq` conversations and phone replay for de
 
 | Measure | Trials | Original | Previous | This round |
 | --- | ---: | ---: | ---: | ---: |
-| Single slips corrected | 15,263 | 13,057 (85.55%) | 13,269 (86.94%) | 13,327 (87.32%) |
-| Single slips changed to the wrong word | 15,263 | 97 (0.64%) | 75 (0.49%) | 84 (0.55%) |
+| Single slips corrected | 15,263 | 13,057 (85.55%) | 13,269 (86.94%) | 13,314 (87.23%) |
+| Single slips changed to the wrong word | 15,263 | 97 (0.64%) | 75 (0.49%) | 78 (0.51%) |
 | Intended correction in the strip | 15,263 | 15,024 (98.43%) | 15,043 (98.56%) | 15,041 (98.55%) |
 | Two-letter boundary slips corrected | 3,601 | 0 (0.00%) | 1,639 (45.52%) | 2,841 (78.89%) |
 | Two-letter slips changed to the wrong word | 3,601 | 57 (1.58%) | 40 (1.11%) | 41 (1.14%) |
@@ -154,27 +154,27 @@ We used the offline messages, `valid_freq` conversations and phone replay for de
 | Next word shown | 22,667 | 9,010 (39.75%) | 9,088 (40.09%) | 9,088 (40.09%) |
 | Completion after one letter | 21,211 | 13,521 (63.75%) | 13,536 (63.82%) | 13,536 (63.82%) |
 | Completion after two letters | 17,539 | 13,639 (77.76%) | 13,662 (77.89%) | 13,647 (77.81%) |
-| Completion after three letters | 12,770 | 11,042 (86.47%) | 11,047 (86.51%) | 11,042 (86.47%) |
+| Completion after three letters | 12,770 | 11,042 (86.47%) | 11,047 (86.51%) | 11,046 (86.50%) |
 | Completion after four letters | 4,510 | 3,813 (84.55%) | 3,826 (84.83%) | 3,826 (84.83%) |
 | Completion after a swap in four letters | 4,510 | 3,666 (81.29%) | 3,665 (81.26%) | 3,665 (81.26%) |
 | Varied prefix errors, first choice | 4,701 | 2,145 (45.63%) | 2,560 (54.46%) | 2,548 (54.20%) |
 | Varied prefix errors, either choice | 4,701 | 2,940 (62.54%) | 3,564 (75.81%) | 3,564 (75.81%) |
 | Dropped letter in prefix, either choice | 962 | 187 (19.44%) | 561 (58.32%) | 561 (58.32%) |
-| Potential taps saved on clean words | 113,477 | 55,888 (49.25%) | 56,083 (49.42%) | 56,066 (49.41%) |
+| Potential taps saved on clean words | 113,477 | 55,888 (49.25%) | 56,083 (49.42%) | 56,070 (49.41%) |
 
-These simulated errors mostly put a tap well inside the wrong key, or add and remove taps, so tap positions say little about them. Two-letter boundary slips are the exception and gained the most. Wrong replacements rose by nine on single slips and six on double slips. After two letters the intended word is first 121 fewer times out of 17,539, because the bar shows the correction Space would make before a completion.
+These simulated errors mostly put a tap well inside the wrong key, or add and remove taps, so tap positions say little about them. Two-letter boundary slips are the exception and gained the most. Wrong replacements rose by three on single slips and six on double slips. After two letters the intended word is first 121 fewer times out of 17,539, because the bar shows the correction Space would make before a completion.
 
 #### Near misses in conversations
 
-These are the same two splits with recorded tap offsets, prepared with `--conversations`. The weights and thresholds were fixed before the final run. An earlier candidate was also measured on these splits, and its extra wrong replacements on single slips led to the rule about missed letters. We tuned that rule on `valid_freq`. The offsets come from the study that shaped the tap costs, so the errors resemble the development data even though the text does not.
+These are the same two splits with recorded tap offsets, prepared with `--conversations`. The weights and thresholds were fixed before the final run. An earlier candidate was also measured on these splits, and its extra wrong replacements on single slips led to the rule about missed letters. We tuned that rule on `valid_freq`. Code review later extended it to first words and valid words and corrected how offsets are measured, so both builds were rerun. The offsets come from the study that shaped the tap costs, so the errors resemble the development data even though the text does not.
 
 | Measure | Trials | Previous | This round |
 | --- | ---: | ---: | ---: |
-| Errors corrected on Space | 5,043 | 3,768 (74.72%) | 4,497 (89.17%) |
-| Wrong replacements | 5,043 | 92 (1.82%) | 77 (1.53%) |
-| Intended correction in the strip | 5,043 | 4,520 (89.63%) | 4,751 (94.21%) |
-| Correct spellings changed | 17,132 | 80 (0.47%) | 85 (0.50%) |
-| Unlisted words changed | 2,038 | 566 (27.77%) | 582 (28.56%) |
+| Errors corrected on Space | 4,948 | 3,695 (74.68%) | 4,411 (89.15%) |
+| Wrong replacements | 4,948 | 77 (1.56%) | 60 (1.21%) |
+| Intended correction in the strip | 4,948 | 4,426 (89.45%) | 4,648 (93.94%) |
+| Correct spellings changed | 17,227 | 79 (0.46%) | 84 (0.49%) |
+| Unlisted words changed | 2,036 | 537 (26.38%) | 549 (26.96%) |
 
 The last row is a separate stress test of every word of three or more letters missing from English.txt, up to twice each, when the taps produced it exactly. Many are misspellings in the source, such as “accomodate”. The rest are names and slang typed in lowercase.
 
@@ -184,13 +184,13 @@ The replay includes 6,704 complete words and skips 144 with missing taps. The sa
 
 | Measure | Trials | Original | Previous | This round |
 | --- | ---: | ---: | ---: | ---: |
-| Errors corrected on Space | 1,343 | 852 | 987 | 1,188 |
-| Wrong replacements | 1,343 | 20 | 19 | 12 |
+| Errors corrected on Space | 1,343 | 852 | 987 | 1,187 |
+| Wrong replacements | 1,343 | 20 | 19 | 13 |
 | Correct spellings changed | 5,361 | 0 | 0 | 0 |
 | Intended correction in the strip | 1,343 | 1,109 | 1,198 | 1,285 |
 | Intended completion after four taps | 2,536 | 1,739 | 1,802 | 1,796 |
 | Same measure with an error in those four taps | 382 | 174 | 238 | 233 |
-| Potential taps saved | 35,698 | 13,202 | 13,608 | 13,580 |
+| Potential taps saved | 35,698 | 13,202 | 13,608 | 13,598 |
 
 #### Timing
 
@@ -198,8 +198,8 @@ We alternated builds for three runs each on the 50 offline messages with simulat
 
 | Engine call | Previous median | This round median | Previous p95 | This round p95 |
 | --- | ---: | ---: | ---: | ---: |
-| Suggestions | 310 µs | 319 µs | 14.15 ms | 14.09 ms |
-| Correction | 25 µs | 169 µs | 2.52 ms | 2.55 ms |
+| Suggestions | 311 µs | 317 µs | 14.15 ms | 14.07 ms |
+| Correction | 25 µs | 168 µs | 2.53 ms | 2.58 ms |
 
 ## Swipe gesture model
 
