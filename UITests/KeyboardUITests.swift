@@ -340,6 +340,19 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("I want to go. I want tp ")
     }
 
+    func testDoubleSlipCorrectionAndUndo() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("i made a misatkee")
+        let correction = kb.app.buttons["Insert mistake"]
+        XCTAssertTrue(waitFor(correction))
+        kb.tapKey("space")
+        kb.assertEditor("I made a mistake ")
+        kb.tapKey("delete")
+        kb.assertEditor("I made a misatkee")
+        kb.tapKey("space")
+        kb.assertEditor("I made a misatkee ")
+    }
+
     func testCompleteThenPunctuate() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app

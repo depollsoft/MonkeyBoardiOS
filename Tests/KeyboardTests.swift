@@ -7727,9 +7727,7 @@ final class ContextualPredictionTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testCompletionsInLongerMessagesWithAndWithoutTaps() throws {
-        let engine = Completions()
+    private func tapMap() -> KeyboardKeyMap {
         var keys = [(Character, CGPoint)]()
         for (row, letters) in ["qwertyuiop", "asdfghjkl", "zxcvbnm"].enumerated() {
             for (column, ch) in letters.enumerated() {
@@ -7737,7 +7735,144 @@ final class ContextualPredictionTests: XCTestCase {
                 keys.append((ch, CGPoint(x: 39 * x, y: 45 * Double(row))))
             }
         }
-        let map = KeyboardKeyMap(pitch: 39, rowHeight: 45, keys: keys)
+        return KeyboardKeyMap(pitch: 39, rowHeight: 45, keys: keys)
+    }
+
+    // Each off-center touch stays on the key that generated the text.
+    private func taps(_ input: String, toward target: String, on map: KeyboardKeyMap) throws -> [CGPoint] {
+        XCTAssertEqual(input.count, target.count)
+        return try zip(input, target).map { letter, adjacent in
+            let start = try XCTUnwrap(map.centers[letter]?.first)
+            let end = try XCTUnwrap(map.centers[adjacent]?.first)
+            return CGPoint(x: start.x + 0.45 * (end.x - start.x), y: start.y + 0.45 * (end.y - start.y))
+        }
+    }
+
+    @MainActor
+    func testTwoBorderTapsCorrectOnlyWithPhysicalEvidence() throws {
+        let map = tapMap()
+        let engine = Completions()
+        for (before, target) in [("See you ypmorrow", "tomorrow"), ("Please send me the addreaa", "address"),
+                                 ("Let's have brrakfaet", "breakfast")] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let edge = try taps(context.prefix, toward: target, on: map)
+            let center = try taps(context.prefix, toward: context.prefix, on: map)
+            XCTAssertNil(engine.correction(for: context), before)
+            XCTAssertNil(engine.correction(for: context, tapPoints: center, keyMap: map), before)
+            XCTAssertNil(engine.correction(for: context, tapPoints: Array(edge.dropLast()), keyMap: map), before)
+            XCTAssertEqual(engine.correction(for: context, tapPoints: edge, keyMap: map), target, before)
+            for auto in [true, false] {
+                let strip = engine.suggestions(for: context, autoCorrect: auto, tapPoints: edge, keyMap: map)
+                XCTAssertEqual(strip.words.first, context.prefix)
+                XCTAssertTrue(strip.words.dropFirst().contains(target), before)
+                XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, auto ? target : nil, before)
+            }
+        }
+    }
+
+    @MainActor
+    func testShortBoundaryChoicesPreserveRealWordsAndLikelyContractions() throws {
+        let engine = Completions()
+        let map = tapMap()
+        for (text, target, automatic) in [
+            ("I live im", "in", "in"), ("I think im", "in", "I'm"), ("I want yo", "to", nil)
+        ] {
+            let context = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            let points = try taps(context.prefix, toward: target, on: map)
+            let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: points, keyMap: map)
+            XCTAssertTrue(strip.words.dropFirst().contains(target), "\(text) → \(strip.words)")
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, automatic, text)
+            XCTAssertEqual(engine.correction(for: context, tapPoints: points, keyMap: map), automatic, text)
+        }
+        let literal = try XCTUnwrap(WordContext(before: "I live im", after: "", selected: false, shift: .off))
+        XCTAssertEqual(engine.correction(for: literal, tapPoints: try taps("im", toward: "im", on: map), keyMap: map), "I'm")
+    }
+
+    @MainActor
+    func testRepeatedAndSwappedKeysNeedAnUninterruptedTrace() throws {
+        let engine = Completions()
+        let map = tapMap()
+        for (before, target) in [("How was the fflightt", "flight"), ("I made a misatkee", "mistake"),
+                                 ("I was wonedrign", "wondering")] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let points = try taps(context.prefix, toward: context.prefix, on: map)
+            XCTAssertNil(engine.correction(for: context), before)
+            XCTAssertEqual(engine.correction(for: context, tapPoints: points, keyMap: map), target, before)
+            let editing = try XCTUnwrap(WordContext(before: before, after: " today", selected: false, shift: .off))
+            XCTAssertNil(engine.correction(for: editing, tapPoints: points, keyMap: map), before)
+        }
+    }
+
+    @MainActor
+    func testUncommonSpellingsStayLiteralAndOfferTheAlternative() throws {
+        let engine = Completions()
+        let map = tapMap()
+        for (before, alternative) in [("I saw moran", "morgan"), ("Talk to hardison", "harrison"), ("I talked to carola", "carla")] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let points = try taps(context.prefix, toward: context.prefix, on: map)
+            XCTAssertTrue(SwipeLexicon.shared.containsSpelling(context.prefix))
+            XCTAssertNil(engine.correction(for: context, tapPoints: points, keyMap: map), before)
+            let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: points, keyMap: map)
+            XCTAssertEqual(strip.words.first, context.prefix)
+            XCTAssertNil(strip.autoCorrectIndex)
+            XCTAssertTrue(strip.words.dropFirst().contains { $0.lowercased() == alternative }, "\(before) → \(strip.words)")
+        }
+    }
+
+    func testLongerSpellingsUseFrequencyOrderAcrossSwipeBuckets() {
+        let words = SwipeLexicon("waffles\nwaffle\nwaffling\nwaffler\nwaft\n")
+        XCTAssertTrue(words.containsSpelling("waffle"))
+        XCTAssertFalse(words.containsSpelling("waff"))
+        XCTAssertFalse(words.containsSpelling("wafflé"))
+        XCTAssertEqual(words.longerSpellings(for: "waff").prefix(3), ["waffles", "waffle", "waffling"])
+        XCTAssertTrue(words.longerSpellings(for: "waf").isEmpty)
+        XCTAssertFalse(SwipeLexicon("pornography\n").longerSpellings(for: "porn").contains("pornography"))
+    }
+
+    @MainActor
+    func testLongerAndRecentlyMentionedWordsAreAvailableWithoutLearning() throws {
+        let engine = Completions()
+        for (text, target) in [
+            ("Have you read the newsle", "newsletter"), ("I walked up to the crosswa", "crosswalk"),
+            ("I made a cheesecake earlier. I'd love some ch", "cheesecake"),
+            ("I bought some ravioli today. Could you get more rav", "ravioli")
+        ] {
+            let context = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: context, autoCorrect: true)
+            XCTAssertTrue(strip.words.dropFirst().contains(target), "\(text) → \(strip.words)")
+            XCTAssertNotEqual(strip.autoCorrectIndex.map { strip.words[$0] }, target)
+        }
+        // Never turn arbitrary host fragments into new dictionary entries.
+        let unknown = try XCTUnwrap(WordContext(before: "I wrote orgxjla. Can you spell orgx",
+                                                after: "", selected: false, shift: .off))
+        XCTAssertFalse(engine.suggestions(for: unknown).contains("orgxjla"))
+        let newDraft = try XCTUnwrap(WordContext(before: "I'd love some ch", after: "", selected: false, shift: .off))
+        XCTAssertFalse(engine.suggestions(for: newDraft).contains("cheesecake"))
+    }
+
+    @MainActor
+    func testTouchBasedCompletionOnlyAcceptsMatchingExtraLetters() throws {
+        let engine = Completions()
+        let map = tapMap()
+        let context = try XCTUnwrap(WordContext(before: "See you ypm", after: "", selected: false, shift: .off))
+        let edge = try taps("ypm", toward: "tom", on: map)
+        let choices = engine.suggestions(for: context, autoCorrect: true, tapPoints: edge, keyMap: map)
+        XCTAssertTrue(choices.words.dropFirst().contains("tomorrow"), "\(choices.words)")
+        XCTAssertNil(choices.autoCorrectIndex)
+        func matches(_ typed: String, toward target: String) throws -> Bool {
+            let points = try taps(typed, toward: target, on: map)
+            return Completions.matchesTypedPrefix("tomorrow", typed: typed, extending: "ypm", tapPoints: points, keyMap: map)
+        }
+        XCTAssertTrue(try matches("ypmor", toward: "tomor"))
+        XCTAssertFalse(try matches("ypmor", toward: "ypmor"))
+        XCTAssertFalse(try matches("ypmox", toward: "tomor"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "ypmor", extending: "ypm"))
+    }
+
+    @MainActor
+    func testCompletionsInLongerMessagesWithAndWithoutTaps() throws {
+        let engine = Completions()
+        let map = tapMap()
         for (text, word) in [
             ("After our appointment I was wondering if y", "you"),
             ("When can we get coffee togthr", "together"),
@@ -8513,6 +8648,34 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "I forgot my headphines")
         try tap(.space)
         XCTAssertEqual(host.beforeCursor, "I forgot my headphines ")
+    }
+
+    @MainActor
+    func testVisibleTouchRepairSurvivesOneMoreMatchingTap() async throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "A cup of "
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func press(_ letter: String, toward other: String) throws {
+            let button = try XCTUnwrap(buttons.first { $0.key == .text(letter) })
+            let neighbor = try XCTUnwrap(buttons.first { $0.key == .text(other) })
+            let cap = button.capFrameInSuperview
+            let x = cap.midX + (neighbor.capFrameInSuperview.midX - cap.midX) * 0.45
+            button.onPress?(button.key, CGPoint(x: x, y: cap.midY))
+        }
+        try press("x", toward: "c")
+        try press("i", toward: "o")
+        try press("f", toward: "f")
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        await bar.pendingUpdate()
+        let coffee = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "coffee" })
+        try press("f", toward: "f")
+        XCTAssertEqual(host.beforeCursor, "A cup of xiff")
+        coffee.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "A cup of coffee ")
     }
 
     @MainActor
