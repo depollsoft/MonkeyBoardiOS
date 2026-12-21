@@ -274,8 +274,10 @@ final class EnglishPredictor: Sendable {
             }
             let frequency = logFrequency(lower, rank: rank)
             let neural = logProbabilities(for: lower)?.context ?? (frequency - 1.2)
-            let mixture = log(0.65 * exp(neural) + 0.35 * exp(phraseLogProbability))
-            return mixture + 0.04 * frequency + 0.04 * evidence + specificity
+            // Favor sentence context for short continuations. The
+            // phrase component can still surface a strong local match.
+            let mixture = log(0.80 * exp(neural) + 0.20 * exp(phraseLogProbability))
+            return mixture + 0.02 * frequency + 0.04 * evidence + specificity
         }
 
         func mostLikely(prefix: String = "", limit: Int) -> [String] {
