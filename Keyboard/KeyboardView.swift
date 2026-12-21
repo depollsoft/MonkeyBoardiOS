@@ -149,10 +149,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let clipboard: ClipboardHistory
     private let pasteboard: () -> UIPasteboard
     private let pasteChangeCount: () -> Int
+    private let pasteHasImageOnly: () -> Bool
     private let pasteMonitorInterval: Duration
+    private let pasteHintDuration: Duration
     private var clipboardActive = false
     private var skipSheetCopy = false
     private var lastPasteChangeCount: Int?
+    private var hasImageOnlyClipboard = false
     private var pasteMonitorTask: Task<Void, Never>?
     private var clipboardContext: (documentID: UUID?, allowed: Bool)?
     private var toolDocumentID: UUID?
@@ -238,11 +241,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
          clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
          pasteboard: @escaping () -> UIPasteboard = { .general },
          pasteChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
+         pasteHasImageOnly: @escaping () -> Bool = {
+             let board = UIPasteboard.general
+             return board.hasImages && !board.contains(pasteboardTypes: KeyButton.pasteAcceptableTypeIdentifiers)
+         },
          pasteMonitorInterval: Duration = .milliseconds(600),
+         pasteHintDuration: Duration = .seconds(3.2),
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
         self.pasteboard = pasteboard
         self.pasteChangeCount = pasteChangeCount
+        self.pasteHasImageOnly = pasteHasImageOnly
         self.pasteMonitorInterval = pasteMonitorInterval
+        self.pasteHintDuration = pasteHintDuration
         self.clipboard = clipboard
         self.dictation = dictation
         self.loadPreferences = loadPreferences
@@ -627,14 +637,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 if isNew {
                     if placement.key == .globe { host?.configureGlobe(button) }
                     if placement.key == .paste {
-                        button.refreshPasteControl(allowsPaste: allowsPaste, rebuildControl: false)
                         if allowsPaste {
                             lastPasteChangeCount = pasteChangeCount()
+                            hasImageOnlyClipboard = pasteHasImageOnly()
+                        } else {
+                            hasImageOnlyClipboard = false
                         }
+                        button.refreshPasteControl(
+                            allowsPaste: allowsPaste,
+                            hasImageOnlyClipboard: hasImageOnlyClipboard,
+                            rebuildControl: false
+                        )
                     }
                     addSubview(button)
                 } else if placement.key == .paste {
-                    button.refreshPasteControl(allowsPaste: allowsPaste, rebuildControl: false)
+                    button.refreshPasteControl(
+                        allowsPaste: allowsPaste,
+                        hasImageOnlyClipboard: hasImageOnlyClipboard,
+                        rebuildControl: false
+                    )
                 }
                 return button
             }
@@ -1457,6 +1478,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         correction = nil
         keepSpellingContext = nil
         setNeedsLayout()
+        suggestions.clearHint()
         refreshPasteButton(force: true)
         sync(cursorMoved: true)
         refreshKeys()
@@ -2070,6 +2092,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if key == .paste {
             if !allowsPaste {
                 showPasteHelp()
+            } else if pasteHasImageOnly() {
+                hasImageOnlyClipboard = true
+                showPasteImageHint()
+            } else {
+                refreshPasteButton(force: true)
             }
             return
         }
@@ -2341,6 +2368,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             $0.cancelAllTracking()
             $0.isHidden = true
         }
+        suggestions.clearHint()
         suggestions.isHidden = true
         toolbarButtons.forEach { $0.isHidden = true }
         let layout = makeLayout()
@@ -2398,11 +2426,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let pasteTracking = shouldRebuild && buttons.contains { $0.key == .paste && $0.pasteControl?.isTracking == true }
         if !permitted {
             lastPasteChangeCount = nil
+            hasImageOnlyClipboard = false
         } else if !pasteTracking {
+            if force || changed || lastPasteChangeCount == nil {
+                hasImageOnlyClipboard = pasteHasImageOnly()
+            }
             lastPasteChangeCount = currentCount
         }
         for button in buttons where button.key == .paste {
-            button.refreshPasteControl(allowsPaste: permitted, rebuildControl: shouldRebuild)
+            button.refreshPasteControl(
+                allowsPaste: permitted,
+                hasImageOnlyClipboard: hasImageOnlyClipboard,
+                rebuildControl: shouldRebuild
+            )
         }
         if permitted && clipboardActive && window != nil {
             startPasteMonitorIfNeeded()
@@ -2425,8 +2461,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                         continue
                     }
                     self.lastPasteChangeCount = current
+                    self.hasImageOnlyClipboard = self.pasteHasImageOnly()
                     for button in self.buttons where button.key == .paste {
-                        button.refreshPasteControl(allowsPaste: true, rebuildControl: true)
+                        button.refreshPasteControl(
+                            allowsPaste: true,
+                            hasImageOnlyClipboard: self.hasImageOnlyClipboard,
+                            rebuildControl: true
+                        )
                     }
                 }
             }
@@ -2666,6 +2707,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if window == nil {
             stopPasteMonitor()
             lastPasteChangeCount = nil
+            hasImageOnlyClipboard = false
             dismissPanel()
             suggestions.update(nil)
             resetStrokes()
@@ -3035,6 +3077,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     }
                 }
                 self.sync(cursorMoved: true)
+            }
+        }
+    }
+
+    private func showPasteImageHint() {
+        suggestions.showHint(
+            "Tap text field to paste images",
+            announcement: "Tap the text field and choose Paste to paste images.",
+            duration: pasteHintDuration
+        ) { [weak self] in
+            guard let self else { return }
+            if let activeSwipe = self.currentSwipe {
+                self.showAlternatives(activeSwipe)
+            } else if self.dictationInsertion != nil {
+                self.showDictationPostActions()
+            } else if self.host != nil {
+                let context = self.wordContext
+                self.suggestions.update(context, autoCorrect: self.canAutoCorrect,
+                                        tapPoints: self.activeTapPoints(for: context), keyMap: self.keyMap)
             }
         }
     }

@@ -9406,7 +9406,11 @@ final class KeyboardToolsTests: XCTestCase {
         let host = MockKeyboardHost()
         host.isPreview = false
         host.hasFullAccess = true
-        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            pasteHasImageOnly: { false }
+        )
         keyboard.host = host
         keyboard.layoutIfNeeded()
 
@@ -9459,6 +9463,99 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === restoredControl)
     }
 
+    @MainActor
+    func testPasteImageOnlyClipboardShowsTransientSuggestionBarHint() async throws {
+        var fakeChangeCount = 1
+        var fakeImageOnly = false
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = true
+        host.beforeCursor = "Hel"
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            pasteChangeCount: { fakeChangeCount },
+            pasteHasImageOnly: { fakeImageOnly },
+            pasteHintDuration: .milliseconds(80)
+        )
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        keyboard.sync()
+        await bar.pendingUpdate()
+        XCTAssertFalse(bar.visibleButtons.isEmpty)
+
+        let pasteButton = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let pasteControl = try XCTUnwrap(pasteButton.pasteControl)
+        let pasteCenter = CGPoint(x: pasteButton.frame.midX, y: pasteButton.frame.midY)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteControl)
+
+        // Switching to an image-only clipboard keeps Paste dimmed and routes taps/VoiceOver to KeyButton.
+        fakeImageOnly = true
+        fakeChangeCount = 2
+        keyboard.sync(cursorMoved: true)
+        await bar.pendingUpdate()
+        XCTAssertFalse(pasteControl.isEnabled)
+        XCTAssertNil(pasteControl.target)
+        XCTAssertFalse(pasteControl.isUserInteractionEnabled)
+        XCTAssertTrue(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(pasteButton.preferredToolbarHitTarget === pasteButton)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === pasteButton)
+
+        // Tapping Paste shows a non-blocking hint in the suggestion bar instead of hiding the keyboard.
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertFalse(pasteButton.isHidden)
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+
+        // After the transient duration, the hint clears and restores suggestions.
+        try await Task.sleep(for: .milliseconds(160))
+        await bar.pendingUpdate()
+        XCTAssertNil(bar.activeHint)
+        XCTAssertFalse(bar.visibleButtons.isEmpty)
+
+        // Typing/updating suggestions clears an active hint immediately.
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        host.beforeCursor = "Hell"
+        keyboard.sync()
+        XCTAssertNil(bar.activeHint)
+        await bar.pendingUpdate()
+        XCTAssertFalse(bar.visibleButtons.isEmpty)
+
+        // When no suggestions were visible before the hint, dismissing the hint must not resurrect stale slots.
+        host.allowsCorrection = false
+        keyboard.sync(cursorMoved: true)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertNil(bar.activeHint)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+
+        // Preserving showingSwipe across a hint ensures startEditing() clears stale dictation actions
+        // even in a field where corrections are disabled (context stays nil).
+        bar.showDictationActions([("Undo", "Undo dictation")]) { _ in }
+        XCTAssertEqual(bar.visibleButtons.count, 1)
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        keyboard.startEditing()
+        XCTAssertNil(bar.activeHint)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+
+        // Copying text again restores UIPasteControl ownership immediately.
+        fakeImageOnly = false
+        fakeChangeCount = 3
+        keyboard.sync(cursorMoved: true)
+        let restoredControl = try XCTUnwrap(pasteButton.pasteControl)
+        XCTAssertTrue(restoredControl.isEnabled)
+        XCTAssertTrue(restoredControl.target === pasteButton)
+        XCTAssertTrue(restoredControl.isUserInteractionEnabled)
+        XCTAssertFalse(pasteButton.isAccessibilityElement)
+        XCTAssertTrue(keyboard.hitTest(pasteCenter, with: nil) === restoredControl)
+    }
+
     #if !targetEnvironment(macCatalyst)
     @MainActor
     func testPasteControlRefreshesOnExternalChangeCountActivationAndFullAccess() async throws {
@@ -9471,6 +9568,7 @@ final class KeyboardToolsTests: XCTestCase {
             frame: window.bounds,
             userDictionary: .shared,
             pasteChangeCount: { fakeChangeCount },
+            pasteHasImageOnly: { false },
             pasteMonitorInterval: .milliseconds(30)
         )
         keyboard.host = host
