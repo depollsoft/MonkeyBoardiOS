@@ -9534,6 +9534,16 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertNil(bar.activeHint)
         XCTAssertTrue(bar.visibleButtons.isEmpty)
 
+        // Preserving showingSwipe across a hint ensures startEditing() clears stale dictation actions
+        // even in a field where corrections are disabled (context stays nil).
+        bar.showDictationActions([("Undo", "Undo dictation")]) { _ in }
+        XCTAssertEqual(bar.visibleButtons.count, 1)
+        _ = pasteButton.accessibilityActivate()
+        XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
+        keyboard.startEditing()
+        XCTAssertNil(bar.activeHint)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+
         // Copying text again restores UIPasteControl ownership immediately.
         fakeImageOnly = false
         fakeChangeCount = 3

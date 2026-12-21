@@ -2282,7 +2282,6 @@ final class SuggestionBar: UIView {
         }
         pendingDisplay = nil
         cancelActiveTracking()
-        showingSwipe = false
         activeHint = text
         hintLabel.text = text
         hintLabel.isHidden = false
