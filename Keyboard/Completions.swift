@@ -75,6 +75,14 @@ struct WordContext: Equatable {
     let atEnd: Bool
     let canCorrect: Bool
     let shift: TypingState.Shift
+    let history: [String]
+    let timeSuggestions: [String]
+
+    // Use the local pair only for a validated time or duration. An amount
+    // like "tickets start at $7" needs the surrounding sentence.
+    var predictionHistory: [String] {
+        timeSuggestions.isEmpty ? history : Array(history.suffix(2))
+    }
     // Shared only by snapshots connected by this keyboard's own taps.
     var completionRunID: UUID?
 
@@ -105,6 +113,8 @@ struct WordContext: Equatable {
             .prefix(while: Self.wordCharacter).reversed()).lowercased()
         let beforePrefix = String(fullBefore.dropLast(fragment.count))
         surrounding = SurroundingContext.extract(before: beforePrefix, after: after)
+        history = EnglishPredictor.history(in: beforePrefix)
+        timeSuggestions = EnglishPredictor.timeSuggestions(in: beforePrefix, history: history)
         atEnd = after?.isEmpty != false
         canCorrect = atEnd || after?.first?.isWhitespace == true
         self.shift = shift
@@ -223,7 +233,7 @@ final class Completions {
     /// an extended typed prefix during suggestion-bar debounce, including split-part substitutions,
     /// apostrophe normalization, and bottom-row space separators.
     static func matchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil) -> Bool {
-        let lowerCompletion = completion.replacingOccurrences(of: "’", with: "'").lowercased()
+        let lowerCompletion = SwipeLexicon.lexicalKey(completion.replacingOccurrences(of: "’", with: "'"))
         let lowerTyped = typed.replacingOccurrences(of: "’", with: "'").lowercased()
         // Only the proposed spelling may supply missing apostrophes. Consume
         // every apostrophe the person actually typed at its original position.
@@ -293,7 +303,8 @@ final class Completions {
         "rgb", "csv", "tsv", "yml", "env", "uid", "pid", "tty", "pty", "pwd", "cwd", "dir",
         "tmp", "var", "opt", "bin", "lib", "src", "doc", "log", "err", "ack", "eof", "nan",
         "nil", "int", "str", "vec", "ptr", "ref", "mut", "pub", "def", "idk", "imo", "tbh",
-        "fyi", "brb", "afk", "wip", "ngl", "pto", "sus"
+        "fyi", "brb", "afk", "wip", "ngl", "pto", "sus", "irl", "pls", "plz", "thx",
+        "gif", "ppl", "nvm", "omw", "tmr", "rly", "btw", "lol", "omg", "lmk", "hmu", "smh"
     ]
 
     private static let digitNeighbors: [Character: [Character]] = [
@@ -340,7 +351,72 @@ final class Completions {
         correction(for: context, tapPoints: nil, keyMap: nil)
     }
 
+    /// One evaluation of one cursor snapshot. Space and the visible
+    /// suggestions share the same decision, including the relatively
+    /// expensive iOS dictionary lookup. Never retained between requests.
+    @MainActor
+    private final class Request {
+        let engine: Completions
+        let context: WordContext
+        let lower: String
+        lazy var prediction = Completions.prediction(for: context, model: engine.contextModel)
+        lazy var guesses = engine.checkedGuesses(for: lower)
+        lazy var prefixRepairs: [(word: String, cost: Double)] = {
+            let lexicon = SwipeLexicon.shared
+            let matches = lexicon.typoCompletions(for: lower, limit: 96) {
+                Completions.prefixTypoCost(lower, $0)
+            }
+            return matches + lexicon.initialSwapCompletions(for: lower, limit: 16).map { ($0, 0.30) }
+        }()
+        var singleEditMatches: [SpellingMatch]?
+        var manualChoices = [String]()
+        // Wider matches can veto a weak automatic choice but are only
+        // offered for an explicit tap. Search once per misspelled word.
+        lazy var twoSlipMatches: [(word: String, score: Double)] = {
+            guard (5...18).contains(lower.count), let prediction else { return [] }
+            let lexicon = SwipeLexicon.shared
+            let bytes = Array(lower.utf8)
+            var result = [(word: String, score: Double)]()
+            lexicon.forEachSimilarSpelling(to: lower) { word in
+                guard let cost = Completions.twoSlipCost(bytes, word) else { return }
+                let fit = self.engine.contextModel.contextualFit(for: word, in: self.context.surrounding)
+                let language = prediction.languageScore(word, rank: lexicon.commonWords[word], fit: fit)
+                result.append((word, language - 1.8 * cost))
+            }
+            return result.sorted { $0.score > $1.score }
+        }()
+
+        init(_ engine: Completions, _ context: WordContext) {
+            self.engine = engine
+            self.context = context
+            self.lower = context.prefix.lowercased()
+        }
+    }
+
+    private nonisolated static func prediction(for context: WordContext, model: ContextLanguageModel)
+        -> EnglishPredictor.Prediction? {
+        let surrounding = context.surrounding
+        guard model.isLoaded, surrounding.next1 == nil, !surrounding.beforeClauseBreak,
+              let predictor = SwipeLexicon.shared.predictor else { return nil }
+        // The phrase model skips non-ASCII names. Earlier words still
+        // provide a useful history to the sentence model after "Zoë".
+        if context.history.count <= 1,
+           surrounding.previous1 == nil || !context.history.contains(where: predictor.recognizes) {
+            guard context.prefix.count >= 3,
+                  SwipeLexicon.shared.commonWords[context.prefix.lowercased()] == nil else { return nil }
+            return predictor.unconditioned
+        }
+        if context.prefix.count < 3, context.history.count <= 2,
+           let second = surrounding.previous2, !predictor.recognizes(second) { return nil }
+        return predictor.predict(history: context.predictionHistory)
+    }
+
     func correction(for context: WordContext, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
+        correction(for: Request(self, context), tapPoints: tapPoints, keyMap: keyMap)
+    }
+
+    private func correction(for request: Request, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
+        let context = request.context
         let word = context.prefix
         guard context.canCorrect else { return nil }
         if word == "i" { return "I" }
@@ -369,7 +445,7 @@ final class Completions {
         }
         guard (2...28).contains(word.count),
               word.dropFirst().allSatisfy({ $0.isLowercase || ($0.isASCII && $0.isNumber) }) else { return nil }
-        let lower = word.lowercased()
+        let lower = request.lower
         if userDictionary.contains(lower) { return nil }
         let activeTaps = tapPoints?.count == lower.count ? tapPoints : nil
         if word.contains(where: \.isNumber) {
@@ -386,8 +462,14 @@ final class Completions {
             let styled = context.styled(replacement)
             return styled == word ? nil : styled
         }
-        if Self.contractionPrefixes[lower] != nil { return nil }
-        if let capitalized = capitalizationFix(for: word) {
+        if Self.contractionPrefixes[lower] != nil || Self.openingPronoun(lower, in: context.surrounding) != nil {
+            return nil
+        }
+        if let capitalized = capitalizationFix(for: word, request: request) {
+            if let alternative = nameAlternative(for: request) {
+                request.manualChoices = [alternative, capitalized]
+                return nil
+            }
             let styled = context.styled(capitalized)
             return styled == word ? nil : styled
         }
@@ -403,8 +485,15 @@ final class Completions {
         }
         guard lower.count > 2 else { return nil }
         guard lower.count > 3 || word == lower || context.surrounding.atSentenceStart else { return nil }
-        guard let best = bestSpellingFix(for: lower, ranks: ranks, tapPoints: activeTaps,
-                                         keyMap: keyMap, surrounding: context.surrounding) else { return nil }
+        guard let best = bestSpellingFix(for: request, ranks: ranks, tapPoints: activeTaps, keyMap: keyMap)
+        else { return nil }
+        // Outside a sentence opening a capital is deliberate. An
+        // unfamiliar name such as Aldo should never become "Also" on
+        // Space. Still offer the spelling so "Jhon" can be fixed by tap.
+        if word != lower, !context.surrounding.atSentenceStart, !userDictionary.contains(best) {
+            request.manualChoices = [best]
+            return nil
+        }
         let styled = context.styled(best)
         return styled == word ? nil : styled
     }
@@ -432,17 +521,43 @@ final class Completions {
         "so", "then", "now", "please", "maybe", "anyway", "and", "but", "cool", "well"
     ]
 
-    // Wait for the next word when a literal reading is plausible. Only these
-    // clause-opening pairs can revise text already followed by a space. In
-    // particular, "Were you", "Well done" and "Its own" stay as typed.
+    // These forms can be ordinary nouns or one edit away from a real
+    // word. Only offer the pronoun at the start of a clause, and never
+    // turn a partial word such as "hel" into a contraction prefix.
+    private static let openingPronouns = [
+        "hell": "he'll", "shell": "she'll", "hed": "he'd", "shed": "she'd", "itd": "it'd"
+    ]
+
+    private static func openingPronoun(_ lower: String, in context: SurroundingContext) -> String? {
+        guard context.atSentenceStart || context.afterClauseBreak else { return nil }
+        return openingPronouns[lower]
+    }
+
+    private static let futureVerbs: Set<String> = [
+        "be", "see", "get", "take", "call", "send", "text", "try", "let", "do", "go", "check"
+    ]
+    private static let preferenceVerbs: Set<String> = ["like", "love", "rather", "appreciate", "prefer"]
+
+    // Wait for the next word when a literal reading is plausible.
+    // "Were you", "Well done" and "Its own" stay as typed.
     private static let openingContractions: [String: Set<String>] = [
-        "ill": ["be", "see", "get", "take", "call", "send", "text", "try", "let", "do", "go", "check"],
-        "id": ["like", "love", "rather", "appreciate", "prefer"],
+        "ill": futureVerbs, "hell": ["be", "see", "call", "text", "let"],
+        "shell": ["be", "see", "call", "text", "let"],
+        "id": preferenceVerbs, "hed": preferenceVerbs, "shed": preferenceVerbs,
+        "itd": ["be", "make", "take", "help", "cost"],
         "its": ["a", "an", "the", "not", "been", "going", "raining", "snowing", "just", "too", "so"],
         "well": ["be", "see", "have", "get", "meet", "find", "figure"],
         "were": ["going", "almost", "ready", "trying", "getting", "looking", "working", "leaving"],
         "wed": ["like", "love", "rather", "better"]
     ]
+
+    // "I think its" alone could introduce either "its owner" or "it's
+    // a ...". Revisit the spelling only with a clear following word.
+    private static func permitsDeferredContraction(_ word: String, in context: SurroundingContext) -> Bool {
+        if context.atSentenceStart || context.afterClauseBreak { return true }
+        guard word == "its", let lead = context.previous1 else { return false }
+        return ["think", "thought", "believe", "know", "if", "whether", "because", "sure"].contains(lead)
+    }
 
     func precedingContraction(before: String, current: WordContext) -> WordContext.PhraseCorrection? {
         guard current.atEnd, let previous = current.surrounding.previous1,
@@ -453,15 +568,17 @@ final class Completions {
               let prior = WordContext(before: String(left.dropLast()), after: " " + current.prefix,
                                       selected: false, shift: .off),
               prior.prefix.lowercased() == previous, prior.prefix.dropFirst().allSatisfy(\.isLowercase),
-              prior.surrounding.atSentenceStart || prior.surrounding.afterClauseBreak,
+              Self.permitsDeferredContraction(previous, in: prior.surrounding),
               let fixed = contractionFix(for: previous, in: prior) else { return nil }
         let suffix = " " + current.prefix
         return WordContext.PhraseCorrection(original: prior.prefix + suffix, replacement: prior.styled(fixed) + suffix)
     }
 
     private func contractionFix(for lower: String, in context: WordContext) -> String? {
-        guard let contraction = suggestedContractions[lower] else { return nil }
         let surrounding = context.surrounding
+        guard let contraction = suggestedContractions[lower] ?? Self.openingPronoun(lower, in: surrounding) else {
+            return nil
+        }
         let opening = surrounding.atSentenceStart || surrounding.afterClauseBreak
         guard context.prefix == lower || opening else { return nil }
         if lower == "lets" {
@@ -471,15 +588,27 @@ final class Completions {
                 return nil
             }
             if opening { return contraction }
-            // "Sure lets" can open a request, but "this sure lets" needs the verb.
-            guard surrounding.previous2 == nil, let lead = surrounding.previous1,
-                  Self.invitationLeads.contains(lead) else { return nil }
+            // A whole preamble such as "okay then" can introduce a
+            // request. Matching a suffix would also change "this sure lets".
+            // A comma does not erase a subject in a coordinated clause
+            // ("the app syncs, and now lets you export").
+            let lead = context.history.filter { $0 != "<comma>" }
+            if lead == ["all", "right"] || lead == ["of", "course"] { return contraction }
+            guard (1...2).contains(lead.count), lead.allSatisfy(Self.invitationLeads.contains)
+            else { return nil }
             return contraction
         }
         guard !surrounding.recentWords.contains(lower) else { return nil }
-        if opening, let next = surrounding.next1, Self.openingContractions[lower]?.contains(next) == true {
-            return contraction
+        if Self.permitsDeferredContraction(lower, in: surrounding) {
+            if let next = surrounding.next1, Self.openingContractions[lower]?.contains(next) == true {
+                return contraction
+            }
+            if Self.openingPronouns[lower] != nil || (lower == "its" && !opening) { return nil }
         }
+        // A quantity modifying a possessive ("twice its size") can
+        // otherwise be mistaken for the start of another sentence.
+        if lower == "its", !opening, let previous = surrounding.previous1,
+           ["twice", "half", "double", "times"].contains(previous) { return nil }
         guard contextModel.isLoaded, surrounding.hasNeighborWords else { return nil }
         let literalFit = contextModel.contextualFit(for: lower, in: surrounding)
         let contractionFit = contextModel.contextualFit(for: contraction, in: surrounding)
@@ -559,6 +688,10 @@ final class Completions {
     /// Returns the canonical capitalized form of a word when it differs from the input
     /// (e.g. "i" -> "I", "i'm" -> "I'm", "monday" -> "Monday", "iphone" -> "iPhone").
     func capitalizationFix(for word: String) -> String? {
+        capitalizationFix(for: word, request: nil)
+    }
+
+    private func capitalizationFix(for word: String, request: Request?) -> String? {
         guard !word.isEmpty, word.count <= 24 else { return nil }
         if word == "i" { return "I" }
         if let splitIndex = word.firstIndex(where: { $0 == "'" || $0 == "’" }) {
@@ -585,7 +718,7 @@ final class Completions {
             return canonical == word ? nil : canonical
         }
         guard word == lower else { return nil }
-        return dictionaryCapitalization(for: lower)
+        return dictionaryCapitalization(for: lower, request: request)
     }
 
     /// Returns the canonical capitalized form for an already-lowercase word (used for swipe and spelling output).
@@ -595,21 +728,49 @@ final class Completions {
         return word
     }
 
-    private func dictionaryCapitalization(for lower: String) -> String? {
-        if let canonical = SwipeLexicon.canonicalCompletions[lower] {
-            return canonical
-        }
-        guard lower.count >= 3, !Self.protectedTerms.contains(lower),
-              lower.allSatisfy({ $0.isASCII && $0.isLowercase }) else { return nil }
+    // nil means that the system accepts the spelling. An empty list
+    // indicates a misspelling for which it has no guesses.
+    private func checkedGuesses(for lower: String) -> [String]? {
         let range = NSRange(location: 0, length: lower.utf16.count)
         guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
-                                            wrap: false, language: "en_US").location != NSNotFound else {
-            return nil
+                                            wrap: false, language: "en_US").location != NSNotFound else { return nil }
+        guard lower.count <= 24 else { return [] }
+        return checker.guesses(forWordRange: range, in: lower, language: "en_US") ?? []
+    }
+
+    // A proper-name guess should not hide a much more plausible word.
+    // Show both when uncertain, without rewriting the name or spelling.
+    private func nameAlternative(for request: Request) -> String? {
+        let word = request.lower
+        let surrounding = request.context.surrounding
+        guard (3...6).contains(word.count), request.context.prefix == word,
+              SwipeLexicon.canonicalCompletions[word] == nil, !surrounding.recentWords.contains(word),
+              surrounding.previous1 != nil, let prediction = request.prediction else { return nil }
+        let ranks = SwipeLexicon.shared.commonWords
+        let literal = prediction.languageScore(word, rank: ranks[word],
+            fit: contextModel.contextualFit(for: word, in: surrounding))
+        for alternative in prediction.mostLikely(limit: 20) {
+            // A person's name is natural in slots occupied by a pronoun.
+            guard !["him", "her", "them", "us", "me", "you"].contains(alternative),
+                  let cost = Self.typoCost(word, alternative), cost <= 1.15 else { continue }
+            let fit = contextModel.contextualFit(for: alternative, in: surrounding)
+            let score = prediction.languageScore(alternative, rank: ranks[alternative], fit: fit)
+            if fit >= 6, score >= -4, score >= literal + 4 { return SwipeLexicon.displayWord(alternative) }
         }
-        let guesses = checker.guesses(forWordRange: range, in: lower, language: "en_US") ?? []
+        return nil
+    }
+
+    private func dictionaryCapitalization(for lower: String, request: Request? = nil) -> String? {
+        if let canonical = SwipeLexicon.canonicalCompletions[lower] { return canonical }
+        guard lower.count >= 3, !Self.protectedTerms.contains(lower),
+              lower.allSatisfy({ $0.isASCII && $0.isLowercase }) else { return nil }
+        let checked: [String]?
+        if let request { checked = request.guesses }
+        else { checked = checkedGuesses(for: lower) }
+        guard let guesses = checked else { return nil }
         let candidateWindow = lower.count >= 4 ? guesses.prefix(4) : guesses.prefix(1)
         return candidateWindow.first { guess in
-            guess != lower && guess.lowercased() == lower
+            guess != lower && guess.lowercased() == lower && guess.first?.isUppercase == true
                 && guess.allSatisfy({ $0.isASCII && $0.isLetter })
                 && guess.uppercased() != guess
         }
@@ -626,7 +787,9 @@ final class Completions {
         let lower = word.replacingOccurrences(of: "’", with: "'").lowercased()
         if userDictionary.contains(lower) { return false }
         // Keeping a real word once ("lets", "its") must not disable its contraction everywhere.
-        if suggestedContractions[lower] != nil { return false }
+        if suggestedContractions[lower] != nil || Self.openingPronoun(lower, in: context.surrounding) != nil {
+            return false
+        }
         if correction(for: context, tapPoints: tapPoints, keyMap: keyMap) != nil { return true }
         if substitutions[lower] != nil { return true }
         if SwipeLexicon.shared.commonWords[lower] != nil || Self.protectedTerms.contains(lower) {
@@ -649,11 +812,12 @@ final class Completions {
 
     /// Scores single-typo candidates and joined/space-miskeyed bigrams from UITextChecker,
     /// the local frequency lexicon, and the on-device context model using touch distances and word frequency.
-    private func bestSpellingFix(for lower: String, ranks: [String: Int],
-                                 tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
-                                 surrounding: SurroundingContext = .empty) -> String? {
-        guard let best = spellingCandidate(for: lower, ranks: ranks, tapPoints: tapPoints,
-                                           keyMap: keyMap, surrounding: surrounding) else { return nil }
+    private func bestSpellingFix(for request: Request, ranks: [String: Int],
+                                 tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
+        let lower = request.lower
+        let surrounding = request.context.surrounding
+        guard let best = spellingCandidate(for: request, ranks: ranks, tapPoints: tapPoints, keyMap: keyMap)
+        else { return nil }
         // "you shou…" is probably still being typed. Don't advertise a weak
         // correction to "shout" over a much more likely continuation "should".
         if surrounding.hasNeighborWords, !userDictionary.contains(best),
@@ -664,32 +828,36 @@ final class Completions {
         return best
     }
 
-    private func spellingCandidate(for lower: String, ranks: [String: Int], tapPoints: [CGPoint]?,
-                                   keyMap: KeyboardKeyMap?, surrounding: SurroundingContext) -> String? {
+    private func spellingCandidate(for request: Request, ranks: [String: Int],
+                                   tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
+        let lower = request.lower
+        let surrounding = request.context.surrounding
         guard lower.count > 2, ranks[lower] == nil, !Self.protectedTerms.contains(lower),
-              !userDictionary.contains(lower) else { return nil }
-        let range = NSRange(location: 0, length: lower.utf16.count)
-        let language = "en_US"
-        guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
-                                             wrap: false, language: language).location != NSNotFound else { return nil }
-        let guesses = lower.count <= 24 ? (checker.guesses(forWordRange: range, in: lower, language: language) ?? []) : []
+              !userDictionary.contains(lower), let guesses = request.guesses else { return nil }
         let likely = guesses.prefix(8).filter {
             $0.allSatisfy({ $0.isASCII && $0.isLetter }) && Self.isSingleTypo(lower, $0.lowercased())
         }
+        let userMatches = (4...24).contains(lower.count)
+            ? Self.scoredUserCandidates(for: lower, userWords: userDictionary.words,
+                                        tapPoints: tapPoints, keyMap: keyMap) : []
+        // Keep personal spellings on their own frequency scale. Use the
+        // learned odds only for ambiguous forward typing with a real history.
+        let hasHistory = surrounding.previous1 != nil || (request.context.history.last == "<num>"
+            && request.context.history.count > 1)
+        let learned = userMatches.isEmpty && hasHistory ? request.prediction : nil
         var singleRanked = lower.count <= 24
             ? Self.scoredCandidates(for: lower, ranks: ranks, checkerGuesses: likely,
                                     tapPoints: tapPoints, keyMap: keyMap,
-                                    surrounding: surrounding, contextModel: contextModel)
+                                    surrounding: surrounding, contextModel: contextModel, prediction: learned)
             : []
-        if lower.count >= 4, lower.count <= 24 {
-            let userMatches = Self.scoredUserCandidates(for: lower, userWords: userDictionary.words,
-                                                        tapPoints: tapPoints, keyMap: keyMap)
-            if !userMatches.isEmpty {
-                singleRanked.append(contentsOf: userMatches)
-                singleRanked.sort { lhs, rhs in
-                    if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score < rhs.score }
-                    return (ranks[lhs.word.lowercased()] ?? 250) < (ranks[rhs.word.lowercased()] ?? 250)
-                }
+        if learned != nil { request.singleEditMatches = singleRanked }
+        if !userMatches.isEmpty {
+            singleRanked.append(contentsOf: userMatches.map {
+                SpellingMatch(word: $0.word, score: $0.score, likelihood: -$0.score, margin: 0)
+            })
+            singleRanked.sort { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score < rhs.score }
+                return (ranks[lhs.word.lowercased()] ?? 250, lhs.word) < (ranks[rhs.word.lowercased()] ?? 250, rhs.word)
             }
         }
         func resolvedWordCasing(_ candidate: String) -> String {
@@ -700,7 +868,9 @@ final class Completions {
             // A checker can suggest both "glad" and "Glad". Prefer the
             // lowercase spelling when the dictionary offers both.
             if likely.contains(candidate) { return candidate }
-            if let matched = likely.first(where: { $0.lowercased() == candidate && $0 != candidate && $0.uppercased() != $0 }) {
+            if let matched = likely.first(where: {
+                $0.lowercased() == candidate && $0.first?.isUppercase == true && $0.uppercased() != $0
+            }) {
                 return matched
             }
             return dictionaryCapitalization(for: candidate) ?? candidate
@@ -713,8 +883,65 @@ final class Completions {
             }
             return resolvedWordCasing(candidate)
         }
+        // A near tie, or a rare system-only word such as "writ" over
+        // unfinished "writing", can be offered without committing it.
+        // Keep an independently strong two-word split eligible.
+        let confident = singleRanked.first.flatMap { top -> SpellingMatch? in
+            let unsupported = ranks[top.word] == nil && !top.word.contains("'")
+            if userMatches.isEmpty, unsupported || (learned != nil && top.likelihood < -4),
+               let alternative = request.twoSlipMatches.first {
+                // A plausible two-edit word can be stronger evidence than
+                // an unsupported checker guess, e.g. "defintly" could mean
+                // "definitely" even if "defiantly" takes only one edit.
+                let threshold = learned == nil ? -9.5 : top.likelihood + (unsupported ? -0.5 : 3.5)
+                if alternative.score >= threshold { return nil }
+            }
+            guard let learned else { return top }
+            if lower.count <= 4, unsupported { return nil }
+            if singleRanked.count > 1, top.likelihood - singleRanked[1].likelihood < top.margin { return nil }
+            // A mistyped prefix can explain a likely unfinished word
+            // better than a complete but unrelated spelling.
+            if (4...12).contains(lower.count), top.likelihood < -6 {
+                if lower.dropLast() == top.word, top.word.last != lower.last {
+                    // An unlikely stray final key may instead be the start
+                    // of a longer word ("at the airp" → "airport").
+                    for match in SwipeLexicon.shared.completions(forPrefix: lower, limit: 4)
+                        where match.word.count >= lower.count + 2 {
+                        let word = SwipeLexicon.lexicalKey(match.word)
+                        let fit = contextModel.contextualFit(for: word, in: surrounding)
+                        if learned.languageScore(word, rank: ranks[word], fit: fit) > top.likelihood + 2.5 {
+                            return nil
+                        }
+                    }
+                }
+                for completion in request.prefixRepairs {
+                    let word = SwipeLexicon.lexicalKey(completion.word)
+                    // A swap can complete a word and still be a prefix of
+                    // another word ("ltae" → "late" or "later").
+                    let swapped = completion.cost <= 0.30
+                    let sameStem = word.hasPrefix(top.word)
+                    let ending = learned.endingBonus(for: word)
+                    if swapped, sameStem, top.word.count >= lower.count, ending < 0.5 { continue }
+                    let fit = contextModel.contextualFit(for: word, in: surrounding)
+                    let score = learned.languageScore(word, rank: ranks[word], fit: fit) + ending
+                    // Avoid deleting a letter from a likely continuation
+                    // ("adrd" in "send me the address" → "add").
+                    if swapped, sameStem, score > top.likelihood { return nil }
+                    if score > top.likelihood + (swapped ? 2.5 : 4.0), score > -6 { return nil }
+                }
+            }
+            return top
+        }
         if lower.count == 3 {
-            guard let top = singleRanked.first, let rank = ranks[top.word], top.score < 2.35 else { return nil }
+            guard let top = confident, let rank = ranks[top.word] else { return nil }
+            if learned != nil {
+                // A sole candidate does not imply a good match for an
+                // unfamiliar acronym. Require positive evidence to expand it.
+                if top.word.count > 3, top.likelihood < -6,
+                   contextModel.contextualFit(for: top.word, in: surrounding) < 5 { return nil }
+                return rank < 4_000 && top.score < 2.60 ? resolvedCasing(top.word) : nil
+            }
+            guard top.score < 2.35 else { return nil }
             // A close contextual match can rescue a less common short word
             // ("a football afn"), but never promote a rare guess in isolation.
             let supported = surrounding.hasNeighborWords &&
@@ -727,11 +954,11 @@ final class Completions {
         }
         // Reject weak near-ties between spellings without vetoing an
         // independently strong two-word split such as "to the".
-        let singleTop = singleRanked.first.flatMap { top -> (word: String, score: Double)? in
+        let singleTop = confident.flatMap { top -> (word: String, score: Double)? in
             guard top.score < 3.25 else { return nil }
-            if top.score >= 1.5, singleRanked.count > 1, singleRanked[1].score - top.score < 0.16,
+            if learned == nil, top.score >= 1.5, singleRanked.count > 1, singleRanked[1].score - top.score < 0.16,
                !userDictionary.contains(top.word) { return nil }
-            return top
+            return (top.word, top.score)
         }
         // Preserve strong single-word spelling fixes (e.g. "befor" -> "before", "intoo" -> "into")
         // rather than letting differently calibrated two-word splits override them.
@@ -752,6 +979,12 @@ final class Completions {
             return resolvedCasing(singleTop.word)
         }
         guard let bigramTop else { return nil }
+        if learned != nil, confident == nil, !singleRanked.isEmpty,
+           let space = bigramTop.word.firstIndex(of: " ") {
+            let first = String(bigramTop.word[..<space])
+            let second = String(bigramTop.word[bigramTop.word.index(after: space)...])
+            if contextModel.bigramGain(first, second) < 7 { return nil }
+        }
         return resolvedCasing(bigramTop.word)
     }
 
@@ -1000,7 +1233,7 @@ final class Completions {
                     for match in contextModel.bigramCompletions(after: p1.key, prefix: rightPrefix,
                                                                 in: surrounding, limit: 3) {
                         guard match.gain >= minGain else { continue }
-                        let key2 = match.word.lowercased()
+                        let key2 = SwipeLexicon.lexicalKey(match.word)
                         let rank2 = ranks[key2] ?? 4_000
                         guard rank2 < 6_000 else { continue }
                         foundInModel = true
@@ -1011,7 +1244,7 @@ final class Completions {
                 }
                 if !foundInModel && left.count >= 2 && rightPrefix.count >= 2 {
                     for match in lexicon.completions(forPrefix: rightPrefix, limit: 2) where match.rank < 2_500 {
-                        let key2 = match.word.lowercased()
+                        let key2 = SwipeLexicon.lexicalKey(match.word)
                         let gain = useContext ? contextModel.bigramGain(p1.key, key2) : 0
                         recordCompletion(display1: p1.display, key1: p1.key, rank1: p1.rank,
                                          display2: match.word, key2: key2, rank2: match.rank,
@@ -1038,7 +1271,7 @@ final class Completions {
                     for match in contextModel.bigramCompletions(after: p1.key, prefix: rightPrefix,
                                                                 in: surrounding, limit: 3) {
                         guard match.gain >= minGain else { continue }
-                        let key2 = match.word.lowercased()
+                        let key2 = SwipeLexicon.lexicalKey(match.word)
                         let rank2 = ranks[key2] ?? 4_000
                         guard rank2 < 5_000 else { continue }
                         recordCompletion(display1: p1.display, key1: p1.key, rank1: p1.rank,
@@ -1198,20 +1431,31 @@ final class Completions {
         return results
     }
 
+    private struct SpellingMatch {
+        let word: String
+        // Lower is better for the spatial and phrase cost used by the
+        // two-word split comparison. Likelihood ranks the single words.
+        let score: Double
+        let likelihood: Double
+        let margin: Double
+    }
+
     private static func scoredCandidates(for word: String, ranks: [String: Int], checkerGuesses: [String],
                                          tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
                                          surrounding: SurroundingContext = .empty,
-                                         contextModel: ContextLanguageModel = .shared) -> [(word: String, score: Double)] {
+                                         contextModel: ContextLanguageModel = .shared,
+                                         prediction: EnglishPredictor.Prediction? = nil,
+                                         alternatives: Bool = false) -> [SpellingMatch] {
         let bytes = Array(word.utf8)
         let chars = Array(word)
         guard chars.count >= 3, bytes.count == chars.count,
               bytes.allSatisfy({ (97...122).contains($0) }),
-              ranks[word] == nil else { return [] }
+              alternatives || ranks[word] == nil else { return [] }
         let activeTaps = tapPoints?.count == chars.count ? tapPoints : nil
         let useContext = surrounding.hasNeighborWords && contextModel.isLoaded
-        let maxLexiconRank = word.count == 3 ? (useContext ? 4_000 : 1_500) : 12_000
+        let maxLexiconRank = word.count == 3 && prediction == nil ? (useContext ? 4_000 : 1_500) : 12_000
         let maxSubDistanceSquared = activeTaps != nil ? 2.6 : 2.25
-        var scored = [String: Double]()
+        var scored = [String: SpellingMatch]()
 
         func frequencyCost(for value: String) -> Double {
             if let rank = ranks[value] {
@@ -1240,16 +1484,44 @@ final class Completions {
         }
 
         func record(_ value: String, spatialCost: Double, minimumFit: Double? = nil) {
-            guard !SwipeLexicon.isExcludedCompletion(value) else { return }
+            guard value != word, !SwipeLexicon.isExcludedCompletion(value) else { return }
             let fit = useContext ? contextModel.contextualFit(for: value, in: surrounding) : 0
-            if let minimumFit, fit < minimumFit { return }
+            if prediction == nil, let minimumFit, fit < minimumFit { return }
             // A strong conditional probability already accounts for how
             // common the word is. Preserve the spatial cost of the actual taps.
             let confidence = min(1, max(0, fit) / 10)
             let frequency = frequencyCost(for: value) * (1 - 0.60 * confidence)
             let total = spatialCost + frequency + ContextLanguageModel.correctionCostAdjustment(fit: fit)
-            if let existing = scored[value], existing <= total { return }
-            scored[value] = total
+            if let existing = scored[value], existing.score <= total { return }
+            guard let prediction else {
+                scored[value] = SpellingMatch(word: value, score: total, likelihood: -total, margin: 0)
+                return
+            }
+            let language = prediction.languageScore(value, rank: ranks[value], fit: fit)
+            // Compare likely edits on a log scale. Repeated keys and swaps
+            // are more diagnostic than arbitrary insertions or deletions.
+            let edit: Double
+            let margin: Double
+            if value.utf8.count < bytes.count {
+                let duplicate = spatialCost <= 0.46
+                edit = duplicate ? 0.85 : -1.35 - 3 * max(0, spatialCost - 0.72)
+                margin = duplicate ? 0.80 : 1.10
+            } else if value.utf8.count > bytes.count {
+                edit = value.hasPrefix(word) || value.hasSuffix(word) ? 0.45 : 1
+                margin = 1.8
+            } else if spatialCost == 0.30 {
+                edit = 1.25
+                margin = 1.10
+            } else {
+                // Retain physical distance for a real tap. With only text
+                // available, heavily discount distant checker guesses.
+                let distant = activeTaps == nil ? max(0, spatialCost - 0.75) : 0
+                edit = 2.6 * (0.62 - spatialCost) - 5 * distant
+                margin = 1.8
+            }
+            let unsupported = ranks[value] == nil && !value.contains("'")
+            scored[value] = SpellingMatch(word: value, score: total,
+                likelihood: language + edit - (unsupported ? 1.5 : 0), margin: margin)
         }
 
         // 1. Score UITextChecker single-typo guesses with spatial + frequency cost.
@@ -1342,7 +1614,7 @@ final class Completions {
 
         // Three letters alone are ambiguous. When there is context, also
         // look for a missing letter, even if iOS omitted it from its guesses.
-        if bytes.count >= 4 || useContext {
+        if bytes.count >= 4 || useContext || prediction != nil {
             for i in 0...bytes.count {
                 var candidate = bytes
                 candidate.insert(97, at: i)
@@ -1360,10 +1632,10 @@ final class Completions {
             }
         }
 
-        return scored.sorted { lhs, rhs in
-            if abs(lhs.value - rhs.value) > 0.0001 { return lhs.value < rhs.value }
-            return (ranks[lhs.key] ?? Int.max) < (ranks[rhs.key] ?? Int.max)
-        }.map { ($0.key, $0.value) }
+        return scored.values.sorted { lhs, rhs in
+            if lhs.likelihood != rhs.likelihood { return lhs.likelihood > rhs.likelihood }
+            return (ranks[lhs.word] ?? Int.max, lhs.word) < (ranks[rhs.word] ?? Int.max, rhs.word)
+        }
     }
 
     // A stray tap on the period next to Space can join two prose words.
@@ -1415,6 +1687,49 @@ final class Completions {
         return nil
     }
 
+    // A second slip is eligible for the strip only. Follow matching runs
+    // without branching and stop after two edits, so search is bounded
+    // even for repeated letters. Never commit a two-edit guess on Space.
+    private static func twoSlipCost(_ typed: [UInt8], _ word: String) -> Double? {
+        let target = Array(word.utf8)
+        var best = Double.infinity
+        func visit(_ left: Int, _ right: Int, _ edits: Int, _ cost: Double) {
+            guard cost < best, cost <= 1.85 else { return }
+            var i = left, j = right
+            while i < typed.count && j < target.count && typed[i] == target[j] {
+                i += 1
+                j += 1
+            }
+            let a = typed.count - i, b = target.count - j
+            if a == 0 && b == 0 {
+                best = edits == 2 ? cost : 0
+                return
+            }
+            guard edits < 2, abs(a - b) <= 2 - edits else { return }
+            if a >= 2 && b >= 2, typed[i] == target[j + 1], typed[i + 1] == target[j] {
+                visit(i + 2, j + 2, edits + 1, cost + 0.30)
+            }
+            if a > 0 && b > 0 {
+                let distance = keyDistance(typed[i], target[j])
+                if distance <= 1.45 {
+                    visit(i + 1, j + 1, edits + 1, cost + 0.46 + 0.14 * distance)
+                }
+            }
+            if a > 0 {
+                let repeated = i > 0 && typed[i - 1] == typed[i]
+                let nearby = (i > 0 && keyDistance(typed[i - 1], typed[i]) <= 1.45)
+                    || (a > 1 && keyDistance(typed[i], typed[i + 1]) <= 1.45)
+                visit(i + 1, j, edits + 1, cost + (repeated ? 0.44 : nearby ? 0.72 : 1.1))
+            }
+            if b > 0 {
+                let repeated = j > 0 && target[j - 1] == target[j]
+                visit(i, j + 1, edits + 1, cost + (repeated ? 0.46 : 0.72))
+            }
+        }
+        visit(0, 0, 0, 0)
+        return best.isFinite && best > 0 ? best : nil
+    }
+
     static func isSingleTypo(_ word: String, _ suggestion: String) -> Bool {
         typoCost(word, suggestion) != nil
     }
@@ -1426,7 +1741,12 @@ final class Completions {
         // A visible suggestion can still match after the last tap or one
         // extra letter. Only offer new suggestions for unfinished words.
         guard n >= 4, revalidating || word.count > n,
-              typed.first == word.first, !word.hasPrefix(typed) else { return nil }
+              !word.hasPrefix(typed) else { return nil }
+        if typed.first != word.first {
+            var bytes = Array(typed.utf8)
+            bytes.swapAt(0, 1)
+            return word.utf8.starts(with: bytes) ? 0.30 : nil
+        }
         // A substitution or transposition consumes n letters, a missing tap
         // consumes n+1, and an extra tap consumes n-1.
         var best = Double.infinity
@@ -1469,7 +1789,7 @@ final class Completions {
                 !editing || resemblesInput($0)
             }
             for candidate in candidates {
-                let lower = candidate.lowercased()
+                let lower = SwipeLexicon.lexicalKey(candidate)
                 guard editing || resemblesInput(lower) else { continue }
                 let fit = contextModel.contextualFit(for: lower, in: surrounding)
                 if fit >= 6.5 && fit >= literal + 3 { add(candidate, 0.5) }
@@ -1496,6 +1816,27 @@ final class Completions {
         return weight * log(Double(min(rank, 25_000) + 15)) - 0.36 * fit
     }
 
+    private func nextWords(in context: SurroundingContext,
+                           prediction: EnglishPredictor.Prediction?) -> [String] {
+        let phrases = contextModel.nextWordPredictions(in: context, limit: prediction == nil ? 5 : 16)
+        guard let prediction else { return phrases }
+        let ranks = SwipeLexicon.shared.commonWords
+        var scores = [String: Double]()
+        for word in phrases + prediction.mostLikely(limit: 24) {
+            let lower = SwipeLexicon.lexicalKey(word)
+            guard scores[lower] == nil else { continue }
+            if !context.afterClauseBreak && lower == context.previous1 { continue }
+            let fit = contextModel.contextualFit(for: lower, in: context)
+            scores[lower] = prediction.continuationScore(lower, rank: ranks[lower], fit: fit,
+                                                          context: context, contextModel: contextModel)
+        }
+        let winners = scores.sorted { lhs, rhs in
+            if lhs.value != rhs.value { return lhs.value > rhs.value }
+            return lhs.key < rhs.key
+        }
+        return winners.prefix(3).map { SwipeLexicon.displayWord($0.key) }
+    }
+
     struct Suggestions: Equatable {
         let words: [String]
         let autoCorrectIndex: Int?
@@ -1507,11 +1848,46 @@ final class Completions {
 
     func suggestions(for context: WordContext, autoCorrect: Bool,
                      tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> Suggestions {
+        suggestions(for: Request(self, context), autoCorrect: autoCorrect, tapPoints: tapPoints, keyMap: keyMap)
+    }
+
+    /// The mapped model may fault pages back in after a memory warning.
+    /// Read them off the UI thread. Only the local dictionary and UI work
+    /// require the main actor. Space still evaluates its own live snapshot.
+    fileprivate func suggestionsForDisplay(_ context: WordContext, autoCorrect: Bool,
+                                           tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) async -> Suggestions? {
+        let injected = injectedContextModel
+        let task = Task.detached(priority: .userInitiated) { () -> EnglishPredictor.Prediction? in
+            guard !Task.isCancelled else { return nil }
+            _ = SwipeLexicon.shared
+            guard !Task.isCancelled else { return nil }
+            let model = injected ?? ContextLanguageModel.shared
+            guard !Task.isCancelled else { return nil }
+            return Self.prediction(for: context, model: model)
+        }
+        let prediction = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard !Task.isCancelled else { return nil }
+        let request = Request(self, context)
+        request.prediction = prediction
+        return suggestions(for: request, autoCorrect: autoCorrect, tapPoints: tapPoints, keyMap: keyMap)
+    }
+
+    private func suggestions(for request: Request, autoCorrect: Bool,
+                             tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> Suggestions {
+        let context = request.context
         let raw = context.prefix
+        let prediction = request.prediction
         if raw.isEmpty {
+            if !context.timeSuggestions.isEmpty && context.atEnd {
+                return Suggestions(words: context.timeSuggestions.map(context.styled), autoCorrectIndex: nil)
+            }
             let defaults = context.shift == .off ? ["the", "I", "and"] : ["I", "The", "I'm"]
-            if contextModel.isLoaded && context.surrounding.hasNeighborWords {
-                var predicted = contextModel.nextWordPredictions(in: context.surrounding, limit: 5)
+            if contextModel.isLoaded && (context.surrounding.hasNeighborWords || prediction != nil) {
+                var predicted = nextWords(in: context.surrounding, prediction: prediction)
                 if let fallback = following[context.previous] {
                     for word in fallback where !predicted.contains(where: { $0.lowercased() == word.lowercased() }) {
                         predicted.append(word)
@@ -1527,18 +1903,20 @@ final class Completions {
                                autoCorrectIndex: nil)
         }
 
-        let prefix = raw.lowercased()
+        let prefix = request.lower
         let activeTaps = tapPoints?.count == prefix.count ? tapPoints : nil
         let pending = autoCorrect
-            ? correction(for: context, tapPoints: activeTaps, keyMap: keyMap) ?? context.phraseCorrection?.replacement
+            ? correction(for: request, tapPoints: activeTaps, keyMap: keyMap) ?? context.phraseCorrection?.replacement
             : nil
         var words = [raw]
         func append(_ value: String, allowExcluded: Bool = false) {
             let word = context.styled(value)
             guard words.count < 3, !word.isEmpty else { return }
             if !allowExcluded && Self.isExcludedPhrase(word) { return }
-            guard word != raw,
-                  !words.dropFirst().contains(where: { $0.lowercased() == word.lowercased() }) else { return }
+            let key = SwipeLexicon.lexicalKey(word)
+            guard word != raw, !words.dropFirst().contains(where: { SwipeLexicon.lexicalKey($0) == key }) else {
+                return
+            }
             words.append(word)
         }
         if raw.contains(where: \.isNumber) {
@@ -1566,24 +1944,32 @@ final class Completions {
             append(match, allowExcluded: true)
         }
         if !userDictionary.contains(prefix),
-           let value = substitutions[prefix] ?? suggestedContractions[prefix] ?? Self.contractionPrefixes[prefix] {
+           let value = substitutions[prefix] ?? suggestedContractions[prefix]
+                ?? Self.openingPronoun(prefix, in: context.surrounding) ?? Self.contractionPrefixes[prefix] {
             append(value)
         }
+        for choice in request.manualChoices { append(choice) }
         if prefix == "hel" { append("hello") }
+        if context.atEnd {
+            for unit in context.timeSuggestions where unit.hasPrefix(prefix) && unit != prefix {
+                append(unit)
+            }
+        }
 
         let lexicon = SwipeLexicon.shared
         // Show the exact spelling fix that Space would apply so autocorrection never surprises the user.
         if let pending, !pending.isEmpty, pending != raw,
            (!Self.isExcludedPhrase(pending) || userDictionary.contains(pending)) {
-            if !words.dropFirst().contains(where: { $0.lowercased() == pending.lowercased() }) {
-                if words.count < 3 {
-                    words.append(pending)
-                } else {
-                    words[2] = pending
-                }
+            let key = SwipeLexicon.lexicalKey(pending)
+            if let index = words.dropFirst().firstIndex(where: { SwipeLexicon.lexicalKey($0) == key }) {
+                words[index] = pending
+            } else if words.count < 3 {
+                words.append(pending)
+            } else {
+                words[2] = pending
             }
         } else if !autoCorrect || !context.canCorrect {
-            if !userDictionary.contains(prefix), let capitalized = capitalizationFix(for: raw) {
+            if !userDictionary.contains(prefix), let capitalized = capitalizationFix(for: raw, request: request) {
                 append(capitalized)
             } else if (raw.contains("'") || raw.contains("’")),
                       !userDictionary.contains(raw),
@@ -1592,8 +1978,8 @@ final class Completions {
                                                   keyMap: keyMap, surrounding: context.surrounding) {
                 append(split)
             } else if prefix.count >= 3, lexicon.commonWords[prefix] == nil,
-                      let fix = bestSpellingFix(for: prefix, ranks: lexicon.commonWords, tapPoints: activeTaps,
-                                                keyMap: keyMap, surrounding: context.surrounding) {
+                      let fix = bestSpellingFix(for: request, ranks: lexicon.commonWords,
+                                                tapPoints: activeTaps, keyMap: keyMap) {
                 append(fix, allowExcluded: userDictionary.contains(fix))
             } else if lexicon.commonWords[prefix] != nil,
                       let contextualFix = contextualRealWordFix(for: context, lower: prefix,
@@ -1607,28 +1993,83 @@ final class Completions {
         let lexiconMatches = lexicon.completions(forPrefix: normalizedPrefix, limit: 12)
         let useContext = contextModel.isLoaded &&
             (context.surrounding.hasNeighborWords || context.surrounding.atSentenceStart)
-        if useContext || (words.count < 3 && lexiconMatches.isEmpty) {
+        if words.count < 3 && (useContext || prediction != nil || lexiconMatches.isEmpty) {
+            let familiar = following[context.surrounding.previous1 ?? context.previous] ?? []
             var pool = [String: (display: String, score: Double)]()
             func addCompletion(_ display: String, knownFit: Double? = nil, penalty: Double = 0) {
-                let lower = display.lowercased()
+                let lower = SwipeLexicon.lexicalKey(display)
                 guard !SwipeLexicon.isExcludedCompletion(lower), lower != normalizedPrefix, pool[lower] == nil else { return }
                 let fit = knownFit ?? contextModel.contextualFit(for: lower, in: context.surrounding,
                                                                  matchingPrefixLength: penalty == 0 ? normalizedPrefix.count : 0)
-                let score = completionScore(rank: lexicon.commonWords[lower] ?? 16_000, fit: fit) + penalty
-                pool[lower] = (display, score)
+                let score: Double
+                if let prediction {
+                    let rank = lexicon.commonWords[lower]
+                    score = normalizedPrefix.count <= 2
+                        ? -prediction.continuationScore(lower, rank: rank, fit: fit,
+                                                        context: context.surrounding, contextModel: contextModel)
+                        : -prediction.languageScore(lower, rank: rank, fit: fit) - prediction.endingBonus(for: lower)
+                } else {
+                    score = completionScore(rank: lexicon.commonWords[lower] ?? 16_000, fit: fit)
+                }
+                // For a short prefix let a familiar mobile phrase break
+                // a close tie (e.g. "let’s meet" vs "let’s make").
+                let preferred = prediction != nil && normalizedPrefix.count <= 2 && fit >= 7
+                    && familiar.contains(lower)
+                // Break close ties in favor of a completion that saves
+                // more taps. Cap the bonus so long words cannot dominate.
+                let saved = prediction != nil && normalizedPrefix.count >= 4
+                    ? min(2, max(0, lower.count - normalizedPrefix.count - 1)) : 0
+                pool[lower] = (display, score + penalty - (preferred ? 0.25 : 0) - 0.15 * Double(saved))
             }
             if useContext {
                 for item in contextModel.prefixPredictions(for: prefix, in: context.surrounding, limit: 8) {
                     addCompletion(item.word, knownFit: item.fit)
                 }
             }
-            for word in following[context.previous] ?? [] where word.lowercased().hasPrefix(prefix) {
-                addCompletion(word)
-            }
+            for word in familiar where word.lowercased().hasPrefix(normalizedPrefix) { addCompletion(word) }
             for match in lexiconMatches {
                 addCompletion(match.word)
             }
-            if words.count < 3 {
+            if let prediction {
+                for word in prediction.mostLikely(prefix: normalizedPrefix, limit: 12) {
+                    addCompletion(SwipeLexicon.displayWord(word))
+                }
+            }
+            if words.count < 3, let prediction,
+               !context.surrounding.afterClauseBreak || lexicon.commonWords[prefix] == nil,
+               (3...18).contains(prefix.count),
+               prefix.allSatisfy({ $0.isASCII && $0.isLetter }),
+               raw == prefix || (context.surrounding.atSentenceStart && raw.dropFirst().allSatisfy(\.isLowercase)),
+               !userDictionary.contains(prefix), !Self.protectedTerms.contains(prefix),
+               substitutions[prefix] == nil, suggestedContractions[prefix] == nil {
+                // Compete with short dictionary prefixes too: "beac" can be
+                // the start of "beach" or a transposition in "because".
+                if prefix.count >= 4 {
+                    for match in request.prefixRepairs {
+                        addCompletion(match.word, penalty: match.cost <= 0.3 ? 1.25 : 4.2)
+                    }
+                }
+                if prefix.count >= 5, lexicon.commonWords[prefix] == nil, lexiconMatches.isEmpty,
+                   request.guesses != nil {
+                    for match in request.twoSlipMatches where pool[match.word] == nil {
+                        pool[match.word] = (SwipeLexicon.displayWord(match.word), 2.5 - match.score)
+                    }
+                }
+                // A complete-word alternative can be useful even for a valid
+                // word. It never bypasses the correction decision above.
+                let candidates = request.singleEditMatches ?? Self.scoredCandidates(for: prefix, ranks: lexicon.commonWords,
+                    checkerGuesses: [], tapPoints: activeTaps, keyMap: keyMap,
+                    surrounding: context.surrounding, contextModel: contextModel,
+                    prediction: prediction, alternatives: true)
+                for candidate in candidates.prefix(3) where candidate.word.count >= 3 {
+                    let penalty = prefix.count == 3 ? 1.6 : 2.5
+                    let key = candidate.word
+                    let score = penalty - candidate.likelihood
+                    if pool[key] == nil || pool[key]!.score > score {
+                        pool[key] = (SwipeLexicon.displayWord(key), score)
+                    }
+                }
+            } else if words.count < 3 {
                 spellingAlternatives(for: context, hasExactMatches: !pool.isEmpty) { display, penalty in
                     addCompletion(display, penalty: penalty)
                 }
@@ -1636,7 +2077,7 @@ final class Completions {
             for item in pool.values.sorted(by: { ($0.score, $0.display) < ($1.score, $1.display) }) {
                 append(item.display)
             }
-        } else {
+        } else if words.count < 3 {
             for word in following[context.previous] ?? [] where word.lowercased().hasPrefix(prefix) { append(word) }
             for match in lexiconMatches { append(match.word) }
         }
@@ -1655,9 +2096,7 @@ final class Completions {
         if words.count < 3 {
             let range = NSRange(prefix.startIndex..., in: prefix)
             let language = "en_US"
-            if lexiconMatches.isEmpty, prefix.count >= 2,
-               checker.rangeOfMisspelledWord(in: prefix, range: range, startingAt: 0, wrap: false, language: language).location != NSNotFound {
-                let guesses = checker.guesses(forWordRange: range, in: prefix, language: language) ?? []
+            if lexiconMatches.isEmpty, prefix.count >= 2, let guesses = request.guesses {
                 let likely = guesses.prefix(8).filter {
                     $0.allSatisfy(\.isLetter) && Self.isSingleTypo(prefix, $0.lowercased())
                 }
@@ -1672,8 +2111,8 @@ final class Completions {
             if words.count < 3 {
                 let matches = checker.completions(forPartialWordRange: range, in: prefix, language: language) ?? []
                 let sorted = matches.prefix(20).sorted { a, b in
-                    let ra = lexicon.commonWords[a.lowercased()] ?? Int.max
-                    let rb = lexicon.commonWords[b.lowercased()] ?? Int.max
+                    let ra = lexicon.commonWords[SwipeLexicon.lexicalKey(a)] ?? Int.max
+                    let rb = lexicon.commonWords[SwipeLexicon.lexicalKey(b)] ?? Int.max
                     if contextModel.isLoaded && context.surrounding.hasNeighborWords {
                         let fa = contextModel.contextualFit(for: a, in: context.surrounding, matchingPrefixLength: prefix.count)
                         let fb = contextModel.contextualFit(for: b, in: context.surrounding, matchingPrefixLength: prefix.count)
@@ -1837,24 +2276,9 @@ final class SuggestionBar: UIView {
             // Coalesce typing bursts before consulting the system dictionary.
             try? await Task.sleep(for: .milliseconds(55))
             guard !Task.isCancelled, let self else { return }
-            // Load the lexicon and context model off the main actor on cold launch
-            // or after a memory-warning purge instead of blocking the UI synchronously.
-            if !SwipeLexicon.isLoaded || !ContextLanguageModel.isSharedLoaded {
-                let loader = Task.detached(priority: .utility) {
-                    guard !Task.isCancelled else { return }
-                    _ = SwipeLexicon.shared
-                    guard !Task.isCancelled else { return }
-                    _ = ContextLanguageModel.shared
-                }
-                await withTaskCancellationHandler {
-                    await loader.value
-                } onCancel: {
-                    loader.cancel()
-                }
-                guard !Task.isCancelled else { return }
-            }
-            let result = completions.suggestions(for: newContext, autoCorrect: autoCorrect,
-                                                 tapPoints: tapPoints, keyMap: keyMap)
+            guard let result = await completions.suggestionsForDisplay(newContext, autoCorrect: autoCorrect,
+                                                                        tapPoints: tapPoints, keyMap: keyMap),
+                  !Task.isCancelled else { return }
             let quoteFirst = !newContext.prefix.isEmpty
             display(result.words, quoteFirst: quoteFirst,
                     autoCorrect: result.autoCorrectIndex) { [weak self] index in

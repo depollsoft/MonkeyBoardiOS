@@ -572,13 +572,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func scheduleLanguageModelWarmup() {
         guard warmupTask == nil else { return }
-        guard !SwipeLexicon.isLoaded || !ContextLanguageModel.isSharedLoaded else { return }
+        guard SwipeLexicon.needsWarmup || !ContextLanguageModel.isSharedLoaded else { return }
         let needsModels = preferences.swipe || host?.allowsCorrection != false
         guard needsModels else { return }
         warmupTask = Task.detached(priority: .utility) { [weak self] in
             // Load sequentially off the main thread so launch memory peaks do not overlap.
             guard !Task.isCancelled else { return }
-            _ = SwipeLexicon.shared
+            SwipeLexicon.warmUp()
             guard !Task.isCancelled else { return }
             _ = ContextLanguageModel.shared
             await MainActor.run { [weak self] in
@@ -897,7 +897,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 ? context?.surrounding
                 : SurroundingContext.extract(before: host?.beforeCursor, after: host?.afterCursor))
             : nil
-        let prediction = allowLanguageBias
+        // Keep hit-testing geometric while the language tables load.
+        let prediction = allowLanguageBias && SwipeLexicon.isLoaded && ContextLanguageModel.isSharedLoaded
             ? SwipeLexicon.shared.nextKeyPrediction(for: prefix, in: surrounding)
             : nil
         let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
@@ -2289,6 +2290,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             SwipeLexicon.clearCache()
             ContextLanguageModel.clearCache()
         } else {
+            SwipeLexicon.dropPredictor()
             ContextLanguageModel.releaseSharedTransientMemory()
         }
     }

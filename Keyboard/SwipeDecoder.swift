@@ -36,6 +36,7 @@ struct SwipeLexicon: Sendable {
         let wordOffset: UInt32
         let wordLength: UInt8
         let rank: UInt16
+        let letters: UInt64
     }
 
     private struct PrefixEntry: Sendable {
@@ -46,6 +47,7 @@ struct SwipeLexicon: Sendable {
     private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
         private var loaded: SwipeLexicon?
+        private var restoreToken: UUID?
 
         var current: SwipeLexicon {
             lock.withLock {
@@ -53,7 +55,7 @@ struct SwipeLexicon: Sendable {
                 let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
                 let lexicon: SwipeLexicon
                 if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
-                    lexicon = SwipeLexicon(utf8Data: data)
+                    lexicon = SwipeLexicon(utf8Data: data, predictor: EnglishPredictor.load())
                 } else {
                     assertionFailure("Missing swipe vocabulary")
                     lexicon = SwipeLexicon("")
@@ -69,8 +71,38 @@ struct SwipeLexicon: Sendable {
             return loaded != nil
         }
 
+        var needsWarmup: Bool {
+            guard lock.try() else { return true }
+            defer { lock.unlock() }
+            return loaded == nil || restoreToken != nil
+        }
+
+        func dropPredictor() {
+            lock.withLock {
+                guard loaded != nil else { return }
+                loaded?.predictor = nil
+                restoreToken = UUID()
+            }
+        }
+
+        // Never rebuild the optional model on the next keystroke. Wait
+        // for another presentation and ignore a superseded warm-up.
+        func warmUp() {
+            _ = current
+            guard !Task.isCancelled, let token = lock.withLock({ restoreToken }) else { return }
+            let predictor = EnglishPredictor.load()
+            lock.withLock {
+                guard !Task.isCancelled, restoreToken == token else { return }
+                loaded?.predictor = predictor
+                restoreToken = nil
+            }
+        }
+
         func clear() {
-            lock.withLock { loaded = nil }
+            lock.withLock {
+                loaded = nil
+                restoreToken = nil
+            }
         }
     }
 
@@ -78,6 +110,9 @@ struct SwipeLexicon: Sendable {
     static var isLoaded: Bool { cache.isLoaded }
     static var shared: SwipeLexicon { cache.current }
     static func clearCache() { cache.clear() }
+    static var needsWarmup: Bool { cache.needsWarmup }
+    static func warmUp() { cache.warmUp() }
+    static func dropPredictor() { cache.dropPredictor() }
 
     // Broken contraction stems and joined-word typos split out of OpenSubtitles
     // (e.g. "didn't" -> "didn", "of the" -> "ofthe").
@@ -163,11 +198,15 @@ struct SwipeLexicon: Sendable {
     // Share the most frequent spellings with tap correction and completions. No history
     // from the host text field is stored in the lexicon.
     private(set) var commonWords = [String: Int]()
+    // The same cache owns the optional predictor, so an off-screen
+    // purge releases the language data and the indexes built from it.
+    private(set) var predictor: EnglishPredictor?
     private let completionEntries: [CompletionEntry]
     private let completionOffsets: [Int]
-    // Offsets into each frequency-ordered letter bucket. Only 15,000
-    // completions are indexed, so offsets always fit in UInt16.
-    private let typoStarts: [UInt32: [UInt16]]
+    // Only ranks below UInt16.max are eligible for the typo index.
+    // Store the postings for the 26³ three-letter keys in one array.
+    private let typoOffsets: [UInt32]
+    private let typoStarts: [UInt16]
 
     private let prefixEntries: [PrefixEntry]
     private let initialPrediction: PrefixPrediction
@@ -177,10 +216,18 @@ struct SwipeLexicon: Sendable {
         self.init(utf8Data: Data(text.utf8))
     }
 
-    init(utf8Data data: Data) {
+    init(utf8Data data: Data, predictor: EnglishPredictor? = nil) {
+        self.predictor = predictor
+        // Both passes must agree on eligibility. Extend only the completion
+        // index for rarer words in the model, leaving swipe priors unchanged.
+        func includeCompletion(_ lower: String, rank: Int) -> Bool {
+            (rank < 15_000 || (rank < Int(UInt16.max) && predictor?.recognizes(lower) == true))
+                && !Self.excludedCompletions.contains(lower)
+        }
         let bucketCount = 26 * 26
         var bucketCounts = Array(repeating: 0, count: bucketCount)
         var completionCounts = Array(repeating: 0, count: 26)
+        var typoOffsets = [UInt32](repeating: 0, count: 26 * 26 * 26 + 1)
         var totalEntries = 0
         var totalKeyBytes = 0
         var commonCount = 0
@@ -219,9 +266,13 @@ struct SwipeLexicon: Sendable {
                 let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
                 if Self.excludedTokens.contains(lowerWord) { return }
                 if rank < 12_000 { commonCount += 1 }
-                if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
+                if includeCompletion(lowerWord, rank: rank),
                    let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
                     completionCounts[Int(firstByte - 97)] += 1
+                    let bare = Self.withoutApostrophes(lowerWord)
+                    if bare.utf8.count > 4 {
+                        for key in Self.typoStartKeys(bare) { typoOffsets[key + 1] += 1 }
+                    }
                 }
                 if rank < 20_000 {
                     var hasLetter = false
@@ -261,7 +312,7 @@ struct SwipeLexicon: Sendable {
         var keyBytes = [UInt8]()
         keyBytes.reserveCapacity(totalKeyBytes)
 
-        var completionEntries = Array(repeating: CompletionEntry(wordOffset: 0, wordLength: 0, rank: 0),
+        var completionEntries = Array(repeating: CompletionEntry(wordOffset: 0, wordLength: 0, rank: 0, letters: 0),
                                       count: completionOffsets[26])
         var commonWords = [String: Int](minimumCapacity: commonCount)
 
@@ -272,7 +323,9 @@ struct SwipeLexicon: Sendable {
         var bigramCounts = Array(repeating: Array(repeating: 0.0, count: 26), count: 26)
         var bigramTotals = Array(repeating: 0.0, count: 26)
 
-        var typoStarts = [UInt32: [UInt16]]()
+        for i in 1..<typoOffsets.count { typoOffsets[i] += typoOffsets[i - 1] }
+        var typoWriteCursor = typoOffsets
+        var typoStarts = [UInt16](repeating: 0, count: Int(typoOffsets.last!))
 
         // Pass 2: populate compact flat tables directly.
         data.withUnsafeBytes { raw in
@@ -286,19 +339,21 @@ struct SwipeLexicon: Sendable {
                 let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
                 if Self.excludedTokens.contains(lowerWord) { return }
                 if rank < 12_000 { commonWords[lowerWord] = rank }
-                if rank < 15_000, !Self.excludedCompletions.contains(lowerWord),
+                if includeCompletion(lowerWord, rank: rank),
                    let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
                     let letterIdx = Int(firstByte - 97)
                     let dst = completionWriteCursor[letterIdx]
                     let localOffset = UInt16(dst - completionOffsets[letterIdx])
                     completionEntries[dst] = CompletionEntry(wordOffset: UInt32(lineStart),
                                                              wordLength: UInt8(slice.count),
-                                                             rank: UInt16(rank))
+                                                             rank: UInt16(rank),
+                                                             letters: Self.letterMask(lowerWord))
                     completionWriteCursor[letterIdx] = dst + 1
                     let bare = Self.withoutApostrophes(lowerWord)
                     if bare.utf8.count > 4 {
                         for key in Self.typoStartKeys(bare) {
-                            typoStarts[key, default: []].append(localOffset)
+                            typoStarts[Int(typoWriteCursor[key])] = localOffset
+                            typoWriteCursor[key] += 1
                         }
                     }
                 }
@@ -383,6 +438,7 @@ struct SwipeLexicon: Sendable {
         self.commonWords = commonWords
         self.completionEntries = completionEntries
         self.completionOffsets = completionOffsets
+        self.typoOffsets = typoOffsets
         self.typoStarts = typoStarts
         self.prefixEntries = rawPrefixEntries
 
@@ -507,7 +563,7 @@ struct SwipeLexicon: Sendable {
         let prefixLength = lookupBytes.count
         let matches = contextModel.prefixPredictions(for: lookup, in: context, limit: 10)
         for item in matches {
-            let lower = item.word.lowercased()
+            let lower = Self.lexicalKey(item.word)
             let utf8 = lower.utf8
             guard utf8.count > prefixLength else { continue }
             var idx = utf8.index(utf8.startIndex, offsetBy: prefixLength)
@@ -548,24 +604,77 @@ struct SwipeLexicon: Sendable {
         return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb)
     }
 
+    // Most display spellings differ only in case. For the remainder
+    // (e.g. "Wi-Fi"), restore the vocabulary spelling before lookup.
+    private static let lexicalForms = canonicalCompletions.reduce(into: [String: String]()) { result, pair in
+        let display = pair.value.lowercased()
+        if display != pair.key { result[display] = pair.key }
+    }
+
+    static func lexicalKey(_ display: String) -> String {
+        let lower = display.lowercased()
+        return lexicalForms[lower] ?? lower
+    }
+
+    static func displayWord(_ lower: String) -> String {
+        if lower == "i" || lower.hasPrefix("i'") { return "I" + lower.dropFirst() }
+        return canonicalCompletions[lower] ?? lower
+    }
+
     static func isExcludedCompletion(_ word: String) -> Bool {
-        excludedCompletions.contains(word.lowercased())
+        let lower = word.lowercased()
+        return excludedTokens.contains(lower) || excludedCompletions.contains(lower)
     }
 
     private static func withoutApostrophes(_ word: String) -> String {
         word.utf8.contains(39) ? word.replacingOccurrences(of: "'", with: "") : word
     }
 
+    // Two bits per letter encode presence and repetition. One edit can
+    // add or remove at most one bit in each direction. The mask only
+    // rules words out. The caller still verifies the actual spelling.
+    private static func letterMask(_ word: String) -> UInt64 {
+        var seen: UInt64 = 0, repeats: UInt64 = 0
+        for byte in word.utf8 {
+            guard (97...122).contains(byte) else { return 0 }
+            let bit = UInt64(1) << (byte - 97)
+            repeats |= seen & bit
+            seen |= bit
+        }
+        return seen | (repeats << 26)
+    }
+
+    func forEachSimilarSpelling(to typed: String, visit: (String) -> Void) {
+        let mask = Self.letterMask(typed)
+        guard mask != 0 else { return }
+        let n = typed.utf8.count
+        for entry in completionEntries where entry.rank < 12_000 && entry.letters != 0 {
+            let length = Int(entry.wordLength)
+            guard length >= 5, abs(length - n) <= 2,
+                  (entry.letters & ~mask).nonzeroBitCount <= min(2, 2 + length - n),
+                  (mask & ~entry.letters).nonzeroBitCount <= min(2, 2 + n - length) else { continue }
+            visit(word(atOffset: entry.wordOffset, length: entry.wordLength).lowercased())
+        }
+    }
+
     // Each supported edit preserves the first letter and at least two of
     // the next three in order. Index the three possible subsequences of
     // four letters, covering an insertion, deletion, substitution or swap.
-    private static func typoStartKeys(_ bare: String) -> [UInt32] {
+    private static func typoStartKeys(_ bare: String) -> [Int] {
         let bytes = Array(bare.utf8.prefix(4))
-        guard bytes.count == 4 else { return [] }
-        func key(_ i: Int, _ j: Int) -> UInt32 {
-            (UInt32(bytes[0]) << 16) | (UInt32(bytes[i]) << 8) | UInt32(bytes[j])
+        guard bytes.count == 4, bytes.allSatisfy({ (97...122).contains($0) }) else { return [] }
+        func key(_ i: Int, _ j: Int) -> Int {
+            (Int(bytes[0] - 97) * 26 + Int(bytes[i] - 97)) * 26 + Int(bytes[j] - 97)
         }
-        return [key(1, 2), key(1, 3), key(2, 3)]
+        let a = key(1, 2), b = key(1, 3), c = key(2, 3)
+        var result = [a]
+        if b != a { result.append(b) }
+        if c != a && c != b { result.append(c) }
+        return result
+    }
+
+    private func postings(for key: Int) -> ArraySlice<UInt16> {
+        typoStarts[Int(typoOffsets[key])..<Int(typoOffsets[key + 1])]
     }
 
     func typoCompletions(for typed: String, limit: Int,
@@ -574,13 +683,14 @@ struct SwipeLexicon: Sendable {
         let bucketStart = completionOffsets[Int(first - 97)]
         var offsets = Set<UInt16>()
         for key in Self.typoStartKeys(typed) {
-            if let hits = typoStarts[key] { offsets.formUnion(hits) }
+            offsets.formUnion(postings(for: key))
         }
         var results = [(word: String, cost: Double)]()
         // Overlapping lists must be deduplicated and restored to frequency
         // order. Only full spelling matches consume the candidate budget.
         for offset in offsets.sorted() {
             let item = completionEntries[bucketStart + Int(offset)]
+            if item.rank >= 15_000 && predictor == nil { break }
             let rawWord = word(atOffset: item.wordOffset, length: item.wordLength)
             let lower = rawWord.lowercased()
             guard let value = cost(Self.withoutApostrophes(lower)) else { continue }
@@ -589,6 +699,29 @@ struct SwipeLexicon: Sendable {
             if results.count == limit { break }
         }
         return results
+    }
+
+    // The ordinary typo index preserves the first character. For an
+    // initial swap the rest of the prefix must match exactly, so only
+    // one three-letter posting list from the other bucket is needed.
+    func initialSwapCompletions(for typed: String, limit: Int) -> [String] {
+        var bytes = Array(typed.utf8)
+        guard limit > 0, bytes.count >= 4, bytes[0] != bytes[1],
+              (97...122).contains(bytes[1]) else { return [] }
+        bytes.swapAt(0, 1)
+        guard let key = Self.typoStartKeys(String(decoding: bytes, as: UTF8.self)).first else { return [] }
+        let bucket = completionOffsets[Int(bytes[0] - 97)]
+        var result = [String]()
+        for offset in postings(for: key) {
+            let item = completionEntries[bucket + Int(offset)]
+            let raw = word(atOffset: item.wordOffset, length: item.wordLength)
+            let lower = raw.lowercased()
+            let bare = Self.withoutApostrophes(lower)
+            guard bare.utf8.count > bytes.count, bare.utf8.starts(with: bytes) else { continue }
+            result.append(Self.canonicalCompletions[lower] ?? raw)
+            if result.count == limit { break }
+        }
+        return result
     }
 
     func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
@@ -605,6 +738,7 @@ struct SwipeLexicon: Sendable {
             let totalBytes = raw.count
             for idx in start..<end {
                 let item = completionEntries[idx]
+                if item.rank >= 15_000 && (prefixLen < 4 || predictor == nil) { break }
                 let wordLen = Int(item.wordLength)
                 guard wordLen > prefixLen else { continue }
                 let wordStart = Int(item.wordOffset)

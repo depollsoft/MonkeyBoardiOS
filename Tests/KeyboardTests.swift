@@ -6706,6 +6706,181 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertNil(beforeCRLF.next1)
     }
 
+    func testEnglishPredictorReadsQuantizedRowsAndRejectsBrokenResources() throws {
+        // Two one-dimensional embeddings, a weighted sum, ReLU, tanh
+        // and a six-row output (four control tokens and two words).
+        var bytes = Data("MKWP".utf8)
+        for field: UInt16 in [2, 2, 1, 1, 1, 6] {
+            withUnsafeBytes(of: field.littleEndian) { bytes.append(contentsOf: $0) }
+        }
+        for word in ["<bos>", "<unk>", "<num>", "<comma>", "yes", "no"] {
+            bytes.append(UInt8(word.utf8.count))
+            bytes.append(contentsOf: word.utf8)
+        }
+        func floats(_ values: [Float]) {
+            for value in values {
+                withUnsafeBytes(of: value.bitPattern.littleEndian) { bytes.append(contentsOf: $0) }
+            }
+        }
+        floats(Array(repeating: -3, count: 6))
+        floats(Array(repeating: 0.5, count: 6))
+        bytes.append(contentsOf: [0, 0, 0, 0, 2, 254])
+        floats([0.5])
+        bytes.append(contentsOf: [2, 4])
+        floats([0, 0.25])
+        bytes.append(4)
+        floats([0])
+        floats(Array(repeating: 0.25, count: 6))
+        bytes.append(contentsOf: [0, 0, 0, 0, 4, 252])
+        floats(Array(repeating: 0, count: 6))
+
+        let model = try XCTUnwrap(EnglishPredictor(data: bytes))
+        let result = model.predict(history: ["ignored", "no", "yes"])
+        let score = tanh(1.0)
+        let partition = log(4 + exp(score) + exp(-score))
+        let yes = try XCTUnwrap(result.logProbabilities(for: "yes"))
+        XCTAssertEqual(yes.context, score - partition, accuracy: 0.00001)
+        XCTAssertEqual(yes.prior, -3)
+        XCTAssertEqual(result.mostLikely(limit: 10), ["yes", "no"])
+        XCTAssertEqual(result.mostLikely(prefix: "n", limit: 1), ["no"])
+        XCTAssertTrue(result.mostLikely(limit: 0).isEmpty)
+        XCTAssertNil(result.logProbabilities(for: "absent"))
+        let reversed = model.predict(history: ["yes", "no"])
+        let other = try XCTUnwrap(reversed.logProbabilities(for: "yes"))
+        XCTAssertEqual(other.context, -log(6.0), accuracy: 0.00001)
+
+        for length in [0, 4, 12, 20, 70, bytes.count - 1] {
+            XCTAssertNil(EnglishPredictor(data: bytes.prefix(length)))
+        }
+        XCTAssertNil(EnglishPredictor(data: bytes + Data([0])))
+        var invalid = bytes
+        invalid[6] = 0  // zero history
+        XCTAssertNil(EnglishPredictor(data: invalid))
+        invalid = bytes
+        invalid.replaceSubrange(bytes.count - 4 ..< bytes.count, with: [0, 0, 128, 127])  // +infinity
+        XCTAssertNil(EnglishPredictor(data: invalid))
+    }
+
+    func testEnglishPredictorUsesBoundedSentenceHistory() throws {
+        let model = try XCTUnwrap(SwipeLexicon.shared.predictor)
+        XCTAssertEqual(EnglishPredictor.history(in: "Ignore this! Yes, I’m 25 today "),
+                       ["yes", "<comma>", "i'm", "<num>", "today"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Ignore this.\nNow let’s "), ["now", "let's"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Half-price tickets cost $50, down 20% "),
+                       ["half", "price", "tickets", "cost", "<num>", "<comma>", "down", "<num>"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Discuss 'the plan.' Now I "), ["now", "i"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Discuss ‘the plan.’ Now I "), ["now", "i"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Thanks.Now I’m here "), ["now", "i'm", "here"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Meet Zoë at a@example.com "),
+                       ["meet", "<unk>", "at", "<unk>"])
+        XCTAssertEqual(EnglishPredictor.history(in: "A well-known site, foo-bar.example.com has 25% "),
+                       ["a", "well", "known", "site", "<comma>", "<unk>", "has", "<num>"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Open https://some-site.org/a-b. Now "),
+                       ["now"])
+        XCTAssertEqual(EnglishPredictor.history(in: "Try foo-bar@Example.COM, then "),
+                       ["try", "<unk>", "<comma>", "then"])
+        XCTAssertEqual(EnglishPredictor.history(in: "one two three four five six seven eight nine ten "),
+                       ["three", "four", "five", "six", "seven", "eight", "nine", "ten"])
+        XCTAssertEqual(model.predict(history: ["i", "dont"]).mostLikely(limit: 6),
+                       model.predict(history: ["i", "don't"]).mostLikely(limit: 6))
+        XCTAssertNotEqual(model.predict(history: ["got", "wed"]).mostLikely(limit: 6),
+                          model.predict(history: ["got", "we'd"]).mostLikely(limit: 6))
+        XCTAssertTrue(model.recognizes("he'll"))
+        XCTAssertTrue(model.recognizes("could've"))
+        XCTAssertFalse(model.recognizes("didn"))
+        XCTAssertNotEqual(model.predict(history: ["i", "feel", "ill"]).mostLikely(limit: 6),
+                          model.predict(history: ["i", "feel", "i'll"]).mostLikely(limit: 6))
+        for word in ["didn", "doesn", "wouldn", "couldn", "shouldn", "fuck", "shit"] {
+            let matches = model.predict(history: ["i"]).mostLikely(prefix: String(word.prefix(2)), limit: 50)
+            XCTAssertFalse(matches.contains(word))
+        }
+    }
+
+    @MainActor
+    func testAbbreviationsRemainLiteralInContext() throws {
+        let engine = Completions()
+        for text in ["let's meet irl", "send a gif", "reply pls", "I am omw", "great thx", "you ppl",
+                     "try again tmr", "ok nvm", "oh btw", "yes rly", "oh lol", "lmk"] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            XCTAssertNil(engine.correction(for: ctx), text)
+            XCTAssertNil(engine.suggestions(for: ctx, autoCorrect: true).autoCorrectIndex, text)
+        }
+    }
+
+    @MainActor
+    func testCompletionsInLongerMessagesWithAndWithoutTaps() throws {
+        let engine = Completions()
+        var keys = [(Character, CGPoint)]()
+        for (row, letters) in ["qwertyuiop", "asdfghjkl", "zxcvbnm"].enumerated() {
+            for (column, ch) in letters.enumerated() {
+                let x = Double(column) + [0.0, 0.5, 1.5][row]
+                keys.append((ch, CGPoint(x: 39 * x, y: 45 * Double(row))))
+            }
+        }
+        let map = KeyboardKeyMap(pitch: 39, rowHeight: 45, keys: keys)
+        for (text, word) in [
+            ("After our appointment I was wondering if y", "you"),
+            ("When can we get coffee togthr", "together"),
+            ("Would you like to meet for lunhc", "lunch"),
+            ("Let me know if you have any qu", "questions"),
+            ("I think she forgot her umbrela", "umbrella"),
+            ("Zorgblat defintly", "definitely"),
+            ("Please meet us in 10 mi", "minutes"), ("I'll see you at 7 p", "pm")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            let points = try ctx.prefix.map { try XCTUnwrap(map.centers[$0]?.first) }
+            for taps in [nil, points] {
+                let strip = engine.suggestions(for: ctx, autoCorrect: true, tapPoints: taps, keyMap: map)
+                XCTAssertTrue(strip.words.dropFirst().contains(word), "\(text) → \(strip.words)")
+                let fix = engine.correction(for: ctx, tapPoints: taps, keyMap: map)
+                XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, fix)
+                if let fix { XCTAssertEqual(fix, word) }
+            }
+        }
+    }
+
+    @MainActor
+    func testTimeUnitsUseMessageContextAndShortPlainNumbers() throws {
+        let engine = Completions()
+        for (text, first) in [("I'll see you at 7 ", "pm"), ("I will be there in 1 ", "minute"),
+                              ("We should be ready in 15 ", "minutes")] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            XCTAssertEqual(ctx.predictionHistory, Array(ctx.history.suffix(2)), text)
+            XCTAssertEqual(engine.suggestions(for: ctx).first, first, text)
+        }
+        for text in ["We will meet in 2028 ", "The tickets start at $7 ", "It opens at 15% ", "A speed of 7 ",
+                     "The prices start at £8 ", "We were there for 20 "] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            XCTAssertTrue(ctx.timeSuggestions.isEmpty, text)
+            XCTAssertGreaterThan(ctx.predictionHistory.count, 2, text)
+            XCTAssertEqual(ctx.predictionHistory, ctx.history, text)
+            if text.contains("$") || text.contains("%") || text.contains("£") {
+                XCTAssertTrue(Set(engine.suggestions(for: ctx)).isDisjoint(with: ["am", "pm"]), text)
+            }
+        }
+    }
+
+    @MainActor
+    func testEverydayMessagesAndFallbackWithoutLanguageData() throws {
+        let engine = Completions()
+        for (before, word) in [
+            ("Are you still ", "there"), ("I'll see you ", "tomorrow"), ("Let's meet ", "up"),
+            ("I'm running ", "behind"), ("I am running ", "late"),
+            ("Please let me know ", "if"), ("I will be ", "there"), ("I'll be ", "there"),
+            ("She'll ", "be"), ("I really should've ", "been"), ("It'd ", "be")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(strip.words.contains(word), "\(before) → \(strip.words)")
+            XCTAssertNil(strip.autoCorrectIndex)
+        }
+        let fallback = Completions(contextModel: ContextLanguageModel())
+        let apostrophe = try XCTUnwrap(WordContext(before: "Lets", after: "", selected: false, shift: .off))
+        XCTAssertEqual(fallback.correction(for: apostrophe), "Let's")
+        let prefix = try XCTUnwrap(WordContext(before: "hel", after: "", selected: false, shift: .off))
+        XCTAssertTrue(fallback.suggestions(for: prefix).contains("hello"))
+    }
+
     func testMixedPredictionsStayOnTheBigramGainScale() throws {
         let model = ContextLanguageModel.shared
         let gain = model.bigramGain("want", "to")
@@ -6964,7 +7139,8 @@ final class ContextualPredictionTests: XCTestCase {
             XCTAssertNil(manual.autoCorrectIndex)
         }
         for before in ["she lets", "This app lets", "Alex lets", "the landlord lets", "LETS", "our ID",
-                       "well", "its", "I feel ill", "We were", "Lets'"] {
+                       "well", "its", "I feel ill", "We were", "Lets'", "I think its",
+                       "The fish can eat prey twice its", "An animal double its"] {
             XCTAssertNil(engine.correction(for: try context(before)), before)
         }
         XCTAssertNil(engine.correction(for: try context("She lets", after: " go of it")))
@@ -6980,6 +7156,27 @@ final class ContextualPredictionTests: XCTestCase {
         for lead in ["sure", "well", "now", "then", "maybe", "so", "and"] {
             XCTAssertNil(engine.correction(for: try context("This \(lead) lets")), lead)
             XCTAssertEqual(engine.correction(for: try context("Great! \(lead) lets")), "let's", lead)
+        }
+        for (raw, contraction) in [("hell", "he'll"), ("shell", "she'll"), ("shed", "she'd"),
+                                   ("hed", "he'd"), ("itd", "it'd")] {
+            let ctx = try context(raw)
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(strip.words.dropFirst().contains(contraction), "\(raw) → \(strip.words)")
+            XCTAssertNil(strip.autoCorrectIndex, raw)
+            XCTAssertNil(engine.correction(for: ctx), raw)
+        }
+        for text in ["the shell", "a shed", "what the hell"] {
+            let ctx = try context(text)
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertFalse(strip.words.contains(where: { ["she'll", "he'll", "she'd"].contains($0) }))
+            XCTAssertNil(engine.correction(for: ctx), text)
+        }
+        for text in ["All right lets", "Okay then lets", "Okay, so lets", "Hey so lets", "Well now lets", "Of course lets"] {
+            XCTAssertEqual(engine.correction(for: try context(text)), "let's", text)
+        }
+        for text in ["The switch on the right lets", "Her boss now lets", "This guy sure lets", "The app also lets",
+                     "It syncs fast, and now lets", "The app is free, but now lets", "The update fixes sync, and now lets"] {
+            XCTAssertNil(engine.correction(for: try context(text)), text)
         }
         XCTAssertNil(engine.correction(for: try context("the app now lets")))
         XCTAssertFalse(engine.isAssumedMisspelled(for: try context("Lets")))
@@ -7036,6 +7233,13 @@ final class ContextualPredictionTests: XCTestCase {
         for (input, output) in [
             ("ill be ", "I'll be "), ("id like ", "I'd like "), ("its a ", "It's a "),
             ("were going ", "We're going "), ("well see.", "We'll see."), ("wed love ", "We'd love "),
+            ("i think its a ", "I think it's a "), ("i think its own ", "I think its own "),
+            ("i thought its been ", "I thought it's been "), ("see if its going ", "See if it's going "),
+            ("it is twice its size ", "It is twice its size "),
+            ("hell be ", "He'll be "), ("shell be ", "She'll be "),
+            ("shed like ", "She'd like "), ("hed rather ", "He'd rather "), ("itd be ", "It'd be "),
+            ("hell no ", "Hell no "), ("shell script ", "Shell script "), ("shell check ", "Shell check "),
+            ("shed light ", "Shed light "), ("the shell will ", "The shell will "),
             ("its own ", "Its own "), ("well done ", "Well done "), ("were you ", "Were you "),
             ("ill will ", "Ill will "), ("they were going ", "They were going "),
             ("he never lets go ", "He never lets go "), ("she lets me ", "She lets me "),
@@ -7059,6 +7263,14 @@ final class ContextualPredictionTests: XCTestCase {
         await bar.pendingUpdate()
         try XCTUnwrap(bar.visibleButtons.first).sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "Ill be ")
+
+        begin()
+        try type("i think its a ")
+        XCTAssertEqual(host.beforeCursor, "I think it's a ")
+        try press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "I think its a")
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "I think its a ")
 
         begin()
         try type("its going ")
@@ -7105,6 +7317,9 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Note. Ill be ")
 
         // Never rewrite preexisting host text, even if the final spelling matches.
+        begin("I think its ")
+        try type("a ")
+        XCTAssertEqual(host.beforeCursor, "I think its a ")
         begin("Ill ")
         try type("be ")
         XCTAssertEqual(host.beforeCursor, "Ill be ")
@@ -7132,6 +7347,131 @@ final class ContextualPredictionTests: XCTestCase {
         begin()
         try type("lets go. its a ")
         XCTAssertEqual(host.beforeCursor, "Lets go. Its a ")
+    }
+
+    @MainActor
+    func testTwoSlipsInLongerWordsOfferManualRecovery() throws {
+        let engine = Completions()
+        for (before, expected) in [
+            ("I need an awnser", "answer"), ("See you tomorw", "tomorrow"),
+            ("I was thnkng", "thinking"), ("It was wondefl", "wonderful"),
+            ("Thank you for hlpign", "helping"), ("I am defintly", "definitely"),
+            ("We made it togthr", "together")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            for auto in [true, false] {
+                let result = engine.suggestions(for: ctx, autoCorrect: auto)
+                XCTAssertTrue(result.words.dropFirst().contains(expected), "\(before) → \(result.words)")
+                if !Completions.isSingleTypo(ctx.prefix, expected) {
+                    XCTAssertNotEqual(result.autoCorrectIndex.map { result.words[$0] }, expected)
+                }
+                XCTAssertEqual(result.autoCorrectIndex.map { result.words[$0] }, auto ? engine.correction(for: ctx) : nil)
+            }
+        }
+    }
+
+    @MainActor
+    func testTwoSlipAlternativesKeepClearSingleWordFixes() throws {
+        let engine = Completions()
+        for (before, expected) in [
+            ("I'll be about ten minutes ltae", "late"),
+            ("We went to the trian", "train"),
+            ("I was wndering", "wondering"),
+            ("I need to see my doctro", "doctor"),
+            ("My new freind", "friend")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(engine.correction(for: ctx), expected, before)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected, before)
+        }
+    }
+
+    @MainActor
+    func testNamesAndUnfinishedWordsDoNotForceACorrection() throws {
+        let engine = Completions()
+        for (before, expected) in [
+            ("I am defintly", "definitely"), ("It was a great preformmance", "performance"),
+            ("I asked the eolpe", "people"), ("In the mioddl", "middle"),
+            ("I aldo", "also"), ("That must have bren", "been"), ("A cup of cofe", "coffee"),
+            ("I completely undr", "understand"), ("and becme", "became"),
+            ("Will you send me the adrd", "address"), ("I'll be there in ten miun", "minutes"),
+            ("I'll be there in 10 miun", "minutes"), ("We will be at the airp", "airport")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let result = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(result.words.dropFirst().contains(expected), "\(before) → \(result.words)")
+            XCTAssertNil(result.autoCorrectIndex, before)
+            XCTAssertNil(engine.correction(for: ctx), before)
+        }
+        for before in ["I saw Aldo", "They met Elon", "It must have Bren", "Talk to Jhon"] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let result = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertNil(engine.correction(for: ctx), before)
+            XCTAssertNil(result.autoCorrectIndex, before)
+            XCTAssertEqual(result.words.first, ctx.prefix)
+        }
+        for (before, name) in [("Call jim", "Jim"), ("My friend david", "David"), ("We live in london", "London")] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            XCTAssertEqual(engine.correction(for: ctx), name, before)
+        }
+    }
+
+    @MainActor
+    func testInitialLetterSwapAndStrongContinuations() throws {
+        let engine = Completions()
+        for (before, target) in [
+            ("I'll see you otmo", "tomorrow"), ("a cup of ocff", "coffee"),
+            ("I am currently awtc", "watching"), ("I could acut", "actually")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(strip.words.dropFirst().contains(target), "\(before) → \(strip.words)")
+            XCTAssertNil(strip.autoCorrectIndex, before)
+            XCTAssertNil(engine.correction(for: ctx), before)
+        }
+        XCTAssertTrue(Completions.matchesTypedPrefix("tomorrow", typed: "otmor", extending: "otmo"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "otmox", extending: "otmo"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "otmo", extending: "otm"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("tomorrow", typed: "ot'mo", extending: "otmo"))
+    }
+
+    @MainActor
+    func testEnglishPhraseChoosesBetweenCompleteWordsAndPartialWords() throws {
+        let engine = Completions()
+        for (before, target) in [
+            ("I am currently wact", "watching"), ("I could acut", "actually"),
+            ("I rela", "really"), ("It only takes ten miun", "minutes"),
+            ("I need anto", "another"), ("Thanks for reda", "reading"),
+            ("He was drvi", "driving"), ("I stayed home beac", "because")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            for auto in [true, false] {
+                let result = engine.suggestions(for: ctx, autoCorrect: auto)
+                XCTAssertEqual(result.words.first, ctx.prefix)
+                XCTAssertTrue(result.words.dropFirst().contains(target), "\(before) → \(result.words)")
+                XCTAssertNotEqual(result.autoCorrectIndex.map { result.words[$0] }, target)
+            }
+        }
+    }
+
+    @MainActor
+    func testEnglishAvoidsUnrelatedAutomaticReplacements() throws {
+        let engine = Completions()
+        for (before, target, unwanted) in [
+            ("I wish they wre", "were", "are"),
+            ("That is tue", "true", "the"),
+            ("She likes reading and wrti", "writing", "writ"),
+            ("I want to go to wok", "work", "work"),
+            ("I have to pay", "play", "play")
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            let fix = engine.correction(for: ctx)
+            XCTAssertTrue(strip.words.dropFirst().contains(target), "\(before) → \(strip.words)")
+            XCTAssertNotEqual(fix, unwanted, before)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, fix)
+        }
     }
 
     @MainActor
@@ -7355,6 +7695,62 @@ final class ContextualPredictionTests: XCTestCase {
         let filtered = model.nextWordPredictions(in: context, limit: 1) { $0 == "understand" }
         XCTAssertEqual(filtered, ["understand"])
         XCTAssertFalse(all.prefix(1).contains("understand"))
+    }
+
+    @MainActor
+    func testCanonicalWordScoringAndTypedPrefixUseLexicalSpellings() throws {
+        let engine = Completions()
+        for key in SwipeLexicon.canonicalCompletions.keys {
+            XCTAssertEqual(SwipeLexicon.lexicalKey(SwipeLexicon.displayWord(key)), key)
+        }
+        let phrase = SurroundingContext.extract(before: "GPS and ", after: "")
+        let model = ContextLanguageModel.shared
+        XCTAssertEqual(model.contextualFit(for: "Wi-Fi", in: phrase), model.contextualFit(for: "wifi", in: phrase))
+        XCTAssertGreaterThan(model.contextualFit(for: "Wi-Fi", in: phrase), 0)
+        let lexicon = SwipeLexicon.shared
+        let base = lexicon.nextKeyPrediction(for: "wi")
+        let contextual = lexicon.nextKeyPrediction(for: "wi", in: phrase)
+        XCTAssertGreaterThan(contextual.probability(for: "f"), base.probability(for: "f"))
+        for text in ["GPS and ", "GPS and wi", "GPS and wif", "GPS and wifi"] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            let strip = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertEqual(strip.words.filter { $0 == "Wi-Fi" }.count, 1, "\(text) → \(strip.words)")
+            let expected = ctx.prefix.count >= 3 ? "Wi-Fi" : nil
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected, text)
+            XCTAssertEqual(engine.correction(for: ctx), expected, text)
+        }
+        let literal = try XCTUnwrap(WordContext(before: "GPS and wife", after: "", selected: false, shift: .off))
+        XCTAssertNil(engine.correction(for: literal))
+        XCTAssertNil(engine.suggestions(for: literal, autoCorrect: true).autoCorrectIndex)
+        XCTAssertTrue(Completions.matchesTypedPrefix("Wi-Fi", typed: "wif", extending: "wi"))
+        XCTAssertFalse(Completions.matchesTypedPrefix("Wi-Fi", typed: "wig", extending: "wi"))
+    }
+
+    @MainActor
+    func testPredictionKeepsSentenceHistoryAfterAName() throws {
+        let engine = Completions()
+        func suggestions(_ before: String) throws -> [String] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            return engine.suggestions(for: ctx)
+        }
+
+        // Both names are outside the vocabulary. The name with a
+        // diacritic also has no previous1 in the short phrase model.
+        let afterName = try suggestions("I'll see Zoë ")
+        XCTAssertTrue(afterName.contains("soon"), "\(afterName)")
+        XCTAssertEqual(afterName, try suggestions("I'll see Zorgblat "))
+        XCTAssertTrue(try suggestions("Let's see Zoë t").contains("tomorrow"))
+        XCTAssertEqual(try suggestions("Zoë "), ["the", "I", "and"])
+        XCTAssertEqual(try suggestions("👍 "), ["the", "I", "and"])
+    }
+
+    @MainActor
+    func testPredictionAllowsRepetitionAcrossClauseBreaks() throws {
+        let engine = Completions()
+        for (text, allowRepeat) in [("Ha, ", true), ("Ha ", false)] {
+            let ctx = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off))
+            XCTAssertEqual(engine.suggestions(for: ctx).contains("ha"), allowRepeat, text)
+        }
     }
 
     func testPredictionBackoffRespectsTheWholePhrase() throws {
@@ -8678,6 +9074,39 @@ final class KeyboardToolsTests: XCTestCase {
         let controller = DictationController(engine: DummyEngine(), cleaner: cleaner)
         controller.cancel()
         XCTAssertEqual(cleaner.lock.withLock { cleaner.releasedCount }, 1)
+    }
+
+    @MainActor
+    func testVisibleKeyboardCanShedThePredictorWithoutRebuildingOnATap() throws {
+        // Preserve the essential lexicon while pressure is high.
+        let engine = Completions()
+        let type = try XCTUnwrap(WordContext(before: "Lets", after: "", selected: false, shift: .off))
+        let baseline = SwipeLexicon.shared.commonWords.count
+        SwipeLexicon.dropPredictor()
+        defer { SwipeLexicon.warmUp() }
+        XCTAssertNil(SwipeLexicon.shared.predictor)
+        XCTAssertEqual(engine.correction(for: type), "Let's")
+        XCTAssertTrue(engine.suggestions(for: type).contains("Let's"))
+        XCTAssertNil(SwipeLexicon.shared.predictor)
+        XCTAssertEqual(SwipeLexicon.shared.commonWords.count, baseline)
+        XCTAssertTrue(SwipeLexicon.needsWarmup)
+        SwipeLexicon.warmUp()
+        XCTAssertNotNil(SwipeLexicon.shared.predictor)
+        XCTAssertFalse(SwipeLexicon.needsWarmup)
+    }
+
+    func testWordPredictorIsReleasedWithLexiconAndReloads() throws {
+        weak var previous: EnglishPredictor?
+        let original: [String]
+        do {
+            let predictor = try XCTUnwrap(SwipeLexicon.shared.predictor)
+            previous = predictor
+            original = predictor.predict(history: ["i", "wish", "they"]).mostLikely(limit: 5)
+        }
+        SwipeLexicon.clearCache()
+        XCTAssertNil(previous)
+        let reloaded = try XCTUnwrap(SwipeLexicon.shared.predictor)
+        XCTAssertEqual(reloaded.predict(history: ["i", "wish", "they"]).mostLikely(limit: 5), original)
     }
 
     func testPurgeableLexiconContextModelAndEmojiCatalogReloadCleanly() {

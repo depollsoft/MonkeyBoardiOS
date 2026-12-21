@@ -297,6 +297,20 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("See you tomorrow. Did you now ")
     }
 
+    func testChooseSwappedPrefixAndKeepAValidSpelling() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("a cup of ocff")
+        let coffee = kb.app.buttons["Insert coffee"]
+        XCTAssertTrue(waitFor(coffee))
+        coffee.tap()
+        kb.assertEditor("A cup of coffee ")
+        kb.typeKeys([".", "space"])
+        kb.typeWord("i have to pay")
+        XCTAssertTrue(waitFor(kb.app.buttons["Insert play"]))
+        kb.tapKey("space")
+        kb.assertEditor("A cup of coffee. I have to pay ")
+    }
+
     func testCompleteThenPunctuate() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app
