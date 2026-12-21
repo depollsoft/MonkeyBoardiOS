@@ -21,7 +21,7 @@ A native iOS keyboard for two-thumb typing on iPhone Duo. Swipe through English 
 In any app where MonkeyBoard is active, tap the gear or hold **?123**, then tap **Done** to return to typing. These choices persist across apps. The companion app has separate preview settings for trying changes.
 
 - **Layout** controls keyboard height (Short, Standard or Tall), tool placement, one-handed mode (Left, Off or Right), the number row, corner hints, split typing and theme (Adaptive or Classic). Adaptive uses Liquid Glass on iOS 26 and newer (translucent material on iOS 18) so keycaps pick up colors from content behind the keyboard, falling back to solid keys when Reduce Transparency is on. Classic keeps solid opaque keycaps. Standard is about the height of Apple’s split keyboard on the open Duo. Hiding the number row makes it shorter still. Turn off **Split on wide screens** for a continuous row of letters. Hiding symbol hints keeps the holds active.
-- **Typing** controls automatic correction, capitalization, smart dictation cleanup, swipe typing and the double-space period shortcut.
+- **Typing** controls automatic correction, capitalization, smart dictation cleanup, swipe typing, the double-space period shortcut and optional phrase learning.
 - **Feedback** controls the haptic strength (Off, Light, Medium or Firm), key previews, keyboard clicks and the delay for held symbols (200, 300 or 450 milliseconds). Hardware and system settings determine the feedback you feel or hear.
 
 ## Choose a layout
@@ -43,6 +43,16 @@ Toolbar is the default for new installs. Existing choices are preserved. Outer e
 Swipe typing runs locally and is enabled by default. It matches the path against a [frequency-ranked English word list](Keyboard/Words.md) and scores candidates against the surrounding words before and after the cursor using an on-device context model. Words with identical paths, such as “to” and “too”, use sentence context first and keep alternatives in the suggestion bar. Type unusual names, code and unlisted words with regular taps.
 
 Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. At the start of a sentence, typing “Lets” and pressing Space gives you “Let's”. In “she lets me”, the verb stays unchanged. For more ambiguous words, the keyboard can wait one word for context. Typing “Ill be” and pressing Space gives you “I'll be”, while “I feel ill” stays as typed. In “I think its a” the next word helps the keyboard restore “it's”. It keeps “its” in “its own”. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
+
+## Learn phrases
+
+**Learn phrases** is on by default. To change it, tap the gear on the keyboard and choose **Typing**. The practice keyboard and installed keyboard have separate switches and learn independently.
+
+Type “afternoon coffee break” twice, ending each time with a space or punctuation. Next time, after “afternoon ” the bar can offer “coffee” and “coffee break”. Type “afternoon coffee br” to complete “break”. The keyboard favors more frequent phrases and matches to both preceding words. Tap to insert a suggestion. Learning leaves Auto-Correction and your saved dictionary alone.
+
+The keyboard learns from completed words you tap, swipe or accept at the end of ordinary text fields. It skips selected text, existing host text, pasted text, dictation and fields that disable correction or are marked sensitive. Learned phrases can appear across apps where you use the installed keyboard.
+
+**Turn Learn phrases off to erase what this keyboard learned.** A protected local cache holds short fingerprints of phrases seen once and counts for up to 512 repeated two- or three-word phrases. It stays on this device. If iOS clears the cache, your switch setting stays the same.
 
 ## Type and edit
 
@@ -107,13 +117,13 @@ If setup is incomplete, the keyboard shows instructions in place. If the mic is 
 
 ## Privacy and iOS constraints
 
-Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. It stores keyboard preferences locally, processes dictation on device and does not record typed text or make network requests. The containing app and extension have no third-party dependencies.
+Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Automatic clipboard history uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only after you enable it. MonkeyBoard stores keyboard preferences locally, processes dictation on device and makes no network requests. [Learn phrases](#learn-phrases) saves repeated phrases on this device by default. Turn it off under **Typing** to erase them and stop learning. The containing app and extension have no third-party dependencies.
 
 The keyboard uses WebKit for microphone input during dictation. A bundled, local document renders the mic icon and passes mono audio buffers to the on-device speech recognizer. The document cannot load remote resources. This approach is experimental and may stop working in future iOS versions. The companion app’s practice keyboard uses native audio capture. Neither path keeps a background recording session or saves transcripts to the shared keychain. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 
 iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to MonkeyBoard afterward. On standalone email fields and one-time code fields where MonkeyBoard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. MonkeyBoard turns off auto-correction, double-space period and word suggestions on those literal fields.
 
-This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, two bundled prediction models and any words you explicitly save to your local dictionary in the app. The English word predictor considers up to eight tokens from the current sentence. When two spellings are close, the keyboard can offer both and keep what you typed when you press Space. Both models use the live text around the cursor and do not record typing history.
+This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, two bundled prediction models and any words you explicitly save to your local dictionary in the app. The English word predictor considers up to eight tokens from the current sentence. When two spellings are close, the keyboard can offer both and keep what you typed when you press Space. Both bundled models use the live text around the cursor. Optional phrase learning ranks suggestions separately.
 
 ## CI, TestFlight, and Firebase App Distribution
 

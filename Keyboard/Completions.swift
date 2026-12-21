@@ -67,7 +67,7 @@ struct KeyboardKeyMap: Equatable, Sendable {
     }
 }
 
-/// Keep just enough context to revalidate a tap. Nothing is learned or persisted.
+/// Live cursor snapshot for ranking suggestions and revalidating a tap.
 struct WordContext: Equatable {
     let prefix: String
     let previous: String
@@ -157,6 +157,7 @@ struct WordContext: Equatable {
 @MainActor
 final class Completions {
     let userDictionary: UserDictionary
+    private let phraseLearning: PhraseLearning?
     private let injectedContextModel: ContextLanguageModel?
     var contextModel: ContextLanguageModel { injectedContextModel ?? .shared }
     private var cachedChecker: UITextChecker?
@@ -171,8 +172,10 @@ final class Completions {
         cachedChecker = nil
     }
 
-    init(userDictionary: UserDictionary = .shared, contextModel: ContextLanguageModel? = nil) {
+    init(userDictionary: UserDictionary = .shared, contextModel: ContextLanguageModel? = nil,
+         phraseLearning: PhraseLearning? = nil) {
         self.userDictionary = userDictionary
+        self.phraseLearning = phraseLearning
         self.injectedContextModel = contextModel
     }
     private let following = [
@@ -1881,26 +1884,32 @@ final class Completions {
         let context = request.context
         let raw = context.prefix
         let prediction = request.prediction
+        // Only change the visible choices. Space and hit testing still use
+        // the bundled models and the explicitly saved dictionary.
+        let learned = (phraseLearning?.suggestions(for: context) ?? []).map { phrase in
+            phrase.split(separator: " ").map {
+                userDictionary.canonicalWord(for: String($0)) ?? SwipeLexicon.displayWord(String($0))
+            }.joined(separator: " ")
+        }
         if raw.isEmpty {
             if !context.timeSuggestions.isEmpty && context.atEnd {
                 return Suggestions(words: context.timeSuggestions.map(context.styled), autoCorrectIndex: nil)
             }
             let defaults = context.shift == .off ? ["the", "I", "and"] : ["I", "The", "I'm"]
-            if contextModel.isLoaded && (context.surrounding.hasNeighborWords || prediction != nil) {
-                var predicted = nextWords(in: context.surrounding, prediction: prediction)
-                if let fallback = following[context.previous] {
-                    for word in fallback where !predicted.contains(where: { $0.lowercased() == word.lowercased() }) {
+            var predicted = learned
+            func add(_ words: [String]) {
+                for word in words where predicted.count < 3 {
+                    if !predicted.contains(where: { SwipeLexicon.lexicalKey($0) == SwipeLexicon.lexicalKey(word) }) {
                         predicted.append(word)
                     }
                 }
-                for word in defaults where !predicted.contains(where: { $0.lowercased() == word.lowercased() }) {
-                    predicted.append(word)
-                }
-                return Suggestions(words: Array(predicted.prefix(3)).map(context.styled),
-                                   autoCorrectIndex: nil)
             }
-            return Suggestions(words: (following[context.previous] ?? defaults).map(context.styled),
-                               autoCorrectIndex: nil)
+            if contextModel.isLoaded && (context.surrounding.hasNeighborWords || prediction != nil) {
+                add(nextWords(in: context.surrounding, prediction: prediction))
+            }
+            add(following[context.previous] ?? [])
+            add(defaults)
+            return Suggestions(words: predicted.map(context.styled), autoCorrectIndex: nil)
         }
 
         let prefix = request.lower
@@ -1948,6 +1957,7 @@ final class Completions {
                 ?? Self.openingPronoun(prefix, in: context.surrounding) ?? Self.contractionPrefixes[prefix] {
             append(value)
         }
+        for match in learned { append(match) }
         for choice in request.manualChoices { append(choice) }
         if prefix == "hel" { append("hello") }
         if context.atEnd {
@@ -2159,8 +2169,8 @@ final class SuggestionBar: UIView {
         }
     }
 
-    init(frame: CGRect, userDictionary: UserDictionary) {
-        completions = Completions(userDictionary: userDictionary)
+    init(frame: CGRect, userDictionary: UserDictionary, phraseLearning: PhraseLearning? = nil) {
+        completions = Completions(userDictionary: userDictionary, phraseLearning: phraseLearning)
         super.init(frame: frame)
         stack.frame = bounds
         stack.autoresizingMask = [.flexibleWidth, .flexibleHeight]

@@ -24,6 +24,9 @@ private enum UITestSupport {
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
         try? ClipboardHistory().setEnabled(false)
+        // Erase learned phrases between scenarios and restore the default.
+        try? PhraseLearning.shared.setEnabled(false)
+        try? PhraseLearning.shared.setEnabled(true)
         RecentEmoji().clear()
         UIPasteboard.general.items = []
         return clean
@@ -611,7 +614,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private let actions = UIStackView()
     private let copyButton = UIButton(type: .system)
     private var resetCopy: Task<Void, Never>?
-    let keyboard = KeyboardView()
+    let keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
     private let inputView: KeyboardInputView
     let isPreview = true
     let usesSystemKeyboardBackdrop = true
