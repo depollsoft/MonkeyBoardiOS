@@ -33,8 +33,10 @@ final class DictationPanel: UIView {
             traits.userInterfaceStyle == .dark ? UIColor(white: 0.08, alpha: 1) : .white
         }
     }
-    private var primaryInkColor: UIColor { appearance.palette?.suggestionText ?? .label }
-    private var secondaryInkColor: UIColor { appearance.palette?.panelSecondaryText ?? .secondaryLabel }
+    private var primaryInkColor: UIColor { appearance.palette?.panelCardText ?? .label }
+    private var secondaryInkColor: UIColor { appearance.palette?.panelCardSecondaryText ?? .secondaryLabel }
+    private var pillSecondaryInkColor: UIColor { appearance.palette?.panelPillSecondaryText ?? .secondaryLabel }
+    private var cardAccentColor: UIColor { appearance.palette?.panelCardAccent ?? Self.tealAccent }
     private var pillFillColor: UIColor { appearance.palette?.panelPillFill ?? .tertiarySystemFill }
 
     private let contentStack = UIStackView()
@@ -93,11 +95,11 @@ final class DictationPanel: UIView {
             modeControl.selectedSegmentTintColor = nil
         }
         modeControl.setTitleTextAttributes([
-            .foregroundColor: accent,
+            .foregroundColor: cardAccentColor,
             .font: UIFont.systemFont(ofSize: 13, weight: .semibold)
         ], for: .selected)
         modeControl.setTitleTextAttributes([
-            .foregroundColor: secondaryInkColor,
+            .foregroundColor: pillSecondaryInkColor,
             .font: UIFont.systemFont(ofSize: 13, weight: .medium)
         ], for: .normal)
         transcriptCard.backgroundColor = palette?.panelCard ?? Self.cardBackground
@@ -391,7 +393,7 @@ final class DictationPanel: UIView {
         config.baseBackgroundColor = isManual
             ? accentColor.withAlphaComponent(0.18)
             : pillFillColor
-        config.baseForegroundColor = isManual ? accentColor : secondaryInkColor
+        config.baseForegroundColor = isManual ? cardAccentColor : pillSecondaryInkColor
         config.image = UIImage(
             systemName: "chevron.down",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
@@ -417,7 +419,7 @@ final class DictationPanel: UIView {
             var config = UIButton.Configuration.filled()
             config.cornerStyle = .capsule
             config.baseBackgroundColor = selected ? accentColor : pillFillColor
-            config.baseForegroundColor = selected ? onAccentColor : secondaryInkColor
+            config.baseForegroundColor = selected ? onAccentColor : pillSecondaryInkColor
             config.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4)
             var attrs = AttributeContainer()
             attrs.font = UIFont.systemFont(ofSize: 12, weight: selected ? .semibold : .medium)

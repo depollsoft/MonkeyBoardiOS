@@ -22,6 +22,7 @@ struct ThemeBrowserView: View {
 
     @State private var previewingScheme: ItermColorSchemeMetadata?
     @State private var previewedTheme: ColorThemeData?
+    @State private var knownLiveDarkByID = [String: Bool]()
     @State private var isLoadingPreview = false
     @State private var previewError: String?
     @State private var previewTask: Task<Void, Never>?
@@ -90,8 +91,7 @@ struct ThemeBrowserView: View {
         case .dark: if !theme.isDark { return false }
         case .light: if theme.isDark { return false }
         }
-        guard !trimmedSearch.isEmpty else { return true }
-        return theme.name.localizedCaseInsensitiveContains(trimmedSearch)
+        return ItermColorSchemeMetadata.matchesSearch(theme.name, query: searchText)
     }
 
     private var filteredCustomThemes: [ColorThemeData] {
@@ -107,16 +107,14 @@ struct ThemeBrowserView: View {
     }
 
     private var showSystemCard: Bool {
-        guard !trimmedSearch.isEmpty else { return true }
-        return "system".localizedCaseInsensitiveContains(trimmedSearch)
-            || "default".localizedCaseInsensitiveContains(trimmedSearch)
+        ItermColorSchemeMetadata.matchesSearch("System Default", query: searchText)
     }
 
     private var hiddenOppositeBrightnessMatchCount: Int {
         guard !trimmedSearch.isEmpty, filter != .all else { return 0 }
         let oppositeDark = (filter == .light)
         return themeStore.allThemes.filter { theme in
-            theme.isDark == oppositeDark && theme.name.localizedCaseInsensitiveContains(trimmedSearch)
+            theme.isDark == oppositeDark && ItermColorSchemeMetadata.matchesSearch(theme.name, query: searchText)
         }.count
     }
 
@@ -407,27 +405,30 @@ struct ThemeBrowserView: View {
     private var filterBar: some View {
         let activeFill = filterChipAccentRGB
         let activeInk = activeFill.readableOnColor
-        return HStack(spacing: 8) {
-            ForEach(ThemeBrightnessFilter.allCases) { option in
-                let active = filter == option
-                Button {
-                    filter = option
-                } label: {
-                    Text(option.rawValue)
-                        .font(.subheadline.weight(active ? .semibold : .medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(
-                            active ? Color(uiColor: activeFill.uiColor) : Color(uiColor: .secondarySystemGroupedBackground),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(active ? Color(uiColor: activeInk.uiColor) : Color.primary)
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Installed Themes")
+            HStack(spacing: 8) {
+                ForEach(ThemeBrightnessFilter.allCases) { option in
+                    let active = filter == option
+                    Button {
+                        filter = option
+                    } label: {
+                        Text(option.rawValue)
+                            .font(.subheadline.weight(active ? .semibold : .medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                active ? Color(uiColor: activeFill.uiColor) : Color(uiColor: .secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(active ? Color(uiColor: activeInk.uiColor) : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("themes.filter.\(option.rawValue.lowercased())")
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("themes.filter.\(option.rawValue.lowercased())")
-                .accessibilityAddTraits(active ? .isSelected : [])
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -538,7 +539,15 @@ struct ThemeBrowserView: View {
     @ViewBuilder
     private var livePackSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("iTerm2ColorSchemes.com")
+            VStack(alignment: .leading, spacing: 2) {
+                sectionHeader("iTerm2ColorSchemes.com")
+                if filter != .all && (browsingAllLive || !trimmedSearch.isEmpty) {
+                    Text("Live catalog includes both dark and light schemes. Tap one to preview its colors before importing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                }
+            }
 
             if trimmedSearch.isEmpty && !browsingAllLive {
                 VStack(alignment: .leading, spacing: 10) {
@@ -671,7 +680,8 @@ struct ThemeBrowserView: View {
                             .font(.subheadline.weight(isPreviewing ? .semibold : .regular))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(isPreviewing ? "Preview shown above" : "Tap to preview before importing")
+                        let brightnessPrefix = knownLiveDarkByID[scheme.id].map { $0 ? "Dark · " : "Light · " } ?? ""
+                        Text(brightnessPrefix + (isPreviewing ? "Preview shown above" : "Tap to preview before importing"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -839,6 +849,7 @@ struct ThemeBrowserView: View {
             do {
                 let loaded = try await service.loadTheme(for: scheme)
                 guard !Task.isCancelled, previewingScheme?.id == scheme.id else { return }
+                knownLiveDarkByID[scheme.id] = loaded.isDark
                 previewedTheme = loaded
                 isLoadingPreview = false
             } catch {
@@ -851,15 +862,18 @@ struct ThemeBrowserView: View {
 
     private func importAndSelect(_ scheme: ItermColorSchemeMetadata) {
         guard importingSchemeID == nil else { return }
+        let destinationStyle = activeSlotStyle
         importingSchemeID = scheme.id
         Task {
             defer { importingSchemeID = nil }
             do {
                 let loaded = try await service.loadTheme(for: scheme)
+                knownLiveDarkByID[scheme.id] = loaded.isDark
                 let saved = themeStore.saveCustomTheme(loaded)
                 clearLivePreview()
-                preferences.setColorThemeID(saved.id, for: activeSlotStyle)
-                if (filter == .dark && !saved.isDark) || (filter == .light && saved.isDark) {
+                preferences.setColorThemeID(saved.id, for: destinationStyle)
+                if activeSlotStyle == destinationStyle,
+                   (filter == .dark && !saved.isDark) || (filter == .light && saved.isDark) {
                     filter = .all
                 }
                 persistAndNotify()

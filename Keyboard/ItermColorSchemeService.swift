@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Metadata for a theme entry in the upstream `mbadolato/iTerm2-Color-Schemes` pack.
@@ -5,6 +6,20 @@ struct ItermColorSchemeMetadata: Equatable, Hashable, Identifiable, Sendable {
     let id: String
     let name: String
     let path: String
+
+    /// Splits a search query into trimmed, non-empty whitespace-separated terms.
+    static func searchTerms(for query: String) -> [String] {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+    }
+
+    /// Returns true when `candidate` matches every whitespace-separated term in `query`.
+    static func matchesSearch(_ candidate: String, query: String) -> Bool {
+        let terms = searchTerms(for: query)
+        guard !terms.isEmpty else { return true }
+        return terms.allSatisfy { candidate.localizedCaseInsensitiveContains($0) }
+    }
 
     /// Builds a stable MonkeyBoard/MonkeySSH-compatible theme ID from a scheme name.
     static func buildThemeID(for schemeName: String) -> String {
@@ -131,6 +146,8 @@ enum ItermColorSchemeParser {
         )
     }
 
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
     private static func readColor(from root: [String: Any], key: String) throws -> RGBColor {
         guard let raw = root[key] else {
             throw ItermColorSchemeError.invalidPlist("Missing \(key).")
@@ -142,7 +159,49 @@ enum ItermColorSchemeParser {
         let green = try readNumber(from: dict, key: "Green Component", defaultValue: 0)
         let blue = try readNumber(from: dict, key: "Blue Component", defaultValue: 0)
         let alpha = try readNumber(from: dict, key: "Alpha Component", defaultValue: 1)
+
+        if let sourceSpace = sourceColorSpace(named: dict["Color Space"] as? String),
+           let sourceColor = CGColor(
+               colorSpace: sourceSpace,
+               components: [CGFloat(red), CGFloat(green), CGFloat(blue), CGFloat(alpha)]
+           ),
+           let converted = sourceColor.converted(to: sRGBColorSpace, intent: .relativeColorimetric, options: nil),
+           let components = converted.components,
+           components.count >= 3 {
+            let convertedAlpha = components.count >= 4 ? Double(components[3]) : alpha
+            return RGBColor(
+                red: Double(components[0]),
+                green: Double(components[1]),
+                blue: Double(components[2]),
+                alpha: convertedAlpha
+            )
+        }
         return RGBColor(red: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    private static func sourceColorSpace(named rawName: String?) -> CGColorSpace? {
+        guard let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        switch trimmed.lowercased() {
+        case "srgb":
+            return nil
+        case "p3", "display p3":
+            return CGColorSpace(name: CGColorSpace.displayP3)
+        case "calibrated", "generic rgb":
+            return CGColorSpace(name: "kCGColorSpaceGenericRGB" as CFString)
+        case "generic rgb linear", "linear":
+            return CGColorSpace(name: CGColorSpace.genericRGBLinear)
+        case "linear srgb":
+            return CGColorSpace(name: CGColorSpace.linearSRGB)
+        case "extended srgb":
+            return CGColorSpace(name: CGColorSpace.extendedSRGB)
+        case "adobe rgb", "adobe rgb (1998)", "adobergb1998":
+            return CGColorSpace(name: CGColorSpace.adobeRGB1998)
+        default:
+            return nil
+        }
     }
 
     private static func readNumber(from dict: [String: Any], key: String, defaultValue: Double) throws -> Double {
@@ -231,13 +290,11 @@ actor ItermColorSchemeService {
 
     /// Searches the live catalog by case-insensitive whitespace-separated name terms.
     func searchSchemes(_ query: String) async throws -> [ItermColorSchemeMetadata] {
-        let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else { return [] }
-        let terms = normalized.split(whereSeparator: \.isWhitespace).map(String.init)
+        let terms = ItermColorSchemeMetadata.searchTerms(for: query)
+        guard !terms.isEmpty else { return [] }
         let schemes = try await listSchemes()
         return schemes.filter { scheme in
-            let lower = scheme.name.lowercased()
-            return terms.allSatisfy(lower.contains)
+            terms.allSatisfy { scheme.name.localizedCaseInsensitiveContains($0) }
         }
     }
 

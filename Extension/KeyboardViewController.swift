@@ -62,9 +62,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refreshProAccess()
+        updateAppearance()
         keyboard.startEditing()
         applyKeyboardSize(keyboard.preferences)
-        updateAppearance()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -77,8 +77,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     @objc private func hostDidBecomeActive() {
         guard viewIfLoaded?.window != nil else { return }
         refreshProAccess()
-        applyKeyboardSize(keyboard.preferences)
         updateAppearance()
+        keyboard.reloadPreferences()
+        applyKeyboardSize(keyboard.preferences)
         keyboard.setClipboardActive(true)
         keyboard.setNeedsLayout()
     }
@@ -153,7 +154,6 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         default: keyboard.overrideUserInterfaceStyle = .unspecified
         }
         keyboard.updateTraitsIfNeeded()
-        keyboard.applyTheme()
     }
 
     var documentIdentifier: UUID? {
@@ -317,8 +317,19 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
     }
 
+    static func isAllowedURL(_ url: URL) -> Bool {
+        if url.absoluteString == UIApplication.openSettingsURLString {
+            return true
+        }
+        return url.scheme?.lowercased() == "monkeyboard"
+            && url.host?.lowercased() == "themes"
+            && (url.path.isEmpty || url.path == "/")
+            && url.query == nil
+            && url.fragment == nil
+    }
+
     func openURL(_ url: URL) -> Bool {
-        guard url.absoluteString == UIApplication.openSettingsURLString else { return false }
+        guard Self.isAllowedURL(url) else { return false }
         // UIScene and UIApplication share an Objective-C selector but take different options types.
         guard let scene = viewIfLoaded?.window?.windowScene else { return false }
         scene.open(url, options: nil, completionHandler: nil)

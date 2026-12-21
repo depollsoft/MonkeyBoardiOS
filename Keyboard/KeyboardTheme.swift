@@ -303,6 +303,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let keyCapPressedRGB: RGBColor
     let keyTextRGB: RGBColor
     let modifierTextRGB: RGBColor
+    let pressedKeyTextRGB: RGBColor
     let hintTextRGB: RGBColor
 
     let accentRGB: RGBColor
@@ -326,8 +327,13 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let pickerTextRGB: RGBColor
 
     let panelCardRGB: RGBColor
+    let panelCardTextRGB: RGBColor
+    let panelCardSecondaryTextRGB: RGBColor
+    let panelCardAccentRGB: RGBColor
     let panelSecondaryTextRGB: RGBColor
     let panelPillFillRGB: RGBColor
+    let panelPillTextRGB: RGBColor
+    let panelPillSecondaryTextRGB: RGBColor
     let pasteBackgroundRGB: RGBColor
     let errorDotRGB: RGBColor
 
@@ -368,6 +374,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
 
         let keyText = fg.legible(on: keyCap, minimumContrast: 4.5)
         let modifierText = fg.legible(on: modifierCap, minimumContrast: 4.5)
+        let pressedKeyText = fg.legible(on: keyCapPressed, minimumContrast: 4.5)
         let hintBase = keyCap.blended(toward: fg, amount: theme.isDark ? 0.68 : 0.62)
         let hintText = hintBase.legible(on: keyCap, minimumContrast: 3.5)
 
@@ -401,9 +408,19 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let panelCard = theme.isDark
             ? bg.blended(toward: fg, amount: 0.095)
             : keyCap
+        let panelCardText = fg.legible(on: panelCard, minimumContrast: 4.5)
+        let panelCardSecondaryBase = panelCard.blended(toward: fg, amount: 0.72)
+        let panelCardSecondaryText = panelCardSecondaryBase.legible(on: panelCard, minimumContrast: 4.5)
+        let manualChipSurface = panelCard.blended(toward: accent, amount: 0.18)
+        let panelCardAccent = rawAccent
+            .legible(on: panelCard, minimumContrast: 4.5)
+            .legible(on: manualChipSurface, minimumContrast: 4.5)
         let panelSecondaryBase = canvas.blended(toward: fg, amount: 0.68)
         let panelSecondaryText = panelSecondaryBase.legible(on: canvas, minimumContrast: 4.5)
         let panelPillFill = canvas.blended(toward: fg, amount: theme.isDark ? 0.14 : 0.09)
+        let panelPillText = fg.legible(on: panelPillFill, minimumContrast: 4.5)
+        let panelPillSecondaryBase = panelPillFill.blended(toward: fg, amount: 0.72)
+        let panelPillSecondaryText = panelPillSecondaryBase.legible(on: panelPillFill, minimumContrast: 4.5)
         let errorDot = theme.red.opaque.legible(on: panelCard, minimumContrast: 3.0)
 
         self.canvasRGB = canvas
@@ -413,6 +430,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         self.keyCapPressedRGB = keyCapPressed
         self.keyTextRGB = keyText
         self.modifierTextRGB = modifierText
+        self.pressedKeyTextRGB = pressedKeyText
         self.hintTextRGB = hintText
         self.accentRGB = accent
         self.onAccentRGB = onAccent
@@ -431,8 +449,13 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         self.pickerBorderRGB = pickerBorder
         self.pickerTextRGB = pickerText
         self.panelCardRGB = panelCard
+        self.panelCardTextRGB = panelCardText
+        self.panelCardSecondaryTextRGB = panelCardSecondaryText
+        self.panelCardAccentRGB = panelCardAccent
         self.panelSecondaryTextRGB = panelSecondaryText
         self.panelPillFillRGB = panelPillFill
+        self.panelPillTextRGB = panelPillText
+        self.panelPillSecondaryTextRGB = panelPillSecondaryText
         self.pasteBackgroundRGB = keyCap
         self.errorDotRGB = errorDot
     }
@@ -444,6 +467,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     var keyCapPressed: UIColor { keyCapPressedRGB.uiColor }
     var keyText: UIColor { keyTextRGB.uiColor }
     var modifierText: UIColor { modifierTextRGB.uiColor }
+    var pressedKeyText: UIColor { pressedKeyTextRGB.uiColor }
     var hintText: UIColor { hintTextRGB.uiColor }
 
     var accent: UIColor { accentRGB.uiColor }
@@ -467,8 +491,13 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     var pickerText: UIColor { pickerTextRGB.uiColor }
 
     var panelCard: UIColor { panelCardRGB.uiColor }
+    var panelCardText: UIColor { panelCardTextRGB.uiColor }
+    var panelCardSecondaryText: UIColor { panelCardSecondaryTextRGB.uiColor }
+    var panelCardAccent: UIColor { panelCardAccentRGB.uiColor }
     var panelSecondaryText: UIColor { panelSecondaryTextRGB.uiColor }
     var panelPillFill: UIColor { panelPillFillRGB.uiColor }
+    var panelPillText: UIColor { panelPillTextRGB.uiColor }
+    var panelPillSecondaryText: UIColor { panelPillSecondaryTextRGB.uiColor }
     var pasteBackground: UIColor { pasteBackgroundRGB.uiColor }
     var errorDot: UIColor { errorDotRGB.uiColor }
 

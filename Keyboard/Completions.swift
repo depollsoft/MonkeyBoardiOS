@@ -2228,6 +2228,7 @@ final class SuggestionBar: UIView {
 
     func applyAppearance(_ appearance: KeyboardAppearance) {
         self.appearance = appearance
+        hintLabel.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
         let dividerColor = appearance.palette?.suggestionDivider ?? .separator
         for divider in dividers.values {
             divider.backgroundColor = dividerColor

@@ -79,6 +79,7 @@ final class KeyButton: UIControl {
     private var effectAppliedAsAction: Bool?
     private var effectAppliedStyle: UIUserInterfaceStyle?
     private var effectAppliedPalette: KeyboardPalette?
+    private var lastAppliedUsesAdaptiveMaterial: Bool?
     private let title = UILabel()
     private let hint = UILabel()
     private let icon = UIImageView()
@@ -469,28 +470,39 @@ final class KeyButton: UIControl {
     }
 
     func applyAppearance(_ appearance: KeyboardAppearance) {
+        let usesAdaptiveMaterial = appearance.usesAdaptiveMaterial
+        guard self.appearance != appearance || lastAppliedUsesAdaptiveMaterial != usesAdaptiveMaterial else { return }
         self.appearance = appearance
-        effectAppliedAsAction = nil
-        effectAppliedStyle = nil
-        effectAppliedPalette = nil
+        lastAppliedUsesAdaptiveMaterial = usesAdaptiveMaterial
         updateColor()
         setNeedsLayout()
     }
 
     private func updateColor() {
+        let adaptive = appearance.usesAdaptiveMaterial
+        let usesAdaptiveCap = adaptive && key != .paste && !inToolbar
+        let usesSolidPressedCap = !usesAdaptiveCap && !inToolbar && key != .paste && isHighlighted && pressPopup == nil
         let palette = appearance.palette
         if let palette {
-            title.textColor = isAction ? palette.actionText : (isCharacterKey ? palette.keyText : palette.modifierText)
-            icon.tintColor = inToolbar ? palette.toolbarIcon : (isAction ? palette.actionText : palette.modifierText)
+            if usesSolidPressedCap {
+                title.textColor = palette.pressedKeyText
+                icon.tintColor = palette.pressedKeyText
+            } else {
+                title.textColor = isAction ? palette.actionText : (isCharacterKey ? palette.keyText : palette.modifierText)
+                icon.tintColor = inToolbar ? palette.toolbarIcon : (isAction ? palette.actionText : palette.modifierText)
+            }
             hint.textColor = palette.hintText
         } else {
-            title.textColor = isAction ? .white : .label
-            icon.tintColor = inToolbar ? .secondaryLabel : .label
+            if usesSolidPressedCap {
+                title.textColor = .label
+                icon.tintColor = .label
+            } else {
+                title.textColor = isAction ? .white : .label
+                icon.tintColor = inToolbar ? .secondaryLabel : .label
+            }
             hint.textColor = .label.withAlphaComponent(0.74)
         }
 
-        let adaptive = appearance.usesAdaptiveMaterial
-        let usesAdaptiveCap = adaptive && key != .paste && !inToolbar
         guard usesAdaptiveCap else {
             capEffectView?.removeFromSuperview()
             capEffectView = nil

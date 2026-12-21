@@ -482,8 +482,8 @@ final class KeyboardSettings: UIView {
             if let palette {
                 control.backgroundColor = palette.panelPillFill
                 control.selectedSegmentTintColor = palette.panelCard
-                control.setTitleTextAttributes([.foregroundColor: palette.suggestionText], for: .selected)
-                control.setTitleTextAttributes([.foregroundColor: palette.panelSecondaryText], for: .normal)
+                control.setTitleTextAttributes([.foregroundColor: palette.panelCardText], for: .selected)
+                control.setTitleTextAttributes([.foregroundColor: palette.panelPillSecondaryText], for: .normal)
             } else {
                 control.backgroundColor = nil
                 control.selectedSegmentTintColor = nil
@@ -860,7 +860,7 @@ private final class ThemeSwatchButton: UIControl {
         let title = UILabel()
         title.text = theme?.name ?? "System"
         title.font = .systemFont(ofSize: 12, weight: isSelected ? .semibold : .medium)
-        title.textColor = palette?.keyText ?? chromePalette?.suggestionText ?? .label
+        title.textColor = palette?.suggestionText ?? chromePalette?.panelCardText ?? .label
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 

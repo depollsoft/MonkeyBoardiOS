@@ -11178,6 +11178,52 @@ final class ThemePackTests: XCTestCase {
                 4.5,
                 "Popup text contrast failed for \(theme.name)"
             )
+            XCTAssertGreaterThanOrEqual(
+                palette.pressedKeyTextRGB.contrastRatio(with: palette.keyCapPressedRGB),
+                4.5,
+                "Pressed key text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.panelCardTextRGB.contrastRatio(with: palette.panelCardRGB),
+                4.5,
+                "Panel card primary text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.panelCardSecondaryTextRGB.contrastRatio(with: palette.panelCardRGB),
+                4.5,
+                "Panel card secondary text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.panelCardAccentRGB.contrastRatio(with: palette.panelCardRGB),
+                4.5,
+                "Panel card accent contrast failed for \(theme.name)"
+            )
+            let manualChipSurface = palette.panelCardRGB.blended(toward: palette.accentRGB, amount: 0.18)
+            XCTAssertGreaterThanOrEqual(
+                palette.panelCardAccentRGB.contrastRatio(with: manualChipSurface),
+                4.5,
+                "Panel card manual chip accent contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.panelPillTextRGB.contrastRatio(with: palette.panelPillFillRGB),
+                4.5,
+                "Panel pill primary text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.panelPillSecondaryTextRGB.contrastRatio(with: palette.panelPillFillRGB),
+                4.5,
+                "Panel pill secondary text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.panelSecondaryTextRGB.contrastRatio(with: palette.canvasRGB),
+                4.5,
+                "Canvas secondary text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                palette.pickerTextRGB.contrastRatio(with: palette.pickerSurfaceRGB),
+                4.5,
+                "Picker text contrast failed for \(theme.name)"
+            )
             XCTAssertGreaterThan(
                 palette.keyCapRGB.contrastRatio(with: palette.canvasRGB),
                 1.05,
@@ -11503,11 +11549,138 @@ final class ThemePackTests: XCTestCase {
         XCTAssertNil(controls.first { $0.accessibilityIdentifier == "settings.theme.iterm2-nord" })
     }
 
-    private func sampleItermPlist() -> String {
+    func testItermColorSchemeParserConvertsDeclaredColorSpaceToSRGB() throws {
+        let p3Scheme = ItermColorSchemeMetadata.fromPath("schemes/Urban P3.itermcolors")
+        let p3Theme = try ItermColorSchemeParser.parse(
+            scheme: p3Scheme,
+            data: Data(sampleItermPlist(colorSpace: "P3", foreground: (0.1, 0.5, 0.8), background: (0.05, 0.08, 0.12)).utf8)
+        )
+        let rawSRGB = RGBColor(red: 0.1, green: 0.5, blue: 0.8)
+        // Display P3 (0.1, 0.5, 0.8) converts outside the raw tuple in sRGB (red clamps to 0, blue rises).
+        XCTAssertNotEqual(p3Theme.foreground, rawSRGB)
+        XCTAssertLessThan(p3Theme.foreground.redByte, rawSRGB.redByte)
+        XCTAssertGreaterThan(p3Theme.foreground.blueByte, rawSRGB.blueByte)
+
+        let calibratedScheme = ItermColorSchemeMetadata.fromPath("schemes/Calibrated.itermcolors")
+        let calibratedTheme = try ItermColorSchemeParser.parse(
+            scheme: calibratedScheme,
+            data: Data(sampleItermPlist(colorSpace: "Calibrated", foreground: (0.1, 0.5, 0.8), background: (0.0, 0.0, 0.0)).utf8)
+        )
+        XCTAssertNotEqual(calibratedTheme.foreground, rawSRGB)
+        XCTAssertGreaterThan(calibratedTheme.foreground.greenByte, rawSRGB.greenByte)
+
+        let srgbScheme = ItermColorSchemeMetadata.fromPath("schemes/Explicit sRGB.itermcolors")
+        let srgbTheme = try ItermColorSchemeParser.parse(
+            scheme: srgbScheme,
+            data: Data(sampleItermPlist(colorSpace: "sRGB", foreground: (0.1, 0.5, 0.8), background: (0.0, 0.0, 0.0)).utf8)
+        )
+        XCTAssertEqual(srgbTheme.foreground, rawSRGB)
+    }
+
+    func testSearchTermMatchingSupportsWhitespaceSeparatedTerms() {
+        XCTAssertTrue(ItermColorSchemeMetadata.matchesSearch("GitHub Dark Default", query: "github default"))
+        XCTAssertTrue(ItermColorSchemeMetadata.matchesSearch("GitHub Light Default", query: "  DEFAULT  github "))
+        XCTAssertFalse(ItermColorSchemeMetadata.matchesSearch("Dracula", query: "github default"))
+        XCTAssertTrue(ItermColorSchemeMetadata.matchesSearch("System Default", query: "system default"))
+        XCTAssertTrue(ItermColorSchemeMetadata.matchesSearch("Nord", query: "   "))
+    }
+
+    @MainActor
+    func testKeyButtonPreservesAdaptiveEffectAndUsesPressedActionInk() throws {
+        let classicMonkeyLight = KeyboardAppearance(style: .classic, colorTheme: ColorThemes.monkeyLight)
+        let sendButton = KeyButton(key: .enter, inToolbar: false, appearance: classicMonkeyLight)
+        sendButton.configure(shift: .off, layer: .letters, returnType: .send, showHints: false)
+        sendButton.showsPressPopup = false
+
+        func titleLabel(in view: UIView) -> UILabel? {
+            for subview in view.subviews {
+                if let label = subview as? UILabel, label.text == "Send" { return label }
+                if let found = titleLabel(in: subview) { return found }
+            }
+            return nil
+        }
+
+        let label = try XCTUnwrap(titleLabel(in: sendButton))
+        let palette = ColorThemes.monkeyLight.keyboardPalette
+        XCTAssertEqual(label.textColor, palette.actionText)
+
+        sendButton.isHighlighted = true
+        XCTAssertEqual(label.textColor, palette.pressedKeyText)
+        XCTAssertGreaterThanOrEqual(palette.pressedKeyTextRGB.contrastRatio(with: palette.keyCapPressedRGB), 4.5)
+
+        sendButton.isHighlighted = false
+        XCTAssertEqual(label.textColor, palette.actionText)
+
+        let adaptiveDracula = KeyboardAppearance(style: .adaptive, colorTheme: ColorThemes.dracula)
+        let letterButton = KeyButton(key: .text("a"), inToolbar: false, appearance: adaptiveDracula)
+        letterButton.configure(shift: .off, layer: .letters, returnType: .default, showHints: false)
+        letterButton.applyAppearance(adaptiveDracula)
+        if adaptiveDracula.usesAdaptiveMaterial {
+            let effectView = try XCTUnwrap(letterButton.capEffectView)
+            XCTAssertNotNil(effectView.effect)
+            let sentinel = UIBlurEffect(style: .prominent)
+            effectView.effect = sentinel
+            letterButton.applyAppearance(adaptiveDracula)
+            XCTAssertTrue(letterButton.capEffectView === effectView)
+            XCTAssertEqual(letterButton.capEffectView?.effect, sentinel)
+
+            letterButton.applyAppearance(KeyboardAppearance(style: .adaptive, colorTheme: ColorThemes.nord))
+            XCTAssertNotEqual(letterButton.capEffectView?.effect, sentinel)
+        }
+    }
+
+    @MainActor
+    func testKeyboardViewControllerAllowsOnlySettingsAndThemeBrowserURLs() throws {
+        XCTAssertTrue(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: UIApplication.openSettingsURLString))))
+        XCTAssertTrue(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes"))))
+        XCTAssertTrue(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "MONKEYBOARD://THEMES/"))))
+        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "https://example.com"))))
+        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://settings"))))
+        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes/extra"))))
+        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes?slot=dark"))))
+        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes#top"))))
+    }
+
+    @MainActor
+    func testEmojiPanelApplyAppearancePreservesScrollOffset() throws {
+        let suite = "EmojiAppearanceScroll.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let panel = EmojiPanel(preferences: KeyboardPreferences(defaults: defaults))
+        panel.frame = CGRect(x: 0, y: 0, width: 390, height: 255)
+        panel.layoutIfNeeded()
+
+        func findCollectionView(in view: UIView) -> UICollectionView? {
+            if let cv = view as? UICollectionView { return cv }
+            for subview in view.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        let grid = try XCTUnwrap(findCollectionView(in: panel))
+        let scrolled = CGPoint(x: 0, y: 120)
+        grid.contentOffset = scrolled
+
+        panel.applyAppearance(.defaultAdaptive)
+        XCTAssertEqual(grid.contentOffset.y, scrolled.y, accuracy: 0.5)
+
+        panel.applyAppearance(KeyboardAppearance(style: .classic, colorTheme: ColorThemes.dracula))
+        XCTAssertEqual(grid.contentOffset.y, scrolled.y, accuracy: 0.5)
+    }
+
+    private func sampleItermPlist(
+        colorSpace: String? = nil,
+        foreground: (Double, Double, Double) = (1, 1, 1),
+        background: (Double, Double, Double) = (0, 0, 0)
+    ) -> String {
+        let colorSpaceEntry = colorSpace.map { "<key>Color Space</key><string>\($0)</string>" } ?? ""
         func colorDict(_ r: Double, _ g: Double, _ b: Double) -> String {
             """
             <dict>
               <key>Alpha Component</key><real>1</real>
+              \(colorSpaceEntry)
               <key>Red Component</key><real>\(r)</real>
               <key>Green Component</key><real>\(g)</real>
               <key>Blue Component</key><real>\(b)</real>
@@ -11523,8 +11696,8 @@ final class ThemePackTests: XCTestCase {
         <?xml version="1.0" encoding="UTF-8"?>
         <plist version="1.0">
         <dict>
-          <key>Foreground Color</key>\(colorDict(1, 1, 1))
-          <key>Background Color</key>\(colorDict(0, 0, 0))
+          <key>Foreground Color</key>\(colorDict(foreground.0, foreground.1, foreground.2))
+          <key>Background Color</key>\(colorDict(background.0, background.1, background.2))
           <key>Cursor Color</key>\(colorDict(0.5, 0.5, 0.5))
           <key>Selection Color</key>\(colorDict(0.25, 0.25, 0.25))
           \(ansi)

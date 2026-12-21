@@ -128,6 +128,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     required init?(coder: NSCoder) { fatalError() }
 
     func applyAppearance(_ appearance: KeyboardAppearance) {
+        guard self.appearance != appearance else { return }
         self.appearance = appearance
         let palette = appearance.palette
         let accent = palette?.accent ?? .monkeyTeal
@@ -137,7 +138,9 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         trailing.tintColor = palette?.toolbarIcon ?? accent
         caret.backgroundColor = accent
         empty.textColor = palette?.panelSecondaryText ?? .secondaryLabel
+        let savedOffset = grid.contentOffset
         refresh()
+        grid.contentOffset = savedOffset
     }
 
     func press(_ key: Key) {
@@ -182,10 +185,11 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         config.titleLineBreakMode = .byTruncatingHead
         let palette = appearance.palette
         let accent = palette?.accent ?? .monkeyTeal
-        let primaryInk = palette?.suggestionText ?? .label
-        let secondaryInk = palette?.panelSecondaryText ?? UIColor.label.withAlphaComponent(0.76)
+        let canvasPrimaryInk = palette?.suggestionText ?? .label
+        let pillPrimaryInk = palette?.panelPillText ?? .label
+        let pillSecondaryInk = palette?.panelPillSecondaryText ?? UIColor.label.withAlphaComponent(0.76)
         let fieldFill = palette?.panelPillFill ?? .tertiarySystemFill
-        config.baseForegroundColor = searching || choosing ? primaryInk : secondaryInk
+        config.baseForegroundColor = choosing ? canvasPrimaryInk : (searching ? pillPrimaryInk : pillSecondaryInk)
         config.background.backgroundColor = choosing ? .clear : fieldFill
         config.background.cornerRadius = 10
         let padding: CGFloat = searching ? 3 : 6
@@ -195,7 +199,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         search.accessibilityValue = searching ? text : nil
         queryText.isHidden = !searching
         queryText.text = text.isEmpty ? "Search" : text
-        queryText.textColor = text.isEmpty ? secondaryInk : primaryInk
+        queryText.textColor = text.isEmpty ? pillSecondaryInk : pillPrimaryInk
         caret.isHidden = !searching
         search.isUserInteractionEnabled = !searching && !choosing
         search.accessibilityTraits = search.isUserInteractionEnabled ? .button : .staticText
