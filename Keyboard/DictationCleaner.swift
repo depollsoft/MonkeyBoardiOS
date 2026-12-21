@@ -51,6 +51,8 @@ enum LocalLanguageModelAvailability: Equatable, Sendable {
 
 enum DictationPromptError: LocalizedError, Equatable, Sendable {
     case modelUnavailable(LocalLanguageModelAvailability)
+    case sensitiveField
+    case selectionTooLong
     case refused(String?)
     case contextTooLong
     case timedOut
@@ -61,6 +63,10 @@ enum DictationPromptError: LocalizedError, Equatable, Sendable {
         switch self {
         case .modelUnavailable(let availability):
             availability.message
+        case .sensitiveField:
+            "Prompt mode is turned off in password, code, and payment fields."
+        case .selectionTooLong:
+            "Select a shorter passage (under 2,400 characters) before editing with Prompt mode."
         case .refused(let reason):
             reason ?? "The on-device model declined this request. Try rephrasing your prompt."
         case .contextTooLong:
@@ -79,15 +85,27 @@ struct DictationCleanupContext: Equatable, Sendable {
     let beforeCursor: String?
     let afterCursor: String?
     let capitalization: UITextAutocapitalizationType
+    let selectedText: String?
+    let fieldTraits: FieldTraitsSnapshot
+    let conversation: ConversationSnapshot?
+    let explicitPreset: PromptContextPreset
 
     init(
         beforeCursor: String? = nil,
         afterCursor: String? = nil,
-        capitalization: UITextAutocapitalizationType = .sentences
+        capitalization: UITextAutocapitalizationType = .sentences,
+        selectedText: String? = nil,
+        fieldTraits: FieldTraitsSnapshot = FieldTraitsSnapshot(),
+        conversation: ConversationSnapshot? = nil,
+        explicitPreset: PromptContextPreset = .auto
     ) {
         self.beforeCursor = beforeCursor
         self.afterCursor = afterCursor
         self.capitalization = capitalization
+        self.selectedText = selectedText
+        self.fieldTraits = fieldTraits
+        self.conversation = conversation
+        self.explicitPreset = explicitPreset
     }
 
     var isSentenceStart: Bool {
@@ -96,6 +114,18 @@ struct DictationCleanupContext: Equatable, Sendable {
         let trimmed = line.drop(while: { $0.isWhitespace }).drop(while: { "\"'”’)]".contains($0) })
         guard let end = trimmed.first else { return true }
         return ".!?…".contains(end)
+    }
+
+    func withPreset(_ preset: PromptContextPreset) -> DictationCleanupContext {
+        DictationCleanupContext(
+            beforeCursor: beforeCursor,
+            afterCursor: afterCursor,
+            capitalization: capitalization,
+            selectedText: selectedText,
+            fieldTraits: fieldTraits,
+            conversation: conversation,
+            explicitPreset: preset
+        )
     }
 }
 
@@ -109,6 +139,7 @@ protocol DictationTextRefining: Sendable {
     var supportsLocalLLM: Bool { get }
     var promptModelAvailability: LocalLanguageModelAvailability { get }
     func prewarm(for mode: DictationCleanupMode)
+    func prewarm(for mode: DictationCleanupMode, context: DictationCleanupContext)
     func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult
     func generate(
         fromPrompt rawPrompt: String,
@@ -122,6 +153,7 @@ extension DictationTextRefining {
     var promptModelAvailability: LocalLanguageModelAvailability { .unavailable }
     func prewarm() { prewarm(for: .smart) }
     func prewarm(for mode: DictationCleanupMode) {}
+    func prewarm(for mode: DictationCleanupMode, context: DictationCleanupContext) { prewarm(for: mode) }
     func generate(
         fromPrompt rawPrompt: String,
         context: DictationCleanupContext,
@@ -138,9 +170,14 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     static let shared = DictationCleaner()
 
     #if canImport(FoundationModels)
+    private struct PrewarmedPromptEntry {
+        let key: ResolvedPromptPlan.ProfileKey
+        let session: AnyObject
+    }
+
     private let lock = NSLock()
     private var prewarmedSession: AnyObject?
-    private var prewarmedPromptSession: AnyObject?
+    private var prewarmedPrompt: PrewarmedPromptEntry?
     #endif
 
     var supportsLocalLLM: Bool {
@@ -174,6 +211,10 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
     }
 
     func prewarm(for mode: DictationCleanupMode) {
+        prewarm(for: mode, context: DictationCleanupContext())
+    }
+
+    func prewarm(for mode: DictationCleanupMode, context: DictationCleanupContext) {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             switch mode {
@@ -189,14 +230,25 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
                     }
                 }
             case .prompt:
+                guard !context.fieldTraits.isSensitive else { return }
+                let previewPlan = PromptContextResolver.resolve(rawPrompt: "", context: context)
+                let instructions = PromptContextResolver.systemInstructions(for: previewPlan)
+                let passivePrefix = PromptContextResolver.buildPassiveContextPrefix(plan: previewPlan, context: context)
+                let key = previewPlan.profileKey
                 Task.detached(priority: .utility) { [weak self] in
                     guard let self else { return }
-                    let model = SystemLanguageModel.default
+                    let model = previewPlan.operation == .editSelection
+                        ? SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+                        : SystemLanguageModel.default
                     guard model.isAvailable else { return }
-                    let session = LanguageModelSession(model: model, instructions: Self.promptInstructions)
-                    session.prewarm()
+                    let session = LanguageModelSession(model: model, instructions: instructions)
+                    if passivePrefix.isEmpty {
+                        session.prewarm()
+                    } else {
+                        session.prewarm(promptPrefix: Prompt(passivePrefix))
+                    }
                     self.lock.withLock {
-                        self.prewarmedPromptSession = session
+                        self.prewarmedPrompt = PrewarmedPromptEntry(key: key, session: session)
                     }
                 }
             case .verbatim:
@@ -246,22 +298,31 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         guard !trimmed.isEmpty else {
             return DictationCleanupResult(text: "", raw: "", usedLocalLLM: false)
         }
+        guard !context.fieldTraits.isSensitive else {
+            throw DictationPromptError.sensitiveField
+        }
         let availability = promptModelAvailability
         guard availability == .available else {
             throw DictationPromptError.modelUnavailable(availability)
         }
+        let plan = PromptContextResolver.resolve(rawPrompt: trimmed, context: context)
+        if plan.operation == .editSelection,
+           (context.selectedText?.count ?? 0) > PromptContextResolver.maxEditableSelectionCharacters {
+            throw DictationPromptError.selectionTooLong
+        }
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            let prompt = Self.buildAuthoringPrompt(trimmed, context: context, variation: variation)
-            let generated = try await Self.runPromptGeneration(timeout: .seconds(25)) { [self] in
+            let prompt = PromptContextResolver.buildFullPrompt(plan: plan, context: context, variation: variation)
+            let generated = try await Self.runPromptGeneration(timeout: .seconds(18)) { [self] in
                 try await generateWithFoundationModels(
+                    plan: plan,
                     prompt: prompt,
-                    beforeCursor: context.beforeCursor,
+                    context: context,
                     variation: variation,
                     onPartial: onPartial
                 )
             }
-            let formatted = PromptResponseFormatter.format(generated, beforeCursor: context.beforeCursor)
+            let formatted = PromptResponseFormatter.format(generated, plan: plan, context: context)
             guard !formatted.isEmpty else {
                 throw DictationPromptError.emptyOutput
             }
@@ -271,44 +332,14 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         throw DictationPromptError.modelUnavailable(.requiresNewerOS)
     }
 
-    /// Cleans the spoken prompt with Rambler rules and wraps any existing cursor context
-    /// so the local model authors directly insertable text without repeating what is already typed.
+    /// Resolves target context and builds the bounded authoring prompt for a spoken request.
     static func buildAuthoringPrompt(
         _ rawPrompt: String,
         context: DictationCleanupContext = DictationCleanupContext(),
         variation: Bool = false
     ) -> String {
-        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleaned = RuleBasedDictationCleaner.cleanSmart(trimmed, sentenceStart: true)
-        let request = cleaned.isEmpty ? trimmed : cleaned
-
-        var sections = [String]()
-        let before = String((context.beforeCursor ?? "").suffix(300))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let after = String((context.afterCursor ?? "").prefix(120))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !before.isEmpty {
-            sections.append("""
-                Existing text before the cursor:
-                <before_cursor>\(before)</before_cursor>
-                Continue naturally from the existing text without repeating it.
-                """)
-        }
-        if !after.isEmpty {
-            sections.append("""
-                Existing text after the cursor:
-                <after_cursor>\(after)</after_cursor>
-                """)
-        }
-        if variation {
-            sections.append("Write a fresh alternative version with different wording.")
-        }
-        sections.append("""
-            Write the text for this spoken request:
-            <request>\(request)</request>
-            """)
-        return sections.joined(separator: "\n\n")
+        let plan = PromptContextResolver.resolve(rawPrompt: rawPrompt, context: context)
+        return PromptContextResolver.buildFullPrompt(plan: plan, context: context, variation: variation)
     }
 
     /// Bounds on-device authoring latency so a stalled model session fails promptly
@@ -394,17 +425,6 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
         "There's a few things to do." → "There are a few things to do."
         """
 
-    private static let promptInstructions = """
-        You are a writing assistant inside an iOS keyboard.
-        The user speaks a request describing the message, letter, email, or note they want to write.
-        Write in the sender's own voice (for example, turn "thank them for lunch" into "Thanks for lunch", never echo imperative instructions).
-        Return ONLY the finished text ready for direct insertion into their text field.
-        Never include preamble, commentary, labels, explanations, markdown formatting, code fences, or surrounding quotation marks.
-        If existing text before the cursor is provided, output ONLY the new text that comes next; never repeat the greeting or existing text.
-        Match the requested format, tone, and length: write a complete letter or email with greeting and paragraph breaks when asked for a letter or email, or a brief message when asked for a text or quick note.
-        Do not invent specific names, dates, or facts the user did not mention; phrase naturally or use a short placeholder like [Name] only when clearly needed.
-        """
-
     #if canImport(FoundationModels)
     @available(iOS 26.0, *)
     private func cleanWithFoundationModels(_ raw: String, sentenceStart: Bool) async throws -> String? {
@@ -435,23 +455,42 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
 
     @available(iOS 26.0, *)
     private func generateWithFoundationModels(
+        plan: ResolvedPromptPlan,
         prompt: String,
-        beforeCursor: String?,
+        context: DictationCleanupContext,
         variation: Bool,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> String {
-        let model = SystemLanguageModel.default
+        // Use permissiveContentTransformations when editing user-selected text or replying to
+        // existing thread text so harsh drafts or quoted security examples are not falsely refused.
+        let usePermissive = plan.operation == .editSelection || context.conversation != nil
+        let model = usePermissive
+            ? SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+            : SystemLanguageModel.default
         guard model.isAvailable else {
             throw DictationPromptError.modelUnavailable(promptModelAvailability)
         }
 
+        let targetKey = plan.profileKey
         let cached: LanguageModelSession? = lock.withLock {
-            let existing = prewarmedPromptSession as? LanguageModelSession
-            prewarmedPromptSession = nil
-            return existing
+            guard let existing = prewarmedPrompt else { return nil }
+            prewarmedPrompt = nil
+            guard existing.key == targetKey else { return nil }
+            return existing.session as? LanguageModelSession
         }
-        let session = cached ?? LanguageModelSession(model: model, instructions: Self.promptInstructions)
-        let options = GenerationOptions(temperature: variation ? 0.8 : 0.5)
+        let instructions = PromptContextResolver.systemInstructions(for: plan)
+        let session = cached ?? LanguageModelSession(model: model, instructions: instructions)
+        let temperature = variation ? plan.rewriteTemperature : plan.initialTemperature
+        let requestWords = plan.cleanedRequest.split(whereSeparator: \.isWhitespace).count
+        let maxTokens = plan.maximumResponseTokens(
+            selectedTextCount: context.selectedText?.count ?? 0,
+            requestWordCount: requestWords
+        )
+        let options = GenerationOptions(
+            samplingMode: .random(probabilityThreshold: 0.9),
+            temperature: temperature,
+            maximumResponseTokens: maxTokens
+        )
 
         do {
             var latest = ""
@@ -459,7 +498,7 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             for try await snapshot in stream {
                 try Task.checkCancellation()
                 latest = snapshot.content
-                let preview = PromptResponseFormatter.formatStreaming(latest, beforeCursor: beforeCursor)
+                let preview = PromptResponseFormatter.formatStreaming(latest, plan: plan, context: context)
                 if !preview.isEmpty {
                     onPartial?(preview)
                 }
@@ -599,57 +638,319 @@ private struct CleanedDictationOutput {
 #endif
 
 /// Normalizes model-authored text for direct insertion by removing accidental
-/// assistant preambles, wrapping code fences, outer quotes, and excess blank lines.
+/// assistant preambles, leaked markup, Subject lines, wrapping fences/quotes,
+/// unsolicited email envelopes, bracket placeholders, and boundary overlaps.
 enum PromptResponseFormatter {
     private static let preamblePrefixes = [
-        "sure", "certainly", "of course", "absolutely", "here is", "here's", "here’s",
-        "here are", "below is"
+        "sure", "certainly", "of course", "absolutely", "got it",
+        "here is", "here's", "here’s", "here are", "below is",
+        "draft", "option 1", "revised", "rewritten"
     ]
 
-    static func formatStreaming(_ input: String, beforeCursor: String? = nil) -> String {
+    private static let trailingChatterPrefixes = [
+        "let me know if you'd like", "let me know if you would like",
+        "let me know if you want me to", "hope this helps", "feel free to adjust"
+    ]
+
+    private static let leakedTags = [
+        "<before_cursor>", "</before_cursor>", "<after_cursor>", "</after_cursor>",
+        "<selected_text>", "</selected_text>", "<thread>", "</thread>",
+        "<request>", "</request>", "<goal>", "</goal>", "<instruction>", "</instruction>",
+        "<text>", "</text>", "<output>", "</output>", "<replacement>", "</replacement>",
+        "<draft>", "</draft>", "<response>", "</response>", "<message>", "</message>"
+    ]
+
+    static func formatStreaming(
+        _ input: String,
+        beforeCursor: String? = nil,
+        plan: ResolvedPromptPlan? = nil,
+        context: DictationCleanupContext? = nil
+    ) -> String {
         var text = normalizeLineEndings(input)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
+        text = stripLeakedTags(text)
         text = stripLeadingFence(text)
         text = stripLeadingPreamble(text)
-        text = stripRepeatedBeforeCursor(text, beforeCursor: beforeCursor)
+        text = stripSubjectHeader(text)
+        text = stripRepeatedBeforeCursor(text, beforeCursor: context?.beforeCursor ?? beforeCursor)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func format(_ input: String, beforeCursor: String? = nil) -> String {
+    static func format(
+        _ input: String,
+        beforeCursor: String? = nil,
+        plan: ResolvedPromptPlan? = nil,
+        context: DictationCleanupContext? = nil
+    ) -> String {
         var text = normalizeLineEndings(input)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
+        text = stripLeakedTags(text)
         text = stripCodeFence(text)
         text = stripLeadingPreamble(text)
+        text = stripSubjectHeader(text)
+        text = stripTrailingChatter(text, userRequest: plan?.cleanedRequest)
         text = stripWrappingQuotes(text)
-        text = stripRepeatedBeforeCursor(text, beforeCursor: beforeCursor)
+        text = stripRepeatedBeforeCursor(text, beforeCursor: context?.beforeCursor ?? beforeCursor)
+        text = stripRepeatedAfterCursor(text, afterCursor: context?.afterCursor)
+        if let plan {
+            text = applyRegisterEnvelopeRules(text, plan: plan)
+            if plan.register != .aiPrompt && plan.operation != .editSelection {
+                text = fixLeadingImperativeEcho(text)
+            }
+            if plan.register == .email && !plan.isMidSentence, let first = text.first, first.isLowercase {
+                text = first.uppercased() + text.dropFirst()
+            }
+        }
+        text = stripBracketPlaceholders(text, register: plan?.register)
         text = trimTrailingSpacesPerLine(text)
         text = collapseExcessBlankLines(text)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let plan, plan.prefersNoEndingPeriod {
+            text = dropSingleSentenceTrailingPeriod(text)
+        }
+        if context?.fieldTraits.returnKeyType == .send {
+            while text.last?.isNewline == true { text.removeLast() }
+        }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripLeakedTags(_ input: String) -> String {
+        var text = input
+        for tag in leakedTags {
+            text = text.replacingOccurrences(of: tag, with: "", options: .caseInsensitive)
+        }
+        return text
+    }
+
+    private static func fixLeadingImperativeEcho(_ input: String) -> String {
+        // Guard against a 3B model echoing bare imperative "Apologize for..." instead of "I apologize for...".
+        var text = replaceRegex(
+            input,
+            pattern: #"(?m)(^|(?<=[.!?]\s))Apologize for\b"#,
+            with: "$1I apologize for"
+        )
+        text = replaceRegex(
+            text,
+            pattern: #"\band apologize for\b"#,
+            with: "and I apologize for"
+        )
+        return text
+    }
+
+    private static func stripSubjectHeader(_ input: String) -> String {
+        guard let newline = input.firstIndex(of: "\n") else { return input }
+        let firstLine = input[..<newline].trimmingCharacters(in: .whitespaces)
+        guard firstLine.lowercased().hasPrefix("subject:") else { return input }
+        let remainder = input[input.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? input : remainder
+    }
+
+    private static func stripTrailingChatter(_ input: String, userRequest: String?) -> String {
+        let paragraphs = input.components(separatedBy: "\n\n")
+        guard paragraphs.count >= 2, let last = paragraphs.last else { return input }
+        let lowerLast = last.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerReq = (userRequest ?? "").lowercased()
+        if trailingChatterPrefixes.contains(where: { lowerLast.hasPrefix($0) && !lowerReq.contains($0) }) {
+            return paragraphs.dropLast().joined(separator: "\n\n")
+        }
+        return input
+    }
+
+    private static func applyRegisterEnvelopeRules(_ input: String, plan: ResolvedPromptPlan) -> String {
+        var text = input
+        let stripAllEnvelopes = plan.operation == .editSelection
+            || (plan.register != .email)
+
+        if stripAllEnvelopes || plan.hasGreetingBeforeCursor {
+            text = stripLeadingGreetingLine(text, onlyPlaceholderOrFormal: false)
+        }
+        if stripAllEnvelopes || plan.hasCustomSignature {
+            text = stripTrailingSignOffBlock(text)
+        } else if plan.register == .email {
+            text = stripTrailingPlaceholderNameOnly(text)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripLeadingGreetingLine(_ input: String, onlyPlaceholderOrFormal: Bool) -> String {
+        guard let newline = input.firstIndex(of: "\n") else { return input }
+        let firstLine = input[..<newline].trimmingCharacters(in: .whitespaces)
+        let pattern = onlyPlaceholderOrFormal
+            ? #"^(?:Dear\b[^.!?\n]{0,40}[,:]|(?:Hi|Hey|Hello)\s+\[[^\]]+\][,:])\s*$"#
+            : #"^(?:Dear|Hi|Hey|Hello|Good (?:morning|afternoon|evening))\b[^.!?\n]{0,40}[,:!]\s*$"#
+        guard matchesRegex(firstLine, pattern: pattern) else { return input }
+        let remainder = input[input.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? input : remainder
+    }
+
+    private static func stripTrailingSignOffBlock(_ input: String) -> String {
+        var lines = input.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        // Strip trailing standalone signature separator lines (e.g. "—", "--", "-").
+        while lines.count >= 2,
+              matchesRegex(lines[lines.count - 1].trimmingCharacters(in: .whitespaces), pattern: #"^(?:—|–|--|-)+\s*$"#) {
+            lines.removeLast()
+            while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.removeLast()
+            }
+        }
+        guard lines.count >= 2 else {
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let closingPattern = #"(?i)^(?:best|best regards|kind regards|warm regards|regards|sincerely|cheers|thanks|thank you|warmly|talk soon|take care|yours truly|respectfully)[,!]?\s*$"#
+        let nameLinePattern = #"^(?:\[[^\]]+\]|[A-Z][a-zA-Z.'-]{1,24}(?: [A-Z][a-zA-Z.'-]{1,24})?)\s*$"#
+
+        // Pattern A: closing line followed by name/placeholder line (2 trailing lines)
+        if lines.count >= 3 {
+            let lastTrim = lines[lines.count - 1].trimmingCharacters(in: .whitespaces)
+            let prevTrim = lines[lines.count - 2].trimmingCharacters(in: .whitespaces)
+            if matchesRegex(prevTrim, pattern: closingPattern) && matchesRegex(lastTrim, pattern: nameLinePattern) {
+                lines.removeLast(2)
+                return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        // Pattern B: bare closing line at end
+        let lastTrim = lines[lines.count - 1].trimmingCharacters(in: .whitespaces)
+        if matchesRegex(lastTrim, pattern: closingPattern) {
+            lines.removeLast()
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripTrailingPlaceholderNameOnly(_ input: String) -> String {
+        var lines = input.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        guard lines.count >= 2 else { return input }
+        let lastTrim = lines[lines.count - 1].trimmingCharacters(in: .whitespaces)
+        if matchesRegex(lastTrim, pattern: #"(?i)^\[(?:your name|name|sender|signature)\]\s*$"#) {
+            lines.removeLast()
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return input
+    }
+
+    private static func stripBracketPlaceholders(_ input: String, register: PromptRegister?) -> String {
+        var text = input
+        // Replace greeting placeholders like "Dear [Name]," or "Hi [Name]," cleanly.
+        let greetingPlaceholder = #"(?im)^(?:Dear|Hi|Hey|Hello)\s+\[(?:name|recipient|recipient'?s name|coach name|manager|hiring manager|recruiter|team)\][,:]\s*"#
+        if register == .email {
+            text = replaceRegex(text, pattern: greetingPlaceholder, with: "Hi,\n\n")
+        } else {
+            text = replaceRegex(text, pattern: greetingPlaceholder, with: "")
+        }
+        // Remove any remaining common identity/date placeholders (including stray @Name mentions).
+        text = replaceRegex(text, pattern: #"(?i)^@name[,:]?\s*"#, with: "")
+        text = replaceRegex(
+            text,
+            pattern: #"(?i)\s*\[(?:your name|name|recipient|sender|company|company name|date|time|child'?s name|coach name|project|signature)\]"#,
+            with: ""
+        )
+        return text
     }
 
     private static func stripRepeatedBeforeCursor(_ input: String, beforeCursor: String?) -> String {
         guard let before = beforeCursor?.trimmingCharacters(in: .whitespacesAndNewlines),
               !before.isEmpty else { return input }
         let normalizedBefore = normalizeLineEndings(before)
-        if input.hasPrefix(normalizedBefore) {
+        if input.count > normalizedBefore.count,
+           input.prefix(normalizedBefore.count).caseInsensitiveCompare(normalizedBefore) == .orderedSame {
             let remainder = input.dropFirst(normalizedBefore.count)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !remainder.isEmpty { return remainder }
         }
-        // Also catch case-insensitive repeated greeting lines (e.g. "Hi Sarah," already before cursor).
+        // Also catch repeated final line of beforeCursor (single-line or multi-line).
         if let lastLine = normalizedBefore.components(separatedBy: "\n").last?.trimmingCharacters(in: .whitespaces),
-           lastLine.count >= 3,
-           let firstNewline = input.firstIndex(of: "\n") {
-            let firstLine = input[..<firstNewline].trimmingCharacters(in: .whitespaces)
-            if firstLine.caseInsensitiveCompare(lastLine) == .orderedSame {
-                let remainder = input[input.index(after: firstNewline)...]
+           lastLine.count >= 3 {
+            if input.count > lastLine.count,
+               input.prefix(lastLine.count).caseInsensitiveCompare(lastLine) == .orderedSame {
+                let remainder = input.dropFirst(lastLine.count)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !remainder.isEmpty { return remainder }
             }
+            if let firstNewline = input.firstIndex(of: "\n") {
+                let firstLine = input[..<firstNewline].trimmingCharacters(in: .whitespaces)
+                if firstLine.caseInsensitiveCompare(lastLine) == .orderedSame {
+                    let remainder = input[input.index(after: firstNewline)...]
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !remainder.isEmpty { return remainder }
+                }
+            }
+        }
+        // Catch trailing clause overlap (last 2..6 words of beforeCursor echoed at start of output).
+        let beforeWords = normalizedBefore.split(whereSeparator: \.isWhitespace).map(String.init)
+        if beforeWords.count >= 2 {
+            for count in stride(from: min(6, beforeWords.count), through: 2, by: -1) {
+                let tail = beforeWords.suffix(count).joined(separator: " ")
+                guard tail.count >= 8, input.count > tail.count else { continue }
+                if input.prefix(tail.count).caseInsensitiveCompare(tail) == .orderedSame {
+                    let nextChar = input[input.index(input.startIndex, offsetBy: tail.count)]
+                    if nextChar.isWhitespace || nextChar.isPunctuation {
+                        let remainder = input.dropFirst(tail.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !remainder.isEmpty { return remainder }
+                    }
+                }
+            }
         }
         return input
+    }
+
+    private static func stripRepeatedAfterCursor(_ input: String, afterCursor: String?) -> String {
+        guard let after = afterCursor?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !after.isEmpty else { return input }
+        let normalizedAfter = normalizeLineEndings(after)
+        var text = input
+
+        // Full suffix or leading-line echo of afterCursor.
+        let candidates = [
+            normalizedAfter,
+            normalizedAfter.components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        ].filter { $0.count >= 6 }
+
+        for candidate in candidates {
+            // Trailing echo
+            if text.count > candidate.count,
+               text.suffix(candidate.count).caseInsensitiveCompare(candidate) == .orderedSame {
+                let trimmed = text.dropLast(candidate.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { text = trimmed }
+            }
+            // Leading echo (model occasionally copied afterCursor to the start of its output!)
+            if text.count > candidate.count,
+               text.prefix(candidate.count).caseInsensitiveCompare(candidate) == .orderedSame {
+                let trimmed = text.dropFirst(candidate.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { text = trimmed }
+            }
+        }
+
+        // Trailing clause overlap (first 2..6 words of afterCursor echoed at end of output).
+        let afterWords = normalizedAfter.split(whereSeparator: \.isWhitespace).map(String.init)
+        if afterWords.count >= 2 {
+            for count in stride(from: min(6, afterWords.count), through: 2, by: -1) {
+                let head = afterWords.prefix(count).joined(separator: " ")
+                guard head.count >= 8, text.count > head.count else { continue }
+                if text.suffix(head.count).caseInsensitiveCompare(head) == .orderedSame {
+                    let remainder = text.dropLast(head.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !remainder.isEmpty { return remainder }
+                }
+            }
+        }
+        return text
+    }
+
+    private static func dropSingleSentenceTrailingPeriod(_ input: String) -> String {
+        guard !input.contains("\n"), input.hasSuffix("."), !input.hasSuffix("...") else { return input }
+        let words = input.split(whereSeparator: \.isWhitespace)
+        guard words.count <= 22 else { return input }
+        let internalBreaks = input.dropLast().filter { ".!?".contains($0) }.count
+        guard internalBreaks == 0 else { return input }
+        return String(input.dropLast())
     }
 
     private static func trimTrailingSpacesPerLine(_ input: String) -> String {
@@ -681,7 +982,7 @@ enum PromptResponseFormatter {
     private static func stripLeadingPreamble(_ input: String) -> String {
         guard let newline = input.firstIndex(of: "\n") else { return input }
         let firstLine = input[..<newline].trimmingCharacters(in: .whitespaces)
-        guard firstLine.hasSuffix(":") else { return input }
+        guard firstLine.hasSuffix(":") || firstLine.hasSuffix("!") else { return input }
         let lower = firstLine.lowercased()
         guard preamblePrefixes.contains(where: { lower.hasPrefix($0) }) else { return input }
         let remainder = input[input.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -690,21 +991,56 @@ enum PromptResponseFormatter {
 
     private static func stripWrappingQuotes(_ input: String) -> String {
         guard input.count >= 2 else { return input }
-        let pairs: [(Character, Character)] = [("\"", "\""), ("“", "”")]
-        for (open, close) in pairs where input.first == open && input.last == close {
+        if input.first == "“" && input.last == "”" {
             let inner = input.dropFirst().dropLast()
-            // Avoid stripping quotes when the text contains two separate quoted passages.
-            if !inner.contains(close) {
+            var depth = 0
+            var balancedOutside = true
+            for ch in inner {
+                if ch == "“" { depth += 1 }
+                else if ch == "”" {
+                    depth -= 1
+                    if depth < 0 { balancedOutside = false; break }
+                }
+            }
+            if balancedOutside && depth == 0 {
                 return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return input
+        }
+        if input.first == "\"" && input.last == "\"" {
+            let inner = input.dropFirst().dropLast()
+            if !inner.contains("\"") {
+                return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            // Strip outer straight quotes if every internal quote appears in paired quotes around words/phrases
+            // rather than splitting `"First" and "second"`.
+            if !matchesRegex(String(inner), pattern: #"^[^"]+"\s+(?:and|or|vs\.?|then)\s+""#) {
+                let quoteCount = inner.filter { $0 == "\"" }.count
+                if quoteCount % 2 == 0,
+                   let firstInternal = inner.firstIndex(of: "\""),
+                   firstInternal > inner.startIndex,
+                   inner[inner.index(before: firstInternal)].isWhitespace {
+                    return String(inner).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             }
         }
         return input
     }
 
     private static func collapseExcessBlankLines(_ input: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"\n{3,}"#) else { return input }
+        replaceRegex(input, pattern: #"\n{3,}"#, with: "\n\n")
+    }
+
+    private static func matchesRegex(_ text: String, pattern: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    private static func replaceRegex(_ input: String, pattern: String, with template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return input }
         let range = NSRange(input.startIndex..., in: input)
-        return regex.stringByReplacingMatches(in: input, range: range, withTemplate: "\n\n")
+        return regex.stringByReplacingMatches(in: input, range: range, withTemplate: template)
     }
 }
 
@@ -742,6 +1078,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
 
     private static let imperativeNonQuestions: [String] = [
         "have a ", "have an ", "have fun", "have some ", "have good ",
+        "have it ", "have them ", "have him ", "have her ",
         "do it", "do this", "do that", "do me a ", "don't you ever forget "
     ]
 
@@ -1183,17 +1520,22 @@ enum DictationInsertionFormatter {
     static func format(
         _ text: String,
         context: DictationCleanupContext,
-        preserveLeadingCase: Bool = false
+        preserveLeadingCase: Bool = false,
+        isReplacingSelection: Bool = false
     ) -> String {
         var value = text.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else { return "" }
 
         let before = context.beforeCursor ?? ""
         let after = context.afterCursor ?? ""
-        let continuingSentence = !context.isSentenceStart && !before.isEmpty
+        let greetingWithoutNewline = !isReplacingSelection
+            && !before.hasSuffix("\n")
+            && PromptContextResolver.detectGreetingBeforeCursor(before)
+        let continuingSentence = !context.isSentenceStart && !before.isEmpty && !greetingWithoutNewline
         let nextNonSpaceAfter = after.drop(while: { $0 == " " || $0 == "\t" }).first
 
-        if continuingSentence && !value.hasPrefix("\n") && !preserveLeadingCase && !value.contains("\n") {
+        let selectionStartsUpper = isReplacingSelection && (context.selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).first?.isUppercase == true)
+        if continuingSentence && !value.hasPrefix("\n") && !preserveLeadingCase && !selectionStartsUpper && !value.contains("\n") {
             value = adjustLeadingCaseForMidSentence(value)
         }
 
@@ -1206,6 +1548,10 @@ enum DictationInsertionFormatter {
         }
 
         guard !value.isEmpty else { return "" }
+        if greetingWithoutNewline && !value.hasPrefix("\n") {
+            return "\n\n" + value
+        }
+
         let needsLeadingSpace = DictationSpacing.needsSpace(between: before, and: value)
             && before.last.map { !"/-—".contains($0) } == true
 

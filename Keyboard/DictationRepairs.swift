@@ -29,6 +29,7 @@ enum DictationRepairs {
         }
         var beginsThought: Bool { ["i'll", "i'm", "we'll", "we're"].contains(key) }
         var isMeridiem: Bool { ["am", "pm", "a.m", "p.m", "o'clock"].contains(key) }
+        var isDayPart: Bool { ["morning", "afternoon", "evening", "night"].contains(key) }
 
         var numericMarker: Character? {
             if let first = text.first, "$£€¥".contains(first) { return first }
@@ -327,7 +328,16 @@ enum DictationRepairs {
             }
             guard word.value == .day || word.value == .number || word.isMeridiem ||
                 ["instead", "please", "tonight", "morning", "afternoon", "evening"].contains(word.key)
-            else { return false }
+            else {
+                // Mid-phrase day repair right after a comma ("missing Tuesday, sorry Wednesday afternoon physical therapy")
+                // continues with a noun phrase rather than starting a new predicate clause ("Wednesday looks better").
+                if head.value == .day, allowUnit,
+                   !["is", "was", "are", "were", "has", "had", "looks", "seems", "works", "suits", "left",
+                     "arrived", "came", "went", "will", "can", "could", "should", "would", "already", "and"].contains(word.key) {
+                    return true
+                }
+                return false
+            }
             if word.paused { return true }
             remaining = remaining.dropFirst()
         }
@@ -401,7 +411,8 @@ enum DictationRepairs {
                 // Combining two hesitant cues does not make a following
                 // predicate safe to splice into the preceding sentence.
                 if let start = anchor ?? value ?? (names ? nameStart : nil) {
-                    let allowUnit = cue == .chained && !DictationSpacing.endsSentence(last.text)
+                    let allowUnit = (cue == .chained || marker.key == "sorry" || (marker.key == "no" && first.value == .number))
+                        && !DictationSpacing.endsSentence(last.text)
                     guard isReplacementFragment(after, replacing: clause[start...], allowUnit: allowUnit) else { return nil }
                 } else if cue == .ambiguous || (next != nil && !first.paused) {
                     return nil
@@ -428,6 +439,9 @@ enum DictationRepairs {
             }
             let following = after[correctedNumber.endIndex...].first
             if value == end - 1 { return start..<end }
+            if first.value == .day && last.isDayPart && value == end - 2 {
+                return following?.isDayPart == true ? start..<end : start..<(value + 1)
+            }
             if following == nil || correctedNumber.last?.paused == true || following?.key == clause[value + 1].key {
                 return start..<(value + 1)
             }
