@@ -73,10 +73,10 @@ Use `--taps` to supply a simulated QWERTY key map and touch points for alphabeti
 ```bash
 curl -fsSL "$chat/test_rare.json" -o "$data/test_rare.json"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
-cp Keyboard/{English.txt,ContextModel.bin,EnglishPredictor.bin} "$data/"
+cp Keyboard/{English.txt,ContextModel.bin,EnglishPredictor.bin,SwipeModel.bin} "$data/"
 swiftc -O -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
     -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
-    Keyboard/{Completions,ContextModel,EnglishPredictor,SwipeDecoder,SwipeInput,TypingState,UserDictionary,PhraseLearning,KeyboardLayout,KeyboardSettings,KeyButton}.swift \
+    Keyboard/*.swift \
     Scripts/benchmark-predictions.swift -o "$data/benchmark"
 "$data/benchmark" "$data/test_rare.json"
 "$data/benchmark" "$data/test_rare.json" --varied --taps --show-changes
@@ -84,9 +84,38 @@ swiftc -O -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi
 
 The benchmark lowercases the source and compares suggestions without regard to case. Changing a typo only by capitalizing it still counts as a wrong replacement if the resulting word differs from the intended word. The clean-word count ignores changes in capitalization. These are synthetic errors on real sentences. They do not measure a person’s typing speed or intent. The simulator tests separately exercise actual key presses, capitalization, correction after the next word, cursor changes and undo.
 
+## Swipe gesture model
+
+`SwipeModel.bin` contains 377,712 bytes of weights and a format tag. The app, extension and tests share the same Swift implementation. It runs locally with Accelerate. The lexicon loads the weights during warm-up and can release them with the word predictor under memory pressure. Geometry and the phrase model still work when the gesture model is unavailable.
+
+The decoder maps a stroke onto ten columns and three rows. It samples 48 evenly spaced positions along the path. At each position it measures proximity to each key, position, movement, relative sampling density and average step length. The empty split gap compresses to a single column for the model, so several successive touches can have similar coordinates. The model uses neutral density on that layout. The geometric scorer still compares routes through both copies of G and V.
+
+Eight convolutional layers and a final projection predict letters or a blank at each position. A first pass uses the odds that each letter appears anywhere on the path to shortlist up to 14 words, including words from the personal dictionary. A likely final letter can recover a key passed before lifting. Candidates still have to pass the geometric checks. Connectionist temporal classification (CTC) sums the probabilities of alignments that spell each shortlisted word in order. Adjacent repeated letters use a single key. Very close matches to a template reduce the influence of the learned scores.
+
+When the field allows correction, nearby words help rank the candidates. For a close decision with left context only, the word predictor can use the preceding two words. Its contribution is bounded, so the decoder skips it when the leading candidate cannot change. No stroke, prediction history or host text is saved by the decoder.
+
+### Rebuild the gesture model
+
+Training uses only the first collection's [FUTO training split](https://huggingface.co/datasets/futo-org/swipe.futo.org/tree/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566) ([MIT](https://huggingface.co/datasets/futo-org/swipe.futo.org/blob/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566/LICENSE), copyright © 2025 FUTO) and synthetic gestures through the bundled English vocabulary. The trainer verifies the input checksum, uses 907,535 recorded strokes and adds 185,120 examples with varied aim, corner cutting, lift-off motion and split gaps. Only the exported weights are bundled. No training data or Python dependencies are needed to build the app.
+
+Run from the repository root. The download is about 5.16 GB. The reference run used Python 3.9.6 on an M4 Pro with the Metal backend. Use `--device cpu` on a Mac without Metal. Hardware and library versions can affect the result. Evaluate a new model before replacing the checked-in file.
+
+```bash
+data=$(mktemp -d)
+base=https://huggingface.co/datasets/futo-org/swipe.futo.org/resolve/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566
+curl -fsSL "$base/train.jsonl" -o "$data/train.jsonl"
+python3 -m venv "$data/training"
+"$data/training/bin/python3" -m pip install numpy==1.26.4 torch==2.7.1
+"$data/training/bin/python3" Scripts/train-swipe-model.py "$data/train.jsonl" \
+    --device mps --output "$data/SwipeModel.bin"
+shasum -a 256 "$data/SwipeModel.bin" Keyboard/SwipeModel.bin
+```
+
 ## Measure swipe recognition
 
 `Scripts/benchmark-swipes.sh` builds the Swift decoder with optimization on macOS. With no input file, it traces 20 original messages on two idealized QWERTY keyboards. A centered stroke and three variations on each word exercise aim errors, rounded turns, repeated letters, both copies of G and V and a five-key split gap. The controls are out-and-back movements on individual keys. The XCTest and UI suites cover actual keyboard placements, touch routing, spacing, alternatives and undo.
+
+For a larger offline stress test, run `Scripts/benchmark-swipes.sh --vocabulary`. It takes the first 2,000 entries in the current checkout's English.txt and 2,000 more spaced evenly through the rest of the list. Each starts a new sentence. Each keyboard gets a centered gesture and two imprecise ones per word. Both synthetic modes use the same words and paths for both revisions. The synthetic examples exercise specific layouts and motion patterns. They should not be read as estimates of human accuracy.
 
 For real gestures use the public [FUTO swipe dataset](https://huggingface.co/datasets/futo-org/swipe.futo.org) (MIT). Download only the sets you want to replay. Keep the recordings outside the repository. The app does not download data or record gestures.
 

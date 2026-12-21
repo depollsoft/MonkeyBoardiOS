@@ -55,7 +55,7 @@ struct SwipeLexicon: Sendable {
                 let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
                 let lexicon: SwipeLexicon
                 if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
-                    lexicon = SwipeLexicon(utf8Data: data, predictor: EnglishPredictor.load())
+                    lexicon = SwipeLexicon(utf8Data: data, predictor: EnglishPredictor.load(), swipeModel: SwipeModel.load())
                 } else {
                     assertionFailure("Missing swipe vocabulary")
                     lexicon = SwipeLexicon("")
@@ -81,19 +81,22 @@ struct SwipeLexicon: Sendable {
             lock.withLock {
                 guard loaded != nil else { return }
                 loaded?.predictor = nil
+                loaded?.swipeModel = nil
                 restoreToken = UUID()
             }
         }
 
-        // Never rebuild the optional model on the next keystroke. Wait
+        // Never rebuild the optional models on the next keystroke. Wait
         // for another presentation and ignore a superseded warm-up.
         func warmUp() {
             _ = current
             guard !Task.isCancelled, let token = lock.withLock({ restoreToken }) else { return }
             let predictor = EnglishPredictor.load()
+            let swipeModel = SwipeModel.load()
             lock.withLock {
                 guard !Task.isCancelled, restoreToken == token else { return }
                 loaded?.predictor = predictor
+                loaded?.swipeModel = swipeModel
                 restoreToken = nil
             }
         }
@@ -198,9 +201,10 @@ struct SwipeLexicon: Sendable {
     // Share the most frequent spellings with tap correction and completions. No history
     // from the host text field is stored in the lexicon.
     private(set) var commonWords = [String: Int]()
-    // The same cache owns the optional predictor, so an off-screen
-    // purge releases the language data and the indexes built from it.
+    // Both optional models share the lexicon cache so memory pressure
+    // can release them without dropping the essential word indexes.
     private(set) var predictor: EnglishPredictor?
+    private(set) var swipeModel: SwipeModel?
     private let completionEntries: [CompletionEntry]
     private let completionOffsets: [Int]
     // Only ranks below UInt16.max are eligible for the typo index.
@@ -216,7 +220,8 @@ struct SwipeLexicon: Sendable {
         self.init(utf8Data: Data(text.utf8))
     }
 
-    init(utf8Data data: Data, predictor: EnglishPredictor? = nil) {
+    init(utf8Data data: Data, predictor: EnglishPredictor? = nil, swipeModel: SwipeModel? = nil) {
+        self.swipeModel = swipeModel
         self.predictor = predictor
         // Both passes must agree on eligibility. Extend only the completion
         // index for rarer words in the model, leaving swipe priors unchanged.
@@ -832,6 +837,16 @@ struct SwipeDecoder: Sendable {
         return Point(x: (p.x - compressed * progress) / pitch.width, y: adjustedY / pitch.height)
     }
 
+    // The learned model uses ten columns and three rows. Map the two
+    // copies of G and V to the same column. The template scorer still
+    // considers each physical route and allows overshoots on both edges.
+    private func modelPoint(_ p: CGPoint) -> CGPoint {
+        let gap = min(max(0, p.x - gapStart), gapEnd - gapStart)
+        let x = (p.x - gapStart - gap) / pitch.width + 5
+        let y = (p.y - topRowY) / pitch.height + 0.5
+        return CGPoint(x: min(10, max(0, x)), y: min(3, max(0, y)))
+    }
+
     private func nearby(_ p: Point, radiusSq: Double = 2.4, limit: Int = 6) -> [Int] {
         var found = [(index: Int, dist: Double)]()
         found.reserveCapacity(8)
@@ -972,6 +987,13 @@ struct SwipeDecoder: Sendable {
         return prevRow[count - 1] / Double(count)
     }
 
+    private struct Candidate {
+        let word: String
+        var score: Double
+        let geometry: Double
+        let error: Double
+    }
+
     func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared,
                     extraBuckets: [Int: [SwipeLexicon.Entry]] = [:],
                     context: SurroundingContext? = nil,
@@ -1037,10 +1059,24 @@ struct SwipeDecoder: Sendable {
         var dtwCurr = Array(repeating: Double.infinity, count: sampleCount)
 
         let useContext = context != nil && contextModel.isLoaded
-        let poolLimit = useContext ? 14 : 3
-        let contextBounds: (maxBonus: Double, maxPenalty: Double) = (useContext ? context.map { contextModel.swipeCostBounds(in: $0) } : nil) ?? (0.0, 0.0)
-        let maxContextSwing = contextBounds.maxBonus + contextBounds.maxPenalty + 0.01
-        var best = [(word: String, score: Double)]()
+        let gesture = lexicon.swipeModel?.predict(input.map(modelPoint), split: gapEnd > gapStart)
+        // A longer lift-off flick can put the last key beyond both
+        // endpoint searches. Admit at most one more bucket per start.
+        if let likely = gesture?.likelyEnd, !ends.contains(likely) { ends.append(likely) }
+        let poolLimit = (useContext || gesture != nil) ? 14 : 3
+        // Shortlist by letter presence before doing the ordered alignment.
+        // With no gesture model we can still use the old exact context bound.
+        let margin: Double
+        if gesture != nil {
+            margin = 2
+        } else if let context, useContext {
+            let bounds = contextModel.swipeCostBounds(in: context)
+            margin = bounds.maxBonus + bounds.maxPenalty + 0.01
+        } else {
+            margin = 0
+        }
+        var best = [Candidate]()
+        best.reserveCapacity(poolLimit + 1)
         var ideal = [Point]()
         var template = [Point]()
         var templateShape = [Point]()
@@ -1052,15 +1088,19 @@ struct SwipeDecoder: Sendable {
         let lexiconKeyBytes = lexicon.keyBytes
 
         func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String) {
-            // For the repeated G and V keys, compare both routes. Bound
-            // the search even for unusual words with many repetitions.
+            // Use unordered letter evidence only to find a shortlist. The
+            // geometric acceptance threshold also applies with a model.
+            let rough = 0.14 * (gesture?.roughCost(count: keyCount, keyAt: keyAt) ?? 0)
+            var bestScore = 3.05
+            if best.count == poolLimit { bestScore = min(bestScore, best[poolLimit - 1].score - rough) }
+            if best.count >= 3 {
+                bestScore = min(bestScore, best[2].score + margin - rough)
+            }
+            guard prior < bestScore else { return }
+            // For repeated G and V, compare both routes. Bound the
+            // search even for unusual words with many repetitions.
             var variants = 1
             var variant = 0
-            var bestScore = best.count == poolLimit ? best[poolLimit - 1].score : 3.05
-            if useContext && best.count >= 3 {
-                let contextCap = best[2].score + maxContextSwing
-                if contextCap < bestScore { bestScore = contextCap }
-            }
             var matches = false
             repeat {
                 ideal.removeAll(keepingCapacity: true)
@@ -1134,12 +1174,14 @@ struct SwipeDecoder: Sendable {
             } while variant < variants
             if matches {
                 let candidateWord = word()
+                let candidate = Candidate(word: candidateWord, score: bestScore + rough,
+                                          geometry: bestScore, error: bestScore - prior)
                 if let existing = best.firstIndex(where: { $0.word.lowercased() == candidateWord.lowercased() }) {
-                    if bestScore < best[existing].score {
-                        best[existing] = (candidateWord, bestScore)
+                    if candidate.score < best[existing].score {
+                        best[existing] = candidate
                     }
                 } else {
-                    best.append((candidateWord, bestScore))
+                    best.append(candidate)
                 }
                 best.sort { $0.score < $1.score }
                 if best.count > poolLimit { best.removeLast() }
@@ -1171,16 +1213,56 @@ struct SwipeDecoder: Sendable {
                 }
             }
         }
-        if let context, useContext, !best.isEmpty {
-            let reranked = best.map { item -> (word: String, adjusted: Double, geometric: Double) in
-                let adjustment = contextModel.swipeCostAdjustment(for: item.word, in: context)
-                return (item.word, item.score + adjustment, item.score)
-            }.sorted { lhs, rhs in
-                if abs(lhs.adjusted - rhs.adjusted) > 0.0001 { return lhs.adjusted < rhs.adjusted }
-                return lhs.geometric < rhs.geometric
-            }
-            return Array(reranked.prefix(3).map(\.word))
+        // Apply the same cutoff to early entries as to later ones.
+        if gesture != nil, best.count > 3 {
+            let cutoff = best[2].score + margin
+            best.removeAll { $0.score > cutoff }
         }
-        return Array(best.prefix(3).map(\.word))
+        return rerank(best, gesture: gesture, lexicon: lexicon,
+                      context: useContext ? context : nil, contextModel: contextModel)
+    }
+
+    private func rerank(_ pool: [Candidate], gesture: SwipeModel.Prediction?, lexicon: SwipeLexicon,
+                        context: SurroundingContext?, contextModel: ContextLanguageModel) -> [String] {
+        guard pool.count > 1 else { return pool.map(\.word) }
+        // A deliberate stroke through the key centers is stronger evidence
+        // than inferred turns. Fade in the learned scores as the best fit
+        // gets worse. Exclude word frequency when measuring that fit.
+        let close = 0.10
+        let weight = gesture == nil ? 0 : min(1, pool.reduce(close) { min($0, $1.error) } / close)
+        var ranked = pool
+        for i in ranked.indices {
+            let item = pool[i]
+            let contextCost = context.map { contextModel.swipeCostAdjustment(for: item.word, in: $0) } ?? 0
+            var score = item.geometry + (gesture == nil ? 1 : 1.5) * contextCost
+            if let gesture {
+                score -= 0.5 * max(0, 1 - item.error / close)
+                score += 0.14 * weight * gesture.cost(for: item.word)
+            }
+            ranked[i].score = score
+        }
+        func order(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+            if lhs.score != rhs.score { return lhs.score < rhs.score }
+            return lhs.geometry < rhs.geometry
+        }
+        ranked.sort(by: order)
+
+        // Only run the word predictor when it could change the winner.
+        // Leave two-sided edits to the phrase model.
+        let scale = 0.08 * weight
+        if ranked[1].score - ranked[0].score < 9 * scale,
+           let context, !context.afterClauseBreak, context.next1 == nil,
+           context.previous1 != nil || context.atSentenceStart, let predictor = lexicon.predictor {
+            let history = [context.previous2, context.previous1].compactMap { $0 }
+            let prediction = predictor.predict(history: history)
+            for i in ranked.indices {
+                let word = ranked[i].word.lowercased()
+                if let evidence = prediction.logProbabilities(for: word) {
+                    ranked[i].score -= scale * min(9, max(0, 12 + evidence.context))
+                }
+            }
+            ranked.sort(by: order)
+        }
+        return ranked.prefix(3).map(\.word)
     }
 }
