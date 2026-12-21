@@ -2,11 +2,13 @@ import SwiftUI
 
 struct ThemeBrowserView: View {
     let themeStore: ThemeStore
+    let loadPreferences: () -> KeyboardPreferences
     let onPreferencesChanged: (KeyboardPreferences) -> Void
 
     @Environment(ProStore.self) private var proStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var preferences: KeyboardPreferences
     @State private var showPro = false
@@ -51,9 +53,11 @@ struct ThemeBrowserView: View {
     init(
         themeStore: ThemeStore = .shared,
         initialPreferences: KeyboardPreferences,
+        loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() },
         onPreferencesChanged: @escaping (KeyboardPreferences) -> Void
     ) {
         self.themeStore = themeStore
+        self.loadPreferences = loadPreferences
         self.onPreferencesChanged = onPreferencesChanged
         _preferences = State(initialValue: initialPreferences)
     }
@@ -171,10 +175,17 @@ struct ThemeBrowserView: View {
             }
             .onAppear {
                 themeStore.reload()
+                preferences = loadPreferences()
                 if !didInitializeSlot {
                     editingDarkSlot = colorScheme == .dark
                     filter = editingDarkSlot ? .dark : .light
                     didInitializeSlot = true
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    themeStore.reload()
+                    preferences = loadPreferences()
                 }
             }
             .onChange(of: searchText) { _, newValue in
@@ -367,8 +378,7 @@ struct ThemeBrowserView: View {
                 Picker("Keycap style", selection: Binding(
                     get: { preferences.theme },
                     set: { newStyle in
-                        preferences.theme = newStyle
-                        persistAndNotify()
+                        updatePreferences { $0.theme = newStyle }
                     }
                 )) {
                     ForEach(KeyboardPreferences.Theme.allCases, id: \.self) { style in
@@ -802,34 +812,40 @@ struct ThemeBrowserView: View {
     }
 
     private func selectTheme(_ theme: ColorThemeData?) {
+        let destinationStyle = activeSlotStyle
         clearLivePreview()
-        slotSelectionRevision[activeSlotStyle, default: 0] += 1
-        preferences.setColorThemeID(theme?.id, for: activeSlotStyle)
-        persistAndNotify()
+        slotSelectionRevision[destinationStyle, default: 0] += 1
+        updatePreferences { $0.setColorThemeID(theme?.id, for: destinationStyle) }
     }
 
     private func deleteCustomTheme(_ theme: ColorThemeData) {
         themePendingDelete = nil
         themeStore.deleteCustomTheme(id: theme.id)
+        var latest = loadPreferences()
         var updated = false
-        if preferences.lightThemeID == theme.id {
-            preferences.lightThemeID = nil
+        if latest.lightThemeID == theme.id {
+            latest.lightThemeID = nil
             slotSelectionRevision[.light, default: 0] += 1
             updated = true
         }
-        if preferences.darkThemeID == theme.id {
-            preferences.darkThemeID = nil
+        if latest.darkThemeID == theme.id {
+            latest.darkThemeID = nil
             slotSelectionRevision[.dark, default: 0] += 1
             updated = true
         }
+        preferences = latest
         if updated {
-            persistAndNotify()
+            latest.save(syncShared: true)
+            onPreferencesChanged(latest)
         }
     }
 
-    private func persistAndNotify() {
-        preferences.save(syncShared: true)
-        onPreferencesChanged(preferences)
+    private func updatePreferences(_ mutate: (inout KeyboardPreferences) -> Void) {
+        var latest = loadPreferences()
+        mutate(&latest)
+        preferences = latest
+        latest.save(syncShared: true)
+        onPreferencesChanged(latest)
     }
 
     private func cancelPendingTasks() {
@@ -960,12 +976,11 @@ struct ThemeBrowserView: View {
                 guard !Task.isCancelled else { return }
                 clearLivePreview()
                 if slotSelectionRevision[destinationStyle, default: 0] == startRevision {
-                    preferences.setColorThemeID(saved.id, for: destinationStyle)
+                    updatePreferences { $0.setColorThemeID(saved.id, for: destinationStyle) }
                     if activeSlotStyle == destinationStyle,
                        (filter == .dark && !saved.isDark) || (filter == .light && saved.isDark) {
                         filter = .all
                     }
-                    persistAndNotify()
                 }
             } catch {
                 guard !Task.isCancelled else { return }
