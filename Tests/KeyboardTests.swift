@@ -3509,6 +3509,333 @@ final class TouchDisambiguationTests: XCTestCase {
             XCTAssertEqual(shiftGap, deleteGap, accuracy: 0.1, cfg.name)
         }
     }
+
+    @MainActor
+    func testRoutedGridTouchesRegisterViaRealTouchesBeganAndEnded() throws {
+        _ = SwipeLexicon.shared
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 801, height: 271, host: host)
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+
+        func sendTap(at point: CGPoint, file: StaticString = #filePath, line: UInt = #line) throws -> KeyButton {
+            let target = try XCTUnwrap(keyboard.hitTest(point, with: nil) as? KeyButton, file: file, line: line)
+            let touch = StubTouch(view: target, point: target.convert(point, from: keyboard))
+            touch.stubPhase = .began
+            target.touchesBegan([touch], with: nil)
+            touch.stubPhase = .ended
+            target.touchesEnded([touch], with: nil)
+            return target
+        }
+
+        func sendSwipe(_ points: [CGPoint], file: StaticString = #filePath, line: UInt = #line) throws {
+            let target = try XCTUnwrap(keyboard.hitTest(points[0], with: nil) as? KeyButton, file: file, line: line)
+            let touch = StubTouch(view: keyboard, point: points[0])
+            touch.stubPhase = .began
+            target.touchesBegan([touch], with: nil)
+            for pt in points.dropFirst() {
+                touch.pointInReference = pt
+                touch.stubPhase = .moved
+                target.touchesMoved([touch], with: nil)
+            }
+            touch.stubPhase = .ended
+            target.touchesEnded([touch], with: nil)
+        }
+
+        let keyW = button(.text("w"), in: keyboard)
+        let keyE = button(.text("e"), in: keyboard)
+        let keyA = button(.text("a"), in: keyboard)
+        let keyS = button(.text("s"), in: keyboard)
+        let keyN = button(.text("n"), in: keyboard)
+        let keyD = button(.text("d"), in: keyboard)
+        let keyL = button(.text("l"), in: keyboard)
+        let keyT = button(.text("t"), in: keyboard)
+        let keyH = button(.text("h"), in: keyboard)
+        let keyV = button(.text("v"), in: keyboard, right: false)
+        let keyR = button(.text("r"), in: keyboard)
+        let keyY = button(.text("y"), in: keyboard)
+        let leftG = button(.text("g"), in: keyboard, right: false)
+        let leftSpace = button(.space, in: keyboard, right: false)
+
+        // 1. Border-disambiguated tap (inside W, routed to E outside E.bounds) must register 'e' via touchesBegan/Ended.
+        host.beforeCursor = "th"
+        let nearEInW = CGPoint(x: keyW.frame.maxX - 5, y: keyW.frame.midY)
+        XCTAssertFalse(keyE.frame.contains(nearEInW))
+        let disambiguated = try sendTap(at: nearEInW)
+        XCTAssertTrue(disambiguated === keyE)
+        XCTAssertEqual(host.beforeCursor, "the", "Out-of-bounds disambiguated tap must not be dropped by UIControl")
+
+        // 2. Swipe starting on that same border-disambiguated edge still traces from its real start point on W -> A -> S.
+        host.beforeCursor = "th"
+        try sendSwipe([
+            nearEInW,
+            CGPoint(x: keyA.frame.midX, y: keyA.frame.midY),
+            CGPoint(x: keyS.frame.midX, y: keyS.frame.midY)
+        ])
+        XCTAssertEqual(host.beforeCursor, "th was", "Swipe starting at a border-disambiguated edge must register")
+
+        // 3. Outer left/right horizontal dead zones beside A and L register both taps and swipes.
+        host.beforeCursor = ""
+        let leftOfA = CGPoint(x: 2, y: keyA.frame.midY)
+        XCTAssertFalse(keyA.frame.contains(leftOfA))
+        XCTAssertTrue(try sendTap(at: leftOfA) === keyA)
+        XCTAssertEqual(host.beforeCursor, "a")
+
+        let rightOfL = CGPoint(x: keyboard.bounds.width - 2, y: keyL.frame.midY)
+        XCTAssertFalse(keyL.frame.contains(rightOfL))
+        XCTAssertTrue(try sendTap(at: rightOfL) === keyL)
+        XCTAssertEqual(host.beforeCursor, "al")
+
+        host.beforeCursor = ""
+        try sendSwipe([
+            leftOfA,
+            CGPoint(x: keyN.frame.midX, y: keyN.frame.midY),
+            CGPoint(x: keyD.frame.midX, y: keyD.frame.midY)
+        ])
+        XCTAssertEqual(host.beforeCursor, "and", "Swipe starting in outer left margin beside A must register")
+
+        // 4. Split Space gap tap and upward rescue swipe both register via real touchesBegan/Moved/Ended.
+        host.beforeCursor = "hi"
+        let nearLeftSpaceGap = CGPoint(x: leftSpace.frame.maxX + 24, y: leftSpace.frame.midY)
+        XCTAssertFalse(leftSpace.frame.contains(nearLeftSpaceGap))
+        XCTAssertTrue(try sendTap(at: nearLeftSpaceGap) === leftSpace)
+        XCTAssertEqual(host.beforeCursor, "hi ", "Split Space gap tap must register via touchesBegan/Ended")
+
+        host.beforeCursor = ""
+        let splitAboveSpace = CGPoint(x: keyboard.bounds.midX, y: leftSpace.frame.minY - 3)
+        try sendSwipe([
+            splitAboveSpace,
+            CGPoint(x: keyV.frame.midX, y: keyV.frame.midY),
+            CGPoint(x: keyE.frame.midX, y: keyE.frame.midY),
+            CGPoint(x: keyR.frame.midX, y: keyR.frame.midY),
+            CGPoint(x: keyY.frame.midX, y: keyY.frame.midY)
+        ])
+        XCTAssertEqual(host.beforeCursor, "very", "Rescue swipe from split gap above Space must register via touchesBegan/Ended")
+
+        // 5. Inner split-gap overhang beside T (directly above G) registers both tap and swipe.
+        host.beforeCursor = ""
+        let besideT = CGPoint(x: leftG.frame.maxX - 2, y: keyT.frame.midY)
+        XCTAssertFalse(keyT.frame.contains(besideT))
+        XCTAssertTrue(try sendTap(at: besideT) === keyT)
+        XCTAssertEqual(host.beforeCursor, "t")
+
+        host.beforeCursor = ""
+        try sendSwipe([
+            besideT,
+            CGPoint(x: keyH.frame.midX, y: keyH.frame.midY),
+            CGPoint(x: keyE.frame.midX, y: keyE.frame.midY)
+        ])
+        XCTAssertEqual(host.beforeCursor, "the", "Swipe starting in Duo inner overhang beside T must register")
+    }
+
+    @MainActor
+    func testSameKeyRolloverAndFastFirstWordSwipes() throws {
+        _ = SwipeLexicon.shared
+        for width in [390.0, 801.0] {
+            let host = MockKeyboardHost()
+            host.capitalization = .none
+            let keyboard = makeKeyboard(width: width, height: 255, host: host)
+            keyboard.startEditing()
+
+            let keyE = button(.text("e"), in: keyboard)
+            let keyW = button(.text("w"), in: keyboard)
+            let keyT = button(.text("t"), in: keyboard)
+            let keyO = button(.text("o"), in: keyboard)
+            let keyI = button(.text("i"), in: keyboard)
+            let keyN = button(.text("n"), in: keyboard)
+            let space = button(.space, in: keyboard)
+
+            // 1. Overlapping rollover double-tap on the same key ('ee') while primary touch is NOT swiping.
+            host.beforeCursor = ""
+            let e1 = StubTouch(view: keyboard, point: CGPoint(x: keyE.frame.midX, y: keyE.frame.midY))
+            let e2 = StubTouch(view: keyboard, point: CGPoint(x: keyE.frame.midX + 2, y: keyE.frame.midY))
+            e1.stubPhase = .began
+            keyE.touchesBegan([e1], with: nil)
+            e1.stubPhase = .stationary
+            e2.stubPhase = .began
+            keyE.touchesBegan([e2], with: nil)
+            e1.stubPhase = .ended
+            keyE.touchesEnded([e1], with: nil)
+            e2.stubPhase = .ended
+            keyE.touchesEnded([e2], with: nil)
+            XCTAssertEqual(host.beforeCursor, "ee", "Same-key rollover double-tap must not drop second touch on \(width)")
+
+            // 2. Overlapping double-tap on Space (bottom half, non-rescue) registers both taps (triggering smart period).
+            host.beforeCursor = "a"
+            let spacePt = CGPoint(x: space.capFrameInSuperview.midX, y: space.capFrameInSuperview.maxY - 4)
+            let s1 = StubTouch(view: keyboard, point: spacePt)
+            let s2 = StubTouch(view: keyboard, point: CGPoint(x: spacePt.x + 4, y: spacePt.y))
+            s1.stubPhase = .began
+            space.touchesBegan([s1], with: nil)
+            s1.stubPhase = .stationary
+            s2.stubPhase = .began
+            space.touchesBegan([s2], with: nil)
+            s1.stubPhase = .ended
+            space.touchesEnded([s1], with: nil)
+            s2.stubPhase = .ended
+            space.touchesEnded([s2], with: nil)
+            XCTAssertEqual(host.beforeCursor, "a. ", "Overlapping Space taps must register both touches on \(width)")
+
+            // 3. First-word short cross-key swipe ("we") with NO prior swipe activates reliably.
+            keyboard.startEditing()
+            host.beforeCursor = ""
+            let pitch = keyW.frame.width
+            let shortWeStart = CGPoint(x: keyW.frame.midX + pitch * 0.28, y: keyW.frame.midY)
+            let shortWeEnd = CGPoint(x: keyE.frame.midX - pitch * 0.34, y: keyE.frame.midY)
+            let weTouch = StubTouch(view: keyboard, point: shortWeStart)
+            weTouch.stubPhase = .began
+            keyW.touchesBegan([weTouch], with: nil)
+            weTouch.pointInReference = shortWeEnd
+            weTouch.stubPhase = .moved
+            keyW.touchesMoved([weTouch], with: nil)
+            weTouch.stubPhase = .ended
+            keyW.touchesEnded([weTouch], with: nil)
+            XCTAssertEqual(host.beforeCursor, "we", "First-word short cross-key swipe 'we' must activate on \(width)")
+
+            // 4. Single-event fast swipe (touchesBegan -> touchesEnded with zero touchesMoved) still commits.
+            keyboard.startEditing()
+            host.beforeCursor = ""
+            let fastTo = StubTouch(view: keyboard, point: CGPoint(x: keyT.frame.midX, y: keyT.frame.midY))
+            fastTo.stubPhase = .began
+            keyT.touchesBegan([fastTo], with: nil)
+            fastTo.pointInReference = CGPoint(x: keyO.frame.midX, y: keyO.frame.midY)
+            fastTo.stubPhase = .ended
+            keyT.touchesEnded([fastTo], with: nil)
+            XCTAssertEqual(host.beforeCursor, "to", "Fast two-event swipe without touchesMoved must commit on \(width)")
+
+            // 5. Post-hold-preview 2-key swipe ("in") rescues cleanly after an accidental alternate popup.
+            keyboard.startEditing()
+            host.beforeCursor = ""
+            let heldIn = StubTouch(view: keyboard, point: CGPoint(x: keyI.frame.midX, y: keyI.frame.midY))
+            heldIn.stubPhase = .began
+            keyI.touchesBegan([heldIn], with: nil)
+            keyI.showAlternate(">")
+            heldIn.pointInReference = CGPoint(x: keyN.frame.midX, y: keyN.frame.midY)
+            heldIn.stubPhase = .moved
+            keyI.touchesMoved([heldIn], with: nil)
+            heldIn.stubPhase = .ended
+            keyI.touchesEnded([heldIn], with: nil)
+            XCTAssertEqual(host.beforeCursor, "in", "2-letter swipe 'in' after hold preview should rescue on \(width)")
+        }
+    }
+
+    @MainActor
+    func testToolbarGestureProtectionStaleTouchRecoveryAndTopRowSwipeYield() async throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 255, host: host)
+        keyboard.persistsPreferences = false
+        keyboard.startEditing()
+
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let settingsControl = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityLabel == "Keyboard settings" } as? UIControl)
+        let voiceButton = button(.voice, in: keyboard)
+        let keyQ = button(.text("q"), in: keyboard)
+        let keyW = button(.text("w"), in: keyboard)
+        let externalPan = UIPanGestureRecognizer()
+
+        // 1. Standard 390pt iPhone toolbar buttons get 40pt touch targets.
+        XCTAssertEqual(settingsControl.frame.width, 40, accuracy: 0.01)
+        XCTAssertEqual(voiceButton.frame.width, 40, accuracy: 0.01)
+
+        // 2. While tracking a touch, ToolbarActionButton, toolbar KeyButton, SuggestionButton, and grid KeyButton
+        //    block external/ancestor recognizers while still allowing ToolbarSwipeGestureRecognizer.
+        let settingsTouch = StubTouch(view: keyboard, point: CGPoint(x: settingsControl.frame.midX, y: settingsControl.frame.midY))
+        settingsTouch.stubPhase = .began
+        settingsControl.touchesBegan([settingsTouch], with: nil)
+        XCTAssertFalse(settingsControl.gestureRecognizerShouldBegin(externalPan))
+        XCTAssertTrue(settingsControl.gestureRecognizerShouldBegin(keyboard.toolbarSwipeRecognizer))
+        // Simulate a dropped touchesEnded (phase becomes .ended without callback) -> next tap must recover!
+        settingsTouch.stubPhase = .ended
+        let freshSettingsTouch = StubTouch(view: keyboard, point: CGPoint(x: settingsControl.frame.midX, y: 1))
+        freshSettingsTouch.stubPhase = .began
+        settingsControl.touchesBegan([freshSettingsTouch], with: nil)
+        freshSettingsTouch.stubPhase = .ended
+        settingsControl.touchesEnded([freshSettingsTouch], with: nil)
+        XCTAssertTrue(keyboard.subviews.contains { $0 is KeyboardSettings }, "Stale touch must not deadlock ToolbarActionButton")
+        keyboard.startEditing()
+
+        var voiceCount = 0
+        voiceButton.onPress = { key, _ in if key == .voice { voiceCount += 1 } }
+        let staleVoice = StubTouch(view: keyboard, point: CGPoint(x: voiceButton.frame.midX, y: 1))
+        staleVoice.stubPhase = .began
+        voiceButton.touchesBegan([staleVoice], with: nil)
+        XCTAssertFalse(voiceButton.gestureRecognizerShouldBegin(externalPan))
+        XCTAssertTrue(voiceButton.gestureRecognizerShouldBegin(keyboard.toolbarSwipeRecognizer))
+        staleVoice.stubPhase = .cancelled
+        let freshVoice = StubTouch(view: keyboard, point: CGPoint(x: voiceButton.frame.midX, y: 1))
+        freshVoice.stubPhase = .began
+        voiceButton.touchesBegan([freshVoice], with: nil)
+        freshVoice.stubPhase = .ended
+        voiceButton.touchesEnded([freshVoice], with: nil)
+        XCTAssertEqual(voiceCount, 1, "Stale touch must not deadlock toolbar voice KeyButton")
+
+        // Grid KeyButton also blocks external pan while tracking and recovers from stale touch.
+        host.beforeCursor = ""
+        let staleQ = StubTouch(view: keyboard, point: CGPoint(x: keyQ.frame.midX, y: keyQ.frame.midY))
+        staleQ.stubPhase = .began
+        keyQ.touchesBegan([staleQ], with: nil)
+        XCTAssertFalse(keyQ.gestureRecognizerShouldBegin(externalPan))
+        staleQ.stubPhase = .cancelled
+        let freshQ = StubTouch(view: keyboard, point: CGPoint(x: keyQ.frame.midX, y: keyQ.frame.midY))
+        freshQ.stubPhase = .began
+        keyQ.touchesBegan([freshQ], with: nil)
+        freshQ.stubPhase = .ended
+        keyQ.touchesEnded([freshQ], with: nil)
+        XCTAssertEqual(host.beforeCursor, "q", "Stale touch must not deadlock grid KeyButton")
+
+        // SuggestionButton blocks external pan while tracking and recovers from stale touch.
+        host.beforeCursor = "hel"
+        keyboard.sync(cursorMoved: true)
+        await bar.pendingUpdate()
+        let suggestionButton = try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == "hello" })
+        let sugFrame = keyboard.convert(suggestionButton.bounds, from: suggestionButton)
+        let staleSug = StubTouch(view: keyboard, point: CGPoint(x: sugFrame.midX, y: 1))
+        staleSug.stubPhase = .began
+        suggestionButton.touchesBegan([staleSug], with: nil)
+        XCTAssertFalse(suggestionButton.gestureRecognizerShouldBegin(externalPan))
+        XCTAssertTrue(suggestionButton.gestureRecognizerShouldBegin(keyboard.toolbarSwipeRecognizer))
+        staleSug.stubPhase = .ended
+        let freshSug = StubTouch(view: keyboard, point: CGPoint(x: sugFrame.midX, y: 1))
+        freshSug.stubPhase = .began
+        suggestionButton.touchesBegan([freshSug], with: nil)
+        freshSug.stubPhase = .ended
+        suggestionButton.touchesEnded([freshSug], with: nil)
+        XCTAssertEqual(host.beforeCursor, "hello ", "Stale touch must not deadlock SuggestionButton")
+
+        // 3. ToolbarSwipeGestureRecognizer yields immediately if a letter swipe is active.
+        keyboard.startEditing()
+        let activeSwipe = StubTouch(view: keyboard, point: CGPoint(x: keyW.frame.midX, y: keyW.frame.midY))
+        activeSwipe.stubPhase = .began
+        keyW.touchesBegan([activeSwipe], with: nil)
+        activeSwipe.pointInReference = CGPoint(x: keyQ.frame.midX, y: keyQ.frame.midY)
+        activeSwipe.stubPhase = .moved
+        keyW.touchesMoved([activeSwipe], with: nil)
+        let recognizer = try XCTUnwrap(keyboard.toolbarSwipeRecognizer)
+        recognizer.reset()
+        recognizer.processBegan(at: CGPoint(x: 100, y: 42), time: 1.0)
+        XCTAssertEqual(recognizer.processMoved(to: CGPoint(x: 145, y: 42), time: 1.08), .failed)
+        keyW.touchesCancelled([activeSwipe], with: nil)
+
+        // 4. Without a number row, ToolbarSwipeGestureRecognizer stops at keyGridTop and never receives
+        //    touches inside the top Q-P letter row.
+        var noNumbersPrefs = KeyboardPreferences()
+        noNumbersPrefs.numbers = false
+        let noNumbersKeyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 221),
+            userDictionary: UserDictionary(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!),
+            loadPreferences: { noNumbersPrefs }
+        )
+        noNumbersKeyboard.persistsPreferences = false
+        noNumbersKeyboard.applyTheme(.classic)
+        noNumbersKeyboard.layoutIfNeeded()
+        let topQ = button(.text("q"), in: noNumbersKeyboard)
+        let inTopQ = StubTouch(view: noNumbersKeyboard, point: CGPoint(x: topQ.frame.midX, y: topQ.frame.minY + 2))
+        XCTAssertFalse(noNumbersKeyboard.gestureRecognizer(noNumbersKeyboard.toolbarSwipeRecognizer, shouldReceive: inTopQ))
+        let inToolbar = StubTouch(view: noNumbersKeyboard, point: CGPoint(x: topQ.frame.midX, y: topQ.frame.minY - 2))
+        XCTAssertTrue(noNumbersKeyboard.gestureRecognizer(noNumbersKeyboard.toolbarSwipeRecognizer, shouldReceive: inToolbar))
+    }
 }
 
 final class UserDictionaryTests: XCTestCase {

@@ -178,7 +178,7 @@ struct KeyboardLayout {
     private var toolbarHeight: CGFloat { 40 }
     var keyGridTop: CGFloat { toolbarTop + toolbarHeight }
     private var toolbarButtonWidth: CGFloat {
-        usesWideToolbar ? 44 : min(40, max(32, floor((contentFrame.width - 210) / 5)))
+        usesWideToolbar ? 44 : min(40, max(32, floor((contentFrame.width - 190) / 5)))
     }
     private var toolbarSpacing: CGFloat { usesWideToolbar ? 4 : 0 }
     private var pasteWidth: CGFloat { max(40, toolbarButtonWidth) }

@@ -246,12 +246,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard let self, self.allowsOneHandedSwipe else { return false }
             return self.preferences.oneHanded.shifted(by: direction) != self.preferences.oneHanded
         }
+        toolbarSwipe.shouldYieldToSwipe = { [weak self] in
+            guard let self else { return false }
+            return !self.activeSwipeStrokes.isEmpty
+        }
         addGestureRecognizer(toolbarSwipe)
         toolbarSwipeRecognizer = toolbarSwipe
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesBegan = false
         pinch.delaysTouchesEnded = false
+        pinch.delegate = self
         addGestureRecognizer(pinch)
         pinchRecognizer = pinch
         // UIKit's paste control snapshots its colors and size when it is created.
@@ -486,6 +491,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.onStroke = nil
                 button.onSecondaryStroke = nil
                 button.prefersFastSwipeStart = nil
+                button.hasEnteredOtherLetterKey = nil
                 button.shouldPromoteCancelledPreviewSwipe = nil
                 button.canBeginRescueStroke = nil
                 button.shouldStartRescueSwipe = nil
@@ -496,6 +502,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                         button.onStroke = { [weak self] event in self?.trackSwipe(event, source: sourceID) }
                         button.onSecondaryStroke = { [weak self] id, event in self?.trackSwipe(event, source: id) }
                         button.prefersFastSwipeStart = { [weak self] in self?.isRecentSwipe ?? false }
+                        button.hasEnteredOtherLetterKey = { [weak self] start, point in
+                            self?.hasEnteredOtherLetterKey(from: start, to: point) ?? false
+                        }
                         if placement.key.isLetter {
                             button.shouldPromoteCancelledPreviewSwipe = { [weak self] points in
                                 self?.shouldPromoteCancelledPreviewSwipe(points) ?? false
@@ -881,7 +890,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
            point.x > rightmost.frame.maxX {
             return rightmost.view
         }
-        let reach: CGFloat = 16
+        let reach: CGFloat = 18
         let candidates = targets.filter { Self.horizontalDistance(from: point.x, to: $0.frame) <= reach }
         return candidates.min { lhs, rhs in
             let dL = Self.horizontalDistance(from: point.x, to: lhs.frame)
@@ -1039,6 +1048,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === pinchRecognizer {
+            return bounds.width >= 640 && panel == nil
+        }
         guard gestureRecognizer === toolbarSwipeRecognizer else { return true }
         guard allowsOneHandedSwipe else { return false }
         let point = touch.location(in: self)
@@ -1054,7 +1066,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             // never swipe-type) so real-app toolbar swipes below the host compose bar catch reliably.
             maxY = layout.keyGridTop + 10
         } else {
-            maxY = layout.keyGridTop + 4
+            maxY = layout.keyGridTop
         }
         return point.y <= maxY
     }
@@ -1248,6 +1260,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         reloadPreferences()
         prepareHaptics()
         resetStrokes()
+        buttons.forEach { $0.cancelAllTracking() }
+        toolbarButtons.forEach { $0.cancelTracking(with: nil) }
+        oneHandedButtons.forEach { $0.cancelTracking(with: nil) }
+        suggestions.cancelActiveTracking()
         lastSwipeCommittedAt = -.infinity
         tapsSinceLastSwipe = 0
         if buttons.isEmpty { lastLayout = nil }
@@ -1422,6 +1438,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return false
     }
 
+    private func hasEnteredOtherLetterKey(from start: CGPoint, to point: CGPoint) -> Bool {
+        guard let startLetter = letterKey(containing: start),
+              let endLetter = letterKey(containing: point) else { return false }
+        return endLetter != startLetter
+    }
+
     func shouldPromoteCancelledPreviewSwipe(_ points: [CGPoint]) -> Bool {
         guard let first = points.first, points.count >= 2 else { return false }
         var maxTravel: CGFloat = 0
@@ -1445,7 +1467,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if visitedLetters.count >= 3 && maxTravel > max(48, pitch * 1.15) {
             return true
         }
-        if visitedLetters.count >= 2 && maxTravel > max(90, pitch * 2.0),
+        if visitedLetters.count >= 2 && maxTravel > max(68, pitch * 1.65),
            let last = points.last, isNearLetterKeys(last) {
             return true
         }
@@ -1491,8 +1513,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard var gap = activeGapStrokes[id], let start = gap.points.first else { return }
         let minSide = min(keyPitch, keyRowHeight)
         let swipeThreshold: CGFloat = isRecentSwipe
-            ? max(10, min(13, minSide * 0.30))
-            : max(14, min(17, minSide * 0.40))
+            ? max(6.5, min(8.5, minSide * 0.18))
+            : max(8, min(10, minSide * 0.22))
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
             let point = sample.location(in: self)
             if let last = gap.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
@@ -1596,7 +1618,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard let first = points.first else { return false }
         if first.y < letterTop {
             // Require meaningful entry into the letter rows so horizontal number-row drags never swipe.
-            return points.contains { $0.y >= letterTop + 4 }
+            return points.contains { $0.y >= letterTop + 2 }
         }
         return true
     }
@@ -2758,8 +2780,8 @@ private final class ToolbarActionButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let topGap: CGFloat = 1
-        let bottomGap: CGFloat = 3
+        let topGap: CGFloat = 3
+        let bottomGap: CGFloat = 1
         let side: CGFloat = bounds.width < 44 ? 2 : 3
         let capRect = CGRect(x: side, y: topGap,
                              width: max(0, bounds.width - 2 * side),
@@ -2802,13 +2824,20 @@ private final class ToolbarActionButton: UIControl {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        if activeTouch != nil { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     // Handle touches directly so hits routed by KeyboardView.hitTest from inter-button
     // gaps, side reach, or outer margins are never dropped by UIControl's bounds check.
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard isEnabled, activeTouch == nil, let touch = touches.first else { return }
+        guard isEnabled else { return }
+        if let existing = activeTouch,
+           existing.phase == .ended || existing.phase == .cancelled
+            || (event != nil && event?.allTouches?.contains(existing) == false) {
+            cancelTracking(with: nil)
+        }
+        guard activeTouch == nil, let touch = touches.first else { return }
         if beginTracking(touch, with: event) {
             activeTouch = touch
         }
@@ -2894,6 +2923,7 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
     private static let verticalFailRatio: CGFloat = 0.65
 
     var canShift: ((Int) -> Bool)?
+    var shouldYieldToSwipe: (() -> Bool)?
     private(set) var direction = 0
     private var activeTouch: UITouch?
     private var startPoint: CGPoint = .zero
@@ -2979,6 +3009,10 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
             state = .changed
             return .changed
         }
+        if shouldYieldToSwipe?() == true {
+            state = .failed
+            return .failed
+        }
         let dx = point.x - startPoint.x
         let dy = point.y - startPoint.y
         if abs(dy) >= Self.verticalFailDistance && abs(dx) < abs(dy) * Self.verticalFailRatio {
@@ -3006,6 +3040,10 @@ final class ToolbarSwipeGestureRecognizer: UIGestureRecognizer {
         if committed {
             state = .ended
             return .ended
+        }
+        if shouldYieldToSwipe?() == true {
+            state = .failed
+            return .failed
         }
         let dx = point.x - startPoint.x
         let dy = point.y - startPoint.y
