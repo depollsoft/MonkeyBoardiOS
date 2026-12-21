@@ -4445,6 +4445,23 @@ final class TouchDisambiguationTests: XCTestCase {
             keyboard.cancelActiveTouches()
             XCTAssertFalse(trailVisible(keyboard))
 
+            // A second finger's stroke on the same key is checked on both moves and lifts.
+            for phase in [UITouch.Phase.moved, .ended] {
+                host.beforeCursor = ""
+                let mKey = button(.text("m"), in: keyboard)
+                let resting = StubTouch(view: keyboard, point: m)
+                send(resting, .began, to: mKey, at: m, time: 1)
+                resting.stubPhase = .stationary
+                let second = StubTouch(view: keyboard, point: m)
+                send(second, .began, to: mKey, at: m, time: 1.1, alongside: [resting])
+                send(second, .moved, to: mKey, at: n, time: 1.15, alongside: [resting])
+                XCTAssertTrue(trailVisible(keyboard))
+                send(second, phase, to: mKey, at: center("p", keyboard), time: 2, alongside: [resting])
+                XCTAssertFalse(trailVisible(keyboard))
+                XCTAssertEqual(host.beforeCursor, "")
+                keyboard.cancelActiveTouches()
+            }
+
             // Space cursor drags may pause and jump; they can't become a swipe.
             let space = button(.space, in: keyboard)
             let cap = space.capFrameInSuperview
