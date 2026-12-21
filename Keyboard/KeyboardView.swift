@@ -70,6 +70,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let promptRaw: String?
         let promptPreset: PromptContextPreset
         let replacedSelection: String?
+        let beforeInsertion: String
         let context: String
         let following: String
     }
@@ -2447,9 +2448,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 sync(cursorMoved: true)
                 return
             }
-            let beforeWithoutDraft = currentBefore.hasSuffix(target.inserted)
-                ? String(currentBefore.dropLast(target.inserted.count))
-                : currentBefore
+            // Reuse the retained pre-insertion cursor context so drafts longer than the host's
+            // cursor window (e.g. 100 chars in SampleDocument) never corrupt spacing or Undo tracking.
+            let beforeWithoutDraft = target.beforeInsertion
             let liveContext = dictationContext(
                 for: host,
                 preset: usedPreset,
@@ -2480,6 +2481,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 promptRaw: promptRaw,
                 promptPreset: usedPreset,
                 replacedSelection: target.replacedSelection,
+                beforeInsertion: beforeWithoutDraft,
                 context: String((leading + formatted.inserted).suffix(40)),
                 following: String(after.prefix(20))
             )
@@ -2490,12 +2492,24 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
         hadSelection = host.hasSelection
         let liveSelection = hadSelection ? host.selectedText.flatMap { $0.isEmpty ? nil : $0 } : nil
-        // If this prompt was generated to edit a specific selection, require that selection
-        // to still be active so cursor/selection changes during generation never clobber or duplicate text.
-        if let expectedSelection = delivery.replacedSelection,
-           (!hadSelection || liveSelection != expectedSelection) {
-            sync(cursorMoved: true)
-            return
+        if delivery.usedPromptGeneration {
+            // Require both the selection (including nil vs non-nil) and the surrounding edit location
+            // to match what was captured before async generation, so moving the cursor or selecting
+            // another passage during generation never overwrites unintended text.
+            let liveBefore = String((host.beforeCursor ?? "").suffix(40))
+            let liveAfter = String((host.afterCursor ?? "").prefix(20))
+            let selectionMatches: Bool
+            if let expectedSelection = delivery.replacedSelection {
+                selectionMatches = hadSelection && liveSelection == expectedSelection
+            } else {
+                selectionMatches = !hadSelection
+            }
+            let locationMatches = (delivery.capturedBefore == nil || delivery.capturedBefore == liveBefore)
+                && (delivery.capturedAfter == nil || delivery.capturedAfter == liveAfter)
+            guard selectionMatches && locationMatches else {
+                sync(cursorMoved: true)
+                return
+            }
         }
         actuallyReplacedSelection = liveSelection
 
@@ -2533,6 +2547,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             promptRaw: promptRaw,
             promptPreset: usedPreset,
             replacedSelection: actuallyReplacedSelection,
+            beforeInsertion: before,
             context: String((leading + formatted.inserted).suffix(40)),
             following: String(after.prefix(20))
         )
@@ -2565,14 +2580,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     return
                 }
                 // Keep the existing draft intact until regeneration succeeds so failures,
-                // timeouts, and cancellations never lose user text.
-                let beforeWithoutDraft = before.hasSuffix(current.inserted)
-                    ? String(before.dropLast(current.inserted.count))
-                    : before
+                // timeouts, and cancellations never lose user text, and reuse the retained
+                // pre-insertion cursor context even when the draft exceeds the host's cursor window.
                 let rewriteContext = self.dictationContext(
                     for: host,
                     preset: current.promptPreset,
-                    beforeCursorOverride: .some(beforeWithoutDraft),
+                    beforeCursorOverride: .some(current.beforeInsertion),
                     selectedTextOverride: .some(current.replacedSelection)
                 )
                 self.pendingRewrite = current
@@ -2597,7 +2610,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 }
                 for _ in current.inserted { host.apply(.delete) }
                 host.apply(.insert(alternate))
-                let leading = String(before.dropLast(min(before.count, current.inserted.count)).suffix(20))
+                let leading = String(current.beforeInsertion.suffix(20))
                 self.dictationInsertion = DictationInsertion(
                     inserted: alternate,
                     alternate: current.inserted,
@@ -2605,6 +2618,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     promptRaw: nil,
                     promptPreset: .auto,
                     replacedSelection: current.replacedSelection,
+                    beforeInsertion: current.beforeInsertion,
                     context: String((leading + alternate).suffix(40)),
                     following: String(after.prefix(20))
                 )

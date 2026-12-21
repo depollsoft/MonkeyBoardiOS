@@ -46,6 +46,8 @@ final class DictationController {
         let usedLocalLLM: Bool
         let replacedSelection: String?
         let promptPreset: PromptContextPreset
+        let capturedBefore: String?
+        let capturedAfter: String?
 
         var usedSmartCleanup: Bool { mode == .smart }
         var usedPromptGeneration: Bool { mode == .prompt }
@@ -56,7 +58,9 @@ final class DictationController {
             mode: DictationCleanupMode,
             usedLocalLLM: Bool,
             replacedSelection: String? = nil,
-            promptPreset: PromptContextPreset = .auto
+            promptPreset: PromptContextPreset = .auto,
+            capturedBefore: String? = nil,
+            capturedAfter: String? = nil
         ) {
             self.cleanedText = cleanedText
             self.rawText = rawText
@@ -64,6 +68,8 @@ final class DictationController {
             self.usedLocalLLM = usedLocalLLM
             self.replacedSelection = replacedSelection
             self.promptPreset = promptPreset
+            self.capturedBefore = capturedBefore
+            self.capturedAfter = capturedAfter
         }
 
         init(
@@ -403,6 +409,8 @@ final class DictationController {
         state = .generating(prompt: raw, draft: "")
 
         let replaced = context.selectedText.flatMap { $0.isEmpty ? nil : $0 }
+        let capturedBefore = String((context.beforeCursor ?? "").suffix(40))
+        let capturedAfter = String((context.afterCursor ?? "").prefix(20))
 
         if isAppPreview, let simulated = simulatedPromptResponse(variation: variation) {
             let formatted = PromptResponseFormatter.format(simulated)
@@ -418,7 +426,9 @@ final class DictationController {
                 mode: .prompt,
                 usedLocalLLM: true,
                 replacedSelection: replaced,
-                promptPreset: context.explicitPreset
+                promptPreset: context.explicitPreset,
+                capturedBefore: capturedBefore,
+                capturedAfter: capturedAfter
             ))
             return
         }
@@ -448,7 +458,9 @@ final class DictationController {
                 mode: .prompt,
                 usedLocalLLM: result.usedLocalLLM,
                 replacedSelection: replaced,
-                promptPreset: context.explicitPreset
+                promptPreset: context.explicitPreset,
+                capturedBefore: capturedBefore,
+                capturedAfter: capturedAfter
             ))
         } catch is CancellationError {
             return

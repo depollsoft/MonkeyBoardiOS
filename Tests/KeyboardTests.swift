@@ -6310,6 +6310,221 @@ final class DictationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(120))
         XCTAssertEqual(host.beforeCursor, "Keep me. ")
     }
+
+    @MainActor
+    func testPromptRound2RegressionsSelectionBudgetToneRoutingAndLongDraftRewrite() async throws {
+        // 1. Edit selection token ceiling accommodates 2,000-2,400 char selections without truncation.
+        let editPlan = PromptContextResolver.resolve(
+            rawPrompt: "fix typos",
+            context: DictationCleanupContext(selectedText: String(repeating: "word ", count: 400))
+        )
+        XCTAssertGreaterThanOrEqual(editPlan.maximumResponseTokens(selectedTextCount: 2_000), 700)
+        XCTAssertLessThanOrEqual(editPlan.maximumResponseTokens(selectedTextCount: 2_400), 900)
+
+        // 2. Coordinated plural clause is not rewritten from group to individual voice.
+        let emailPlan = PromptContextResolver.resolve(
+            rawPrompt: "apologize for missing the deadline",
+            context: DictationCleanupContext(explicitPreset: .email)
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("We missed the deadline and apologize for the delay.", plan: emailPlan),
+            "We missed the deadline and apologize for the delay."
+        )
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Apologize for the delay.", plan: emailPlan),
+            "I apologize for the delay."
+        )
+
+        // 3. Selection edits preserve greetings, sign-offs, and quotes already present in the selection,
+        //    while still stripping unsolicited email wrappers added around an ordinary clause.
+        let fullEmailSelection = "Hi Dana,\n\nWe received the file.\n\nBest,\nAlex"
+        let fullEmailCtx = DictationCleanupContext(selectedText: fullEmailSelection, explicitPreset: .email)
+        let fullEmailPlan = PromptContextResolver.resolve(rawPrompt: "fix the typo", context: fullEmailCtx)
+        XCTAssertEqual(
+            PromptResponseFormatter.format(fullEmailSelection, plan: fullEmailPlan, context: fullEmailCtx),
+            fullEmailSelection
+        )
+        let quotedCtx = DictationCleanupContext(selectedText: "\"We will ship Friday.\"")
+        let quotedPlan = PromptContextResolver.resolve(rawPrompt: "fix grammar", context: quotedCtx)
+        XCTAssertEqual(
+            PromptResponseFormatter.format("\"We will ship on Friday.\"", plan: quotedPlan, context: quotedCtx),
+            "\"We will ship on Friday.\""
+        )
+        let clauseCtx = DictationCleanupContext(selectedText: "You broke the build.")
+        let clausePlan = PromptContextResolver.resolve(rawPrompt: "soften this", context: clauseCtx)
+        XCTAssertEqual(
+            PromptResponseFormatter.format("Hi,\n\nThe build is failing.\n\nBest,\nAlex", plan: clausePlan, context: clauseCtx),
+            "The build is failing."
+        )
+
+        // 4. Human recipient named Claude in conversation stays .text instead of .aiPrompt.
+        let claudeThread = ConversationSnapshot(
+            kind: .message,
+            recipients: ["Claude"],
+            recentEntries: [.init(sender: "Claude", isSelf: false, text: "Need anything from the store?")]
+        )
+        let humanClaudePlan = PromptContextResolver.resolve(
+            rawPrompt: "Ask Claude to bring milk",
+            context: DictationCleanupContext(conversation: claudeThread)
+        )
+        XCTAssertEqual(humanClaudePlan.register, .text)
+
+        // 5. Mentioning "on Slack" as a topic in Messages stays .text; explicit authoring routes to .slack.
+        let momThread = ConversationSnapshot(kind: .message, recipients: ["Mom"])
+        let slackTopicPlan = PromptContextResolver.resolve(
+            rawPrompt: "Tell Mom I can't see her message on Slack",
+            context: DictationCleanupContext(conversation: momThread)
+        )
+        XCTAssertEqual(slackTopicPlan.register, .text)
+        let slackAuthorPlan = PromptContextResolver.resolve(
+            rawPrompt: "Write an update for Slack saying staging is green",
+            context: DictationCleanupContext(conversation: momThread)
+        )
+        XCTAssertEqual(slackAuthorPlan.register, .slack)
+
+        // 6. "Confirm" does not trigger the "firm" tone rule or add "do not add any apology".
+        let confirmPlan = PromptContextResolver.resolve(
+            rawPrompt: "Confirm Friday works and apologize for the delay",
+            context: DictationCleanupContext(explicitPreset: .email)
+        )
+        XCTAssertNil(confirmPlan.inferredTone)
+        let confirmPrompt = PromptContextResolver.buildFullPrompt(
+            plan: confirmPlan,
+            context: DictationCleanupContext(explicitPreset: .email)
+        )
+        XCTAssertFalse(confirmPrompt.contains("do not add any apology"))
+
+        // 7. Day-part followed by verb predicate ("conflicts with my appointment") stays intact.
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("Let's meet Tuesday, sorry Wednesday afternoon conflicts with my appointment."),
+            "Let's meet Tuesday, sorry Wednesday afternoon conflicts with my appointment."
+        )
+
+        // 8. Selection-change / duplicate-selection-location guards + long-draft Rewrite window (>100 chars).
+        final class MockEngine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var started: XCTestExpectation?
+            var transcript = "write a detailed update"
+            func start(input: SpeechInput) async throws {
+                onUpdate?(SpeechTranscriptUpdate(finalizedText: "", volatileText: transcript, audioLevel: 0.4))
+                started?.fulfill()
+            }
+            func finish() async -> String { transcript }
+            func cancel() {}
+        }
+
+        final class WindowCleaner: DictationTextRefining, @unchecked Sendable {
+            private let lock = NSLock()
+            var supportsLocalLLM: Bool { true }
+            var promptModelAvailability: LocalLanguageModelAvailability { .available }
+            var delayMs: UInt64 = 0
+            var receivedBeforeCursors = [String?]()
+            let longInitial = String(repeating: "Initial sentence here. ", count: 6).trimmingCharacters(in: .whitespaces)
+            func clean(_ raw: String, mode: DictationCleanupMode, context: DictationCleanupContext) async -> DictationCleanupResult {
+                DictationCleanupResult(text: raw, raw: raw, usedLocalLLM: false)
+            }
+            func generate(fromPrompt rawPrompt: String, context: DictationCleanupContext, variation: Bool, onPartial: (@Sendable (String) -> Void)?) async throws -> DictationCleanupResult {
+                let delay = lock.withLock { () -> UInt64 in
+                    receivedBeforeCursors.append(context.beforeCursor)
+                    return delayMs
+                }
+                if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+                let text = variation ? "Fresh replacement draft." : longInitial
+                return DictationCleanupResult(text: text, raw: rawPrompt, usedLocalLLM: true)
+            }
+        }
+
+        func findControl<T: UIView>(_ type: T.Type, id: String, in view: UIView) -> T? {
+            if let match = view as? T, match.accessibilityIdentifier == id { return match }
+            for child in view.subviews {
+                if let match = findControl(type, id: id, in: child) { return match }
+            }
+            return nil
+        }
+
+        func findButton(label: String, in view: UIView) -> UIButton? {
+            if let button = view as? UIButton, !button.isHidden, button.accessibilityLabel == label { return button }
+            for child in view.subviews {
+                if let match = findButton(label: label, in: child) { return match }
+            }
+            return nil
+        }
+
+        let engine = MockEngine()
+        let cleaner = WindowCleaner()
+        let controller = DictationController(engine: engine, cleaner: cleaner)
+        let host = MockKeyboardHost()
+        host.contextLimit = 100 // Matches SampleDocument's 100-char beforeCursor window.
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 260),
+            userDictionary: .shared,
+            dictation: controller,
+            loadPreferences: { KeyboardPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        // 8a. Fresh Prompt discarded if user selects text while generating.
+        host.beforeCursor = "Keep this. "
+        cleaner.delayMs = 50
+        let startedFresh = expectation(description: "started fresh")
+        engine.started = startedFresh
+        keyboard.startDictation(mode: .prompt)
+        await fulfillment(of: [startedFresh], timeout: 5)
+        let freshPanel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        try XCTUnwrap(findControl(UIButton.self, id: "dictation.action", in: freshPanel)).sendActions(for: .touchUpInside)
+        host.selectedText = "Newly selected text"
+        host.hasSelection = true
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(host.beforeCursor, "Keep this. ")
+        XCTAssertEqual(host.selectedText, "Newly selected text")
+
+        // 8b. Selection edit discarded if user moves to a second identical "Old text" at a different location.
+        host.beforeCursor = "First context: "
+        host.selectedText = "Old text"
+        host.hasSelection = true
+        let startedDup = expectation(description: "started dup")
+        engine.started = startedDup
+        keyboard.startDictation(mode: .prompt)
+        await fulfillment(of: [startedDup], timeout: 5)
+        let dupPanel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        try XCTUnwrap(findControl(UIButton.self, id: "dictation.action", in: dupPanel)).sendActions(for: .touchUpInside)
+        host.beforeCursor = "Second context: "
+        host.selectedText = "Old text"
+        host.hasSelection = true
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(host.beforeCursor, "Second context: ")
+        XCTAssertEqual(host.selectedText, "Old text")
+
+        // 8c. Draft longer than host's 100-char beforeCursor window rewrites cleanly using retained pre-insertion context.
+        host.beforeCursor = ""
+        host.selectedText = nil
+        host.hasSelection = false
+        cleaner.delayMs = 0
+        cleaner.receivedBeforeCursors.removeAll()
+        let startedLong = expectation(description: "started long")
+        engine.started = startedLong
+        keyboard.startDictation(mode: .prompt)
+        await fulfillment(of: [startedLong], timeout: 5)
+        let longPanel = try XCTUnwrap(keyboard.subviews.first { $0 is DictationPanel } as? DictationPanel)
+        try XCTUnwrap(findControl(UIButton.self, id: "dictation.action", in: longPanel)).sendActions(for: .touchUpInside)
+        for _ in 0..<40 where host.beforeCursor?.hasSuffix("Initial sentence here.") != true {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertGreaterThan(cleaner.longInitial.count, 100)
+        let rewrite = try XCTUnwrap(findButton(label: "Rewrite with model", in: keyboard))
+        rewrite.sendActions(for: .touchUpInside)
+        for _ in 0..<40 where host.beforeCursor != "Fresh replacement draft." {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(host.beforeCursor, "Fresh replacement draft.")
+        XCTAssertEqual(cleaner.receivedBeforeCursors, ["", ""])
+        let undo = try XCTUnwrap(findButton(label: "Undo dictation", in: keyboard))
+        undo.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "")
+    }
 }
 
 final class ContextualPredictionTests: XCTestCase {

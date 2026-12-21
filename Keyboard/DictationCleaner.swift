@@ -766,11 +766,14 @@ enum PromptResponseFormatter {
         text = stripLeadingPreamble(text)
         text = stripSubjectHeader(text)
         text = stripTrailingChatter(text, userRequest: plan?.cleanedRequest)
-        text = stripWrappingQuotes(text)
+        let preserveSelectedQuotes = plan?.operation == .editSelection && isWrappedInQuotes(context?.selectedText ?? "")
+        if !preserveSelectedQuotes {
+            text = stripWrappingQuotes(text)
+        }
         text = stripRepeatedBeforeCursor(text, beforeCursor: context?.beforeCursor ?? beforeCursor)
         text = stripRepeatedAfterCursor(text, afterCursor: context?.afterCursor)
         if let plan {
-            text = applyRegisterEnvelopeRules(text, plan: plan)
+            text = applyRegisterEnvelopeRules(text, plan: plan, selectedText: context?.selectedText)
             if plan.register != .aiPrompt && plan.operation != .editSelection {
                 text = fixLeadingImperativeEcho(text)
             }
@@ -800,18 +803,12 @@ enum PromptResponseFormatter {
     }
 
     private static func fixLeadingImperativeEcho(_ input: String) -> String {
-        // Guard against a 3B model echoing bare imperative "Apologize for..." instead of "I apologize for...".
-        var text = replaceRegex(
+        // Guard against a 3B model echoing a bare sentence-initial "Apologize for..." instead of "I apologize for...".
+        replaceRegex(
             input,
             pattern: #"(?m)(^|(?<=[.!?]\s))Apologize for\b"#,
             with: "$1I apologize for"
         )
-        text = replaceRegex(
-            text,
-            pattern: #"\band apologize for\b"#,
-            with: "and I apologize for"
-        )
-        return text
     }
 
     private static func stripSubjectHeader(_ input: String) -> String {
@@ -833,11 +830,26 @@ enum PromptResponseFormatter {
         return input
     }
 
-    private static func applyRegisterEnvelopeRules(_ input: String, plan: ResolvedPromptPlan) -> String {
+    private static func applyRegisterEnvelopeRules(
+        _ input: String,
+        plan: ResolvedPromptPlan,
+        selectedText: String? = nil
+    ) -> String {
         var text = input
-        let stripAllEnvelopes = plan.operation == .editSelection
-            || (plan.register != .email)
+        if plan.operation == .editSelection {
+            // Preserve greetings and sign-offs that already existed inside the user's selection,
+            // while still stripping unsolicited email wrappers added by the model around a clause edit.
+            let selected = selectedText ?? ""
+            if !PromptContextResolver.detectGreetingBeforeCursor(selected) {
+                text = stripLeadingGreetingLine(text, onlyPlaceholderOrFormal: false)
+            }
+            if !hasTrailingSignOffBlock(selected) {
+                text = stripTrailingSignOffBlock(text)
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
 
+        let stripAllEnvelopes = plan.register != .email
         if stripAllEnvelopes || plan.hasGreetingBeforeCursor {
             text = stripLeadingGreetingLine(text, onlyPlaceholderOrFormal: false)
         }
@@ -847,6 +859,19 @@ enum PromptResponseFormatter {
             text = stripTrailingPlaceholderNameOnly(text)
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func hasTrailingSignOffBlock(_ input: String) -> Bool {
+        let trimmed = normalizeLineEndings(input).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return stripTrailingSignOffBlock(trimmed) != trimmed
+    }
+
+    private static func isWrappedInQuotes(_ input: String) -> Bool {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return false }
+        return (trimmed.first == "\"" && trimmed.last == "\"")
+            || (trimmed.first == "“" && trimmed.last == "”")
     }
 
     private static func stripLeadingGreetingLine(_ input: String, onlyPlaceholderOrFormal: Bool) -> String {

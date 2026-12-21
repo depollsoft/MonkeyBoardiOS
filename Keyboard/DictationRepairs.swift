@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// Match spoken repairs on words, before discarding discourse fillers. Speech
 /// often turns the same pause into a comma, a full stop, a dash or nothing.
@@ -381,13 +382,10 @@ enum DictationRepairs {
                 ["instead", "please"].contains(word.key)
             else {
                 // Mid-phrase day+day-part repair ("missing Tuesday, sorry Wednesday afternoon physical therapy")
-                // requires a recognized day-part after the day and rejects contractions/predicate verbs
-                // so independent clauses like "Tuesday, sorry Wednesday doesn't work" stay intact.
+                // requires a recognized day-part followed strictly by a short nominal phrase (adjectives + nouns,
+                // verified with NLTagger) so independent clauses like "Wednesday afternoon conflicts with my appointment" stay intact.
                 if head.value == .day, allowUnit, sawDayPart,
-                   !word.key.contains("'"),
-                   !["is", "was", "are", "were", "has", "had", "have", "do", "does", "did",
-                     "looks", "seems", "works", "suits", "left", "arrived", "came", "went",
-                     "will", "can", "could", "should", "would", "not", "never", "already", "and", "but", "so"].contains(word.key) {
+                   isNominalContinuation(remaining) {
                     return true
                 }
                 return false
@@ -396,6 +394,36 @@ enum DictationRepairs {
             remaining = remaining.dropFirst()
         }
         return true
+    }
+
+    /// Confirms that the remainder of the current sentence after a day-part is a short
+    /// noun phrase (e.g. "physical therapy", "soccer practice") rather than a verb predicate.
+    private static func isNominalContinuation(_ words: ArraySlice<Word>) -> Bool {
+        var slice = [Word]()
+        for word in words {
+            if word.key.contains("'") { return false }
+            slice.append(word)
+            if slice.count > 4 { return false }
+            if word.paused { break }
+        }
+        guard !slice.isEmpty else { return false }
+        let phrase = slice.map(\.withoutMarks).joined(separator: " ")
+        let prefix = "Wednesday afternoon "
+        let carrier = prefix + phrase + "."
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        tagger.string = carrier
+        tagger.setLanguage(.english, range: carrier.startIndex..<carrier.endIndex)
+        let start = carrier.index(carrier.startIndex, offsetBy: prefix.count)
+        let end = carrier.index(start, offsetBy: phrase.count)
+        let tags = tagger.tags(
+            in: start..<end,
+            unit: .word,
+            scheme: .lexicalClass,
+            options: [.omitPunctuation, .omitWhitespace]
+        ).map(\.0)
+        return tags.count == slice.count
+            && tags.last == .noun
+            && tags.allSatisfy { $0 == .noun || $0 == .adjective }
     }
 
     /// Prefer a matching unit over mere proximity. In "5% for two
