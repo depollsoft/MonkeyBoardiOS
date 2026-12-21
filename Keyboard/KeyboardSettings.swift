@@ -67,6 +67,8 @@ struct KeyboardPreferences: Equatable, Codable {
     var height: Height
     var tools: ToolPlacement
     var theme: Theme
+    var lightThemeID: String?
+    var darkThemeID: String?
     var oneHanded: OneHanded
     var swipe: Bool
     var smartDictation: Bool
@@ -81,6 +83,28 @@ struct KeyboardPreferences: Equatable, Codable {
     var keyPreview: Bool
     var hold: Hold
 
+    func colorThemeID(for style: UIUserInterfaceStyle) -> String? {
+        style == .dark ? darkThemeID : lightThemeID
+    }
+
+    mutating func setColorThemeID(_ id: String?, for style: UIUserInterfaceStyle) {
+        let normalized = Self.normalizeThemeID(id)
+        if style == .dark {
+            darkThemeID = normalized
+        } else {
+            lightThemeID = normalized
+        }
+    }
+
+    private static func normalizeThemeID(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.lowercased() != "system" else {
+            return nil
+        }
+        return trimmed
+    }
+
     init(defaults: UserDefaults = .standard) {
         func enabled(_ name: String) -> Bool {
             defaults.object(forKey: name) == nil || defaults.bool(forKey: name)
@@ -88,6 +112,8 @@ struct KeyboardPreferences: Equatable, Codable {
         height = Height(rawValue: defaults.string(forKey: "keyboardHeight") ?? "") ?? .standard
         tools = ToolPlacement(rawValue: defaults.string(forKey: "toolPlacement") ?? "") ?? .toolbar
         theme = Theme(rawValue: defaults.string(forKey: "keyboardTheme") ?? "") ?? .adaptive
+        lightThemeID = Self.normalizeThemeID(defaults.string(forKey: "lightColorTheme"))
+        darkThemeID = Self.normalizeThemeID(defaults.string(forKey: "darkColorTheme"))
         oneHanded = OneHanded(rawValue: defaults.string(forKey: "oneHandedMode") ?? "") ?? .off
         swipe = enabled("swipeTyping")
         smartDictation = enabled("smartDictation")
@@ -108,6 +134,8 @@ struct KeyboardPreferences: Equatable, Codable {
         height = try container.decodeIfPresent(Height.self, forKey: .height) ?? .standard
         tools = try container.decodeIfPresent(ToolPlacement.self, forKey: .tools) ?? .toolbar
         theme = try container.decodeIfPresent(Theme.self, forKey: .theme) ?? .adaptive
+        lightThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .lightThemeID))
+        darkThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .darkThemeID))
         oneHanded = try container.decodeIfPresent(OneHanded.self, forKey: .oneHanded) ?? .off
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
         smartDictation = try container.decodeIfPresent(Bool.self, forKey: .smartDictation) ?? true
@@ -129,6 +157,16 @@ struct KeyboardPreferences: Equatable, Codable {
         defaults.set(height.rawValue, forKey: "keyboardHeight")
         defaults.set(tools.rawValue, forKey: "toolPlacement")
         defaults.set(theme.rawValue, forKey: "keyboardTheme")
+        if let lightThemeID {
+            defaults.set(lightThemeID, forKey: "lightColorTheme")
+        } else {
+            defaults.removeObject(forKey: "lightColorTheme")
+        }
+        if let darkThemeID {
+            defaults.set(darkThemeID, forKey: "darkColorTheme")
+        } else {
+            defaults.removeObject(forKey: "darkColorTheme")
+        }
         defaults.set(oneHanded.rawValue, forKey: "oneHandedMode")
         defaults.set(swipe, forKey: "swipeTyping")
         defaults.set(smartDictation, forKey: "smartDictation")
@@ -184,6 +222,8 @@ struct KeyboardPreferences: Equatable, Codable {
         if let v = stringArg("keyboardHeight").flatMap(Height.init(rawValue:)) { height = v }
         if let v = stringArg("toolPlacement").flatMap(ToolPlacement.init(rawValue:)) { tools = v }
         if let v = stringArg("keyboardTheme").flatMap(Theme.init(rawValue:)) { theme = v }
+        if args["lightColorTheme"] != nil { lightThemeID = Self.normalizeThemeID(stringArg("lightColorTheme")) }
+        if args["darkColorTheme"] != nil { darkThemeID = Self.normalizeThemeID(stringArg("darkColorTheme")) }
         if let v = stringArg("oneHandedMode").flatMap(OneHanded.init(rawValue:)) { oneHanded = v }
         if let v = boolArg("swipeTyping") { swipe = v }
         if let v = boolArg("smartDictation") { smartDictation = v }
@@ -286,16 +326,29 @@ extension UIColor {
 final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
     var onDone: (() -> Void)?
+    var onOpenThemeBrowser: (() -> Void)?
     private var preferences: KeyboardPreferences
     private let phraseLearning: PhraseLearning
+    private let themeStore: ThemeStore
     private let preview: Bool
+    private var appearance: KeyboardAppearance
     private let hasProAccess: Bool
-    private let tabs = UISegmentedControl(items: ["Layout", "Typing", "Feedback"])
+    private let tabs: UISegmentedControl
+    private let done = UIButton(type: .system)
+    private let footnote = UILabel()
+    private let versionLabel = UILabel()
     private let scroll = UIScrollView()
     private let columns = UIStackView()
     private let first = UIStackView()
     private let second = UIStackView()
+    private let themesContainer = UIStackView()
     private var inlineSelectRows = [(row: UIStackView, control: UISegmentedControl)]()
+    private var themedPrimaryLabels = [UILabel]()
+    private var themedSecondaryLabels = [UILabel]()
+    private var themedSwitches = [UISwitch]()
+    private var themedSegmentedControls = [UISegmentedControl]()
+    private var selectedThemeSlot: UIUserInterfaceStyle?
+    private var lastThemeGridColumns = 0
 
     init(
         preferences: KeyboardPreferences,
@@ -303,20 +356,27 @@ final class KeyboardSettings: UIView {
         fullAccess: Bool = true,
         hasProAccess: Bool = true,
         phraseLearning: PhraseLearning = .shared,
+        themeStore: ThemeStore = .shared,
+        appearance: KeyboardAppearance? = nil,
         appVersion: AppVersion = .current
     ) {
         self.preferences = preferences
         self.phraseLearning = phraseLearning
+        self.themeStore = themeStore
         self.preview = preview
+        self.appearance = appearance ?? KeyboardAppearance(style: preferences.theme)
         self.hasProAccess = hasProAccess
+        self.tabs = UISegmentedControl(
+            items: hasProAccess ? ["Layout", "Typing", "Feedback", "Themes"] : ["Layout", "Typing", "Feedback"]
+        )
         super.init(frame: .zero)
-        tintColor = .monkeyTeal
+        tintColor = self.appearance.palette?.accent ?? .monkeyTeal
         accessibilityViewIsModal = true
-        let done = UIButton(type: .system)
         done.setTitle("Done", for: .normal)
         done.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         done.addAction(UIAction { [weak self] _ in self?.onDone?() }, for: .touchUpInside)
         tabs.selectedSegmentIndex = 0
+        tabs.accessibilityIdentifier = "settings.tabs"
         tabs.addAction(UIAction { [weak self] _ in self?.showPage() }, for: .valueChanged)
         tabs.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let header = UIStackView(arrangedSubviews: [tabs, done])
@@ -324,7 +384,6 @@ final class KeyboardSettings: UIView {
         header.alignment = .center
         done.setContentCompressionResistancePriority(.required, for: .horizontal)
         done.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let footnote = UILabel()
         if preview {
             footnote.text = "Changes sync to the installed keyboard when Allow Full Access is on."
         } else if fullAccess {
@@ -346,7 +405,9 @@ final class KeyboardSettings: UIView {
             column.spacing = 2
             columns.addArrangedSubview(column)
         }
-        let versionLabel = UILabel()
+        themesContainer.axis = .vertical
+        themesContainer.spacing = 8
+        themesContainer.isHidden = true
         versionLabel.text = appVersion.displayString
         versionLabel.font = .preferredFont(forTextStyle: .footnote)
         versionLabel.adjustsFontForContentSizeCategory = true
@@ -354,7 +415,7 @@ final class KeyboardSettings: UIView {
         versionLabel.numberOfLines = 0
         versionLabel.textAlignment = .center
         versionLabel.accessibilityIdentifier = "settings.version"
-        let scrollContent = UIStackView(arrangedSubviews: [columns, versionLabel])
+        let scrollContent = UIStackView(arrangedSubviews: [columns, themesContainer, versionLabel])
         scrollContent.axis = .vertical
         scrollContent.spacing = 8
         scrollContent.isLayoutMarginsRelativeArrangement = true
@@ -378,13 +439,62 @@ final class KeyboardSettings: UIView {
             scrollContent.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             scrollContent.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: KeyboardSettings, _: UITraitCollection) in
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) {
+            (view: KeyboardSettings, previous: UITraitCollection) in
+            if previous.userInterfaceStyle != view.traitCollection.userInterfaceStyle {
+                view.selectedThemeSlot = nil
+                if view.hasProAccess && view.tabs.selectedSegmentIndex == 3 {
+                    view.buildThemesPage()
+                }
+            }
             view.setNeedsLayout()
         }
         showPage()
+        applyAppearance(self.appearance)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        self.appearance = appearance
+        let palette = appearance.palette
+        let accent = palette?.accent ?? .monkeyTeal
+        tintColor = accent
+        done.tintColor = accent
+        footnote.textColor = palette?.panelSecondaryText ?? .label.withAlphaComponent(0.7)
+        versionLabel.textColor = palette?.panelSecondaryText ?? .secondaryLabel
+        applyControlPalette()
+        if hasProAccess && tabs.selectedSegmentIndex == 3 {
+            buildThemesPage()
+        }
+    }
+
+    private func applyControlPalette() {
+        let palette = appearance.palette
+        let accent = palette?.accent ?? .monkeyTeal
+        for label in themedPrimaryLabels {
+            label.textColor = palette?.suggestionText ?? .label
+        }
+        for label in themedSecondaryLabels {
+            label.textColor = palette?.panelSecondaryText ?? .secondaryLabel
+        }
+        for control in themedSwitches {
+            control.onTintColor = accent
+        }
+        for control in [tabs] + themedSegmentedControls {
+            if let palette {
+                control.backgroundColor = palette.panelPillFill
+                control.selectedSegmentTintColor = palette.panelCard
+                control.setTitleTextAttributes([.foregroundColor: palette.panelCardText], for: .selected)
+                control.setTitleTextAttributes([.foregroundColor: palette.panelPillSecondaryText], for: .normal)
+            } else {
+                control.backgroundColor = nil
+                control.selectedSegmentTintColor = nil
+                control.setTitleTextAttributes(nil, for: .selected)
+                control.setTitleTextAttributes(nil, for: .normal)
+            }
+        }
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -403,7 +513,22 @@ final class KeyboardSettings: UIView {
         let contentWidth = min(704, max(0, safeWidth - 32))
         let columnWidth = wide ? (contentWidth - 52) / 2 : contentWidth
         updateInlineSelectLayout(columnWidth: columnWidth)
+        if hasProAccess && tabs.selectedSegmentIndex == 3 {
+            let desiredColumns = themeGridColumnCount(for: contentWidth)
+            if desiredColumns != lastThemeGridColumns {
+                buildThemesPage(columnCount: desiredColumns)
+            }
+        }
         super.layoutSubviews()
+    }
+
+    private func themeGridColumnCount(for contentWidth: CGFloat) -> Int {
+        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+            return contentWidth >= 600 ? 2 : 1
+        }
+        if contentWidth >= 600 { return 4 }
+        if contentWidth >= 420 { return 3 }
+        return 2
     }
 
     private func updateInlineSelectLayout(columnWidth: CGFloat) {
@@ -434,8 +559,18 @@ final class KeyboardSettings: UIView {
         for column in [first, second] {
             column.arrangedSubviews.forEach { $0.removeFromSuperview() }
         }
+        themesContainer.arrangedSubviews.forEach { $0.removeFromSuperview() }
         inlineSelectRows.removeAll()
+        themedPrimaryLabels.removeAll()
+        themedSecondaryLabels.removeAll()
+        themedSwitches.removeAll()
+        themedSegmentedControls.removeAll()
+        selectedThemeSlot = nil
+        lastThemeGridColumns = 0
         scroll.setContentOffset(.zero, animated: false)
+        let isThemesTab = hasProAccess && tabs.selectedSegmentIndex == 3
+        columns.isHidden = isThemesTab
+        themesContainer.isHidden = !isThemesTab
         switch tabs.selectedSegmentIndex {
         case 0:
             select(first, "Keyboard height", KeyboardPreferences.Height.allCases, \.height)
@@ -452,14 +587,146 @@ final class KeyboardSettings: UIView {
             toggle(second, "Swipe typing", \.swipe)
             toggle(second, "Double-space period", \.doubleSpace)
             addPhraseLearningControl()
-        default:
+        case 2:
             select(first, "Key haptics", KeyboardPreferences.Haptics.allCases, \.haptics)
             toggle(first, "Key preview", \.keyPreview)
             select(second, "Hold for symbols", KeyboardPreferences.Hold.allCases, \.hold)
             toggle(second, "Key clicks", \.clicks)
+        case 3 where hasProAccess:
+            buildThemesPage()
+        default:
+            break
         }
+        applyControlPalette()
         setNeedsLayout()
         flashScrollIndicatorsIfNeeded()
+    }
+
+    private var effectiveUserInterfaceStyle: UIUserInterfaceStyle {
+        overrideUserInterfaceStyle != .unspecified
+            ? overrideUserInterfaceStyle
+            : traitCollection.userInterfaceStyle
+    }
+
+    private var activeThemeSlot: UIUserInterfaceStyle {
+        selectedThemeSlot ?? effectiveUserInterfaceStyle
+    }
+
+    private func buildThemesPage(columnCount: Int? = nil) {
+        themesContainer.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        themedPrimaryLabels.removeAll()
+        themedSecondaryLabels.removeAll()
+        themedSegmentedControls.removeAll()
+        let safeWidth = max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right)
+        let contentWidth = min(704, max(0, safeWidth - 32))
+        let cols = columnCount ?? themeGridColumnCount(for: contentWidth > 0 ? contentWidth : 340)
+        lastThemeGridColumns = cols
+
+        let currentStyle = effectiveUserInterfaceStyle
+        let slotStyle = activeThemeSlot
+        let isDarkSlot = slotStyle == .dark
+        let activeID = preferences.colorThemeID(for: slotStyle)
+        let resolvedActiveID = activeID.map(ColorThemes.resolveThemeID)
+
+        let slotControl = UISegmentedControl(items: ["Light", "Dark"])
+        slotControl.selectedSegmentIndex = isDarkSlot ? 1 : 0
+        slotControl.accessibilityLabel = "Theme mode"
+        slotControl.accessibilityIdentifier = "settings.themes.slot"
+        slotControl.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        slotControl.addAction(UIAction { [weak self, weak slotControl] _ in
+            guard let self, let slotControl else { return }
+            self.selectedThemeSlot = slotControl.selectedSegmentIndex == 1 ? .dark : .light
+            self.buildThemesPage(columnCount: cols)
+        }, for: .valueChanged)
+        themedSegmentedControls.append(slotControl)
+
+        let isAccessibilitySize = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let headerRow = UIStackView(arrangedSubviews: [slotControl])
+        headerRow.axis = isAccessibilitySize ? .vertical : .horizontal
+        headerRow.alignment = isAccessibilitySize ? .fill : .center
+        headerRow.spacing = 8
+        if !isAccessibilitySize {
+            let spacer = UIView()
+            spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+            headerRow.addArrangedSubview(spacer)
+        }
+        if let onOpenThemeBrowser {
+            let more = UIButton(type: .system)
+            var config = UIButton.Configuration.plain()
+            config.title = "Theme Pack"
+            config.image = UIImage(systemName: "paintpalette")
+            config.imagePadding = 5
+            config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
+            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            more.configuration = config
+            more.tintColor = appearance.palette?.accent ?? .monkeyTeal
+            more.accessibilityIdentifier = "settings.themes.browse"
+            more.addAction(UIAction { _ in onOpenThemeBrowser() }, for: .touchUpInside)
+            more.setContentHuggingPriority(.required, for: .horizontal)
+            headerRow.addArrangedSubview(more)
+        }
+        themesContainer.addArrangedSubview(headerRow)
+
+        if slotStyle != currentStyle {
+            let hint = UILabel()
+            hint.text = isDarkSlot
+                ? "Applies automatically in Dark Mode."
+                : "Applies automatically in Light Mode."
+            hint.font = .preferredFont(forTextStyle: .footnote)
+            hint.adjustsFontForContentSizeCategory = true
+            hint.numberOfLines = 0
+            hint.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
+            hint.accessibilityIdentifier = "settings.themes.slotHint"
+            themedSecondaryLabels.append(hint)
+            themesContainer.addArrangedSubview(hint)
+        }
+
+        themeStore.reload()
+        let matchingCustom = themeStore.customThemes.filter { $0.isDark == isDarkSlot }
+        let matchingBuiltIns = isDarkSlot ? ColorThemes.darkThemes : ColorThemes.lightThemes
+        var orderedItems: [ColorThemeData?] = [nil]
+        if let resolvedActiveID,
+           let currentTheme = themeStore.theme(id: resolvedActiveID),
+           currentTheme.isDark != isDarkSlot {
+            orderedItems.append(currentTheme)
+        }
+        orderedItems.append(contentsOf: matchingCustom)
+        orderedItems.append(contentsOf: matchingBuiltIns)
+        for start in stride(from: 0, to: orderedItems.count, by: cols) {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.distribution = .fillEqually
+            row.spacing = 8
+            for offset in 0..<cols {
+                let index = start + offset
+                if index < orderedItems.count {
+                    let theme = orderedItems[index]
+                    let isSelected = theme == nil
+                        ? resolvedActiveID == nil
+                        : (theme?.id == resolvedActiveID)
+                    let card = ThemeSwatchButton(
+                        theme: theme,
+                        darkSlot: isDarkSlot,
+                        isSelected: isSelected,
+                        accentColor: appearance.palette?.accent ?? .monkeyTeal,
+                        chromePalette: appearance.palette
+                    )
+                    card.addAction(UIAction { [weak self] _ in
+                        guard let self else { return }
+                        self.preferences.setColorThemeID(theme?.id, for: slotStyle)
+                        self.onChange?(self.preferences)
+                        self.buildThemesPage(columnCount: cols)
+                    }, for: .touchUpInside)
+                    row.addArrangedSubview(card)
+                } else {
+                    let spacer = UIView()
+                    spacer.isUserInteractionEnabled = false
+                    row.addArrangedSubview(spacer)
+                }
+            }
+            themesContainer.addArrangedSubview(row)
+        }
+        applyControlPalette()
     }
 
     private func label(_ text: String) -> UILabel {
@@ -467,6 +734,8 @@ final class KeyboardSettings: UIView {
         title.text = text
         title.numberOfLines = 0
         title.font = .preferredFont(forTextStyle: .body)
+        title.textColor = appearance.palette?.suggestionText ?? .label
+        themedPrimaryLabels.append(title)
         return title
     }
 
@@ -475,12 +744,17 @@ final class KeyboardSettings: UIView {
         let title = "Learn phrases"
         control.accessibilityLabel = title
         control.isOn = phraseLearning.enabled
+        control.onTintColor = appearance.palette?.accent ?? .monkeyTeal
+        themedSwitches.append(control)
         let explanation = preview
             ? "Save repeated phrases on this device for practice suggestions only. Turning this off erases them."
             : "Save repeated phrases on this device for suggestions across apps. Turning this off erases them."
-        let detail = label(explanation)
+        let detail = UILabel()
+        detail.text = explanation
+        detail.numberOfLines = 0
         detail.font = .preferredFont(forTextStyle: .footnote)
-        detail.textColor = .secondaryLabel
+        detail.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
+        themedSecondaryLabels.append(detail)
         control.addAction(UIAction { [weak self, weak control, weak detail] _ in
             guard let self, let control else { return }
             do {
@@ -500,6 +774,8 @@ final class KeyboardSettings: UIView {
         let control = UISwitch()
         control.accessibilityLabel = name
         control.isOn = preferences[keyPath: path]
+        control.onTintColor = appearance.palette?.accent ?? .monkeyTeal
+        themedSwitches.append(control)
         control.addAction(UIAction { [weak self, weak control] _ in
             guard let self, let control else { return }
             self.preferences[keyPath: path] = control.isOn
@@ -522,6 +798,7 @@ final class KeyboardSettings: UIView {
         let control = UISegmentedControl(items: options.map(\.rawValue))
         control.accessibilityLabel = name
         control.selectedSegmentIndex = options.firstIndex(of: preferences[keyPath: path]) ?? 0
+        themedSegmentedControls.append(control)
         control.addAction(UIAction { [weak self, weak control] _ in
             guard let self, let control, options.indices.contains(control.selectedSegmentIndex) else { return }
             self.preferences[keyPath: path] = options[control.selectedSegmentIndex]
@@ -557,5 +834,104 @@ final class KeyboardSettings: UIView {
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         inlineSelectRows.append((row: row, control: control))
         column.addArrangedSubview(row)
+    }
+}
+
+/// Compact keyboard-hosted swatch card for switching palettes from inside the keyboard settings panel.
+private final class ThemeSwatchButton: UIControl {
+    init(
+        theme: ColorThemeData?,
+        darkSlot: Bool,
+        isSelected: Bool,
+        accentColor: UIColor,
+        chromePalette: KeyboardPalette?
+    ) {
+        super.init(frame: .zero)
+        isAccessibilityElement = true
+        accessibilityTraits = isSelected ? [.button, .selected] : [.button]
+        accessibilityLabel = theme?.name ?? "System"
+        accessibilityIdentifier = "settings.theme.\(theme?.id ?? "system")"
+
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = 11
+        layer.borderWidth = isSelected ? 2 : 0.75
+        layer.borderColor = isSelected
+            ? accentColor.cgColor
+            : (chromePalette?.pickerBorder ?? UIColor.separator.withAlphaComponent(0.5)).cgColor
+
+        let palette = theme?.keyboardPalette
+        backgroundColor = palette?.canvas ?? chromePalette?.panelCard ?? .secondarySystemBackground
+
+        let title = UILabel()
+        title.text = theme?.name ?? "System"
+        title.font = .systemFont(ofSize: 12, weight: isSelected ? .semibold : .medium)
+        title.textColor = palette?.suggestionText ?? chromePalette?.panelCardText ?? .label
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let dots = UIStackView()
+        dots.axis = .horizontal
+        dots.spacing = 3
+        dots.alignment = .center
+        dots.isUserInteractionEnabled = false
+        let previewColors: [UIColor]
+        if let theme {
+            previewColors = [
+                theme.keyboardPalette.keyCap,
+                theme.keyboardPalette.accent,
+                theme.green.uiColor,
+                theme.magenta.uiColor
+            ]
+        } else if darkSlot {
+            previewColors = [UIColor(white: 0.36, alpha: 1), .monkeyTeal, .systemBlue, UIColor(white: 0.18, alpha: 1)]
+        } else {
+            previewColors = [.white, .monkeyTeal, .systemBlue, UIColor(white: 0.85, alpha: 1)]
+        }
+        for color in previewColors {
+            let dot = UIView()
+            dot.backgroundColor = color
+            dot.layer.cornerRadius = 4
+            dot.layer.borderWidth = 0.5
+            dot.layer.borderColor = UIColor.label.withAlphaComponent(0.18).cgColor
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: 8),
+                dot.heightAnchor.constraint(equalToConstant: 8)
+            ])
+            dots.addArrangedSubview(dot)
+        }
+
+        let topRow = UIStackView(arrangedSubviews: [dots, UIView()])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.isUserInteractionEnabled = false
+        if isSelected {
+            let check = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
+            check.tintColor = palette?.accent ?? accentColor
+            check.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+            check.setContentHuggingPriority(.required, for: .horizontal)
+            topRow.addArrangedSubview(check)
+        }
+
+        let stack = UIStackView(arrangedSubviews: [topRow, title])
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isHighlighted: Bool {
+        didSet { alpha = isHighlighted ? 0.65 : 1 }
     }
 }

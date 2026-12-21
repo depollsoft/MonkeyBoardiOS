@@ -2216,6 +2216,7 @@ final class SuggestionBar: UIView {
     private var selectedIndex: Int?
     private var autoCorrectIndex: Int?
     private var dividers = [Int: UIView]()
+    private var appearance: KeyboardAppearance = .defaultAdaptive
     private let stack = UIStackView()
     private let hintLabel = UILabel()
 
@@ -2276,8 +2277,30 @@ final class SuggestionBar: UIView {
     }
 
     func applyTheme(_ theme: KeyboardPreferences.Theme) {
-        for case let button as SuggestionButton in stack.arrangedSubviews {
-            button.applyTheme(theme)
+        applyAppearance(KeyboardAppearance(style: theme, colorTheme: appearance.colorTheme))
+    }
+
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        self.appearance = appearance
+        hintLabel.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
+        let dividerColor = appearance.palette?.suggestionDivider ?? .separator
+        for divider in dividers.values {
+            divider.backgroundColor = dividerColor
+        }
+        for (index, view) in stack.arrangedSubviews.enumerated() {
+            guard let button = view as? SuggestionButton else { continue }
+            button.applyAppearance(appearance)
+            button.setTitleColor(titleColor(isSelected: index == selectedIndex), for: .normal)
+        }
+    }
+
+    private func titleColor(isSelected: Bool) -> UIColor {
+        if let palette = appearance.palette {
+            return isSelected ? palette.suggestionSelected : palette.suggestionText
+        }
+        guard isSelected else { return .label }
+        return UIColor { style in
+            style.userInterfaceStyle == .dark ? .systemMint : UIColor(red: 0, green: 0.39, blue: 0.35, alpha: 1)
         }
     }
 
@@ -2468,9 +2491,7 @@ final class SuggestionBar: UIView {
             let isSelected = index == selected
             let isAutoCorrect = index == autoCorrect
             button.setTitle(displayedTitles[index], for: .normal)
-            button.setTitleColor(isSelected ? UIColor { style in
-                style.userInterfaceStyle == .dark ? .systemMint : UIColor(red: 0, green: 0.39, blue: 0.35, alpha: 1)
-            } : .label, for: .normal)
+            button.setTitleColor(titleColor(isSelected: isSelected), for: .normal)
             if let customLabels = accessibilityLabels, customLabels.indices.contains(index) {
                 button.accessibilityLabel = customLabels[index]
             } else {
@@ -2561,7 +2582,7 @@ private final class SuggestionButton: UIButton {
     private var activeTouch: UITouch?
     private var localOrigin: CGPoint?
     private var cancelled = false
-    private var theme: KeyboardPreferences.Theme = .adaptive
+    private var appearance: KeyboardAppearance = .defaultAdaptive
     private let highlightView = UIView()
 
     override init(frame: CGRect) {
@@ -2574,7 +2595,11 @@ private final class SuggestionButton: UIButton {
     required init?(coder: NSCoder) { fatalError() }
 
     func applyTheme(_ theme: KeyboardPreferences.Theme) {
-        self.theme = theme
+        applyAppearance(KeyboardAppearance(style: theme, colorTheme: appearance.colorTheme))
+    }
+
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        self.appearance = appearance
         updateHighlight()
     }
 
@@ -2594,9 +2619,13 @@ private final class SuggestionButton: UIButton {
             highlightView.backgroundColor = .clear
             return
         }
-        highlightView.backgroundColor = theme.usesAdaptiveMaterial
-            ? UIColor.label.withAlphaComponent(0.14)
-            : .systemGray3
+        if let palette = appearance.palette {
+            highlightView.backgroundColor = palette.toolbarHighlight
+        } else {
+            highlightView.backgroundColor = appearance.usesAdaptiveMaterial
+                ? UIColor.label.withAlphaComponent(0.14)
+                : .systemGray3
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {

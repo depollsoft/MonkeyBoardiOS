@@ -21,6 +21,8 @@ protocol KeyboardHost: AnyObject {
     var hasFullAccess: Bool { get }
     var allowsClipboardHistory: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
+    func applyKeyboardAppearance(_ appearance: KeyboardAppearance)
+    func openThemeBrowser()
     func refreshProAccess()
     func openURL(_ url: URL) -> Bool
     func dismissKeyboard()
@@ -38,6 +40,12 @@ extension KeyboardHost {
     var hasProAccess: Bool { isPreview }
     var usesSystemKeyboardBackdrop: Bool { !isPreview }
     var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
+    func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {}
+    func openThemeBrowser() {
+        if let url = URL(string: "monkeyboard://themes") {
+            _ = openURL(url)
+        }
+    }
     func refreshProAccess() {}
     func openURL(_ url: URL) -> Bool { false }
 }
@@ -64,9 +72,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private(set) var preferences: KeyboardPreferences
+    private(set) var currentAppearance: KeyboardAppearance = .defaultAdaptive
     var persistsPreferences = true
+    var onOpenThemeBrowser: (() -> Void)?
     private let loadPreferences: () -> KeyboardPreferences
     private let userDictionary: UserDictionary
+    private let themeStore: ThemeStore
     private(set) var backdropView: UIVisualEffectView?
     private var impact: UIImpactFeedbackGenerator?
     private let trail = SwipeTrail()
@@ -241,6 +252,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
          clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
+         themeStore: ThemeStore = .shared,
          pasteboard: @escaping () -> UIPasteboard = { .general },
          pasteChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
          pasteHasImageOnly: @escaping () -> Bool = {
@@ -257,6 +269,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         self.pasteHintDuration = pasteHintDuration
         self.clipboard = clipboard
         self.dictation = dictation
+        self.themeStore = themeStore
         self.loadPreferences = loadPreferences
         self.preferences = loadPreferences()
         self.userDictionary = userDictionary
@@ -321,6 +334,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (view: KeyboardView, _: UITraitCollection) in
             view.needsPasteRebuild = true
+            view.applyTheme()
             view.lastLayout = nil
             view.setNeedsLayout()
         }
@@ -362,14 +376,35 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         setNeedsLayout()
     }
 
+    private var effectiveUserInterfaceStyle: UIUserInterfaceStyle {
+        overrideUserInterfaceStyle != .unspecified
+            ? overrideUserInterfaceStyle
+            : traitCollection.userInterfaceStyle
+    }
+
+    private func resolvedColorTheme(for preferences: KeyboardPreferences) -> ColorThemeData? {
+        guard hasProAccess else { return nil }
+        let activeThemeID = preferences.colorThemeID(for: effectiveUserInterfaceStyle)
+        return themeStore.theme(id: activeThemeID)
+    }
+
     func applyTheme(_ theme: KeyboardPreferences.Theme? = nil) {
         if let theme { preferences.theme = theme }
+        let activeColorTheme = resolvedColorTheme(for: preferences)
+        let appearance = KeyboardAppearance(style: preferences.theme, colorTheme: activeColorTheme)
+        currentAppearance = appearance
+
         let usesSystemBackdrop = host?.usesSystemKeyboardBackdrop == true
+        let palette = appearance.palette
         if usesSystemBackdrop {
             backdropView?.removeFromSuperview()
             backdropView = nil
-            backgroundColor = .clear
-        } else if preferences.theme.usesAdaptiveMaterial {
+            if let palette {
+                backgroundColor = appearance.usesAdaptiveMaterial ? palette.adaptiveCanvas : palette.canvas
+            } else {
+                backgroundColor = .clear
+            }
+        } else if appearance.usesAdaptiveMaterial {
             backgroundColor = .clear
             if backdropView == nil {
                 let effectView: UIVisualEffectView
@@ -388,21 +423,40 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 insertSubview(effectView, at: 0)
                 backdropView = effectView
             }
+            backdropView?.contentView.backgroundColor = palette?.adaptiveCanvas ?? .clear
         } else {
             backdropView?.removeFromSuperview()
             backdropView = nil
-            backgroundColor = Self.classicBackgroundColor
+            backgroundColor = palette?.canvas ?? Self.classicBackgroundColor
         }
-        if buttons.contains(where: { $0.key == .paste && $0.theme != preferences.theme }) {
+        tintColor = palette?.accent ?? .monkeyTeal
+        trail.applyAppearance(appearance)
+        if buttons.contains(where: { $0.key == .paste && $0.appearance != appearance }) {
             needsPasteRebuild = true
             setNeedsLayout()
         }
         for button in buttons {
-            button.applyTheme(preferences.theme)
+            button.applyAppearance(appearance)
         }
-        toolbarButtons.forEach { $0.applyTheme(preferences.theme) }
-        oneHandedButtons.forEach { $0.applyTheme(preferences.theme) }
-        suggestions.applyTheme(preferences.theme)
+        toolbarButtons.forEach { $0.applyAppearance(appearance) }
+        oneHandedButtons.forEach { $0.applyAppearance(appearance) }
+        suggestions.applyAppearance(appearance)
+        applyAppearanceToCurrentPanel(appearance)
+        host?.applyKeyboardAppearance(appearance)
+    }
+
+    private func applyAppearanceToCurrentPanel(_ appearance: KeyboardAppearance) {
+        if let settings = panel as? KeyboardSettings {
+            settings.applyAppearance(appearance)
+        } else if let emoji = panel as? EmojiPanel {
+            emoji.applyAppearance(appearance)
+        } else if let clipboard = panel as? ClipboardPanel {
+            clipboard.applyAppearance(appearance)
+        } else if let dictation = panel as? DictationPanel {
+            dictation.applyAppearance(appearance)
+        } else if let message = panel as? MessagePanel {
+            message.applyAppearance(appearance)
+        }
     }
 
     private var bottomPadding: CGFloat {
@@ -427,6 +481,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             dictationInsertion?.promptRaw = nil
             dictationInsertion?.alternate = nil
         }
+        if hasProAccess {
+            themeStore.reload()
+        }
+        applyTheme()
         if dictationInsertion != nil {
             sync()
             showDictationPostActions()
@@ -557,7 +615,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             reusable.reserveCapacity(buttons.count)
             for existing in buttons {
                 existing.cancelAllTracking()
-                if (rebuildPaste || existing.theme != preferences.theme) && existing.key == .paste {
+                if (rebuildPaste || existing.appearance != currentAppearance) && existing.key == .paste {
                     existing.removeFromSuperview()
                     continue
                 }
@@ -573,11 +631,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     button = bucket.removeFirst()
                     reusable[reuseKey] = bucket
                     isNew = false
-                    if button.theme != preferences.theme {
-                        button.applyTheme(preferences.theme)
+                    if button.appearance != currentAppearance {
+                        button.applyAppearance(currentAppearance)
                     }
                 } else {
-                    button = KeyButton(key: placement.key, inToolbar: inToolbar, theme: preferences.theme)
+                    button = KeyButton(key: placement.key, inToolbar: inToolbar, appearance: currentAppearance)
                     isNew = true
                 }
                 button.onTouchStarted = nil
@@ -1427,7 +1485,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func reloadPreferences() {
         userDictionary.reload()
+        if hasProAccess {
+            themeStore.reload()
+        }
         let latest = loadPreferences()
+        let resolvedColorTheme = resolvedColorTheme(for: latest)
+        let latestAppearance = KeyboardAppearance(style: latest.theme, colorTheme: resolvedColorTheme)
         if latest != preferences {
             preferences = latest
             impact = nil
@@ -1436,6 +1499,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             setNeedsLayout()
             host?.applyKeyboardSize(preferences)
             refreshKeys()
+        } else if latestAppearance != currentAppearance {
+            applyTheme()
         }
         if currentSwipe == nil, dictationInsertion == nil {
             let context = wordContext
@@ -2391,6 +2456,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             oneHandedButtons.forEach { bringSubviewToFront($0) }
         }
         panel = view
+        applyAppearanceToCurrentPanel(currentAppearance)
     }
 
     private var allowsPaste: Bool {
@@ -2577,50 +2643,76 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         sync(cursorMoved: true)
     }
 
+    private final class MessagePanel: UIView {
+        let content = UIStackView()
+        let heading = UILabel()
+        private let messageLabel: UILabel?
+
+        init(title: String, message: String?, onClose: @escaping () -> Void) {
+            if let message {
+                let label = UILabel()
+                label.text = message
+                label.textAlignment = .center
+                label.font = .preferredFont(forTextStyle: .subheadline)
+                label.numberOfLines = 0
+                self.messageLabel = label
+            } else {
+                self.messageLabel = nil
+            }
+            super.init(frame: .zero)
+
+            let close = UIButton(type: .close)
+            close.accessibilityLabel = "Back to keyboard"
+            close.addAction(UIAction { _ in onClose() }, for: .touchUpInside)
+            close.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(close)
+
+            content.axis = .vertical
+            content.alignment = .fill
+            content.spacing = 8
+            content.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(content)
+
+            heading.text = title
+            heading.font = .preferredFont(forTextStyle: .headline)
+            heading.textAlignment = .center
+            heading.accessibilityTraits = .header
+            content.addArrangedSubview(heading)
+
+            if let messageLabel {
+                content.addArrangedSubview(messageLabel)
+                content.setCustomSpacing(14, after: messageLabel)
+            }
+
+            let width = content.widthAnchor.constraint(equalToConstant: 370)
+            width.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                close.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+                close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                close.heightAnchor.constraint(equalToConstant: 44),
+                close.widthAnchor.constraint(equalToConstant: 44),
+                content.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -36),
+                width, content.centerXAnchor.constraint(equalTo: centerXAnchor),
+                content.centerYAnchor.constraint(equalTo: centerYAnchor)
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        func applyAppearance(_ appearance: KeyboardAppearance) {
+            heading.textColor = appearance.palette?.suggestionText ?? .label
+            messageLabel?.textColor = appearance.palette?.panelSecondaryText ?? .label
+        }
+    }
+
     private func panelContent(_ title: String, message: String? = nil) -> UIStackView {
         dismissPanel()
-        let container = UIView()
-        presentPanel(container)
-
-        let close = UIButton(type: .close)
-        close.accessibilityLabel = "Back to keyboard"
-        close.addAction(UIAction { [weak self] _ in self?.dismissPanel() }, for: .touchUpInside)
-        close.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(close)
-        let content = UIStackView()
-        content.axis = .vertical
-        content.alignment = .fill
-        content.spacing = 8
-        content.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(content)
-        let heading = UILabel()
-        heading.text = title
-        heading.font = .preferredFont(forTextStyle: .headline)
-        heading.textAlignment = .center
-        heading.accessibilityTraits = .header
-        content.addArrangedSubview(heading)
-        if let message {
-            let label = UILabel()
-            label.text = message
-            label.textAlignment = .center
-            label.font = .preferredFont(forTextStyle: .subheadline)
-            label.numberOfLines = 0
-            content.addArrangedSubview(label)
-            content.setCustomSpacing(14, after: label)
+        let container = MessagePanel(title: title, message: message) { [weak self] in
+            self?.dismissPanel()
         }
-        let width = content.widthAnchor.constraint(equalToConstant: 370)
-        width.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            close.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-            close.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
-            close.heightAnchor.constraint(equalToConstant: 44),
-            close.widthAnchor.constraint(equalToConstant: 44),
-            content.widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor, constant: -36),
-            width, content.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            content.centerYAnchor.constraint(equalTo: container.centerYAnchor)
-        ])
-        UIAccessibility.post(notification: .screenChanged, argument: heading)
-        return content
+        presentPanel(container)
+        UIAccessibility.post(notification: .screenChanged, argument: container.heading)
+        return container.content
     }
 
     private func prepareHaptics() {
@@ -2648,8 +2740,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         reloadPreferences()
         dismissPanel()
         let settings = KeyboardSettings(preferences: preferences, preview: host?.isPreview == true,
-                                        fullAccess: host?.hasFullAccess ?? true, hasProAccess: hasProAccess,
-                                        phraseLearning: phraseLearning)
+                                        fullAccess: host?.hasFullAccess ?? true,
+                                        hasProAccess: hasProAccess,
+                                        phraseLearning: phraseLearning,
+                                        themeStore: themeStore,
+                                        appearance: currentAppearance)
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences
@@ -2660,7 +2755,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             if old.height != newValue.height || old.numbers != newValue.numbers {
                 self.host?.applyKeyboardSize(newValue)
             }
-            if old.theme != newValue.theme {
+            if old.theme != newValue.theme
+                || old.lightThemeID != newValue.lightThemeID
+                || old.darkThemeID != newValue.darkThemeID {
                 self.applyTheme()
             }
             if old.haptics != newValue.haptics || old.clicks != newValue.clicks {
@@ -2676,6 +2773,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.host?.applyKeyboardSize(self.preferences)
             self.sync(cursorMoved: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.settingsButton)
+        }
+        if hasProAccess, onOpenThemeBrowser != nil || host?.hasFullAccess == true {
+            settings.onOpenThemeBrowser = { [weak self] in
+                guard let self, self.hasProAccess else { return }
+                self.keyFeedback()
+                self.dismissPanel()
+                if let onOpenThemeBrowser = self.onOpenThemeBrowser {
+                    onOpenThemeBrowser()
+                } else {
+                    self.host?.openThemeBrowser()
+                }
+            }
         }
         presentPanel(settings)
         UIAccessibility.post(notification: .screenChanged, argument: settings)
@@ -3126,7 +3235,7 @@ private final class ToolbarActionButton: UIControl {
     private let highlightView = UIView()
     private let iconView = UIImageView()
     private let maxIconPointSize: CGFloat
-    private var theme: KeyboardPreferences.Theme = .adaptive
+    private var appearance: KeyboardAppearance = .defaultAdaptive
     private var activeTouch: UITouch?
     private var localOrigin: CGPoint?
     private var cancelled = false
@@ -3157,7 +3266,12 @@ private final class ToolbarActionButton: UIControl {
     }
 
     func applyTheme(_ theme: KeyboardPreferences.Theme) {
-        self.theme = theme
+        applyAppearance(KeyboardAppearance(style: theme, colorTheme: appearance.colorTheme))
+    }
+
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        self.appearance = appearance
+        iconView.tintColor = appearance.palette?.toolbarIcon ?? .secondaryLabel
         updateHighlight()
     }
 
@@ -3194,9 +3308,13 @@ private final class ToolbarActionButton: UIControl {
             highlightView.backgroundColor = .clear
             return
         }
-        highlightView.backgroundColor = theme.usesAdaptiveMaterial
-            ? UIColor.label.withAlphaComponent(0.14)
-            : .systemGray3
+        if let palette = appearance.palette {
+            highlightView.backgroundColor = palette.toolbarHighlight
+        } else {
+            highlightView.backgroundColor = appearance.usesAdaptiveMaterial
+                ? UIColor.label.withAlphaComponent(0.14)
+                : .systemGray3
+        }
     }
 
     override func accessibilityActivate() -> Bool {

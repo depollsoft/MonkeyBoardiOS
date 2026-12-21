@@ -1088,4 +1088,82 @@ final class KeyboardFeaturesUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [expandGoneAgain], timeout: 4), .completed)
     }
+
+    func testThemeBrowserAndKeyboardSettingsThemes() throws {
+        let session = try makeStoreSession()
+        defer { session.clearTransactions() }
+        let kb = makeDriver()
+        let app = kb.app
+
+        // Open the companion app's Theme Pack browser and pick Light and Dark palettes.
+        let themesButton = app.buttons["openThemes"]
+        XCTAssertTrue(waitFor(themesButton, timeout: 4))
+        themesButton.tap()
+
+        let lightSlot = app.buttons["themes.slot.light"]
+        let darkSlot = app.buttons["themes.slot.dark"]
+        XCTAssertTrue(waitFor(lightSlot, timeout: 4))
+        XCTAssertTrue(darkSlot.exists)
+
+        // Without Pro, the Theme Browser surfaces the Pro offer while keeping practice themes free to try.
+        let proBannerButton = app.buttons["themes.openPro"]
+        XCTAssertTrue(waitFor(proBannerButton, timeout: 6))
+        proBannerButton.tap()
+        XCTAssertTrue(waitFor(app.buttons["pro.done"], timeout: 6))
+        app.buttons["pro.done"].tap()
+        XCTAssertTrue(waitFor(lightSlot, timeout: 4))
+
+        lightSlot.tap()
+        let lightFilter = app.buttons["themes.filter.light"]
+        XCTAssertTrue(waitFor(lightFilter, timeout: 4))
+        XCTAssertTrue(lightFilter.isSelected)
+        let monkeyLightCard = app.buttons["themes.card.monkey-light"]
+        XCTAssertTrue(waitFor(monkeyLightCard, timeout: 4))
+        XCTAssertFalse(app.buttons["themes.card.iterm2-dracula"].exists)
+        monkeyLightCard.tap()
+        XCTAssertTrue(monkeyLightCard.isSelected)
+
+        darkSlot.tap()
+        let darkFilter = app.buttons["themes.filter.dark"]
+        XCTAssertTrue(waitFor(darkFilter, timeout: 4))
+        XCTAssertTrue(darkFilter.isSelected)
+        let draculaCard = app.buttons["themes.card.iterm2-dracula"]
+        XCTAssertTrue(waitFor(draculaCard, timeout: 4))
+        XCTAssertFalse(app.buttons["themes.card.monkey-light"].exists)
+        draculaCard.tap()
+        XCTAssertTrue(draculaCard.isSelected)
+
+        app.buttons["themes.done"].tap()
+        XCTAssertTrue(waitFor(app.buttons["Keyboard settings"], timeout: 4))
+
+        // Typing continues to work with a color theme active, and the in-keyboard Themes tab switches Light/Dark slots.
+        kb.invalidateFrames()
+        kb.tapKey("q")
+        kb.assertEditor("Q")
+
+        app.buttons["Keyboard settings"].tap()
+        let settingsTabs = app.segmentedControls["settings.tabs"]
+        XCTAssertTrue(waitFor(settingsTabs, timeout: 4))
+        let themesTab = settingsTabs.buttons["Themes"]
+        XCTAssertTrue(waitFor(themesTab, timeout: 4))
+        themesTab.tap()
+
+        let slotSwitcher = app.segmentedControls["settings.themes.slot"]
+        XCTAssertTrue(waitFor(slotSwitcher, timeout: 4))
+        slotSwitcher.buttons["Light"].tap()
+        XCTAssertTrue(waitFor(app.buttons["settings.theme.monkey-light"], timeout: 4))
+        XCTAssertFalse(app.buttons["settings.theme.iterm2-dracula"].exists)
+        let systemOption = app.buttons["settings.theme.system"]
+        XCTAssertTrue(waitFor(systemOption, timeout: 4))
+        systemOption.tap()
+
+        slotSwitcher.buttons["Dark"].tap()
+        XCTAssertTrue(waitFor(app.buttons["settings.theme.iterm2-dracula"], timeout: 4))
+        XCTAssertFalse(app.buttons["settings.theme.monkey-light"].exists)
+        systemOption.tap()
+
+        app.buttons["Done"].tap()
+        kb.tapKey("a")
+        kb.assertEditor("Qa")
+    }
 }

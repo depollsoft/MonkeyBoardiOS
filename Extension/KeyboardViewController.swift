@@ -52,7 +52,6 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         // runs. Cover the entire input view, including toolbar gaps and the split,
         // with one alpha step so the system material still shows through.
         view.backgroundColor = UIColor(white: 0.5, alpha: 1.0 / 255)
-        keyboard.backgroundColor = .clear
         hasDictationKey = false
         // The system supplies the remote view's width and outer keyboard margins.
         inputView?.allowsSelfSizing = true
@@ -74,9 +73,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refreshProAccess()
+        updateAppearance()
         keyboard.startEditing()
         refreshInputSize(for: documentIdentifier)
-        updateAppearance()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -89,8 +88,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     @objc private func hostDidBecomeActive() {
         guard viewIfLoaded?.window != nil else { return }
         refreshProAccess()
-        refreshInputSize(for: documentIdentifier)
         updateAppearance()
+        keyboard.reloadPreferences()
+        refreshInputSize(for: documentIdentifier)
         keyboard.setClipboardActive(true)
         keyboard.setNeedsLayout()
     }
@@ -181,11 +181,16 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     #endif
 
     private func updateAppearance() {
+        let style: UIUserInterfaceStyle
         switch textDocumentProxy.keyboardAppearance {
-        case .dark: keyboard.overrideUserInterfaceStyle = .dark
-        case .light: keyboard.overrideUserInterfaceStyle = .light
-        default: keyboard.overrideUserInterfaceStyle = .unspecified
+        case .dark: style = .dark
+        case .light: style = .light
+        default: style = .unspecified
         }
+        guard keyboard.overrideUserInterfaceStyle != style else { return }
+        keyboard.overrideUserInterfaceStyle = style
+        keyboard.updateTraitsIfNeeded()
+        keyboard.applyTheme()
     }
 
     var documentIdentifier: UUID? {
@@ -349,8 +354,20 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
     }
 
+    static func isAllowedURL(_ url: URL) -> Bool {
+        if url.absoluteString == UIApplication.openSettingsURLString {
+            return true
+        }
+        return url.scheme?.lowercased() == "monkeyboard"
+            && url.host?.lowercased() == "themes"
+            && (url.path.isEmpty || url.path == "/")
+            && url.query == nil
+            && url.fragment == nil
+    }
+
     func openURL(_ url: URL) -> Bool {
-        guard url.absoluteString == UIApplication.openSettingsURLString else { return false }
+        guard Self.isAllowedURL(url) else { return false }
+        if url.scheme?.lowercased() == "monkeyboard", !hasProAccess { return false }
         // UIScene and UIApplication share an Objective-C selector but take different options types.
         guard let scene = viewIfLoaded?.window?.windowScene else { return false }
         scene.open(url, options: nil, completionHandler: nil)

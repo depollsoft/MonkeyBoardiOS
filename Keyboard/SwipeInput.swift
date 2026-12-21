@@ -48,15 +48,20 @@ struct SwipeInsertion {
 /// The position samples are kept by the initial key only for the gesture's lifetime.
 @MainActor
 final class SwipeTrail {
+    private static let defaultStrokeColor = UIColor(red: 0.02, green: 0.63, blue: 0.57, alpha: 0.78)
     private let line = CAShapeLayer()
 
     init() {
-        line.strokeColor = UIColor(red: 0.02, green: 0.63, blue: 0.57, alpha: 0.78).cgColor
+        line.strokeColor = Self.defaultStrokeColor.cgColor
         line.fillColor = nil
         line.lineWidth = 6
         line.lineCap = .round
         line.lineJoin = .round
         line.zPosition = 3
+    }
+
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        line.strokeColor = (appearance.palette?.swipeTrail ?? Self.defaultStrokeColor).cgColor
     }
 
     func draw(_ points: [CGPoint], over view: UIView) {

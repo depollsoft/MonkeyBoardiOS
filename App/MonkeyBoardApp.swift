@@ -9,7 +9,7 @@ private enum UITestSupport {
     static func resetPersistedState() -> KeyboardPreferences {
         let defaults = UserDefaults.standard
         for key in [
-            "keyboardHeight", "toolPlacement", "keyboardTheme", "oneHandedMode",
+            "keyboardHeight", "toolPlacement", "keyboardTheme", "lightColorTheme", "darkColorTheme", "oneHandedMode",
             "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
             "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",
             "keyHaptics", "keyClicks", "keyPreview", "symbolHold",
@@ -23,6 +23,7 @@ private enum UITestSupport {
             ?? KeyboardPreferences(defaults: defaults)
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
+        ThemeStore.shared.removeAllCustomThemes()
         try? ClipboardHistory().setEnabled(false)
         // Erase learned phrases between scenarios and restore the default.
         try? PhraseLearning.shared.setEnabled(false)
@@ -102,93 +103,35 @@ private extension Color {
 }
 
 private struct Playground: View {
+    private enum ActiveSheet: Identifiable, Equatable {
+        case pro
+        case setup
+        case dictionary
+        case themes
+
+        var id: Self { self }
+    }
+
     let sample: SampleDocument
-    @State private var showPro = false
-    @State private var showSetup = false
-    @State private var showDictionary = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var pendingSheet: ActiveSheet?
+    @State private var presentedSheet: ActiveSheet?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var activeTint: Color {
+        guard let palette = sample.activeAppearance.palette else { return Color.tealInk }
+        let appSurface = colorScheme == .dark ? RGBColor(argb: 0xFF1C1C1E) : RGBColor(argb: 0xFFF2F2F7)
+        return Color(uiColor: palette.accentRGB.legible(on: appSurface, minimumContrast: 4.5).uiColor)
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let compact = verticalSizeClass == .compact
             let wide = geometry.size.width >= 600
-            VStack(spacing: compact ? 10 : 22) {
-                HStack(spacing: 10) {
-                    ZStack(alignment: .topLeading) {
-                        Image("Mark")
-                            .resizable()
-                            .frame(width: 42, height: 42)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .accessibilityHidden(true)
-                        if UITestSupport.isEnabled {
-                            KeyFrameProbe(document: sample)
-                                .frame(width: 2, height: 2)
-                                .allowsHitTesting(false)
-                            Button {
-                                showPro = false
-                                showSetup = false
-                                showDictionary = false
-                                sample.resetForUITest()
-                            } label: {
-                                Color.black.opacity(0.001)
-                                    .frame(width: 42, height: 42)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Reset UI test state")
-                            .accessibilityIdentifier("uiTest.reset")
-                        }
-                    }
-                    Text("MonkeyBoard")
-                        .font(wide ? .title.bold() : .title3.bold())
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .minimumScaleFactor(0.75)
-                        .accessibilityAddTraits(.isHeader)
-                        .layoutPriority(1)
-                    Spacer(minLength: 0)
-                    HStack(spacing: 4) {
-                        Button("Dictionary", systemImage: "text.book.closed") {
-                            sample.keyboard.cancelDictation()
-                            sample.editor.resignFirstResponder()
-                            showDictionary = true
-                        }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .accessibilityIdentifier("openDictionary")
-                        if sample.usingSystemKeyboard {
-                            Button("Back") { sample.returnToPlayground() }
-                                .fixedSize()
-                                .frame(minWidth: 44, minHeight: 44)
-                                .accessibilityLabel("Back to playground")
-                        } else {
-                            if sample.needsHeaderGlobe {
-                                Button(action: sample.useSystemKeyboard) {
-                                    Label("Use system keyboard", systemImage: "globe")
-                                        .labelStyle(.iconOnly)
-                                        .frame(width: 44, height: 44)
-                                        .contentShape(Rectangle())
-                                }
-                            }
-                            Button("Settings", systemImage: "slider.horizontal.3") {
-                                sample.focus()
-                                sample.keyboard.showSettings()
-                            }
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                        }
-                    }
-                    Button("Set Up") {
-                        sample.keyboard.cancelDictation()
-                        sample.editor.resignFirstResponder()
-                        showSetup = true
-                    }
-                    .font(.headline)
-                    .fixedSize()
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                }
+            VStack(spacing: compact ? 10 : (wide ? 22 : 14)) {
+                headerView(wide: wide, compact: compact)
                 VStack(alignment: .leading, spacing: 0) {
                     SampleEditor(document: sample)
                         .padding(.bottom, 10)
@@ -215,9 +158,7 @@ private struct Playground: View {
                                 }
                             }
                             Button("Pro") {
-                                sample.keyboard.cancelDictation()
-                                sample.editor.resignFirstResponder()
-                                showPro = true
+                                presentSheet(.pro)
                             }
                             .font(.subheadline.bold())
                             .buttonStyle(.bordered)
@@ -236,30 +177,269 @@ private struct Playground: View {
             .padding(.vertical, compact ? 10 : 22)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .tint(activeTint)
         .onAppear {
+            sample.keyboard.onOpenThemeBrowser = {
+                presentSheet(.themes)
+            }
             sample.reloadPreferences()
             sample.focus()
         }
-        .onChange(of: scenePhase == .active && !showSetup && !showDictionary && !showPro, initial: true) { _, active in
-            sample.setSceneClipboardActive(active, coveredBySheet: showSetup || showDictionary || showPro)
+        .onOpenURL { url in
+            if url.scheme?.lowercased() == "monkeyboard", url.host?.lowercased() == "themes" {
+                presentSheet(.themes)
+            }
+        }
+        .onChange(of: scenePhase == .active && activeSheet == nil && pendingSheet == nil, initial: true) { _, active in
+            sample.setSceneClipboardActive(active, coveredBySheet: activeSheet != nil || pendingSheet != nil)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { sample.reloadPreferences() }
             if phase == .inactive { sample.keyboard.cancelDictation(unlessRequestingPermission: true) }
             if phase == .background { sample.keyboard.cancelDictation() }
         }
-        .sheet(isPresented: $showPro, onDismiss: sample.focus) {
-            ProView()
+        .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+            switch sheet {
+            case .pro:
+                ProView()
+            case .setup:
+                SetupGuide()
+            case .dictionary:
+                UserDictionaryView(dictionary: UserDictionary.shared)
+            case .themes:
+                ThemeBrowserView(
+                    themeStore: ThemeStore.shared,
+                    initialPreferences: sample.keyboard.preferences
+                ) { _ in
+                    sample.reloadPreferences()
+                }
+            }
         }
-        .sheet(isPresented: $showSetup, onDismiss: sample.focus) {
-            SetupGuide()
+    }
+
+    @ViewBuilder
+    private func headerView(wide: Bool, compact: Bool) -> some View {
+        if wide || compact {
+            HStack(spacing: 10) {
+                brandMark
+                Text("MonkeyBoard")
+                    .font(wide ? .title.bold() : .title3.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .accessibilityAddTraits(.isHeader)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                HStack(spacing: 4) {
+                    Button("Themes", systemImage: "paintpalette") {
+                        openThemesSheet()
+                    }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .accessibilityIdentifier("openThemes")
+                    Button("Dictionary", systemImage: "text.book.closed") {
+                        openDictionarySheet()
+                    }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .accessibilityIdentifier("openDictionary")
+                    if sample.usingSystemKeyboard {
+                        Button("Back") { sample.returnToPlayground() }
+                            .fixedSize()
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityLabel("Back to playground")
+                    } else {
+                        if sample.needsHeaderGlobe {
+                            Button(action: sample.useSystemKeyboard) {
+                                Label("Use system keyboard", systemImage: "globe")
+                                    .labelStyle(.iconOnly)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                        Button("Settings", systemImage: "slider.horizontal.3") {
+                            openKeyboardSettings()
+                        }
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                    }
+                }
+                setupButton
+            }
+        } else {
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    brandMark
+                    Text("MonkeyBoard")
+                        .font(.title2.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityAddTraits(.isHeader)
+                        .layoutPriority(1)
+                    Spacer(minLength: 0)
+                    setupButton
+                }
+                HStack(spacing: 8) {
+                    compactActionPill(
+                        title: "Themes",
+                        systemImage: "paintpalette",
+                        identifier: "openThemes",
+                        action: openThemesSheet
+                    )
+                    compactActionPill(
+                        title: "Dictionary",
+                        systemImage: "text.book.closed",
+                        identifier: "openDictionary",
+                        action: openDictionarySheet
+                    )
+                    if sample.usingSystemKeyboard {
+                        compactActionPill(
+                            title: "Back",
+                            systemImage: "keyboard",
+                            accessibilityLabel: "Back to playground",
+                            action: sample.returnToPlayground
+                        )
+                    } else {
+                        compactActionPill(
+                            title: "Settings",
+                            systemImage: "slider.horizontal.3",
+                            action: openKeyboardSettings
+                        )
+                        if sample.needsHeaderGlobe {
+                            Button(action: sample.useSystemKeyboard) {
+                                Label("Use system keyboard", systemImage: "globe")
+                                    .labelStyle(.iconOnly)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(activeTint)
+                                    .frame(width: 44, height: 40)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
         }
-        .sheet(isPresented: $showDictionary, onDismiss: {
+    }
+
+    private var brandMark: some View {
+        ZStack(alignment: .topLeading) {
+            Image("Mark")
+                .resizable()
+                .frame(width: 42, height: 42)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            if UITestSupport.isEnabled {
+                KeyFrameProbe(document: sample)
+                    .frame(width: 2, height: 2)
+                    .allowsHitTesting(false)
+                Button {
+                    pendingSheet = nil
+                    activeSheet = nil
+                    sample.resetForUITest()
+                } label: {
+                    Color.black.opacity(0.001)
+                        .frame(width: 42, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset UI test state")
+                .accessibilityIdentifier("uiTest.reset")
+            }
+        }
+    }
+
+    private var setupButton: some View {
+        Button("Set Up") {
+            presentSheet(.setup)
+        }
+        .font(.headline)
+        .fixedSize()
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+    }
+
+    private func compactActionPill(
+        title: String,
+        systemImage: String,
+        identifier: String? = nil,
+        accessibilityLabel: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        let button = Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .foregroundStyle(activeTint)
+                Text(title)
+                    .foregroundStyle(.primary)
+            }
+            .font(.subheadline.weight(.medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel ?? title)
+        return Group {
+            if let identifier {
+                button.accessibilityIdentifier(identifier)
+            } else {
+                button
+            }
+        }
+    }
+
+    private func presentSheet(_ sheet: ActiveSheet) {
+        sample.keyboard.cancelDictation()
+        sample.editor.resignFirstResponder()
+        if activeSheet == sheet {
+            pendingSheet = nil
+            return
+        }
+        if activeSheet != nil {
+            pendingSheet = sheet
+            activeSheet = nil
+        } else {
+            pendingSheet = nil
+            presentedSheet = sheet
+            activeSheet = sheet
+        }
+    }
+
+    private func handleSheetDismiss() {
+        let dismissed = presentedSheet
+        presentedSheet = nil
+        switch dismissed {
+        case .dictionary:
             sample.reloadUserDictionary()
-            sample.focus()
-        }) {
-            UserDictionaryView(dictionary: UserDictionary.shared)
+        case .themes:
+            sample.reloadPreferences()
+        case .pro, .setup, nil:
+            break
         }
+        if let next = pendingSheet {
+            pendingSheet = nil
+            presentedSheet = next
+            activeSheet = next
+        } else {
+            sample.focus()
+        }
+    }
+
+    private func openThemesSheet() {
+        presentSheet(.themes)
+    }
+
+    private func openDictionarySheet() {
+        presentSheet(.dictionary)
+    }
+
+    private func openKeyboardSettings() {
+        sample.focus()
+        sample.keyboard.showSettings()
     }
 }
 
@@ -479,13 +659,14 @@ private struct SetupGuide: View {
                     Button("MonkeyBoard Pro", systemImage: "sparkles") { showPro = true }
                         .sheet(isPresented: $showPro) { ProView() }
                 } footer: {
-                    Text("Try cleanup, spoken edits, Prompt, Rewrite and clipboard history free in the practice editor. Pro enables them in the installed keyboard.")
+                    Text("Try cleanup, spoken edits, Prompt, Rewrite, clipboard history and color themes free in the practice editor. Pro enables them in the installed keyboard.")
                 }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
-                    Label("Tap the gear or hold ?123 for layout, typing and feedback.", systemImage: "slider.horizontal.3")
+                    Label("Tap the gear or hold ?123 for layout, typing and feedback settings, plus themes with Pro.", systemImage: "slider.horizontal.3")
+                    Label("Tap the palette button in this app to try Light and Dark themes or import palettes from iTerm2ColorSchemes.com. Pro enables them in other apps.", systemImage: "paintpalette")
                     Label("Tap the microphone to dictate. With Pro, hold it to give writing instructions on supported devices.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
@@ -580,6 +761,16 @@ private final class KeyboardInputView: UIInputView {
         updateHeight()
     }
 
+    func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {
+        if let palette = appearance.palette {
+            backgroundColor = appearance.usesAdaptiveMaterial ? palette.adaptiveCanvas : palette.canvas
+            dockGlobe.tintColor = palette.toolbarIcon
+        } else {
+            backgroundColor = .clear
+            dockGlobe.tintColor = .label
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
@@ -651,6 +842,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private let inputController = UIInputViewController()
     private(set) var usingSystemKeyboard = false
     private(set) var needsHeaderGlobe = false
+    private(set) var activeAppearance: KeyboardAppearance = .defaultAdaptive
     let writingArea = UIView()
     private let placeholder = UILabel()
     private let actions = UIStackView()
@@ -875,9 +1067,17 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         inputView.applyKeyboardSize(preferences)
     }
 
+    func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {
+        if activeAppearance != appearance {
+            activeAppearance = appearance
+        }
+        inputView.applyKeyboardAppearance(appearance)
+    }
+
     func reloadPreferences() {
         keyboard.reloadPreferences()
         inputView.applyKeyboardSize(keyboard.preferences)
+        applyKeyboardAppearance(keyboard.currentAppearance)
     }
 
     func reloadUserDictionary() {
