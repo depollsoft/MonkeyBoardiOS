@@ -158,6 +158,10 @@ Scripts/benchmark-swipes.sh
 
 The benchmark reports the first choice, inclusion in the three suggestions, strokes returning no word, and decoder latency. It covers centered and imprecise gestures on continuous and split keyboards, plus short thumb rolls that should stay taps. Use `--vocabulary` for 24,000 gestures, `--verbose` for misses or `--no-context` for recognition without surrounding words. For [replay of recorded swipes](Keyboard/Words.md#measure-swipe-recognition), pass a local JSONL file.
 
+### Measure autocorrect and completion
+
+Run `Scripts/benchmark-predictions.sh` for an offline check on 50 messages. Add `--revision <commit>` to compare against an earlier keyboard using the same examples. The [prediction evaluation guide](Keyboard/Words.md#measure-prediction-quality) covers conversation samples, recorded phone taps, wrong replacements and potential taps saved.
+
 ### Measure dictation cleanup
 
 On a Mac with Xcode, compare the same examples on two revisions without switching branches.
