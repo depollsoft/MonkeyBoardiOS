@@ -305,6 +305,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let modifierTextRGB: RGBColor
     let pressedKeyTextRGB: RGBColor
     let hintTextRGB: RGBColor
+    let pressedHintTextRGB: RGBColor
 
     let accentRGB: RGBColor
     let onAccentRGB: RGBColor
@@ -377,6 +378,8 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let pressedKeyText = fg.legible(on: keyCapPressed, minimumContrast: 4.5)
         let hintBase = keyCap.blended(toward: fg, amount: theme.isDark ? 0.68 : 0.62)
         let hintText = hintBase.legible(on: keyCap, minimumContrast: 4.5)
+        let pressedHintBase = keyCapPressed.blended(toward: fg, amount: theme.isDark ? 0.68 : 0.62)
+        let pressedHintText = pressedHintBase.legible(on: keyCapPressed, minimumContrast: 4.5)
 
         let accent = rawAccent.legible(on: canvas, minimumContrast: 3.0)
         let onAccent = accent.readableOnColor
@@ -432,6 +435,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         self.modifierTextRGB = modifierText
         self.pressedKeyTextRGB = pressedKeyText
         self.hintTextRGB = hintText
+        self.pressedHintTextRGB = pressedHintText
         self.accentRGB = accent
         self.onAccentRGB = onAccent
         self.actionCapRGB = actionCap
@@ -469,6 +473,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     var modifierText: UIColor { modifierTextRGB.uiColor }
     var pressedKeyText: UIColor { pressedKeyTextRGB.uiColor }
     var hintText: UIColor { hintTextRGB.uiColor }
+    var pressedHintText: UIColor { pressedHintTextRGB.uiColor }
 
     var accent: UIColor { accentRGB.uiColor }
     var onAccent: UIColor { onAccentRGB.uiColor }

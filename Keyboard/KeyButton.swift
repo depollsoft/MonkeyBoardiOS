@@ -495,11 +495,12 @@ final class KeyButton: UIControl {
             if usesSolidPressedCap {
                 title.textColor = palette.pressedKeyText
                 icon.tintColor = palette.pressedKeyText
+                hint.textColor = palette.pressedHintText
             } else {
                 title.textColor = isAction ? palette.actionText : (isCharacterKey ? palette.keyText : palette.modifierText)
                 icon.tintColor = inToolbar ? palette.toolbarIcon : (isAction ? palette.actionText : palette.modifierText)
+                hint.textColor = palette.hintText
             }
-            hint.textColor = palette.hintText
         } else {
             if usesSolidPressedCap {
                 title.textColor = .label

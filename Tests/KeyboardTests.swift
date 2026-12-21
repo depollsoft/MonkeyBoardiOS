@@ -11301,6 +11301,11 @@ final class ThemePackTests: XCTestCase {
                 "Pressed key text contrast failed for \(theme.name)"
             )
             XCTAssertGreaterThanOrEqual(
+                palette.pressedHintTextRGB.contrastRatio(with: palette.keyCapPressedRGB),
+                4.5,
+                "Pressed hint text contrast failed for \(theme.name)"
+            )
+            XCTAssertGreaterThanOrEqual(
                 palette.panelCardTextRGB.contrastRatio(with: palette.panelCardRGB),
                 4.5,
                 "Panel card primary text contrast failed for \(theme.name)"
@@ -11729,6 +11734,29 @@ final class ThemePackTests: XCTestCase {
 
         sendButton.isHighlighted = false
         XCTAssertEqual(label.textColor, palette.actionText)
+
+        let classicLetterButton = KeyButton(key: .text("q"), inToolbar: false, appearance: classicMonkeyLight)
+        classicLetterButton.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        classicLetterButton.showsPressPopup = false
+
+        func labelWithText(_ expected: String, in view: UIView) -> UILabel? {
+            for subview in view.subviews {
+                if let label = subview as? UILabel, label.text == expected { return label }
+                if let found = labelWithText(expected, in: subview) { return found }
+            }
+            return nil
+        }
+
+        let hintText = try XCTUnwrap(Key.text("q").alternate)
+        let hintLabel = try XCTUnwrap(labelWithText(hintText, in: classicLetterButton))
+        XCTAssertEqual(hintLabel.textColor, palette.hintText)
+
+        classicLetterButton.isHighlighted = true
+        XCTAssertEqual(hintLabel.textColor, palette.pressedHintText)
+        XCTAssertGreaterThanOrEqual(palette.pressedHintTextRGB.contrastRatio(with: palette.keyCapPressedRGB), 4.5)
+
+        classicLetterButton.isHighlighted = false
+        XCTAssertEqual(hintLabel.textColor, palette.hintText)
 
         let adaptiveDracula = KeyboardAppearance(style: .adaptive, colorTheme: ColorThemes.dracula)
         let letterButton = KeyButton(key: .text("a"), inToolbar: false, appearance: adaptiveDracula)
