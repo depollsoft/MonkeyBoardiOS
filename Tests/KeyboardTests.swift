@@ -9827,6 +9827,25 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(checks, 0, "Sensitive fields must not read the pasteboard")
     }
 
+    func testPasteSavesDeniedReadsAndCannotRewindHistory() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let history = ClipboardHistory(url: url)
+        try history.setEnabled(true)
+        try history.capture(changeCount: 1) { nil }
+        try XCTUnwrap(history.beginPaste(changeCount: 1))("denied, then pasted")
+        XCTAssertEqual(try history.clips(), ["denied, then pasted"])
+        try history.clear()
+        XCTAssertNil(history.beginPaste(changeCount: 1), "Pasting a cleared clip must not restore it")
+
+        let slow = try XCTUnwrap(history.beginPaste(changeCount: 2))
+        try history.capture(changeCount: 3) { "newer" }
+        try history.clear()
+        try slow("older")
+        try history.capture(changeCount: 3) { "newer" }
+        XCTAssertTrue(try history.clips().isEmpty)
+    }
+
     @MainActor
     func testPastedTextJoinsHistory() async throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -9930,7 +9949,9 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(try history.clips(), ["before sheet"])
         board.string = "new copy"
         NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: board)
-        XCTAssertEqual(try history.clips(), ["new copy", "before sheet"], "An open panel shows new copies")
+        XCTAssertEqual(try history.clips(), ["before sheet"], "A copy made while history is open must not be read")
+        open()
+        XCTAssertEqual(try history.clips(), ["new copy", "before sheet"])
     }
     #endif
 

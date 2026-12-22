@@ -2521,7 +2521,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     @objc private func pasteboardDidChange() {
-        if panel is ClipboardPanel { captureClipboard() }
         refreshPasteButton(force: true)
     }
 
@@ -2611,11 +2610,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func pastedTextRecorder() -> ((String) -> Void)? {
         guard clipboardActive, allowsClipboardHistory, clipboard.enabled else { return nil }
         let board = pasteboard()
-        guard !Self.isConcealed(board) else { return nil }
-        let changeCount = board.changeCount
+        guard !Self.isConcealed(board),
+              let save = clipboard.beginPaste(changeCount: board.changeCount) else { return nil }
         return { [weak self] text in
             guard let self, self.allowsClipboardHistory else { return }
-            _ = try? self.clipboard.capture(changeCount: changeCount) { text }
+            try? save(text)
         }
     }
 
