@@ -31,8 +31,17 @@ struct DataCreditsView: View {
                 link("License (Unicode License v3)", "https://www.unicode.org/license.txt")
             }
             Section("Color themes") {
-                note("Popular palettes come from iTerm2-Color-Schemes. Each theme belongs to its author.\nCopyright (c) 2011 to Present Mark Badolato. MIT License, below.")
+                note("We copied the built-in palettes, except Monkey Dark and Monkey Light, from iTerm2-Color-Schemes. Its MIT License covers the collection. Each palette has its own author and license.\nCollection copyright (c) 2011 to Present Mark Badolato.")
                 link("iTerm2-Color-Schemes", "https://github.com/mbadolato/iTerm2-Color-Schemes")
+                note(Self.mitThemes)
+                note("TokyoNight by Folke Lemaitre is available under the Apache License 2.0.")
+                link("TokyoNight", "https://github.com/folke/tokyonight.nvim")
+                link("License (Apache 2.0)", "https://www.apache.org/licenses/LICENSE-2.0")
+                note("Bluloco by Umut Topuzoğlu is available under the GNU LGPL 3.0.")
+                link("Bluloco Light", "https://github.com/uloco/theme-bluloco-light")
+                link("License (LGPL 3.0)", "https://www.gnu.org/licenses/lgpl-3.0.html")
+                note("Monokai Pro is copyright (c) 2017-2026 Monokai and has its own license.")
+                link("Monokai Pro license", "https://monokai.pro/license")
             }
             Section("MIT License") {
                 note(Self.mitLicense).textSelection(.enabled)
@@ -49,6 +58,20 @@ struct DataCreditsView: View {
     private func link(_ title: String, _ address: String) -> some View {
         Link(title, destination: URL(string: address)!)
     }
+
+    private static let mitThemes = """
+        These projects use the MIT License, below:
+        Atom One: Copyright (c) 2011-2022 GitHub Inc.
+        Ayu: Copyright (c) 2016 Ike Kurghinyan
+        Catppuccin: Copyright (c) 2021 Catppuccin
+        Dracula: Copyright (c) 2023 Dracula Theme
+        GitHub: Copyright (c) 2020 Primer
+        Gruvbox: Pavel Pertsev
+        Night Owl: Copyright (c) 2018 Sarah Drasner
+        Night Owlish: Praveen Puglia
+        Nord: Copyright (c) 2016-present Sven Greb
+        Solarized: Copyright (c) 2011 Ethan Schoonover
+        """
 
     private static let mitLicense = """
         Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
