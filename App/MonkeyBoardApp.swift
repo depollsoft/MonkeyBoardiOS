@@ -118,6 +118,7 @@ private struct Playground: View {
     @State private var pendingSheet: ActiveSheet?
     @State private var presentedSheet: ActiveSheet?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
@@ -136,7 +137,7 @@ private struct Playground: View {
                 VStack(alignment: .leading, spacing: 0) {
                     SampleEditor(document: sample)
                         .padding(.bottom, 10)
-                    if !compact {
+                    if !compact && !dynamicTypeSize.isAccessibilitySize {
                         Divider()
                         HStack(spacing: 10) {
                             Image(systemName: "hand.tap")
@@ -158,14 +159,6 @@ private struct Playground: View {
                                     .padding(.leading, 6)
                                 }
                             }
-                            Button("Pro") {
-                                presentSheet(.pro)
-                            }
-                            .font(.subheadline.bold())
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
-                            .accessibilityLabel("MonkeyBoard Pro")
-                            .accessibilityIdentifier("openPro")
                         }
                         .font(.subheadline)
                         .padding(.top, 12)
@@ -227,12 +220,7 @@ private struct Playground: View {
         if wide || compact {
             HStack(spacing: 10) {
                 brandMark
-                Text("MonkeyBoard")
-                    .font(wide ? .title.bold() : .title3.bold())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .accessibilityAddTraits(.isHeader)
-                    .layoutPriority(1)
+                headerTitle(wide ? .title : .title3)
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     Button("Themes", systemImage: "paintpalette") {
@@ -268,20 +256,15 @@ private struct Playground: View {
                         .frame(width: 44, height: 44)
                     }
                 }
-                setupButton
+                headerActions
             }
         } else {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     brandMark
-                    Text("MonkeyBoard")
-                        .font(.title2.bold())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .accessibilityAddTraits(.isHeader)
-                        .layoutPriority(1)
+                    headerTitle(.title2)
                     Spacer(minLength: 0)
-                    setupButton
+                    headerActions
                 }
                 HStack(spacing: 8) {
                     compactActionPill(
@@ -327,13 +310,26 @@ private struct Playground: View {
         }
     }
 
+    @ViewBuilder
+    private func headerTitle(_ font: Font) -> some View {
+        if !dynamicTypeSize.isAccessibilitySize {
+            Text("MonkeyBoard")
+                .font(font.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
     private var brandMark: some View {
         ZStack(alignment: .topLeading) {
             Image("Mark")
                 .resizable()
                 .frame(width: 42, height: 42)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                .accessibilityHidden(true)
+                .accessibilityLabel("MonkeyBoard")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHidden(!dynamicTypeSize.isAccessibilitySize)
             if UITestSupport.isEnabled {
                 KeyFrameProbe(document: sample)
                     .frame(width: 2, height: 2)
@@ -354,13 +350,20 @@ private struct Playground: View {
         }
     }
 
-    private var setupButton: some View {
-        Button("Set Up") {
-            presentSheet(.setup)
+    private var headerActions: some View {
+        HStack(spacing: 8) {
+            Button("Pro") { presentSheet(.pro) }
+                .buttonStyle(.borderedProminent)
+                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                .accessibilityLabel("MonkeyBoard Pro")
+                .accessibilityIdentifier("openPro")
+            Button("Set Up") { presentSheet(.setup) }
+                .buttonStyle(.bordered)
         }
         .font(.headline)
-        .fixedSize()
-        .buttonStyle(.bordered)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .layoutPriority(1)
         .buttonBorderShape(.capsule)
     }
 
@@ -375,8 +378,10 @@ private struct Playground: View {
             HStack(spacing: 5) {
                 Image(systemName: systemImage)
                     .foregroundStyle(activeTint)
-                Text(title)
-                    .foregroundStyle(.primary)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                }
             }
             .font(.subheadline.weight(.medium))
             .lineLimit(1)
@@ -615,6 +620,13 @@ private struct SetupGuide: View {
         NavigationStack {
             List {
                 Section {
+                    Button("MonkeyBoard Pro", systemImage: "sparkles") { showPro = true }
+                        .accessibilityIdentifier("setup.openPro")
+                        .sheet(isPresented: $showPro) { ProView() }
+                } footer: {
+                    Text("View plans, manage your subscription or restore purchases.")
+                }
+                Section {
                     step(1, "Open Settings → General → Keyboard → Keyboards.")
                     step(2, "Tap Add New Keyboard and choose MonkeyBoard.")
                     step(3, "In a text field, hold the globe and choose MonkeyBoard.")
@@ -659,12 +671,6 @@ private struct SetupGuide: View {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { permissionIssue = DictationPermissions.issue }
-                }
-                Section {
-                    Button("MonkeyBoard Pro", systemImage: "sparkles") { showPro = true }
-                        .sheet(isPresented: $showPro) { ProView() }
-                } footer: {
-                    Text("Try cleanup, spoken edits, Prompt, Rewrite, clipboard history and color themes free in the practice editor. Pro enables them in the installed keyboard.")
                 }
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")

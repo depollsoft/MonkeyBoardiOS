@@ -30,26 +30,23 @@ struct ProView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
-                    Image("Mark")
-                        .resizable()
-                        .frame(width: 64, height: 64)
-                        .clipShape(.rect(cornerRadius: 15))
-                        .accessibilityHidden(true)
-                    if let access = store.access {
-                        Label("Pro is active · \(access.plan.title)", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.tint)
-                            .font(.headline)
-                            .accessibilityIdentifier("pro.active")
+                    HStack(spacing: 14) {
+                        Image("Mark")
+                            .resizable()
+                            .frame(width: 48, height: 48)
+                            .clipShape(.rect(cornerRadius: 12))
+                            .accessibilityHidden(true)
+                        if let access = store.access {
+                            Label("Pro is active · \(access.plan.title)", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.tint)
+                                .font(.headline)
+                                .accessibilityIdentifier("pro.active")
+                        } else {
+                            Text("Use voice editing, clipboard history and themes in other apps with Allow Full Access.")
+                                .font(.subheadline)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 14) {
-                        feature("waveform", "Clean up dictation", "Remove fillers and correct yourself as you speak.")
-                        feature("text.cursor", "Write and rewrite", "Speak instructions or revise selected text with Apple Intelligence.")
-                        feature("clock.arrow.circlepath", "Reuse copied text", "Opt in to keep your last 20 clips on this device.")
-                        feature("paintpalette", "Color themes", "Choose Light and Dark palettes or import themes from iTerm2ColorSchemes.com.")
-                    }
-                    Text("Try these features free in the practice editor. In other apps, they require Pro and Allow Full Access. Prompt and Rewrite need Apple Intelligence on iOS 26 or later.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if !store.checkedAccess {
                         ProgressView("Checking purchases…")
@@ -70,13 +67,23 @@ struct ProView: View {
                             Task { await store.restore() }
                         }
                         .accessibilityIdentifier("pro.restore")
-                        HStack(spacing: 22) {
-                            Link("Privacy Policy", destination: URL(string: "https://github.com/depollsoft/MonkeyBoardiOS/blob/main/PRIVACY.md")!)
-                            Link("Terms of Use", destination: URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
-                        }
-                        .font(.footnote)
                     }
                     .disabled(store.busy)
+                    Divider()
+                    VStack(alignment: .leading, spacing: 14) {
+                        feature("waveform", "Clean up dictation", "Remove fillers and correct yourself as you speak.")
+                        feature("text.cursor", "Write and rewrite", "Speak instructions or revise selected text with Apple Intelligence.")
+                        feature("clock.arrow.circlepath", "Reuse copied text", "Opt in to keep your last 20 clips on this device.")
+                        feature("paintpalette", "Color themes", "Choose Light and Dark palettes or import themes from iTerm2ColorSchemes.com.")
+                    }
+                    Text("Try these features free in the practice editor. In other apps, they require Pro and Allow Full Access. Prompt and Rewrite need Apple Intelligence on iOS 26 or later.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 22) {
+                        Link("Privacy Policy", destination: URL(string: "https://github.com/depollsoft/MonkeyBoardiOS/blob/main/PRIVACY.md")!)
+                        Link("Terms of Use", destination: URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
+                    }
+                    .font(.footnote)
                 }
                 .frame(maxWidth: 500)
                 .padding(.horizontal, 22)
