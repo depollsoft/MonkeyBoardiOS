@@ -55,7 +55,7 @@ Swipe typing runs locally and is enabled by default. It combines the shape of th
 
 Auto-Correction defaults to on and respects an explicit off setting. In ordinary text fields it corrects common mistakes, dropped letters and missing apostrophes when you press Space or type punctuation. At the start of a sentence, typing “Lets” and pressing Space gives you “Let's”. In “she lets me”, the verb stays unchanged. For more ambiguous words, the keyboard can wait one word for context. Typing “Ill be” and pressing Space gives you “I'll be”, while “I feel ill” stays as typed. In “I think its a” the next word helps the keyboard restore “it's”. It keeps “its” in “its own”. Delete immediately to restore your spelling, then enter the delimiter again to keep it. The keyboard skips corrections for selected text, midword edits and fields that disable correction.
 
-When typing quickly, two slips in the same word can still be recoverable. For example, a swap and a repeated key in “I made a misatkee” can give you “I made a mistake” on Space. The bold suggestion shows what Space will insert.
+When typing quickly, two slips in the same word can still be recoverable. For example, a swap and a repeated key in “I made a misatkee” can give you “I made a mistake” on Space. The bold suggestion shows what Space will insert. The keyboard also looks at where your fingers landed, so several near misses in a word, or a tap on the edge of the wrong key that spells another word, can be fixed. If you hit U right beside I in “I know thus”, Space gives you “I know this”.
 
 ## Learn phrases
 

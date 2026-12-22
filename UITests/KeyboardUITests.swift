@@ -353,6 +353,19 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("I made a misatkee ")
     }
 
+    func testNearMissTapsCorrectOnSpace() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("i know th")
+        // Land on the side of U nearest I, but clearly within U.
+        kb.tapKey("u", offset: CGVector(dx: 0.8, dy: 0.5))
+        kb.tapKey("s")
+        XCTAssertTrue(waitFor(kb.app.buttons["Insert this"]))
+        kb.tapKey("space")
+        kb.assertEditor("I know this ")
+        kb.tapKey("delete")
+        kb.assertEditor("I know thus")
+    }
+
     func testCompleteThenPunctuate() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app

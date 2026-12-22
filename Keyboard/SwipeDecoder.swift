@@ -703,6 +703,44 @@ struct SwipeLexicon: Sendable {
         }
     }
 
+    /// Every spelling with one letter near each tap. `costs` holds 26 values
+    /// per tap. Apostrophes don't use a tap. The first/last-letter index rules
+    /// out most of the vocabulary before any spelling is read.
+    func forEachSpelling(nearTaps costs: [Float], limit: Float,
+                         visit: (_ word: String, _ rank: Int, _ cost: Double) -> Void) {
+        let count = costs.count / 26
+        guard count > 1 else { return }
+        utf8Data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            costs.withUnsafeBufferPointer { costs in
+                for first in 0..<26 where costs[first] <= limit {
+                    for last in 0..<26 where costs[first] + costs[(count - 1) * 26 + last] <= limit {
+                        search: for index in bucketOffsets[first * 26 + last]..<bucketOffsets[first * 26 + last + 1] {
+                            let entry = entries[index]
+                            let length = Int(entry.wordLength)
+                            guard length == count || length == count + 1 else { continue }
+                            var total: Float = 0
+                            var tap = 0
+                            for position in 0..<length {
+                                let byte = bytes[Int(entry.wordOffset) + position]
+                                if byte == 39 { continue }
+                                let letter = Int(byte | 32) - 97
+                                guard tap < count, (0..<26).contains(letter) else { continue search }
+                                total += costs[tap * 26 + letter]
+                                guard total <= limit else { continue search }
+                                tap += 1
+                            }
+                            guard tap == count else { continue }
+                            let word = word(atOffset: entry.wordOffset, length: entry.wordLength).lowercased()
+                            // Byte offset follows frequency. Lines average eight bytes.
+                            visit(word, commonWords[word] ?? max(12_000, Int(entry.wordOffset) / 8), Double(total))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // One slip anywhere in the first four letters preserves at least
     // three in order. A dropped tap can also leave just those three.
     private static func typoStartKeys(_ bare: String) -> [Int] {
