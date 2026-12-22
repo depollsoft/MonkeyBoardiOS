@@ -1850,7 +1850,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         activeGapStrokes[id] = gap
         if gap.swiping {
             activeSwipeStrokes[id] = ActiveSwipeStroke(points: gap.points, touch: touch, startSequence: gap.sequence)
-            trail.draw(gap.points, over: self)
+            trail.draw(gap.points, for: id, over: self)
         }
     }
 
@@ -1923,8 +1923,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func refreshTrail(animated: Bool) {
-        if let remaining = activeSwipeStrokes.values.max(by: { $0.startSequence < $1.startSequence }) {
-            trail.draw(remaining.points, over: self)
+        if let (source, remaining) = activeSwipeStrokes.max(by: { $0.value.startSequence < $1.value.startSequence }) {
+            trail.keepOnly(activeSwipeStrokes.keys)
+            trail.draw(remaining.points, for: source, over: self)
         } else {
             trail.clear(animated: animated)
         }
@@ -1970,7 +1971,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     return s
                 }()
                 activeSwipeStrokes[source] = ActiveSwipeStroke(points: points, touch: touch, startSequence: sequence)
-                trail.draw(points, over: self)
+                trail.draw(points, for: source, over: self)
             }
         case .cancelled:
             activeSwipeStrokes.removeValue(forKey: source)

@@ -4313,6 +4313,70 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "to")
     }
 
+    func testSwipeTrailStrokeAgesPointsFromWhenTheyArrived() {
+        let line = (0...4).map { CGPoint(x: CGFloat($0) * 10, y: 0) }
+        var stroke = SwipeTrailStroke()
+        stroke.update(Array(line[...1]), at: 1)
+        stroke.update(Array(line[...3]), at: 2)
+        XCTAssertEqual(stroke.samples.map(\.time), [1, 1, 2, 2])
+        // The faded end moves smoothly between points.
+        XCTAssertEqual(stroke.points(after: 1.5), [CGPoint(x: 15, y: 0), line[2], line[3]])
+        XCTAssertEqual(stroke.points(after: 0), Array(line[...3]))
+        XCTAssertEqual(stroke.points(after: 2), [])
+
+        // Long strokes are thinned by the key, which can drop the latest point.
+        stroke.update([line[0], line[2], line[4]], at: 3)
+        XCTAssertEqual(stroke.samples.map(\.time), [1, 1, 2, 3])
+        XCTAssertEqual(stroke.samples.last?.point, line[4])
+
+        stroke.prune(before: 2.5)
+        XCTAssertEqual(stroke.samples.map(\.point), [line[2], line[4]])
+        stroke.prune(before: 9)
+        XCTAssertEqual(stroke.samples.map(\.point), [line[4]])
+
+        // Another stroke never joins onto the old one.
+        stroke.update([CGPoint(x: 5, y: 50)], at: 10)
+        XCTAssertEqual(stroke.samples.map(\.point), [CGPoint(x: 5, y: 50)])
+    }
+
+    @MainActor
+    func testSwipeTrailFadesBehindFinger() throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled, "Reduce Motion keeps the whole trail")
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+        let trail = SwipeTrail()
+        let source = ObjectIdentifier(view)
+        let points = (0...18).map { CGPoint(x: 10 + CGFloat($0) * 10, y: 20) }
+        // Stroke for 0.9 s so the start is already older than the trail's lifetime.
+        let start = CACurrentMediaTime()
+        for index in points.indices {
+            trail.draw(Array(points[...index]), for: source, over: view, at: start + Double(index) * 0.05)
+        }
+
+        func alpha(atX x: Int) -> CGFloat {
+            var pixels = [UInt8](repeating: 0, count: 200 * 40 * 4)
+            let context = CGContext(data: &pixels, width: 200, height: 40, bitsPerComponent: 8, bytesPerRow: 800,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            view.layer.render(in: context)
+            return CGFloat(pixels[20 * 800 + x * 4 + 3]) / 255
+        }
+        XCTAssertEqual(alpha(atX: 188), 0.78, accuracy: 0.02)
+        XCTAssertEqual(alpha(atX: 20), 0)
+        let fading = [170, 150, 130, 110, 90].map(alpha)
+        XCTAssertEqual(fading, fading.sorted(by: >))
+        XCTAssertGreaterThan(fading[0], fading[4] + 0.3)
+        XCTAssertGreaterThan(fading[4], 0)
+
+        // A resting finger's trail keeps fading, then returns when it moves again.
+        XCTAssertFalse(trail.render(at: start + 0.9 + SwipeTrail.lifetime))
+        XCTAssertEqual(alpha(atX: 188), 0)
+        trail.draw(points + [CGPoint(x: 195, y: 20)], for: source, over: view, at: start + 3)
+        XCTAssertGreaterThan(alpha(atX: 194), 0.7)
+        XCTAssertEqual(alpha(atX: 150), 0)
+        trail.clear(animated: false)
+        XCTAssertEqual(alpha(atX: 194), 0)
+    }
+
     /// Reproduces a swipe whose lift never reaches the keyboard, then types on other keys.
     @MainActor
     func testLostSwipeTouchDoesNotBlockOtherKeys() throws {
@@ -4336,7 +4400,7 @@ final class TouchDisambiguationTests: XCTestCase {
         }
         func trailVisible(_ keyboard: KeyboardView) -> Bool {
             keyboard.layer.sublayers?.contains {
-                ($0 as? CAShapeLayer)?.lineWidth == 6 && $0.opacity > 0
+                $0.name == "swipeTrail" && $0.opacity > 0
             } ?? false
         }
         func send(_ touch: StubTouch, _ phase: UITouch.Phase, to view: UIView, at point: CGPoint,

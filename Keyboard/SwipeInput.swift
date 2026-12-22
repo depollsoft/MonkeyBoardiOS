@@ -86,44 +86,186 @@ struct SwipeInsertion {
     }
 }
 
-/// The position samples are kept by the initial key only for the gesture's lifetime.
-@MainActor
-final class SwipeTrail {
-    private static let defaultStrokeColor = UIColor(red: 0.02, green: 0.63, blue: 0.57, alpha: 0.78)
-    private let outline = CAShapeLayer()
-    private let line = CAShapeLayer()
+/// Remembers when each point of a stroke arrived so the trail can fade by age.
+struct SwipeTrailStroke {
+    private(set) var samples = [(point: CGPoint, time: TimeInterval)]()
 
-    init() {
-        outline.strokeColor = nil
-        outline.fillColor = nil
-        outline.lineWidth = 9
-        outline.lineCap = .round
-        outline.lineJoin = .round
-        outline.zPosition = 2.9
-        outline.isHidden = true
-
-        line.strokeColor = Self.defaultStrokeColor.cgColor
-        line.fillColor = nil
-        line.lineWidth = 6
-        line.lineCap = .round
-        line.lineJoin = .round
-        line.zPosition = 3
+    /// Takes the whole stroke so far. Points already seen keep their time, even after
+    /// the caller thins a long stroke; a stroke with nothing in common starts over.
+    mutating func update(_ points: [CGPoint], at now: TimeInterval) {
+        while let last = samples.last {
+            if let index = points.lastIndex(of: last.point) {
+                samples += points[(index + 1)...].map { ($0, now) }
+                return
+            }
+            samples.removeLast()
+        }
+        samples = points.map { ($0, now) }
     }
 
-    func applyAppearance(_ appearance: KeyboardAppearance) {
-        line.strokeColor = (appearance.palette?.swipeTrail ?? Self.defaultStrokeColor).cgColor
-        if let outlineColor = appearance.palette?.swipeTrailOutline {
-            outline.strokeColor = outlineColor.cgColor
-            outline.isHidden = false
-        } else {
-            outline.strokeColor = nil
-            outline.isHidden = true
-            outline.path = nil
+    /// Drops points older than the cutoff, keeping one before it to interpolate from.
+    mutating func prune(before cutoff: TimeInterval) {
+        guard let first = samples.firstIndex(where: { $0.time > cutoff }) else {
+            samples = Array(samples.suffix(1))
+            return
+        }
+        if first > 1 { samples.removeFirst(first - 1) }
+    }
+
+    /// The part of the stroke newer than the cutoff, starting partway along a segment when needed.
+    func points(after cutoff: TimeInterval) -> [CGPoint] {
+        guard let first = samples.firstIndex(where: { $0.time > cutoff }) else { return [] }
+        let recent = samples[first...].map(\.point)
+        guard first > 0 else { return recent }
+        let old = samples[first - 1], new = samples[first]
+        let progress = (cutoff - old.time) / (new.time - old.time)
+        let start = CGPoint(x: old.point.x + (new.point.x - old.point.x) * progress,
+                            y: old.point.y + (new.point.y - old.point.y) * progress)
+        return [start] + recent
+    }
+}
+
+/// Draws the active swipe, fading each stretch out soon after the finger passes.
+/// With Reduce Motion the whole path stays until the lift. Points are kept only
+/// for the gesture's lifetime.
+@MainActor
+final class SwipeTrail {
+    /// How long a point takes to fade away.
+    static let lifetime: TimeInterval = 0.6
+
+    /// Stacked strokes that all end at the finger but reach back different distances.
+    /// Their opacities add up to the full color at the finger, so the fade has no seams
+    /// and a path crossing itself does not darken.
+    @MainActor
+    private final class FadingLine {
+        private static let steps = 12
+        let container = CALayer()
+        private let layers = (0..<steps).map { _ in CAShapeLayer() }
+
+        init(width: CGFloat, zPosition: CGFloat) {
+            container.zPosition = zPosition
+            for layer in layers {
+                layer.fillColor = nil
+                layer.lineWidth = width
+                layer.lineCap = .round
+                layer.lineJoin = .round
+                container.addSublayer(layer)
+            }
+        }
+
+        func setColor(_ color: CGColor?) {
+            var below: CGFloat = 0
+            for (index, layer) in layers.enumerated() {
+                guard let color else { layer.strokeColor = nil; continue }
+                let total = color.alpha * CGFloat(index + 1) / CGFloat(layers.count)
+                layer.strokeColor = color.copy(alpha: 1 - (1 - total) / (1 - below))
+                below = total
+            }
+        }
+
+        func setPaths(_ paths: [CGPath?]) {
+            for (layer, path) in zip(layers, paths) { layer.path = path }
+        }
+
+        func clearPaths() {
+            layers.forEach { $0.path = nil }
+        }
+
+        static func paths(for stroke: SwipeTrailStroke, at now: TimeInterval, lifetime: TimeInterval) -> [CGPath?] {
+            (0..<steps).map { step in
+                let age = lifetime * Double(steps - step) / Double(steps)
+                return SwipeTrail.path(through: stroke.points(after: now - age))
+            }
         }
     }
 
-    func draw(_ points: [CGPoint], over view: UIView) {
-        guard let first = points.first, let last = points.last else { return }
+    /// CADisplayLink retains its target, so it gets this instead of the trail.
+    @MainActor
+    private final class Ticker: NSObject {
+        weak var trail: SwipeTrail?
+
+        @objc func tick(_ link: CADisplayLink) {
+            guard let trail else { return link.invalidate() }
+            trail.render(at: CACurrentMediaTime())
+        }
+    }
+
+    private static let defaultStrokeColor = UIColor(red: 0.02, green: 0.63, blue: 0.57, alpha: 0.78)
+    private let outline = FadingLine(width: 9, zPosition: 2.9)
+    private let line = FadingLine(width: 6, zPosition: 3)
+    private var strokes = [ObjectIdentifier: SwipeTrailStroke]()
+    private var current: ObjectIdentifier?
+    private var displayLink: CADisplayLink?
+
+    init() {
+        outline.container.isHidden = true
+        line.container.name = "swipeTrail"
+        line.setColor(Self.defaultStrokeColor.cgColor)
+    }
+
+    func applyAppearance(_ appearance: KeyboardAppearance) {
+        line.setColor((appearance.palette?.swipeTrail ?? Self.defaultStrokeColor).cgColor)
+        let outlineColor = appearance.palette?.swipeTrailOutline
+        outline.setColor(outlineColor?.cgColor)
+        outline.container.isHidden = outlineColor == nil
+        if outlineColor == nil { outline.clearPaths() }
+    }
+
+    func draw(_ points: [CGPoint], for source: ObjectIdentifier, over view: UIView,
+              at now: TimeInterval = CACurrentMediaTime()) {
+        guard !points.isEmpty else { return }
+        strokes[source, default: SwipeTrailStroke()].update(points, at: now)
+        current = source
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for container in [outline.container, line.container] {
+            if container.superlayer == nil { view.layer.addSublayer(container) }
+            container.removeAllAnimations()
+            container.opacity = 1
+        }
+        CATransaction.commit()
+        if render(at: now), displayLink == nil, !UIAccessibility.isReduceMotionEnabled {
+            let ticker = Ticker()
+            ticker.trail = self
+            let link = CADisplayLink(target: ticker, selector: #selector(Ticker.tick))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+    }
+
+    /// Forgets strokes that ended while another finger is still swiping.
+    func keepOnly(_ sources: some Collection<ObjectIdentifier>) {
+        strokes = strokes.filter { sources.contains($0.key) }
+    }
+
+    /// Returns false, and stops ticking, once a resting finger's trail has faded away.
+    @discardableResult
+    func render(at now: TimeInterval) -> Bool {
+        guard let current, var stroke = strokes[current] else {
+            stopTicking()
+            return false
+        }
+        let lifetime = UIAccessibility.isReduceMotionEnabled ? .infinity : Self.lifetime
+        stroke.prune(before: now - lifetime)
+        strokes[current] = stroke
+        let paths = FadingLine.paths(for: stroke, at: now, lifetime: lifetime)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !outline.container.isHidden { outline.setPaths(paths) }
+        line.setPaths(paths)
+        CATransaction.commit()
+        let visible = paths.contains { $0 != nil }
+        if !visible { stopTicking() }
+        return visible
+    }
+
+    private func stopTicking() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private static func path(through points: [CGPoint]) -> CGPath? {
+        guard let first = points.first, let last = points.last else { return nil }
         let path = CGMutablePath()
         path.move(to: first)
         var previous = first
@@ -133,40 +275,27 @@ final class SwipeTrail {
             previous = next
         }
         path.addLine(to: last)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if !outline.isHidden {
-            if outline.superlayer == nil { view.layer.addSublayer(outline) }
-            outline.removeAllAnimations()
-            outline.opacity = 1
-            outline.path = path
-        }
-        if line.superlayer == nil { view.layer.addSublayer(line) }
-        line.removeAllAnimations()
-        line.opacity = 1
-        line.path = path
-        CATransaction.commit()
+        return path
     }
 
     func clear(animated: Bool) {
+        stopTicking()
+        strokes.removeAll()
+        current = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        outline.opacity = 0
-        line.opacity = 0
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 1
-            fade.toValue = 0
-            fade.duration = 0.18
-            if !outline.isHidden {
-                outline.add(fade, forKey: "fade")
+        for fading in [outline, line] {
+            fading.container.opacity = 0
+            if animated && !UIAccessibility.isReduceMotionEnabled {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1
+                fade.toValue = 0
+                fade.duration = 0.18
+                fading.container.add(fade, forKey: "fade")
+            } else {
+                fading.container.removeAllAnimations()
+                fading.clearPaths()
             }
-            line.add(fade, forKey: "fade")
-        } else {
-            outline.removeAllAnimations()
-            outline.path = nil
-            line.removeAllAnimations()
-            line.path = nil
         }
         CATransaction.commit()
     }

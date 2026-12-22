@@ -238,7 +238,7 @@ Up to 3 equal-width slots separated by 0.5 pt vertical `separator` hairlines at 
 Single-tap icon-only buttons for Keyboard settings (`gearshape`) and Hide keyboard (`keyboard.chevron.compact.down`), using forgiving tracking bounds (`dx: -36, dy: -44`) and `.secondaryLabel` SF Symbols.
 
 ### SwipeTrail (`Keyboard/SwipeInput.swift`)
-Quadratic-smoothed 6 pt rounded stroke in `#05a191` at 78% opacity, rendered at `zPosition = 3`. Fades out over 0.18 s on release unless Reduce Motion is enabled.
+Quadratic-smoothed 6 pt rounded stroke in `#05a191` at 78% opacity, rendered at `zPosition = 3`. Each stretch fades out over 0.6 s behind the finger, and the rest fades over 0.18 s on release. With Reduce Motion the whole path stays solid until release, then clears at once.
 
 ### DictationPanel (`Keyboard/DictationPanel.swift`)
 Hosted directly inside `KeyboardView` without switching apps.
