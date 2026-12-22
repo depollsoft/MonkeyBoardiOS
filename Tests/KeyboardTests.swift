@@ -9844,6 +9844,13 @@ final class KeyboardToolsTests: XCTestCase {
         try slow("older")
         try history.capture(changeCount: 3) { "newer" }
         XCTAssertTrue(try history.clips().isEmpty)
+
+        try history.capture(changeCount: 4) { "duplicate" }
+        try history.capture(changeCount: 5) { nil }
+        let cleared = try XCTUnwrap(history.beginPaste(changeCount: 5))
+        try history.clear()
+        try cleared("duplicate")
+        XCTAssertTrue(try history.clips().isEmpty, "Clearing during a slow paste must stick")
     }
 
     @MainActor
