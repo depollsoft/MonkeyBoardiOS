@@ -10351,6 +10351,53 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(decoded.oneHanded, .off)
     }
 
+    @MainActor
+    func testOneHandedSymbolHintsStayClearOfLetters() throws {
+        @MainActor func ink(_ label: UILabel) throws -> CGRect {
+            let text = try XCTUnwrap(label.text)
+            let font = try XCTUnwrap(label.font)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            let glyphs = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
+            let baseline = label.frame.midY - font.lineHeight / 2 + font.ascender
+            return CGRect(x: label.frame.midX - advance / 2 + glyphs.minX, y: baseline - glyphs.maxY,
+                          width: glyphs.width, height: glyphs.height)
+        }
+
+        for (width, compactHeight) in [(320.0, false), (375, false), (390, false), (430, false), (844, true)] {
+            let layout = KeyboardLayout(
+                size: CGSize(width: width, height: KeyboardLayout.preferredHeight(width: width, compactHeight: compactHeight)),
+                layer: .letters,
+                showsGlobe: false,
+                oneHanded: .right
+            )
+            for placement in layout.placements() where placement.key.isLetter {
+                let alternate = try XCTUnwrap(placement.key.alternate)
+                for shift in [TypingState.Shift.off, .once] {
+                    let button = KeyButton(key: placement.key, inToolbar: false, theme: .classic)
+                    button.configure(shift: shift, layer: .letters, returnType: .default, showHints: true)
+                    button.frame = placement.frame
+                    button.layoutIfNeeded()
+
+                    let cap = try XCTUnwrap(button.subviews.first { view in view.subviews.contains { $0 is UILabel } })
+                    let labels = cap.subviews.compactMap { $0 as? UILabel }
+                    let hint = try XCTUnwrap(labels.first { $0.text == alternate })
+                    let letter = try XCTUnwrap(labels.first { $0 !== hint && $0.text != nil })
+                    let letterInk = try ink(letter)
+                    let hintInk = try ink(hint)
+                    let hintSize = hint.font.pointSize
+                    let letterSize = letter.font.pointSize
+                    let bounds = cap.bounds
+                    let context = "\(letter.text ?? "") and \(alternate) at width \(width), cap \(bounds.size)"
+                    XCTAssertTrue(bounds.contains(hintInk), "Hint leaves the cap: \(context)")
+                    XCTAssertTrue(bounds.contains(letterInk), "Letter leaves the cap: \(context)")
+                    XCTAssertLessThanOrEqual(hintSize, letterSize * 0.6, "Hint too large: \(context)")
+                    XCTAssertFalse(letterInk.insetBy(dx: -0.5, dy: -0.5).intersects(hintInk), "Hint crowds letter: \(context)")
+                }
+            }
+        }
+    }
+
     func testOneHandedLayoutGeometryAcrossWidthsAndTools() throws {
         for width in [320.0, 375, 390, 402, 430, 466, 640, 669, 801, 951, 1024] {
             let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
