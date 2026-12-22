@@ -61,6 +61,16 @@ final class KeyButton: UIControl {
     var holdMilliseconds = 300
     var showsPressPopup = true
     var onPaste: ((String) -> Void)?
+    /// Runs as a paste begins, while its clipboard item is still current. Returns a handler for the loaded text.
+    var onPasteBegan: (() -> ((String) -> Void)?)?
+    /// Opens clipboard history when Paste is held. Nil leaves a hold to act like a tap.
+    var onClipboardHistory: (() -> Void)? {
+        didSet {
+            pasteHold?.isEnabled = onClipboardHistory != nil
+            if let pasteControl { syncPasteAccessibility(for: pasteControl) }
+        }
+    }
+    private var pasteHold: UILongPressGestureRecognizer?
     private(set) var pasteControl: UIPasteControl?
     private(set) var allowsPaste = true
     private(set) var hasImageOnlyClipboard = false
@@ -205,6 +215,16 @@ final class KeyButton: UIControl {
         control.isAccessibilityElement = nativeActive
         control.accessibilityElementsHidden = !nativeActive
         isAccessibilityElement = !nativeActive
+        let actions = onClipboardHistory == nil ? nil : [
+            UIAccessibilityCustomAction(name: "Clipboard history") { [weak self] _ in
+                guard let open = self?.onClipboardHistory else { return false }
+                open()
+                return true
+            }
+        ]
+        control.accessibilityCustomActions = actions
+        control.accessibilityHint = actions == nil ? nil : "Hold for clipboard history"
+        accessibilityCustomActions = actions
         if nativeActive {
             accessibilityHint = nil
         } else {
@@ -310,6 +330,13 @@ final class KeyButton: UIControl {
             addSubview(control)
             pasteControl = control
             isAccessibilityElement = false
+            // UIPasteControl tracks its own touches. A recognizer on its container can
+            // still time the hold, and cancels the touch so releasing it doesn't paste.
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(pasteHeld(_:)))
+            hold.minimumPressDuration = 0.42
+            hold.isEnabled = false
+            addGestureRecognizer(hold)
+            pasteHold = hold
         }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: KeyButton, _: UITraitCollection) in
             view.updateColor()
@@ -865,13 +892,22 @@ final class KeyButton: UIControl {
         return String(data: data, encoding: .utf16)
     }
 
+    @objc private func pasteHeld(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        resetTracking()
+        onFeedback?()
+        onClipboardHistory?()
+    }
+
     override func paste(itemProviders: [NSItemProvider]) {
         guard allowsPaste, !itemProviders.isEmpty else { return }
+        let record = onPasteBegan?()
         Task { @MainActor [weak self] in
             guard let value = await Self.loadPasteText(from: itemProviders),
                   let self, self.window != nil, self.allowsPaste, !value.isEmpty else { return }
             self.onFeedback?()
             self.onPaste?(value)
+            record?(value)
         }
     }
 
@@ -884,7 +920,7 @@ final class KeyButton: UIControl {
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is SplitPinchGestureRecognizer { return true }
         if key == .globe { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
-        if gestureRecognizer is ToolbarSwipeGestureRecognizer { return true }
+        if gestureRecognizer is ToolbarSwipeGestureRecognizer || gestureRecognizer === pasteHold { return true }
         if !inToolbar, gestureRecognizer is UIPinchGestureRecognizer, gestureRecognizer.view === superview {
             return true
         }

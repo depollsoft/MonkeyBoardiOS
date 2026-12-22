@@ -158,7 +158,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
     private let suggestions: SuggestionBar
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
-    private let clipboardButton = ToolbarActionButton(systemImage: "clock.arrow.circlepath", label: "Clipboard history", identifier: "key.clipboard")
     private let emojiButton = ToolbarActionButton(systemImage: "face.smiling", label: "Emoji", identifier: "key.emoji")
     private let clipboard: ClipboardHistory
     private let pasteboard: () -> UIPasteboard
@@ -167,13 +166,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let pasteMonitorInterval: Duration
     private let pasteHintDuration: Duration
     private var clipboardActive = false
-    private var skipSheetCopy = false
+    private var coveredChangeCount: Int?
     private var lastPasteChangeCount: Int?
     private var hasImageOnlyClipboard = false
     private var pasteMonitorTask: Task<Void, Never>?
-    private var clipboardContext: (documentID: UUID?, allowed: Bool)?
+    private var clipboardPanelAllowed = false
     private var toolDocumentID: UUID?
-    private var toolbarButtons: [ToolbarActionButton] { [settingsButton, clipboardButton, emojiButton, dismissButton] }
+    private var toolbarButtons: [ToolbarActionButton] { [settingsButton, emojiButton, dismissButton] }
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
     private let oneHandedExpandButton = ToolbarActionButton(
         systemImage: "arrow.left.and.right",
@@ -288,7 +287,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         oneHandedButtons.forEach { $0.isHidden = true }
         settingsButton.onTap = { [weak self] in self?.showSettings() }
-        clipboardButton.onTap = { [weak self] in self?.showClipboard() }
         emojiButton.onTap = { [weak self] in self?.showEmoji() }
         dismissButton.onTap = { [weak self] in self?.host?.dismissKeyboard() }
         oneHandedExpandButton.onTap = { [weak self] in self?.setOneHanded(.off, animated: true) }
@@ -499,7 +497,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         lastLayout = nil
         setNeedsLayout()
-        syncClipboard(forceRefresh: true)
     }
 
     private var hasProAccess: Bool { host?.hasProAccess == true }
@@ -521,8 +518,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             numberRow: preferences.numbers,
             bottomPadding: bottomPadding,
             emojiSearch: emojiSearch != nil,
-            oneHanded: preferences.oneHanded,
-            showsHistory: showsHistory
+            oneHanded: preferences.oneHanded
         )
     }
 
@@ -548,7 +544,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
         }
         toolbarButtons.forEach { $0.isHidden = panel != nil }
-        clipboardButton.isHidden = panel != nil || !layout.showsHistory
         let showsOneHandedRail = panel == nil || panel is EmojiPanel
         if showsOneHandedRail, let rail = layout.oneHandedRailFrames {
             oneHandedExpandButton.isHidden = false
@@ -564,7 +559,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else {
             oneHandedButtons.forEach { $0.isHidden = true }
         }
-        clipboardButton.frame = layout.clipboardFrame
         emojiButton.frame = layout.emojiFrame
         settingsButton.frame = layout.settingsFrame
         dismissButton.frame = layout.dismissFrame
@@ -579,8 +573,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
             || layout.emojiSearch != lastLayout?.emojiSearch
         guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding
-            || lastLayout?.activeOneHanded != layout.activeOneHanded
-            || lastLayout?.showsHistory != layout.showsHistory else { return }
+            || lastLayout?.activeOneHanded != layout.activeOneHanded else { return }
         lastLayout = layout
         let placements = layout.placements()
         toolbarBottom = layout.suggestionFrame.maxY
@@ -694,9 +687,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 if placement.key == .voice {
                     button.onPromptDictation = hasProAccess ? { [weak self] in self?.startDictation(mode: .prompt) } : nil
                 }
-                // An asynchronous paste may outlive the clipboard item and its
-                // concealment marker. Only capture history from the pasteboard itself.
                 button.onPaste = { [weak self] text in self?.insertToolText(text) }
+                if placement.key == .paste {
+                    button.onPasteBegan = { [weak self] in self?.pastedTextRecorder() }
+                    button.onClipboardHistory = showsHistory ? { [weak self] in self?.showClipboard() } : nil
+                }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
                 button.onMoveCursor = { [weak self] offset in
                     if let search = self?.emojiSearch {
@@ -785,10 +780,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             scheduleLanguageModelWarmup()
             refreshPasteButton(force: true)
             // Attachment alone does not mean the practice keyboard is active.
-            if clipboardActive {
-                refreshClipboard()
-                startPasteMonitorIfNeeded()
-            }
+            if clipboardActive { startPasteMonitorIfNeeded() }
         }
     }
 
@@ -1591,7 +1583,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             dictationInsertion = nil
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
-        syncClipboard()
+        // Field traits can change without the host assigning a new document ID.
+        if panel is ClipboardPanel,
+           toolDocumentID != host.documentIdentifier || clipboardPanelAllowed != allowsClipboardHistory {
+            dismissPanel()
+        }
         if cursorMoved || buttons.contains(where: { $0.key == .paste && $0.allowsPaste != allowsPaste }) {
             refreshPasteButton(force: false)
         }
@@ -2462,11 +2458,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 dictation.cancel()
             }
         }
-        if panel is ClipboardPanel { hasPausedHistory = !hasProAccess && clipboard.enabled }
+        if panel is ClipboardPanel {
+            let wasShown = showsHistory
+            hasPausedHistory = !hasProAccess && clipboard.enabled
+            // Rebuild so Paste drops its hold action once expired history is erased.
+            if showsHistory != wasShown { lastLayout = nil }
+        }
         toolDocumentID = nil
         suggestions.isHidden = false
         toolbarButtons.forEach { $0.isHidden = false }
-        clipboardButton.isHidden = !showsHistory
         setNeedsLayout()
         panel?.removeFromSuperview()
         panel = nil
@@ -2507,10 +2507,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func setClipboardActive(_ active: Bool, coveredBySheet: Bool = false) {
-        if coveredBySheet { skipSheetCopy = true }
+        if coveredBySheet, coveredChangeCount == nil { coveredChangeCount = pasteboard().changeCount }
         clipboardActive = active && !coveredBySheet
         if clipboardActive {
-            refreshClipboard()
+            skipCopiesBehindSheet()
             refreshPasteButton(force: true)
             startPasteMonitorIfNeeded()
         } else {
@@ -2522,12 +2522,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     @objc private func pasteboardDidChange() {
-        refreshClipboard()
         refreshPasteButton(force: true)
-    }
-
-    @objc private func refreshClipboard() {
-        syncClipboard(forceRefresh: true)
     }
 
     func refreshPasteButton(force: Bool) {
@@ -2594,37 +2589,57 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         pasteMonitorTask = nil
     }
 
-    private func syncClipboard(forceRefresh: Bool = false) {
-        guard let host, forceRefresh || clipboardActive || panel is ClipboardPanel else { return }
-        let documentID = host.documentIdentifier
-        let allowed = hasProAccess && host.allowsClipboardHistory
-        // Field traits can change without the host assigning a new document ID.
-        if clipboardContext?.documentID != documentID || clipboardContext?.allowed != allowed {
-            clipboardContext = (documentID, allowed)
-            if panel is ClipboardPanel { dismissPanel() }
-        } else if !forceRefresh {
-            return
-        }
+    private var allowsClipboardHistory: Bool { hasProAccess && host?.allowsClipboardHistory == true }
 
-        guard clipboardActive, window != nil, allowed else { return }
-        let skipCopy = skipSheetCopy
-        skipSheetCopy = false
-        guard clipboard.enabled else { return }
+    /// Saves the current clipboard to history. Reading text copied in another app can show
+    /// the iOS paste prompt, so call this only when the user opens or turns on history.
+    /// Change counts and type checks elsewhere never prompt.
+    private func captureClipboard() {
+        guard clipboardActive, window != nil, allowsClipboardHistory, clipboard.enabled else { return }
         let board = pasteboard()
         let changeCount = board.changeCount
         let changed = try? clipboard.capture(changeCount: changeCount) {
-            // Count copies made behind a sheet as seen without reading their contents.
-            guard !skipCopy, board.hasStrings, !board.types.contains("org.nspasteboard.ConcealedType"),
+            guard board.hasStrings, !Self.isConcealed(board),
                   let text = board.string, board.changeCount == changeCount else { return nil }
             return text
         }
         if changed == true { (panel as? ClipboardPanel)?.reload() }
     }
 
-    private func closeTool(returningTo button: UIView) {
+    /// Text delivered by the system Paste control needs no permission, so it can join history.
+    /// Loading may outlive the clipboard item, so check its concealment marker up front.
+    private func pastedTextRecorder() -> ((String) -> Void)? {
+        guard clipboardActive, allowsClipboardHistory, clipboard.enabled else { return nil }
+        let board = pasteboard()
+        guard !Self.isConcealed(board),
+              let save = clipboard.beginPaste(changeCount: board.changeCount) else { return nil }
+        return { [weak self] text in
+            guard let self, self.allowsClipboardHistory else { return }
+            try? save(text)
+        }
+    }
+
+    /// Counts a copy made behind a sheet as seen without reading it.
+    private func skipCopiesBehindSheet() {
+        guard let before = coveredChangeCount else { return }
+        coveredChangeCount = nil
+        let current = pasteboard().changeCount
+        if current != before { _ = try? clipboard.capture(changeCount: current) { nil } }
+    }
+
+    /// Paste joins text from every item, and `types` covers only the first.
+    static func isConcealed(_ board: UIPasteboard) -> Bool {
+        board.types(forItemSet: nil)?.contains { $0.contains("org.nspasteboard.ConcealedType") } == true
+    }
+
+    private func closeTool(returningTo button: @autoclosure () -> UIView?) {
         keyFeedback()
         dismissPanel()
-        UIAccessibility.post(notification: .screenChanged, argument: button)
+        UIAccessibility.post(notification: .screenChanged, argument: button())
+    }
+
+    private var pasteFocusTarget: UIView? {
+        buttons.first { $0.key == .paste }?.preferredToolbarHitTarget
     }
 
     private func showEmoji() {
@@ -2654,18 +2669,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard showsHistory else { return }
         dismissPanel()
         toolDocumentID = host.documentIdentifier
-        refreshClipboard()
+        clipboardPanelAllowed = allowsClipboardHistory
+        captureClipboard()
         let view = ClipboardPanel(history: clipboard, allowed: host.allowsClipboardHistory,
                                   fullAccess: host.hasFullAccess, preview: host.isPreview, hasProAccess: hasProAccess)
         view.onClose = { [weak self] in
             guard let self else { return }
-            self.closeTool(returningTo: self.clipboardButton)
+            self.closeTool(returningTo: self.pasteFocusTarget)
         }
-        view.onEnable = { [weak self] in self?.refreshClipboard() }
+        view.onEnable = { [weak self] in self?.captureClipboard() }
         view.onInsert = { [weak self] text in
             guard let self, self.hasProAccess, self.host?.allowsClipboardHistory == true,
                   self.toolDocumentID == self.host?.documentIdentifier else { return }
-            self.closeTool(returningTo: self.clipboardButton)
+            self.closeTool(returningTo: self.pasteFocusTarget)
             self.insertToolText(text)
         }
         presentPanel(view)
