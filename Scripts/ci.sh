@@ -300,11 +300,6 @@ run_test_suite() {
     cat "$build_log"
   fi
 
-  if [[ "$kind" == "ui" && "${CI:-false}" == "true" ]]; then
-    disable_unused_simulator_services "$simulator" \
-      || echo "::warning::Could not turn off unused simulator services."
-  fi
-
   local attempt
   for attempt in 1 2; do
     rm -rf "$xcresult" "$boot_file"
@@ -429,6 +424,12 @@ if [[ $run_unit -eq 1 || $run_ui -eq 1 ]]; then
   sim_t1="$(now_sec)"
   echo "Selected simulator: $sim_info"
   echo "[timing] sim_select=$(elapsed_sec "$sim_t0" "$sim_t1")s"
+  # Before any suite boots the simulator, including unit tests run ahead of UI tests.
+  if [[ $run_ui -eq 1 && "${CI:-false}" == "true" ]]; then
+    shutdown_simulator "$simulator"
+    disable_unused_simulator_services "$simulator" \
+      || echo "::warning::Could not turn off unused simulator services."
+  fi
 fi
 
 if [[ $run_unit_catalyst -eq 1 ]]; then
