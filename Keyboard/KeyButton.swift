@@ -451,10 +451,22 @@ final class KeyButton: UIControl {
             size = 16
         }
         title.font = .systemFont(ofSize: size, weight: key.isLetter ? .regular : .medium)
-        let offset: CGFloat = hint.text == nil || hint.isHidden ? 0 : (width < 34 ? 2.5 : 1.5)
-        title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
-        hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
-        hint.frame = CGRect(x: width - 16, y: height > 34 ? 1 : 0, width: 14, height: 14)
+        let showsHint = hint.text != nil && !hint.isHidden
+        let hintTop: CGFloat = height > 34 ? 1 : 0
+        if width < 34 {
+            // One-handed and small-phone caps: shrink the hint with the cap and tuck it into the
+            // corner, then drop the centered letter below it so the two never share a line.
+            let hintSize = min(12, height * 0.31, width * 0.33)
+            let hintSide = ceil(hintSize) + 2
+            title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: 0, dy: showsHint ? min(4, height * 0.1) : 0)
+            hint.font = .systemFont(ofSize: hintSize, weight: .semibold)
+            hint.frame = CGRect(x: width - hintSide - 1, y: hintTop, width: hintSide, height: hintSide)
+        } else {
+            let offset: CGFloat = showsHint ? 1.5 : 0
+            title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
+            hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
+            hint.frame = CGRect(x: width - 16, y: hintTop, width: 14, height: 14)
+        }
         if inToolbar {
             let pointSize = min(15.5, max(13, bounds.height * 0.48))
             icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
