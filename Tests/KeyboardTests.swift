@@ -10351,8 +10351,9 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(decoded.oneHanded, .off)
     }
 
+    @MainActor
     func testOneHandedSymbolHintsStayClearOfLetters() throws {
-        func ink(_ label: UILabel) throws -> CGRect {
+        @MainActor func ink(_ label: UILabel) throws -> CGRect {
             let text = try XCTUnwrap(label.text)
             let font = try XCTUnwrap(label.font)
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
