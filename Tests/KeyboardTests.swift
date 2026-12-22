@@ -11512,6 +11512,43 @@ final class KeyboardToolsTests: XCTestCase {
         }
     }
 
+    // The host drops a stale prediction bar only when our height really changes,
+    // so each appearance must publish a new height and then the exact one again.
+    @MainActor
+    func testInstalledKeyboardChangesHeightAfterAppearingThenRestoresIt() async throws {
+        let controller = KeyboardViewController()
+        controller.loadViewIfNeeded()
+        let input = try XCTUnwrap(controller.inputView)
+        input.frame = CGRect(x: 0, y: 0, width: 801, height: 255)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        let target = controller.preferredContentSize.height
+        let keyboard = try XCTUnwrap(input.subviews.compactMap { $0 as? KeyboardView }.first)
+        var heights = [target]
+        let deadline = ContinuousClock.now + .seconds(5)
+        while heights.count < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            let fitting = input.systemLayoutSizeFitting(
+                CGSize(width: 801, height: 0),
+                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+            ).height
+            if fitting != heights.last {
+                heights.append(fitting)
+                // Resizing the keyboard itself would drop a swipe in progress.
+                input.frame.size.height = fitting
+                input.layoutIfNeeded()
+                XCTAssertEqual(keyboard.bounds.height, target)
+                XCTAssertEqual(keyboard.frame.maxY, fitting, accuracy: 0.001)
+            }
+        }
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
+        XCTAssertEqual(heights.count, 3, "\(heights)")
+        XCTAssertEqual(heights.last, target)
+        XCTAssertGreaterThan(heights[min(1, heights.count - 1)], target)
+        XCTAssertLessThanOrEqual(heights[min(1, heights.count - 1)], target + 1)
+    }
+
     @MainActor
     func testKeyboardViewControllerStartupAndTextDidChangeHandleNilDocumentIdentifier() {
         let controller = KeyboardViewController()
