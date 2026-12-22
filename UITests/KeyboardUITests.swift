@@ -397,6 +397,7 @@ final class KeyboardCoreUITests: XCTestCase {
         switchToSystemKeyboard(in: kb.app)
         let back = kb.app.buttons["Back to playground"]
         XCTAssertTrue(waitFor(back))
+        XCTAssertTrue(kb.app.buttons["openPro"].isHittable)
         back.tap()
         XCTAssertTrue(waitFor(kb.app.keys["key.q"].firstMatch))
     }
@@ -558,6 +559,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(app.buttons["pro.annual"], timeout: 12))
         app.buttons["pro.purchase"].tap()
         XCTAssertTrue(waitFor(app.buttons["Manage Subscription"], timeout: 10))
+        XCTAssertTrue(app.buttons["Manage Subscription"].isHittable)
         XCTAssertTrue(session.allTransactions().contains { $0.productIdentifier.hasSuffix(".annual") })
         app.buttons["pro.restore"].tap()
         XCTAssertTrue(waitFor(app.staticTexts["pro.message"], timeout: 10))
@@ -596,9 +598,14 @@ final class KeyboardFeaturesUITests: XCTestCase {
         defer { session.clearTransactions() }
         let kb = makeDriver()
         let app = kb.app
-        app.buttons["openPro"].tap()
+        let pro = app.buttons["openPro"]
+        XCTAssertTrue(pro.isHittable)
+        XCTAssertEqual(pro.frame.midY, app.buttons["Set Up"].frame.midY, accuracy: 2)
+        capturePanel("Playground header")
+        pro.tap()
         XCTAssertTrue(waitFor(app.buttons["pro.annual"], timeout: 12))
         XCTAssertTrue(app.buttons["pro.annual"].isSelected)
+        XCTAssertTrue(app.buttons["pro.purchase"].isHittable)
         XCTAssertTrue(app.buttons["pro.restore"].exists)
         XCTAssertTrue(app.buttons["pro.purchase"].label.contains("7 days"))
         capturePanel("Pro annual")
@@ -1006,6 +1013,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
 
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(waitFor(list, timeout: 4))
+        let pro = list.buttons["setup.openPro"]
+        XCTAssertTrue(pro.isHittable)
+        XCTAssertLessThan(pro.frame.midY, list.buttons["Open Settings"].frame.midY)
+        capturePanel("Setup")
+        pro.tap()
+        XCTAssertTrue(waitFor(app.buttons["pro.done"]))
+        app.buttons["pro.done"].tap()
         XCTAssertTrue(waitFor(list.descendants(matching: .any)["setup.dictation"].firstMatch, timeout: 4))
         let versionRow = list.descendants(matching: .any)["about.version"].firstMatch
         let buildRow = list.descendants(matching: .any)["about.build"].firstMatch
@@ -1025,7 +1039,11 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertFalse(buildText.isEmpty, "Build row should display a build number")
         XCTAssertNotEqual(buildText, "Unknown")
 
-        app.buttons["Done"].tap()
+        // Scrolling the folded Duo's setup list can collapse the navigation bar.
+        let done = app.buttons["Done"]
+        if !done.exists || !done.isHittable { list.swipeDown() }
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        done.tap()
 
         let settings = app.buttons["Keyboard settings"]
         XCTAssertTrue(waitFor(settings, timeout: 8))
