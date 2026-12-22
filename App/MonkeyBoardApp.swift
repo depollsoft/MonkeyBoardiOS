@@ -684,12 +684,6 @@ private struct SetupGuide: View {
                     Label("Swipe left or right across the toolbar for one-handed mode.", systemImage: "keyboard.onehanded.right")
                     Label("Double-tap Shift for Caps Lock.", systemImage: "capslock")
                 }
-                Section("English swipe vocabulary") {
-                    Text("Adapted from Hermit Dave’s FrequencyWords, based on OpenSubtitles 2018. We filtered fragments, restored contractions and added device vocabulary.")
-                        .font(.footnote)
-                    Link("FrequencyWords", destination: URL(string: "https://github.com/hermitdave/FrequencyWords")!)
-                    Link("Vocabulary license (CC BY-SA 4.0)", destination: URL(string: "https://creativecommons.org/licenses/by-sa/4.0/")!)
-                }
                 Section("About") {
                     LabeledContent("Version") {
                         Text(appVersion.version)
@@ -709,6 +703,8 @@ private struct SetupGuide: View {
                     .accessibilityLabel("Build")
                     .accessibilityValue(appVersion.build)
                     .accessibilityIdentifier("about.build")
+                    NavigationLink("Data and Licenses") { DataCreditsView() }
+                        .accessibilityIdentifier("about.credits")
                 }
             }
             .navigationTitle("Set Up")
