@@ -94,7 +94,16 @@ private struct LicenseTextView: View {
     private var paragraphs: [String] {
         guard let url = Bundle.main.url(forResource: file, withExtension: "txt", subdirectory: "Licenses"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return text.components(separatedBy: "\n\n").filter { !$0.allSatisfy(\.isWhitespace) }
+        return text.components(separatedBy: "\n\n")
+            .map { paragraph in
+                paragraph.split(separator: "\n")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            }
+            .filter { !$0.isEmpty }
+            .enumerated()
+            // Keep the title's line breaks. Elsewhere, drop the hard wraps meant for 80 columns.
+            .map { index, lines in lines.joined(separator: index == 0 ? "\n" : " ") }
     }
 
     var body: some View {
