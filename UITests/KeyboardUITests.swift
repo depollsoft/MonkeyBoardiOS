@@ -413,9 +413,9 @@ final class KeyboardCoreUITests: XCTestCase {
 
         // On a simulator with MonkeyBoard selected, exercise the actual remote
         // view. The top of the button is transparent, above the painted icon.
-        let clipboard = app.buttons["key.clipboard"]
-        if clipboard.waitForExistence(timeout: 3) {
-            let start = clipboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
+        let emoji = app.buttons["key.emoji"]
+        if emoji.waitForExistence(timeout: 3) {
+            let start = emoji.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
             let end = start.withOffset(CGVector(dx: 90, dy: 0))
             start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
             let expand = app.buttons["key.oneHanded.expand"]
@@ -612,8 +612,8 @@ final class KeyboardFeaturesUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         capturePanel("Pro lifetime")
         app.buttons["pro.done"].tap()
-        XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
-        kb.tapKey("clipboard")
+        XCTAssertTrue(waitFor(app.buttons["key.emoji"]))
+        kb.holdKey("pasteText", duration: 0.7)
         XCTAssertTrue(waitFor(app.switches["Save copied text"]))
         app.buttons["Back to keyboard"].tap()
     }
@@ -678,15 +678,15 @@ final class KeyboardFeaturesUITests: XCTestCase {
     func testPracticeSheetsCloseHistoryAndResumeCaptureOnDismissal() {
         let kb = makeDriver()
         let app = kb.app
-        kb.tapKey("clipboard")
+        kb.holdKey("pasteText", duration: 0.7)
         app.switches["Save copied text"].tap()
         for (index, buttons) in [("Set Up", "Done"), ("openDictionary", "dictionary.done")].enumerated() {
             app.buttons[buttons.0].tap()
             app.buttons[buttons.1].tap()
-            XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
+            XCTAssertTrue(waitFor(app.buttons["key.emoji"]))
             kb.tapKey("a")
             app.buttons["Copy"].tap()
-            kb.tapKey("clipboard")
+            kb.holdKey("pasteText", duration: 0.7)
             XCTAssertTrue(waitFor(app.cells["clipboard.item.\(index)"]))
         }
         // Hiding the keyboard detaches the UIInputView; tapping the editor again must resume capture.
@@ -694,11 +694,11 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(app.buttons["Hide keyboard"]))
         app.buttons["Hide keyboard"].tap()
         kb.editor.tap()
-        XCTAssertTrue(waitFor(app.buttons["key.clipboard"]))
+        XCTAssertTrue(waitFor(app.buttons["key.emoji"]))
         kb.invalidateFrames()
         kb.tapKey("b")
         app.buttons["Copy"].tap()
-        kb.tapKey("clipboard")
+        kb.holdKey("pasteText", duration: 0.7)
         XCTAssertTrue(waitFor(app.cells["clipboard.item.2"]))
         app.switches["Save copied text"].tap()
         app.buttons["Back to keyboard"].tap()
@@ -707,7 +707,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
     func testClipboardCaptureReuseAndClear() {
         let kb = makeDriver()
         let app = kb.app
-        kb.tapKey("clipboard")
+        kb.holdKey("pasteText", duration: 0.7)
         let toggle = app.switches["Save copied text"]
         XCTAssertTrue(waitFor(toggle))
         capturePanel("clipboard-off")
@@ -717,14 +717,19 @@ final class KeyboardFeaturesUITests: XCTestCase {
             kb.typeKeys(word.map(String.init))
             app.buttons["Copy"].tap()
             app.buttons["Clear"].tap()
+            // Opening history saves the current copy. The hold must not also paste it.
+            kb.holdKey("pasteText", duration: 0.7)
+            XCTAssertTrue(waitFor(app.cells["clipboard.item.0"]))
+            app.buttons["Back to keyboard"].tap()
+            kb.assertEditor("")
         }
-        kb.tapKey("clipboard")
+        kb.holdKey("pasteText", duration: 0.7)
         let older = app.cells["clipboard.item.1"]
         XCTAssertTrue(waitFor(older))
         capturePanel("history")
         older.tap()
         kb.assertEditor("Cat")
-        kb.tapKey("clipboard")
+        kb.holdKey("pasteText", duration: 0.7)
         app.buttons["Remove clip"].firstMatch.tap()
         XCTAssertFalse(older.exists)
         app.buttons["Clear clipboard history"].tap()
@@ -1055,7 +1060,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertFalse(expand.exists)
 
         // Swipe right across the toolbar to dock one notch to the right.
-        let leftToolbar = kb.coordinate(for: "clipboard")
+        let leftToolbar = kb.coordinate(for: "emoji")
         let rightToolbar = kb.coordinate(for: "dismiss")
         leftToolbar.press(forDuration: 0.01, thenDragTo: rightToolbar, withVelocity: .fast, thenHoldForDuration: 0.02)
 
@@ -1087,7 +1092,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.assertEditor("Ab")
 
         // Swipe right across the toolbar to move one notch back to full width.
-        let dockedLeftToolbar = kb.coordinate(for: "clipboard")
+        let dockedLeftToolbar = kb.coordinate(for: "emoji")
         let dockedRightToolbar = kb.coordinate(for: "dismiss")
         dockedLeftToolbar.press(forDuration: 0.01, thenDragTo: dockedRightToolbar, withVelocity: .fast, thenHoldForDuration: 0.02)
         let expandGone = XCTNSPredicateExpectation(
@@ -1102,7 +1107,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         // Swipe left across the toolbar to dock one notch to the left, then tap expand.
         kb.coordinate(for: "dismiss").press(
             forDuration: 0.01,
-            thenDragTo: kb.coordinate(for: "clipboard"),
+            thenDragTo: kb.coordinate(for: "emoji"),
             withVelocity: .fast,
             thenHoldForDuration: 0.02
         )

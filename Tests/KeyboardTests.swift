@@ -172,9 +172,9 @@ final class ProTests: XCTestCase {
                                     userDictionary: .shared, dictation: controller, clipboard: history)
         keyboard.host = host
         keyboard.layoutIfNeeded()
-        let clipboard = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
         let voice = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .voice })
-        XCTAssertTrue(clipboard.isHidden)
+        XCTAssertNil(paste.onClipboardHistory)
         XCTAssertNil(voice.onPromptDictation)
         keyboard.startDictation(mode: .prompt)
         XCTAssertEqual(controller.mode, .verbatim)
@@ -185,7 +185,7 @@ final class ProTests: XCTestCase {
         host.hasProAccess = true
         keyboard.proAccessDidChange()
         keyboard.layoutIfNeeded()
-        XCTAssertFalse(clipboard.isHidden)
+        XCTAssertNotNil(paste.onClipboardHistory)
         XCTAssertNotNil(voice.onPromptDictation)
         keyboard.startDictation(mode: .smart)
         XCTAssertEqual(controller.mode, .smart)
@@ -193,7 +193,7 @@ final class ProTests: XCTestCase {
         keyboard.proAccessDidChange()
         XCTAssertEqual(controller.state, .idle)
         keyboard.layoutIfNeeded()
-        XCTAssertTrue(clipboard.isHidden)
+        XCTAssertNil(paste.onClipboardHistory)
     }
 
     @MainActor
@@ -285,8 +285,8 @@ final class ProTests: XCTestCase {
         keyboard.layoutIfNeeded()
         keyboard.setClipboardActive(true)
         XCTAssertNotNil(keyboard.window)
-        let button = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
-        XCTAssertTrue(button.accessibilityActivate())
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        try XCTUnwrap(paste.onClipboardHistory)()
         let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? ClipboardPanel }.first)
         let table = try XCTUnwrap(panel.subviews.compactMap { $0 as? UITableView }.first)
         XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
@@ -295,6 +295,10 @@ final class ProTests: XCTestCase {
         toggle.sendActions(for: .valueChanged)
         XCTAssertFalse(history.enabled)
         XCTAssertFalse(toggle.isEnabled)
+        let back = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Back to keyboard" })
+        back.sendActions(for: .touchUpInside)
+        keyboard.layoutIfNeeded()
+        XCTAssertNil(paste.onClipboardHistory, "Holding Paste has nothing to open once expired history is erased")
     }
     #endif
 }
@@ -3551,7 +3555,6 @@ final class TouchDisambiguationTests: XCTestCase {
             XCTAssertEqual(suggestions.count, 3, "width=\(width)")
 
             let emoji = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
-            let clipboard = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
             // Paste control fills its toolbar button bounds so outer 2pt edges never fall through to Paste help.
             XCTAssertEqual(pasteControl.frame.width, paste.bounds.width, accuracy: 0.01, "width=\(width)")
             XCTAssertEqual(pasteControl.frame.height, paste.bounds.height, accuracy: 0.01, "width=\(width)")
@@ -3571,7 +3574,6 @@ final class TouchDisambiguationTests: XCTestCase {
                 ("voice", voice, voice.frame),
                 ("settings", settings, settings.frame),
                 ("emoji", emoji, emoji.frame),
-                ("clipboard", clipboard, clipboard.frame),
                 ("dismiss", dismiss, dismiss.frame),
             ] + suggestions.enumerated().map { idx, btn in
                 ("completion.\(idx)", btn, keyboard.convert(btn.bounds, from: btn))
@@ -9671,23 +9673,21 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(field.accessibilityValue, prefix)
     }
 
-    func testEmojiAndClipboardLeaveRoomForTyping() {
+    func testEmojiLeavesRoomForTyping() {
         for width in [320.0, 375, 390, 466, 640, 669, 801, 951, 1024] {
             for tools in ToolPlacement.allCases {
                 for layer in [Layer.letters, .symbols, .more] {
                     let layout = KeyboardLayout(size: CGSize(width: width, height: 192), layer: layer,
                                                 showsGlobe: true, tools: tools, numberRow: false)
                     XCTAssertGreaterThanOrEqual(layout.suggestionFrame.width, 108)
-                    for frame in [layout.emojiFrame, layout.clipboardFrame] {
-                        XCTAssertGreaterThanOrEqual(frame.width, width >= 375 ? 44 : 32)
-                        XCTAssertFalse(frame.intersects(layout.settingsFrame))
-                        XCTAssertFalse(frame.intersects(layout.dismissFrame))
-                        XCTAssertFalse(frame.intersects(layout.suggestionFrame))
-                        for placement in layout.placements() {
-                            XCTAssertFalse(frame.intersects(placement.frame))
-                        }
+                    let frame = layout.emojiFrame
+                    XCTAssertGreaterThanOrEqual(frame.width, width >= 375 ? 44 : 32)
+                    XCTAssertFalse(frame.intersects(layout.settingsFrame))
+                    XCTAssertFalse(frame.intersects(layout.dismissFrame))
+                    XCTAssertFalse(frame.intersects(layout.suggestionFrame))
+                    for placement in layout.placements() {
+                        XCTAssertFalse(frame.intersects(placement.frame))
                     }
-                    XCTAssertFalse(layout.emojiFrame.intersects(layout.clipboardFrame))
                 }
             }
         }
@@ -9740,8 +9740,8 @@ final class KeyboardToolsTests: XCTestCase {
                                     userDictionary: .shared, clipboard: history)
         keyboard.host = host
         keyboard.layoutIfNeeded()
-        let button = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
-        XCTAssertTrue(button.accessibilityActivate())
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        try XCTUnwrap(paste.onClipboardHistory)()
         let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? ClipboardPanel }.first)
         let table = try XCTUnwrap(panel.subviews.compactMap { $0 as? UITableView }.first)
         XCTAssertTrue(table.isHidden)
@@ -9749,7 +9749,7 @@ final class KeyboardToolsTests: XCTestCase {
         host.documentIdentifier = UUID()
         keyboard.sync()
         XCTAssertNil(panel.superview)
-        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(paste.isHidden)
         XCTAssertEqual(host.beforeCursor, "")
     }
 
@@ -9767,22 +9767,22 @@ final class KeyboardToolsTests: XCTestCase {
                                     userDictionary: .shared, clipboard: history)
         keyboard.host = host
         keyboard.layoutIfNeeded()
-        let button = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.clipboard" })
-        XCTAssertTrue(button.accessibilityActivate())
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        try XCTUnwrap(paste.onClipboardHistory)()
         let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? ClipboardPanel }.first)
         let table = try XCTUnwrap(panel.subviews.compactMap { $0 as? UITableView }.first)
         XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
         host.contentType = .oneTimeCode
         keyboard.sync(cursorMoved: true)
         XCTAssertNil(panel.superview)
-        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(paste.isHidden)
         XCTAssertEqual(try history.clips(), ["private clip"])
     }
 
     #if !targetEnvironment(macCatalyst)
     // Use an isolated pasteboard and a real window. The Catalyst runner has no application.
     @MainActor
-    func testClipboardRefreshesOnEligibilityAndDocumentChangesOnly() throws {
+    func testClipboardIsReadOnlyWhenHistoryOpens() throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         let history = ClipboardHistory(url: url)
@@ -9792,29 +9792,69 @@ final class KeyboardToolsTests: XCTestCase {
         let host = MockKeyboardHost()
         host.isPreview = false
         host.documentIdentifier = UUID()
-        host.contentType = .oneTimeCode
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
         var checks = 0
         let keyboard = KeyboardView(frame: window.bounds, userDictionary: .shared, clipboard: history,
                                     pasteboard: { checks += 1; return board })
         keyboard.host = host
         window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
         board.string = "latest copy"
         keyboard.setClipboardActive(true)
-        keyboard.sync()
-        XCTAssertEqual(checks, 0)
-        XCTAssertTrue(try history.clips().isEmpty)
-
-        host.contentType = nil
-        keyboard.sync()
-        XCTAssertEqual(try history.clips(), ["latest copy"])
+        NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: board)
         keyboard.sync(cursorMoved: true)
-        XCTAssertEqual(checks, 1, "Ordinary typing and cursor movement should not check the pasteboard")
-        try history.clear()
         host.documentIdentifier = UUID()
         keyboard.sync(cursorMoved: true)
-        XCTAssertEqual(checks, 2)
+        keyboard.proAccessDidChange()
+        keyboard.setClipboardActive(false)
+        keyboard.setClipboardActive(true)
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(checks, 0, "Appearing, typing, switching fields and new copies must not touch the pasteboard")
+        XCTAssertTrue(try history.clips().isEmpty)
+
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let open = try XCTUnwrap(paste.onClipboardHistory)
+        open()
+        XCTAssertEqual(try history.clips(), ["latest copy"])
+        try history.clear()
+        open()
         XCTAssertTrue(try history.clips().isEmpty, "The same change count must not restore a cleared clip")
+
+        host.contentType = .oneTimeCode
+        board.string = "secret"
+        checks = 0
+        open()
+        XCTAssertEqual(checks, 0, "Sensitive fields must not read the pasteboard")
+    }
+
+    @MainActor
+    func testPastedTextJoinsHistory() async throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let history = ClipboardHistory(url: url)
+        try history.setEnabled(true)
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        board.string = "pasted"
+        let host = MockKeyboardHost()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        let keyboard = KeyboardView(frame: window.bounds, userDictionary: .shared, clipboard: history,
+                                    pasteboard: { board })
+        keyboard.host = host
+        window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+        keyboard.setClipboardActive(true)
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let begin = try XCTUnwrap(paste.onPasteBegan)
+        let recorded = expectation(description: "Paste recorded")
+        paste.onPasteBegan = {
+            let record = begin()
+            return { record?($0); recorded.fulfill() }
+        }
+        paste.paste(itemProviders: [NSItemProvider(object: "pasted" as NSString)])
+        await fulfillment(of: [recorded], timeout: 3)
+        XCTAssertEqual(host.beforeCursor, "pasted")
+        XCTAssertEqual(try history.clips(), ["pasted"])
     }
 
     @MainActor
@@ -9845,7 +9885,8 @@ final class KeyboardToolsTests: XCTestCase {
         let delivered = expectation(description: "Paste delivered")
         paste.onPaste = { value in
             deliver(value)
-            delivered.fulfill()
+            // Recording history follows delivery in the same main-actor turn.
+            Task { @MainActor in delivered.fulfill() }
         }
         paste.paste(itemProviders: [NSItemProvider(object: text as NSString)])
         // The provider already has the text. Clear the board before its main-actor callback runs.
@@ -9869,18 +9910,27 @@ final class KeyboardToolsTests: XCTestCase {
                                     pasteboard: { board })
         keyboard.host = host
         window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+        let paste = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .paste })
+        let open = try XCTUnwrap(paste.onClipboardHistory)
+        func coverWithSheet(copying text: String?) {
+            keyboard.setClipboardActive(false, coveredBySheet: true)
+            if let text { board.string = text }
+            keyboard.setClipboardActive(true, coveredBySheet: true)
+            keyboard.setClipboardActive(false)
+            keyboard.setClipboardActive(true)
+        }
         keyboard.setClipboardActive(true)
-        keyboard.setClipboardActive(false, coveredBySheet: true)
-        board.string = "sheet only"
-        keyboard.setClipboardActive(true, coveredBySheet: true)
-        NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: board)
-        XCTAssertTrue(try history.clips().isEmpty)
-        keyboard.setClipboardActive(false)
-        keyboard.setClipboardActive(true)
-        XCTAssertTrue(try history.clips().isEmpty)
+        board.string = "before sheet"
+        coverWithSheet(copying: nil)
+        open()
+        XCTAssertEqual(try history.clips(), ["before sheet"], "A sheet that copies nothing must not hide an earlier copy")
+        coverWithSheet(copying: "sheet only")
+        open()
+        XCTAssertEqual(try history.clips(), ["before sheet"])
         board.string = "new copy"
         NotificationCenter.default.post(name: UIPasteboard.changedNotification, object: board)
-        XCTAssertEqual(try history.clips(), ["new copy"])
+        XCTAssertEqual(try history.clips(), ["new copy", "before sheet"], "An open panel shows new copies")
     }
     #endif
 
@@ -10393,7 +10443,6 @@ final class KeyboardToolsTests: XCTestCase {
 
                         let toolbarFrames = [
                             layout.settingsFrame,
-                            layout.clipboardFrame,
                             layout.emojiFrame,
                             layout.suggestionFrame,
                             layout.dismissFrame

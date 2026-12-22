@@ -115,7 +115,6 @@ struct KeyboardLayout {
     var bottomPadding: CGFloat = 0
     var emojiSearch = false
     var oneHanded: KeyboardPreferences.OneHanded = .off
-    var showsHistory = true
     var wide: Bool { size.width >= 640 }
     var activeOneHanded: KeyboardPreferences.OneHanded { size.width >= 300 ? oneHanded : .off }
     var split: Bool { wide && splitEnabled && activeOneHanded == .off }
@@ -209,15 +208,12 @@ struct KeyboardLayout {
         let offset: CGFloat = usesToolbarTools ? (usesWideToolbar ? (width + toolbarSpacing) * 2 : pasteWidth) : 0
         return CGRect(x: contentFrame.minX + toolbarInset + offset, y: toolbarTop, width: width, height: toolbarHeight)
     }
-    var clipboardFrame: CGRect {
-        // Give both new tools 44 points unless a very narrow screen needs
-        // that space for three suggestions and the system Paste control.
-        let available = dismissFrame.minX - settingsFrame.maxX - (usesToolbarTools && !usesWideToolbar ? toolbarButtonWidth : 0)
-        let width = min(44, max(32, floor((available - 108) / 2)))
-        return CGRect(x: settingsFrame.maxX + toolbarSpacing, y: toolbarTop, width: width, height: toolbarHeight)
-    }
     var emojiFrame: CGRect {
-        showsHistory ? clipboardFrame.offsetBy(dx: clipboardFrame.width + toolbarSpacing, dy: 0) : clipboardFrame
+        // Give Emoji 44 points unless a very narrow screen needs that
+        // space for three suggestions and the system Paste control.
+        let available = dismissFrame.minX - settingsFrame.maxX - (usesToolbarTools && !usesWideToolbar ? toolbarButtonWidth : 0)
+        let width = min(44, max(32, floor(available - 108)))
+        return CGRect(x: settingsFrame.maxX + toolbarSpacing, y: toolbarTop, width: width, height: toolbarHeight)
     }
     var dismissFrame: CGRect {
         let width = toolbarButtonWidth

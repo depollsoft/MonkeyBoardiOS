@@ -115,9 +115,9 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
             if let unavailable {
                 message.text = unavailable
             } else if history.enabled {
-                message.text = "Copy text to save it here. Tap a clip to paste it.\nTurning off history clears all clips."
+                message.text = "Text is saved when you tap Paste or open this panel. Tap a clip to paste it.\nTurning off history clears all clips."
             } else {
-                message.text = "Save the last 20 clips on this device, starting with the current clipboard. iOS may ask for paste access. Turning history off deletes all clips."
+                message.text = "Save up to 20 clips on this device, starting with the current clipboard. New copies are added when you tap Paste or open this panel. iOS may ask for paste access. Turning history off deletes all clips."
             }
         } catch {
             clips = []
