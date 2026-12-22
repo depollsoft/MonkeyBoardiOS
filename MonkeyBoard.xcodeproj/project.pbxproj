@@ -133,6 +133,7 @@
 		AACC00110022003300440004 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440001 /* ProAccess.swift */; };
 		AACC00110022003300440006 /* ProStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440005 /* ProStore.swift */; };
 		AACC00110022003300440009 /* ProView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440008 /* ProView.swift */; };
+		DACC00110022003300440002 /* DataCreditsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DACC00110022003300440001 /* DataCreditsView.swift */; };
 		AACC00110022003300440012 /* MonkeyBoard.storekit in Resources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440010 /* MonkeyBoard.storekit */; };
 /* End PBXBuildFile section */
 
@@ -225,6 +226,7 @@
 		AACC00110022003300440001 /* ProAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProAccess.swift; sourceTree = "<group>"; };
 		AACC00110022003300440005 /* ProStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProStore.swift; sourceTree = "<group>"; };
 		AACC00110022003300440008 /* ProView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProView.swift; sourceTree = "<group>"; };
+		DACC00110022003300440001 /* DataCreditsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataCreditsView.swift; sourceTree = "<group>"; };
 		AACC00110022003300440010 /* MonkeyBoard.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = MonkeyBoard.storekit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -331,6 +333,7 @@
 				7B00F0040000000000000001 /* ThemeBrowserView.swift */,
 				7B00F0060000000000000001 /* KeyboardThemeIntents.swift */,
 				AACC00110022003300440008 /* ProView.swift */,
+				DACC00110022003300440001 /* DataCreditsView.swift */,
 				AACC00110022003300440005 /* ProStore.swift */,
 				8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */,
 				D1C7F0050000000000000001 /* Info.plist */,
@@ -561,6 +564,7 @@
 			files = (
 				AACC00110022003300440006 /* ProStore.swift in Sources */,
 				AACC00110022003300440009 /* ProView.swift in Sources */,
+				DACC00110022003300440002 /* DataCreditsView.swift in Sources */,
 				D7FC3F38B85BE042D36C5E88 /* MonkeyBoardApp.swift in Sources */,
 				7B0000040000000000000001 /* ThemeBrowserView.swift in Sources */,
 				7B0000060000000000000001 /* KeyboardThemeIntents.swift in Sources */,

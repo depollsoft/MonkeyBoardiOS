@@ -1057,6 +1057,16 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertFalse(buildText.isEmpty, "Build row should display a build number")
         XCTAssertNotEqual(buildText, "Unknown")
 
+        let credits = list.buttons["about.credits"]
+        if !credits.exists || !credits.isHittable { list.swipeUp() }
+        XCTAssertTrue(credits.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        credits.tap()
+        let creditsBar = app.navigationBars["Data and Licenses"]
+        XCTAssertTrue(waitFor(creditsBar))
+        capturePanel("Data credits")
+        creditsBar.buttons.firstMatch.tap()
+        XCTAssertTrue(waitFor(credits))
+
         // Scrolling the folded Duo's setup list can collapse the navigation bar.
         let done = app.buttons["Done"]
         if !done.exists || !done.isHittable { list.swipeDown() }
