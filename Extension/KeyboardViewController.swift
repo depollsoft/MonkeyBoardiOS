@@ -5,6 +5,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private var height: NSLayoutConstraint?
     private var hasAppeared = false
     private var sizedDocumentID: UUID?
+    private var remeasureOffset: CGFloat = 0
+    private var remeasureTask: Task<Void, Never>?
     private var access: ProAccess?
     private var expirationTask: Task<Void, Never>?
 
@@ -86,6 +88,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         hasAppeared = true
+        remeasureInHost()
         keyboard.showsGlobe = needsInputModeSwitchKey
         keyboard.setClipboardActive(true)
     }
@@ -117,6 +120,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        remeasureTask?.cancel()
+        remeasureTask = nil
         cachedConversation = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelActiveTouches()
@@ -142,19 +147,40 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
     }
 
-    // A keyboard or field switch can leave the old panel measurement in place
-    // even when our own height constraint hasn't changed.
     private func refreshInputSize(for documentID: UUID?) {
         sizedDocumentID = documentID
         applyKeyboardSize(keyboard.preferences)
-        inputView?.invalidateIntrinsicContentSize()
+        if hasAppeared {
+            remeasureInHost()
+        }
+    }
+
+    // After a keyboard or field switch the host app can hide Apple's prediction
+    // bar but keep its 44 points reserved, leaving a blank band above our view.
+    // The host only rebuilds that layout when our height really changes:
+    // invalidating an unchanged size never leaves this process. Grow by one
+    // pixel once the switch settles, then return to the exact height. The second
+    // change also catches a slower handoff.
+    private func remeasureInHost() {
+        remeasureTask?.cancel()
+        let pixel = 1 / max(1, traitCollection.displayScale)
+        // An interrupted pass may have left us one pixel tall already.
+        let grown = remeasureOffset == pixel ? 2 * pixel : pixel
+        remeasureTask = Task { [weak self] in
+            for (delay, offset) in [(100, grown), (900, 0)] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                remeasureOffset = offset
+                applyKeyboardSize(keyboard.preferences)
+            }
+        }
     }
 
     private func targetHeight(_ preferences: KeyboardPreferences) -> CGFloat {
         KeyboardLayout.preferredHeight(
             width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact,
             height: preferences.height, numberRow: preferences.numbers
-        )
+        ) + remeasureOffset
     }
 
     func applyKeyboardSize(_ preferences: KeyboardPreferences) {
