@@ -1,5 +1,18 @@
 import Foundation
 
+extension Data.WritingOptions {
+    /// For caches of what the person typed or copied: unreadable while the device is locked.
+    /// Only unit tests run in Mac Catalyst, where macOS refuses to create such files while the
+    /// screen is locked, so tests there use the default protection.
+    static var protectedCache: Data.WritingOptions {
+        #if targetEnvironment(macCatalyst)
+        .atomic
+        #else
+        [.atomic, .completeFileProtection]
+        #endif
+    }
+}
+
 /// A local, non-backed-up file exists only while history is on. Deleting it
 /// erases all clips. A system cache purge also returns history to off.
 struct ClipboardHistory {
@@ -87,6 +100,6 @@ struct ClipboardHistory {
     }
 
     private func write(_ state: State) throws {
-        try JSONEncoder().encode(state).write(to: url, options: [.atomic, .completeFileProtection])
+        try JSONEncoder().encode(state).write(to: url, options: .protectedCache)
     }
 }

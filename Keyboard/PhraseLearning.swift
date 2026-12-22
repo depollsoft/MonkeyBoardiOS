@@ -89,7 +89,7 @@ final class PhraseLearning {
         }
 
         func write(to url: URL) throws {
-            try PropertyListEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
+            try PropertyListEncoder().encode(self).write(to: url, options: .protectedCache)
         }
     }
 
