@@ -1166,6 +1166,16 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expandGoneAgain], timeout: 4), .completed)
     }
 
+    /// The theme grids are lazy, so a card below the fold may not exist until it scrolls near the screen.
+    private func scrollToThemeCard(_ card: XCUIElement) {
+        let sheet = XCUIApplication().scrollViews.containing(.button, identifier: "themes.slot.light").firstMatch
+        for _ in 0..<4 where !card.exists || !card.isHittable {
+            let start = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            let end = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.05)
+        }
+    }
+
     func testThemeBrowserAndKeyboardSettingsThemes() throws {
         let session = try makeStoreSession()
         defer { session.clearTransactions() }
@@ -1203,16 +1213,19 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(lightFilter, timeout: 4))
         XCTAssertTrue(lightFilter.isSelected)
         let monkeyLightCard = app.buttons["themes.card.monkey-light"]
+        scrollToThemeCard(monkeyLightCard)
         XCTAssertTrue(waitFor(monkeyLightCard, timeout: 4))
         XCTAssertFalse(app.buttons["themes.card.iterm2-dracula"].exists)
         monkeyLightCard.tap()
         XCTAssertTrue(monkeyLightCard.isSelected)
 
+        for _ in 0..<4 where !darkSlot.isHittable { app.swipeDown(velocity: .slow) }
         darkSlot.tap()
         let darkFilter = app.buttons["themes.filter.dark"]
         XCTAssertTrue(waitFor(darkFilter, timeout: 4))
         XCTAssertTrue(darkFilter.isSelected)
         let draculaCard = app.buttons["themes.card.iterm2-dracula"]
+        scrollToThemeCard(draculaCard)
         XCTAssertTrue(waitFor(draculaCard, timeout: 4))
         XCTAssertFalse(app.buttons["themes.card.monkey-light"].exists)
         draculaCard.tap()

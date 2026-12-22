@@ -351,7 +351,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let fg = theme.foreground.opaque
         let rawAccent = theme.resolvedAccent
 
-        // Pure-white light themes (such as GitHub Light and Night Owlish Light) need a
+        // Pure-white light themes (such as GitHub Light) need a
         // slightly recessed canvas so crisp white keycaps stay clearly separated from the tray.
         let canvas: RGBColor
         let keyCap: RGBColor
@@ -640,7 +640,7 @@ struct KeyboardAppearance: Equatable, Hashable, Sendable {
     }
 }
 
-/// Curated built-in theme pack matching MonkeySSH's built-in palette set
+/// Curated built-in theme pack based on MonkeySSH's, limited to palettes we can redistribute
 /// (signature Monkey Dark/Light plus popular themes from iTerm2-Color-Schemes).
 enum ColorThemes {
     static let systemThemeID = ""
@@ -656,7 +656,6 @@ enum ColorThemes {
         solarizedDark,
         nord,
         atomOneDark,
-        monokaiPro,
         ayu,
         nightOwl,
         githubDarkDefault
@@ -672,7 +671,6 @@ enum ColorThemes {
         nordLight,
         atomOneLight,
         ayuLight,
-        nightOwlishLight,
         blulocoLight
     ]
 
@@ -693,12 +691,10 @@ enum ColorThemes {
         "city-lights": "iterm2-tokyonight-night",
         "velvet": "iterm2-catppuccin-mocha",
         "ember": "iterm2-gruvbox-dark",
-        "vivid": "iterm2-monokai-pro",
         "golden-dark": "iterm2-ayu",
         "charcoal": "iterm2-atom-one-dark",
         "twilight": "iterm2-tokyonight-night",
         "ink-wash": "iterm2-ayu",
-        "retrowave": "iterm2-monokai-pro",
         "hacker": "iterm2-night-owl",
         "neon-punk": "iterm2-night-owl",
         "ocean-dark": "iterm2-iterm2-solarized-dark",
@@ -709,8 +705,7 @@ enum ColorThemes {
         "rose-milk": "iterm2-catppuccin-latte",
         "wheat": "iterm2-gruvbox-light",
         "sunrise": "iterm2-ayu-light",
-        "paper": "iterm2-atom-one-light",
-        "mint-green": "iterm2-night-owlish-light"
+        "paper": "iterm2-atom-one-light"
     ]
 
     static func resolveThemeID(_ id: String) -> String {
@@ -959,32 +954,6 @@ enum ColorThemes {
         brightMagenta: RGBColor(argb: 0xFFC678DD),
         brightCyan: RGBColor(argb: 0xFF56B6C2),
         brightWhite: RGBColor(argb: 0xFFABB2BF)
-    )
-
-    static let monokaiPro = ColorThemeData(
-        id: "iterm2-monokai-pro",
-        name: "Monokai Pro",
-        isDark: true,
-        foreground: RGBColor(argb: 0xFFFCFCFA),
-        background: RGBColor(argb: 0xFF2D2A2E),
-        cursor: RGBColor(argb: 0xFFC1C0C0),
-        selection: RGBColor(argb: 0xFF5B595C),
-        black: RGBColor(argb: 0xFF2D2A2E),
-        red: RGBColor(argb: 0xFFFF6188),
-        green: RGBColor(argb: 0xFFA9DC76),
-        yellow: RGBColor(argb: 0xFFFFD866),
-        blue: RGBColor(argb: 0xFFFC9867),
-        magenta: RGBColor(argb: 0xFFAB9DF2),
-        cyan: RGBColor(argb: 0xFF78DCE8),
-        white: RGBColor(argb: 0xFFFCFCFA),
-        brightBlack: RGBColor(argb: 0xFF727072),
-        brightRed: RGBColor(argb: 0xFFFF6188),
-        brightGreen: RGBColor(argb: 0xFFA9DC76),
-        brightYellow: RGBColor(argb: 0xFFFFD866),
-        brightBlue: RGBColor(argb: 0xFFFC9867),
-        brightMagenta: RGBColor(argb: 0xFFAB9DF2),
-        brightCyan: RGBColor(argb: 0xFF78DCE8),
-        brightWhite: RGBColor(argb: 0xFFFCFCFA)
     )
 
     static let ayu = ColorThemeData(
@@ -1271,32 +1240,6 @@ enum ColorThemes {
         brightMagenta: RGBColor(argb: 0xFFA37ACC),
         brightCyan: RGBColor(argb: 0xFF4CBF99),
         brightWhite: RGBColor(argb: 0xFFD1D1D1)
-    )
-
-    static let nightOwlishLight = ColorThemeData(
-        id: "iterm2-night-owlish-light",
-        name: "Night Owlish Light",
-        isDark: false,
-        foreground: RGBColor(argb: 0xFF403F53),
-        background: RGBColor(argb: 0xFFFFFFFF),
-        cursor: RGBColor(argb: 0xFF403F53),
-        selection: RGBColor(argb: 0xFFF2F2F2),
-        black: RGBColor(argb: 0xFF011627),
-        red: RGBColor(argb: 0xFFD3423E),
-        green: RGBColor(argb: 0xFF2AA298),
-        yellow: RGBColor(argb: 0xFFDAAA01),
-        blue: RGBColor(argb: 0xFF4876D6),
-        magenta: RGBColor(argb: 0xFF403F53),
-        cyan: RGBColor(argb: 0xFF08916A),
-        white: RGBColor(argb: 0xFF7A8181),
-        brightBlack: RGBColor(argb: 0xFF7A8181),
-        brightRed: RGBColor(argb: 0xFFF76E6E),
-        brightGreen: RGBColor(argb: 0xFF49D0C5),
-        brightYellow: RGBColor(argb: 0xFFDAC26B),
-        brightBlue: RGBColor(argb: 0xFF5CA7E4),
-        brightMagenta: RGBColor(argb: 0xFF697098),
-        brightCyan: RGBColor(argb: 0xFF00C990),
-        brightWhite: RGBColor(argb: 0xFF989FB1)
     )
 
     static let blulocoLight = ColorThemeData(
