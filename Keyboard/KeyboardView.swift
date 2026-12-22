@@ -2626,8 +2626,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if current != before { _ = try? clipboard.capture(changeCount: current) { nil } }
     }
 
-    private static func isConcealed(_ board: UIPasteboard) -> Bool {
-        board.types.contains("org.nspasteboard.ConcealedType")
+    /// Paste joins text from every item, and `types` covers only the first.
+    static func isConcealed(_ board: UIPasteboard) -> Bool {
+        board.types(forItemSet: nil)?.contains { $0.contains("org.nspasteboard.ConcealedType") } == true
     }
 
     private func closeTool(returningTo button: @autoclosure () -> UIView?) {

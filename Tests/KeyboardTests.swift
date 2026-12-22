@@ -9854,6 +9854,17 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     @MainActor
+    func testConcealedMarkerIsFoundOnAnyItem() {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let plain: [String: Any] = ["public.utf8-plain-text": "plain"]
+        board.items = [plain, plain]
+        XCTAssertFalse(KeyboardView.isConcealed(board))
+        board.items = [plain, ["public.utf8-plain-text": "secret", "org.nspasteboard.ConcealedType": Data()]]
+        XCTAssertTrue(KeyboardView.isConcealed(board))
+    }
+
+    @MainActor
     func testPastedTextJoinsHistory() async throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
