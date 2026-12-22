@@ -12544,15 +12544,10 @@ final class ThemePackTests: XCTestCase {
     }
 
     @MainActor
-    func testKeyboardViewControllerAllowsOnlySettingsAndThemeBrowserURLs() throws {
+    func testKeyboardViewControllerAllowsOnlySettingsURL() throws {
         XCTAssertTrue(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: UIApplication.openSettingsURLString))))
-        XCTAssertTrue(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes"))))
-        XCTAssertTrue(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "MONKEYBOARD://THEMES/"))))
+        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes"))))
         XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "https://example.com"))))
-        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://settings"))))
-        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes/extra"))))
-        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes?slot=dark"))))
-        XCTAssertFalse(KeyboardViewController.isAllowedURL(try XCTUnwrap(URL(string: "monkeyboard://themes#top"))))
     }
 
     @MainActor
@@ -12652,7 +12647,8 @@ final class ThemePackTests: XCTestCase {
         let proTabs = try XCTUnwrap(settingsTabs(in: proSettings))
         XCTAssertEqual(proTabs.numberOfSegments, 4)
         XCTAssertEqual(proTabs.titleForSegment(at: 3), "Themes")
-        XCTAssertNotNil(proSettings.onOpenThemeBrowser)
+        // The installed keyboard must not offer to open the companion app, even with Full Access.
+        XCTAssertNil(proSettings.onOpenThemeBrowser)
         proTabs.selectedSegmentIndex = 3
         proTabs.sendActions(for: .valueChanged)
 
@@ -12665,10 +12661,15 @@ final class ThemePackTests: XCTestCase {
         XCTAssertEqual(keyboard.preferences.lightThemeID, ColorThemes.monkeyLight.id)
         XCTAssertEqual(keyboard.preferences.darkThemeID, ColorThemes.dracula.id)
 
-        // Deep link from extension is also blocked when Pro is inactive.
-        let controller = KeyboardViewController()
-        XCTAssertFalse(controller.hasProAccess)
-        XCTAssertFalse(controller.openURL(try XCTUnwrap(URL(string: "monkeyboard://themes"))))
+        // The companion app opens its own theme browser from the same settings page.
+        host.isPreview = true
+        host.hasProAccess = true
+        var opened = 0
+        keyboard.onOpenThemeBrowser = { opened += 1 }
+        keyboard.showSettings()
+        let previewSettings = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+        try XCTUnwrap(previewSettings.onOpenThemeBrowser)()
+        XCTAssertEqual(opened, 1)
     }
 
     @MainActor
