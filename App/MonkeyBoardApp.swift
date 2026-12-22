@@ -118,6 +118,7 @@ private struct Playground: View {
     @State private var pendingSheet: ActiveSheet?
     @State private var presentedSheet: ActiveSheet?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
@@ -136,7 +137,7 @@ private struct Playground: View {
                 VStack(alignment: .leading, spacing: 0) {
                     SampleEditor(document: sample)
                         .padding(.bottom, 10)
-                    if !compact {
+                    if !compact && !dynamicTypeSize.isAccessibilitySize {
                         Divider()
                         HStack(spacing: 10) {
                             Image(systemName: "hand.tap")
@@ -219,12 +220,7 @@ private struct Playground: View {
         if wide || compact {
             HStack(spacing: 10) {
                 brandMark
-                Text("MonkeyBoard")
-                    .font(wide ? .title.bold() : .title3.bold())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .accessibilityAddTraits(.isHeader)
-                    .layoutPriority(1)
+                headerTitle(wide ? .title : .title3)
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     Button("Themes", systemImage: "paintpalette") {
@@ -266,12 +262,7 @@ private struct Playground: View {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     brandMark
-                    Text("MonkeyBoard")
-                        .font(.title2.bold())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .accessibilityAddTraits(.isHeader)
-                        .layoutPriority(1)
+                    headerTitle(.title2)
                     Spacer(minLength: 0)
                     headerActions
                 }
@@ -319,13 +310,26 @@ private struct Playground: View {
         }
     }
 
+    @ViewBuilder
+    private func headerTitle(_ font: Font) -> some View {
+        if !dynamicTypeSize.isAccessibilitySize {
+            Text("MonkeyBoard")
+                .font(font.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
     private var brandMark: some View {
         ZStack(alignment: .topLeading) {
             Image("Mark")
                 .resizable()
                 .frame(width: 42, height: 42)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-                .accessibilityHidden(true)
+                .accessibilityLabel("MonkeyBoard")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHidden(!dynamicTypeSize.isAccessibilitySize)
             if UITestSupport.isEnabled {
                 KeyFrameProbe(document: sample)
                     .frame(width: 2, height: 2)
@@ -357,7 +361,9 @@ private struct Playground: View {
                 .buttonStyle(.bordered)
         }
         .font(.headline)
-        .fixedSize()
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .layoutPriority(1)
         .buttonBorderShape(.capsule)
     }
 
@@ -372,8 +378,10 @@ private struct Playground: View {
             HStack(spacing: 5) {
                 Image(systemName: systemImage)
                     .foregroundStyle(activeTint)
-                Text(title)
-                    .foregroundStyle(.primary)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                }
             }
             .font(.subheadline.weight(.medium))
             .lineLimit(1)

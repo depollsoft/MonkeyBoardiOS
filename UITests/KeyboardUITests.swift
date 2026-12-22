@@ -551,6 +551,24 @@ final class KeyboardFeaturesUITests: XCTestCase {
         return session
     }
 
+    func testProAndSetupFitAtLargestAccessibilitySize() {
+        let app = XCUIApplication()
+        app.launchArguments = SharedAppSession.defaultLaunchArguments + [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let pro = app.buttons["openPro"]
+        XCTAssertTrue(waitFor(pro, timeout: 12))
+        let setup = app.buttons["Set Up"]
+        capturePanel("Large text header")
+        for button in [pro, setup] {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(button.frame), button.label)
+        }
+        XCTAssertLessThanOrEqual(pro.frame.maxX, setup.frame.minX)
+    }
+
     func testProAnnualTrialAndRestore() throws {
         let session = try makeStoreSession()
         defer { session.clearTransactions() }
