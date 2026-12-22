@@ -4313,6 +4313,110 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "to")
     }
 
+    func testSwipeTrailStrokeAgesPointsFromWhenTheyArrived() {
+        let line = (0...4).map { CGPoint(x: CGFloat($0) * 10, y: 0) }
+        var stroke = SwipeTrailStroke()
+        stroke.update(Array(line[...1]), at: 1)
+        stroke.update(Array(line[...3]), at: 2)
+        XCTAssertEqual(stroke.samples.map(\.time), [1, 1, 2, 2])
+        // The faded end moves smoothly between points.
+        func span(after cutoff: TimeInterval) -> [CGFloat]? {
+            SwipeTrailStroke.path(of: stroke.curve, after: cutoff).map { [$0.boundingBox.minX, $0.boundingBox.maxX] }
+        }
+        XCTAssertEqual(span(after: 1.5), [15, 30])
+        XCTAssertEqual(try XCTUnwrap(span(after: 1.25)?.first), 10, accuracy: 0.001)
+        XCTAssertEqual(span(after: 0), [0, 30])
+        XCTAssertNil(span(after: 2))
+
+        // A batch that doubles back keeps its loop, and only the new points are fresh.
+        stroke.update(Array(line[...3]) + [line[4], line[3], line[2]], at: 3)
+        XCTAssertEqual(stroke.samples.map(\.point), Array(line[...3]) + [line[4], line[3], line[2]])
+        XCTAssertEqual(stroke.samples.map(\.time), [1, 1, 2, 2, 3, 3, 3])
+
+        // Keys thin long strokes, which can drop the latest point. Old points stay old after a rest.
+        var long = (0..<512).map { CGPoint(x: CGFloat($0) * 3, y: 0) }
+        stroke = SwipeTrailStroke()
+        stroke.update(Array(long[..<500]), at: 1)
+        stroke.update(long, at: 2)
+        long = stride(from: 0, to: 512, by: 2).map { long[$0] } + [CGPoint(x: 0, y: 40)]
+        stroke.update(long, at: 9)
+        XCTAssertEqual(stroke.samples.map(\.point), long)
+        XCTAssertEqual(stroke.samples.filter { $0.time == 9 }.map(\.point), [CGPoint(x: 0, y: 40)])
+        XCTAssertEqual(stroke.samples[249].time, 1)
+        XCTAssertEqual(stroke.samples[250].time, 2)
+
+        // One batch can cross the thinning limit partway through.
+        stroke = SwipeTrailStroke()
+        stroke.update(Array(long[..<101]), at: 1)
+        let thinned = stride(from: 0, to: 120, by: 2).map { long[$0] } + [long[130]]
+        stroke.update(thinned, at: 2)
+        XCTAssertEqual(stroke.samples.map(\.point), thinned)
+        XCTAssertEqual(stroke.samples.filter { $0.time == 1 }.count, 51)
+
+        // Another stroke never joins onto the old one.
+        stroke.update([CGPoint(x: 5, y: 50)], at: 10)
+        XCTAssertEqual(stroke.samples.map(\.point), [CGPoint(x: 5, y: 50)])
+    }
+
+    @MainActor
+    func testSwipeTrailFadesBehindFinger() throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled, "Reduce Motion keeps the whole trail")
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+        let trail = SwipeTrail()
+        let source = ObjectIdentifier(view)
+        let points = (0...18).map { CGPoint(x: 10 + CGFloat($0) * 10, y: 20) }
+        // Stroke for 0.9 s so the start is already older than the trail's lifetime.
+        let start = CACurrentMediaTime()
+        for index in points.indices {
+            trail.draw(Array(points[...index]), for: source, over: view, at: start + Double(index) * 0.05)
+        }
+
+        func alpha(atX x: Int) -> CGFloat {
+            var pixels = [UInt8](repeating: 0, count: 200 * 40 * 4)
+            let context = CGContext(data: &pixels, width: 200, height: 40, bitsPerComponent: 8, bytesPerRow: 800,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            view.layer.render(in: context)
+            return CGFloat(pixels[20 * 800 + x * 4 + 3]) / 255
+        }
+        XCTAssertEqual(alpha(atX: 188), 0.78, accuracy: 0.02)
+        XCTAssertEqual(alpha(atX: 20), 0)
+        let fading = [170, 150, 130, 110, 90].map(alpha)
+        XCTAssertEqual(fading, fading.sorted(by: >))
+        XCTAssertGreaterThan(fading[0], fading[4] + 0.3)
+        XCTAssertGreaterThan(fading[4], 0)
+
+        // A resting finger's trail keeps fading, then returns when it moves again.
+        XCTAssertFalse(trail.render(at: start + 0.9 + SwipeTrail.lifetime))
+        XCTAssertEqual(alpha(atX: 188), 0)
+        trail.draw(points + [CGPoint(x: 195, y: 20)], for: source, over: view, at: start + 3)
+        XCTAssertGreaterThan(alpha(atX: 194), 0.7)
+        XCTAssertEqual(alpha(atX: 150), 0)
+        trail.clear(animated: false)
+        XCTAssertEqual(alpha(atX: 194), 0)
+    }
+
+    func testSwipeTrailTrimmingStaysOnTheFullCurve() throws {
+        // Sparse points with sharp corners, where smoothing each trimmed piece alone would drift.
+        let corners = [CGPoint(x: 10, y: 10), CGPoint(x: 70, y: 110), CGPoint(x: 130, y: 10),
+                       CGPoint(x: 190, y: 110), CGPoint(x: 100, y: 60)]
+        var stroke = SwipeTrailStroke()
+        for index in corners.indices { stroke.update(Array(corners[...index]), at: Double(index)) }
+        let full = try XCTUnwrap(SwipeTrailStroke.path(of: stroke.curve, after: -1))
+        let allowed = full.copy(strokingWithWidth: 1, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        for step in 0..<40 {
+            let path = try XCTUnwrap(SwipeTrailStroke.path(of: stroke.curve, after: Double(step) / 10))
+            XCTAssertEqual(path.currentPoint, corners.last)
+            // Fine dashes put points all along the trimmed curve.
+            path.copy(dashingWithPhase: 0, lengths: [2, 2]).applyWithBlock { element in
+                let type = element.pointee.type
+                guard type == .moveToPoint || type == .addQuadCurveToPoint || type == .addCurveToPoint else { return }
+                let point = element.pointee.points[type == .moveToPoint ? 0 : type == .addQuadCurveToPoint ? 1 : 2]
+                XCTAssertTrue(allowed.contains(point), "\(point) left the curve at step \(step)")
+            }
+        }
+    }
+
     /// Reproduces a swipe whose lift never reaches the keyboard, then types on other keys.
     @MainActor
     func testLostSwipeTouchDoesNotBlockOtherKeys() throws {
@@ -4336,7 +4440,7 @@ final class TouchDisambiguationTests: XCTestCase {
         }
         func trailVisible(_ keyboard: KeyboardView) -> Bool {
             keyboard.layer.sublayers?.contains {
-                ($0 as? CAShapeLayer)?.lineWidth == 6 && $0.opacity > 0
+                $0.name == "swipeTrail" && $0.opacity > 0
             } ?? false
         }
         func send(_ touch: StubTouch, _ phase: UITouch.Phase, to view: UIView, at point: CGPoint,

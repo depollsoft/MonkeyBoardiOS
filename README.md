@@ -47,7 +47,7 @@ Toolbar is the default for new installs. Existing choices are preserved. Outer e
 
 ## Swipe typing
 
-1. Start on a letter and immediately slide through the letters in a word. Cross the empty middle on a split display as needed. Either G and either V work. For doubled letters, pass over the key once.
+1. Start on a letter and immediately slide through the letters in a word. Cross the empty middle on a split display as needed. Either G and either V work. For doubled letters, pass over the key once. The line behind your finger fades as you go, or stays until you lift when Reduce Motion is on.
 2. Lift to insert the best match. Swipe again to start a new word with a space between them. Tap punctuation to attach it directly to the word.
 3. Tap an alternative above the digits to replace the word. Immediately tap Delete to undo the whole swipe. Once you move the cursor or type more, Delete returns to normal.
 
