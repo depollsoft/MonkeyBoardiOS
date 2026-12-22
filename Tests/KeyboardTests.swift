@@ -12477,30 +12477,67 @@ final class ThemePackTests: XCTestCase {
     }
 
     @MainActor
+    private func keyIcon(in view: UIView) -> UIImageView? {
+        for subview in view.subviews {
+            if let icon = subview as? UIImageView { return icon }
+            if let found = keyIcon(in: subview) { return found }
+        }
+        return nil
+    }
+
+    @MainActor
+    func testEnterKeyUsesIconsAndKeepsSpokenLabels() throws {
+        let cases: [(UIReturnKeyType, String?, String, Bool)] = [
+            (.default, "return", "Return", false),
+            (.search, "magnifyingglass", "Search", true),
+            (.google, "magnifyingglass", "Search", true),
+            (.yahoo, "magnifyingglass", "Search", true),
+            (.send, "paperplane.fill", "Send", true),
+            (.go, "arrow.right", "Go", true),
+            (.next, "arrow.right.to.line", "Next", true),
+            (.done, "checkmark", "Done", true),
+            (.continue, "arrow.right", "Continue", true),
+            (.join, nil, "Join", true)
+        ]
+        let button = KeyButton(key: .enter, inToolbar: false, theme: .classic)
+        button.frame = CGRect(x: 0, y: 0, width: 70, height: 48)
+        let icon = try XCTUnwrap(keyIcon(in: button))
+        func texts(in view: UIView) -> [String] {
+            view.subviews.flatMap { [($0 as? UILabel)?.text].compactMap { $0 } + texts(in: $0) }
+        }
+        for (type, symbol, label, isAction) in cases {
+            button.configure(shift: .off, layer: .letters, returnType: type, showHints: false)
+            if let symbol {
+                XCTAssertEqual(icon.image, try XCTUnwrap(UIImage(systemName: symbol)), label)
+                XCTAssertEqual(texts(in: button), [], label)
+                XCTAssertEqual(icon.tintColor, isAction ? .white : .label, label)
+            } else {
+                XCTAssertNil(icon.image, label)
+                XCTAssertEqual(texts(in: button), [label])
+            }
+            XCTAssertEqual(button.accessibilityLabel, label)
+            XCTAssertEqual(button.accessibilityIdentifier, "key." + label.lowercased())
+        }
+    }
+
+    @MainActor
     func testKeyButtonPreservesAdaptiveEffectAndUsesPressedActionInk() throws {
         let classicMonkeyLight = KeyboardAppearance(style: .classic, colorTheme: ColorThemes.monkeyLight)
         let sendButton = KeyButton(key: .enter, inToolbar: false, appearance: classicMonkeyLight)
         sendButton.configure(shift: .off, layer: .letters, returnType: .send, showHints: false)
         sendButton.showsPressPopup = false
 
-        func titleLabel(in view: UIView) -> UILabel? {
-            for subview in view.subviews {
-                if let label = subview as? UILabel, label.text == "Send" { return label }
-                if let found = titleLabel(in: subview) { return found }
-            }
-            return nil
-        }
-
-        let label = try XCTUnwrap(titleLabel(in: sendButton))
+        let icon = try XCTUnwrap(keyIcon(in: sendButton))
+        XCTAssertNotNil(icon.image)
         let palette = ColorThemes.monkeyLight.keyboardPalette
-        XCTAssertEqual(label.textColor, palette.actionText)
+        XCTAssertEqual(icon.tintColor, palette.actionText)
 
         sendButton.isHighlighted = true
-        XCTAssertEqual(label.textColor, palette.pressedKeyText)
+        XCTAssertEqual(icon.tintColor, palette.pressedKeyText)
         XCTAssertGreaterThanOrEqual(palette.pressedKeyTextRGB.contrastRatio(with: palette.keyCapPressedRGB), 4.5)
 
         sendButton.isHighlighted = false
-        XCTAssertEqual(label.textColor, palette.actionText)
+        XCTAssertEqual(icon.tintColor, palette.actionText)
 
         let classicLetterButton = KeyButton(key: .text("q"), inToolbar: false, appearance: classicMonkeyLight)
         classicLetterButton.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)

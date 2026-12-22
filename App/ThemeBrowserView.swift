@@ -1313,7 +1313,7 @@ private struct MiniKeyboardArtwork: View {
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
                         .fill(actionCapColor)
                         .overlay(
-                            Text(compact ? "↵" : "Send")
+                            Image(systemName: "paperplane.fill")
                                 .font(.system(size: compact ? 8.5 : 11, weight: .semibold))
                                 .foregroundStyle(actionInkColor)
                         )

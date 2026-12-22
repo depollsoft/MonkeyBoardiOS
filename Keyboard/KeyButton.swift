@@ -414,24 +414,38 @@ final class KeyButton: UIControl {
         case .more:
             label = layer == .more ? "?123" : "=\\<"
         case .enter:
+            isAction = true
             switch returnType {
-            case .search, .google, .yahoo: label = "Search"
-            case .send: label = "Send"
-            case .go: label = "Go"
-            case .next: label = "Next"
-            case .done: label = "Done"
+            case .search, .google, .yahoo:
+                label = "Search"
+                symbol = "magnifyingglass"
+            case .send:
+                label = "Send"
+                symbol = "paperplane.fill"
+            case .go:
+                label = "Go"
+                symbol = "arrow.right"
+            case .next:
+                label = "Next"
+                symbol = "arrow.right.to.line"
+            case .done:
+                label = "Done"
+                symbol = "checkmark"
+            case .continue:
+                label = "Continue"
+                symbol = "arrow.right"
+            // No symbol clearly means "join", so it keeps its text.
             case .join: label = "Join"
-            case .continue: label = "Continue"
             default:
                 label = "Return"
                 symbol = "return"
+                isAction = false
             }
-            isAction = symbol == nil
         }
         title.text = symbol == nil && key != .space && key != .paste ? label : nil
         title.textColor = isAction ? .white : .label
         icon.image = symbol.flatMap { UIImage(systemName: $0) }
-        icon.tintColor = inToolbar ? .secondaryLabel : .label
+        icon.tintColor = inToolbar ? .secondaryLabel : (isAction ? .white : .label)
         accessibilityLabel = label
         let identifier = label == "?123" ? "123" : (key == .more ? "#+=" : label.lowercased())
         accessibilityIdentifier = key == .paste ? "pasteText" : "key." + identifier
@@ -550,7 +564,7 @@ final class KeyButton: UIControl {
                 icon.tintColor = .label
             } else {
                 title.textColor = isAction ? .white : .label
-                icon.tintColor = inToolbar ? .secondaryLabel : .label
+                icon.tintColor = inToolbar ? .secondaryLabel : (isAction ? .white : .label)
             }
             hint.textColor = .label.withAlphaComponent(0.74)
         }
