@@ -369,19 +369,12 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     static func isAllowedURL(_ url: URL) -> Bool {
-        if url.absoluteString == UIApplication.openSettingsURLString {
-            return true
-        }
-        return url.scheme?.lowercased() == "monkeyboard"
-            && url.host?.lowercased() == "themes"
-            && (url.path.isEmpty || url.path == "/")
-            && url.query == nil
-            && url.fragment == nil
+        // App Review guideline 4.4.1: a keyboard may open Settings but no other app.
+        url.absoluteString == UIApplication.openSettingsURLString
     }
 
     func openURL(_ url: URL) -> Bool {
         guard Self.isAllowedURL(url) else { return false }
-        if url.scheme?.lowercased() == "monkeyboard", !hasProAccess { return false }
         // UIScene and UIApplication share an Objective-C selector but take different options types.
         guard let scene = viewIfLoaded?.window?.windowScene else { return false }
         scene.open(url, options: nil, completionHandler: nil)
