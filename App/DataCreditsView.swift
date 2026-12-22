@@ -34,6 +34,8 @@ struct DataCreditsView: View {
                 note("We copied the built-in palettes, except Monkey Dark and Monkey Light, from iTerm2-Color-Schemes. Its MIT License covers the collection. Each palette has its own author and license.\nCollection copyright (c) 2011 to Present Mark Badolato.")
                 link("iTerm2-Color-Schemes", "https://github.com/mbadolato/iTerm2-Color-Schemes")
                 note(Self.mitThemes)
+                note("Night Owlish by Praveen Puglia is based on Night Owl.")
+                link("Night Owlish", "https://github.com/praveenpuglia/night-owlish-theme")
                 note("TokyoNight by Folke Lemaitre is available under the Apache License 2.0.")
                 link("TokyoNight", "https://github.com/folke/tokyonight.nvim")
                 link("License (Apache 2.0)", "https://www.apache.org/licenses/LICENSE-2.0")
@@ -68,7 +70,6 @@ struct DataCreditsView: View {
         GitHub: Copyright (c) 2020 Primer
         Gruvbox: Pavel Pertsev
         Night Owl: Copyright (c) 2018 Sarah Drasner
-        Night Owlish: Praveen Puglia
         Nord: Copyright (c) 2016-present Sven Greb
         Solarized: Copyright (c) 2011 Ethan Schoonover
         """
