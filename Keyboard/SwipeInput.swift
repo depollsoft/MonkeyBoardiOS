@@ -107,16 +107,59 @@ struct SwipeTrailStroke {
         samples.count <= points.count && zip(samples, points).allSatisfy { $0.point == $1 }
     }
 
-    /// The part of the stroke newer than the cutoff, starting partway along a segment when needed.
-    func points(after cutoff: TimeInterval) -> [CGPoint] {
-        guard let first = samples.firstIndex(where: { $0.time > cutoff }) else { return [] }
-        let recent = samples[first...].map(\.point)
-        guard first > 0 else { return recent }
-        let old = samples[first - 1], new = samples[first]
-        let progress = (cutoff - old.time) / (new.time - old.time)
-        let start = CGPoint(x: old.point.x + (new.point.x - old.point.x) * progress,
-                            y: old.point.y + (new.point.y - old.point.y) * progress)
-        return [start] + recent
+    /// One smoothed curve through the whole stroke. Every fading layer trims this same curve,
+    /// so they stay on one line through corners.
+    var curve: [CurveSegment] {
+        guard let first = samples.first, let last = samples.last else { return [] }
+        var segments = [CurveSegment]()
+        var start = first
+        for (sample, next) in zip(samples, samples.dropFirst()) {
+            let end = (point: sample.point.mixed(with: next.point, 0.5), time: (sample.time + next.time) / 2)
+            segments.append(CurveSegment(start: start.point, control: sample.point, end: end.point,
+                                         startTime: start.time, endTime: end.time))
+            start = end
+        }
+        segments.append(CurveSegment(start: start.point, control: start.point, end: last.point,
+                                     startTime: start.time, endTime: last.time))
+        return segments
+    }
+
+    struct CurveSegment {
+        var start: CGPoint
+        var control: CGPoint
+        let end: CGPoint
+        var startTime: TimeInterval
+        let endTime: TimeInterval
+
+        /// Cuts off the part before the cutoff without changing the shape of the rest.
+        func trimmed(before cutoff: TimeInterval) -> CurveSegment {
+            guard startTime < cutoff, cutoff < endTime else { return self }
+            let progress = (cutoff - startTime) / (endTime - startTime)
+            var rest = self
+            rest.control = control.mixed(with: end, progress)
+            rest.start = start.mixed(with: control, progress).mixed(with: rest.control, progress)
+            rest.startTime = cutoff
+            return rest
+        }
+    }
+
+    /// The part of the curve newer than the cutoff.
+    static func path(of curve: [CurveSegment], after cutoff: TimeInterval) -> CGPath? {
+        guard let index = curve.firstIndex(where: { $0.endTime > cutoff }) else { return nil }
+        let first = curve[index].trimmed(before: cutoff)
+        let path = CGMutablePath()
+        path.move(to: first.start)
+        path.addQuadCurve(to: first.end, control: first.control)
+        for segment in curve[(index + 1)...] {
+            path.addQuadCurve(to: segment.end, control: segment.control)
+        }
+        return path
+    }
+}
+
+private extension CGPoint {
+    func mixed(with other: CGPoint, _ amount: CGFloat) -> CGPoint {
+        CGPoint(x: x + (other.x - x) * amount, y: y + (other.y - y) * amount)
     }
 }
 
@@ -167,9 +210,10 @@ final class SwipeTrail {
         }
 
         static func paths(for stroke: SwipeTrailStroke, at now: TimeInterval, lifetime: TimeInterval) -> [CGPath?] {
-            (0..<steps).map { step in
+            let curve = stroke.curve
+            return (0..<steps).map { step in
                 let age = lifetime * Double(steps - step) / Double(steps)
-                return SwipeTrail.path(through: stroke.points(after: now - age))
+                return SwipeTrailStroke.path(of: curve, after: now - age)
             }
         }
     }
@@ -255,20 +299,6 @@ final class SwipeTrail {
     private func stopTicking() {
         displayLink?.invalidate()
         displayLink = nil
-    }
-
-    private static func path(through points: [CGPoint]) -> CGPath? {
-        guard let first = points.first, let last = points.last else { return nil }
-        let path = CGMutablePath()
-        path.move(to: first)
-        var previous = first
-        for next in points.dropFirst() {
-            let middle = CGPoint(x: (next.x + previous.x) / 2, y: (next.y + previous.y) / 2)
-            path.addQuadCurve(to: middle, control: previous)
-            previous = next
-        }
-        path.addLine(to: last)
-        return path
     }
 
     func clear(animated: Bool) {

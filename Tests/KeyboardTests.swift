@@ -4320,9 +4320,13 @@ final class TouchDisambiguationTests: XCTestCase {
         stroke.update(Array(line[...3]), at: 2)
         XCTAssertEqual(stroke.samples.map(\.time), [1, 1, 2, 2])
         // The faded end moves smoothly between points.
-        XCTAssertEqual(stroke.points(after: 1.5), [CGPoint(x: 15, y: 0), line[2], line[3]])
-        XCTAssertEqual(stroke.points(after: 0), Array(line[...3]))
-        XCTAssertEqual(stroke.points(after: 2), [])
+        func span(after cutoff: TimeInterval) -> [CGFloat]? {
+            SwipeTrailStroke.path(of: stroke.curve, after: cutoff).map { [$0.boundingBox.minX, $0.boundingBox.maxX] }
+        }
+        XCTAssertEqual(span(after: 1.5), [15, 30])
+        XCTAssertEqual(try XCTUnwrap(span(after: 1.25)?.first), 10, accuracy: 0.001)
+        XCTAssertEqual(span(after: 0), [0, 30])
+        XCTAssertNil(span(after: 2))
 
         // A batch that doubles back keeps its loop, and only the new points are fresh.
         stroke.update(Array(line[...3]) + [line[4], line[3], line[2]], at: 3)
@@ -4390,6 +4394,27 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(alpha(atX: 150), 0)
         trail.clear(animated: false)
         XCTAssertEqual(alpha(atX: 194), 0)
+    }
+
+    func testSwipeTrailTrimmingStaysOnTheFullCurve() throws {
+        // Sparse points with sharp corners, where smoothing each trimmed piece alone would drift.
+        let corners = [CGPoint(x: 10, y: 10), CGPoint(x: 70, y: 110), CGPoint(x: 130, y: 10),
+                       CGPoint(x: 190, y: 110), CGPoint(x: 100, y: 60)]
+        var stroke = SwipeTrailStroke()
+        for index in corners.indices { stroke.update(Array(corners[...index]), at: Double(index)) }
+        let full = try XCTUnwrap(SwipeTrailStroke.path(of: stroke.curve, after: -1))
+        let allowed = full.copy(strokingWithWidth: 1, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        for step in 0..<40 {
+            let path = try XCTUnwrap(SwipeTrailStroke.path(of: stroke.curve, after: Double(step) / 10))
+            XCTAssertEqual(path.currentPoint, corners.last)
+            // Fine dashes put points all along the trimmed curve.
+            path.copy(dashingWithPhase: 0, lengths: [2, 2]).applyWithBlock { element in
+                let type = element.pointee.type
+                guard type == .moveToPoint || type == .addQuadCurveToPoint || type == .addCurveToPoint else { return }
+                let point = element.pointee.points[type == .moveToPoint ? 0 : type == .addQuadCurveToPoint ? 1 : 2]
+                XCTAssertTrue(allowed.contains(point), "\(point) left the curve at step \(step)")
+            }
+        }
     }
 
     /// Reproduces a swipe whose lift never reaches the keyboard, then types on other keys.
