@@ -3,6 +3,7 @@ import UIKit
 final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private lazy var keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
     private var height: NSLayoutConstraint?
+    private var keyboardTop: NSLayoutConstraint?
     private var hasAppeared = false
     private var sizedDocumentID: UUID?
     private var remeasureOffset: CGFloat = 0
@@ -68,11 +69,13 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         heightConstraint.priority = UILayoutPriority(999)
         height = heightConstraint
         preferredContentSize.height = heightConstraint.constant
+        let topConstraint = keyboard.topAnchor.constraint(equalTo: view.topAnchor)
+        keyboardTop = topConstraint
         NSLayoutConstraint.activate([
             heightConstraint,
             keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             keyboard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            keyboard.topAnchor.constraint(equalTo: view.topAnchor),
+            topConstraint,
             keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
@@ -142,6 +145,13 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         applyKeyboardSize(keyboard.preferences)
+        // Leave the remeasuring pixels above the keyboard. Resizing it would
+        // discard a swipe in progress and rebuild the swipe decoder.
+        let surplus = view.bounds.height - (targetHeight(keyboard.preferences) - remeasureOffset)
+        let padding = surplus > 0 && surplus <= 1 ? surplus : 0
+        if keyboardTop?.constant != padding {
+            keyboardTop?.constant = padding
+        }
         if hasAppeared {
             keyboard.showsGlobe = needsInputModeSwitchKey
         }

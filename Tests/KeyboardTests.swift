@@ -11523,6 +11523,7 @@ final class KeyboardToolsTests: XCTestCase {
         controller.beginAppearanceTransition(true, animated: false)
         controller.endAppearanceTransition()
         let target = controller.preferredContentSize.height
+        let keyboard = try XCTUnwrap(input.subviews.compactMap { $0 as? KeyboardView }.first)
         var heights = [target]
         let deadline = ContinuousClock.now + .seconds(5)
         while heights.count < 3, ContinuousClock.now < deadline {
@@ -11531,7 +11532,14 @@ final class KeyboardToolsTests: XCTestCase {
                 CGSize(width: 801, height: 0),
                 withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
             ).height
-            if fitting != heights.last { heights.append(fitting) }
+            if fitting != heights.last {
+                heights.append(fitting)
+                // Resizing the keyboard itself would drop a swipe in progress.
+                input.frame.size.height = fitting
+                input.layoutIfNeeded()
+                XCTAssertEqual(keyboard.bounds.height, target)
+                XCTAssertEqual(keyboard.frame.maxY, fitting, accuracy: 0.001)
+            }
         }
         controller.beginAppearanceTransition(false, animated: false)
         controller.endAppearanceTransition()
