@@ -4324,15 +4324,30 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(stroke.points(after: 0), Array(line[...3]))
         XCTAssertEqual(stroke.points(after: 2), [])
 
-        // Long strokes are thinned by the key, which can drop the latest point.
-        stroke.update([line[0], line[2], line[4]], at: 3)
-        XCTAssertEqual(stroke.samples.map(\.time), [1, 1, 2, 3])
-        XCTAssertEqual(stroke.samples.last?.point, line[4])
+        // A batch that doubles back keeps its loop, and only the new points are fresh.
+        stroke.update(Array(line[...3]) + [line[4], line[3], line[2]], at: 3)
+        XCTAssertEqual(stroke.samples.map(\.point), Array(line[...3]) + [line[4], line[3], line[2]])
+        XCTAssertEqual(stroke.samples.map(\.time), [1, 1, 2, 2, 3, 3, 3])
 
-        stroke.prune(before: 2.5)
-        XCTAssertEqual(stroke.samples.map(\.point), [line[2], line[4]])
-        stroke.prune(before: 9)
-        XCTAssertEqual(stroke.samples.map(\.point), [line[4]])
+        // Keys thin long strokes, which can drop the latest point. Old points stay old after a rest.
+        var long = (0..<512).map { CGPoint(x: CGFloat($0) * 3, y: 0) }
+        stroke = SwipeTrailStroke()
+        stroke.update(Array(long[..<500]), at: 1)
+        stroke.update(long, at: 2)
+        long = stride(from: 0, to: 512, by: 2).map { long[$0] } + [CGPoint(x: 0, y: 40)]
+        stroke.update(long, at: 9)
+        XCTAssertEqual(stroke.samples.map(\.point), long)
+        XCTAssertEqual(stroke.samples.filter { $0.time == 9 }.map(\.point), [CGPoint(x: 0, y: 40)])
+        XCTAssertEqual(stroke.samples[249].time, 1)
+        XCTAssertEqual(stroke.samples[250].time, 2)
+
+        // One batch can cross the thinning limit partway through.
+        stroke = SwipeTrailStroke()
+        stroke.update(Array(long[..<101]), at: 1)
+        let thinned = stride(from: 0, to: 120, by: 2).map { long[$0] } + [long[130]]
+        stroke.update(thinned, at: 2)
+        XCTAssertEqual(stroke.samples.map(\.point), thinned)
+        XCTAssertEqual(stroke.samples.filter { $0.time == 1 }.count, 51)
 
         // Another stroke never joins onto the old one.
         stroke.update([CGPoint(x: 5, y: 50)], at: 10)

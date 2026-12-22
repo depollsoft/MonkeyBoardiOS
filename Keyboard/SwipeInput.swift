@@ -90,26 +90,21 @@ struct SwipeInsertion {
 struct SwipeTrailStroke {
     private(set) var samples = [(point: CGPoint, time: TimeInterval)]()
 
-    /// Takes the whole stroke so far. Points already seen keep their time, even after
-    /// the caller thins a long stroke; a stroke with nothing in common starts over.
+    /// Takes the whole stroke so far. Keys thin a long stroke by dropping every other point, so
+    /// known samples are thinned the same way until they line up. Later points are new.
     mutating func update(_ points: [CGPoint], at now: TimeInterval) {
-        while let last = samples.last {
-            if let index = points.lastIndex(of: last.point) {
-                samples += points[(index + 1)...].map { ($0, now) }
-                return
+        while !isPrefix(of: points) {
+            guard samples.count > 1 else {
+                samples.removeAll()
+                break
             }
-            samples.removeLast()
+            samples = stride(from: 0, to: samples.count, by: 2).map { samples[$0] }
         }
-        samples = points.map { ($0, now) }
+        samples += points[samples.count...].map { ($0, now) }
     }
 
-    /// Drops points older than the cutoff, keeping one before it to interpolate from.
-    mutating func prune(before cutoff: TimeInterval) {
-        guard let first = samples.firstIndex(where: { $0.time > cutoff }) else {
-            samples = Array(samples.suffix(1))
-            return
-        }
-        if first > 1 { samples.removeFirst(first - 1) }
+    private func isPrefix(of points: [CGPoint]) -> Bool {
+        samples.count <= points.count && zip(samples, points).allSatisfy { $0.point == $1 }
     }
 
     /// The part of the stroke newer than the cutoff, starting partway along a segment when needed.
@@ -241,13 +236,11 @@ final class SwipeTrail {
     /// Returns false, and stops ticking, once a resting finger's trail has faded away.
     @discardableResult
     func render(at now: TimeInterval) -> Bool {
-        guard let current, var stroke = strokes[current] else {
+        guard let current, let stroke = strokes[current] else {
             stopTicking()
             return false
         }
         let lifetime = UIAccessibility.isReduceMotionEnabled ? .infinity : Self.lifetime
-        stroke.prune(before: now - lifetime)
-        strokes[current] = stroke
         let paths = FadingLine.paths(for: stroke, at: now, lifetime: lifetime)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
