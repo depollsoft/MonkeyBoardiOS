@@ -36,10 +36,11 @@ struct DataCreditsView: View {
                 note(Self.mitThemes)
                 note("TokyoNight by Folke Lemaitre is available under the Apache License 2.0.")
                 link("TokyoNight", "https://github.com/folke/tokyonight.nvim")
-                link("License (Apache 2.0)", "https://www.apache.org/licenses/LICENSE-2.0")
+                license("Apache License 2.0", "Apache-2.0")
                 note("Bluloco by Umut Topuzoğlu is available under the GNU LGPL 3.0.")
                 link("Bluloco Light", "https://github.com/uloco/theme-bluloco-light")
-                link("License (LGPL 3.0)", "https://www.gnu.org/licenses/lgpl-3.0.html")
+                license("GNU LGPL 3.0", "LGPL-3.0")
+                license("GNU GPL 3.0, referenced by the LGPL", "GPL-3.0")
             }
             Section("MIT License") {
                 note(Self.mitLicense).textSelection(.enabled)
@@ -55,6 +56,12 @@ struct DataCreditsView: View {
 
     private func link(_ title: String, _ address: String) -> some View {
         Link(title, destination: URL(string: address)!)
+    }
+
+    /// Opens a full license text bundled in the app, so it is readable offline.
+    private func license(_ title: String, _ file: String) -> some View {
+        NavigationLink(title) { LicenseTextView(title: title, file: file) }
+            .accessibilityIdentifier("credits.license.\(file)")
     }
 
     private static let mitThemes = """
@@ -77,4 +84,32 @@ struct DataCreditsView: View {
 
         THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
         """
+}
+
+private struct LicenseTextView: View {
+    let title: String
+    let file: String
+
+    /// One paragraph per row keeps long licenses quick to lay out.
+    private var paragraphs: [String] {
+        guard let url = Bundle.main.url(forResource: file, withExtension: "txt", subdirectory: "Licenses"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return text.components(separatedBy: "\n\n").filter { !$0.allSatisfy(\.isWhitespace) }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
+                    Text(paragraph)
+                        .accessibilityIdentifier("license.paragraph.\(index)")
+                }
+            }
+            .font(.footnote)
+            .textSelection(.enabled)
+            .padding()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
 }

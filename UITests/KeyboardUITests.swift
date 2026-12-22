@@ -1064,6 +1064,18 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let creditsBar = app.navigationBars["Data and Licenses"]
         XCTAssertTrue(waitFor(creditsBar))
         capturePanel("Data credits")
+        for (file, heading) in [("Apache-2.0", "Apache License"), ("LGPL-3.0", "GNU LESSER GENERAL"), ("GPL-3.0", "GNU GENERAL")] {
+            let license = app.buttons["credits.license.\(file)"]
+            for _ in 0..<8 where !license.exists || !license.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(waitFor(license), file)
+            license.tap()
+            let text = app.staticTexts["license.paragraph.0"]
+            XCTAssertTrue(waitFor(text), "\(file) text should be bundled")
+            XCTAssertTrue(text.label.contains(heading), text.label)
+            if file == "Apache-2.0" { capturePanel("Bundled license") }
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(waitFor(creditsBar))
+        }
         creditsBar.buttons.firstMatch.tap()
         XCTAssertTrue(waitFor(credits))
 

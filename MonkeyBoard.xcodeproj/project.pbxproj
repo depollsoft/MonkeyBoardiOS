@@ -134,6 +134,7 @@
 		AACC00110022003300440006 /* ProStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440005 /* ProStore.swift */; };
 		AACC00110022003300440009 /* ProView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440008 /* ProView.swift */; };
 		DACC00110022003300440002 /* DataCreditsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DACC00110022003300440001 /* DataCreditsView.swift */; };
+		DACC00110022003300440004 /* Licenses in Resources */ = {isa = PBXBuildFile; fileRef = DACC00110022003300440003 /* Licenses */; };
 		AACC00110022003300440012 /* MonkeyBoard.storekit in Resources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440010 /* MonkeyBoard.storekit */; };
 /* End PBXBuildFile section */
 
@@ -227,6 +228,7 @@
 		AACC00110022003300440005 /* ProStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProStore.swift; sourceTree = "<group>"; };
 		AACC00110022003300440008 /* ProView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProView.swift; sourceTree = "<group>"; };
 		DACC00110022003300440001 /* DataCreditsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataCreditsView.swift; sourceTree = "<group>"; };
+		DACC00110022003300440003 /* Licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Licenses; sourceTree = "<group>"; };
 		AACC00110022003300440010 /* MonkeyBoard.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = MonkeyBoard.storekit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -334,6 +336,7 @@
 				7B00F0060000000000000001 /* KeyboardThemeIntents.swift */,
 				AACC00110022003300440008 /* ProView.swift */,
 				DACC00110022003300440001 /* DataCreditsView.swift */,
+				DACC00110022003300440003 /* Licenses */,
 				AACC00110022003300440005 /* ProStore.swift */,
 				8DF70CC5D9E61B3FC8414E4E /* AppIcon.icon */,
 				D1C7F0050000000000000001 /* Info.plist */,
@@ -545,6 +548,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FB851B6466E128E23E26AA39 /* Assets.xcassets in Resources */,
+				DACC00110022003300440004 /* Licenses in Resources */,
 				FB9EAE8BE864E55041407BAB /* PrivacyInfo.xcprivacy in Resources */,
 				4AF08A4B02F692876D3A0FF0 /* English.txt in Resources */,
 				C07E00020000000000000001 /* ContextModel.bin in Resources */,
