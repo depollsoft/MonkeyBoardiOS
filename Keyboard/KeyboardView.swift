@@ -22,7 +22,6 @@ protocol KeyboardHost: AnyObject {
     var allowsClipboardHistory: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
     func applyKeyboardAppearance(_ appearance: KeyboardAppearance)
-    func openThemeBrowser()
     func refreshProAccess()
     func openURL(_ url: URL) -> Bool
     func dismissKeyboard()
@@ -41,11 +40,6 @@ extension KeyboardHost {
     var usesSystemKeyboardBackdrop: Bool { !isPreview }
     var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
     func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {}
-    func openThemeBrowser() {
-        if let url = URL(string: "monkeyboard://themes") {
-            _ = openURL(url)
-        }
-    }
     func refreshProAccess() {}
     func openURL(_ url: URL) -> Bool { false }
 }
@@ -2837,16 +2831,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.sync(cursorMoved: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.settingsButton)
         }
-        if hasProAccess, onOpenThemeBrowser != nil || host?.hasFullAccess == true {
+        // Only the companion app sets this. Keyboard extensions may not open other apps.
+        if hasProAccess, let onOpenThemeBrowser {
             settings.onOpenThemeBrowser = { [weak self] in
                 guard let self, self.hasProAccess else { return }
                 self.keyFeedback()
                 self.dismissPanel()
-                if let onOpenThemeBrowser = self.onOpenThemeBrowser {
-                    onOpenThemeBrowser()
-                } else {
-                    self.host?.openThemeBrowser()
-                }
+                onOpenThemeBrowser()
             }
         }
         presentPanel(settings)
