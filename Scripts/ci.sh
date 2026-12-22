@@ -125,6 +125,7 @@ run_delivery_checks() {
   ruby -c fastlane/release_notes.rb
   ruby Scripts/test-delivery.rb
   python3 -m unittest Scripts/test-fetch-pr-commits.py
+  python3 -m unittest Scripts/test-find-merge-queue-run.py
   python3 -m unittest Scripts/test-report-xcresult.py
   python3 -m unittest Scripts/test-archive-entitlements.py
   plutil -lint \
@@ -358,7 +359,7 @@ run_archive_check() {
   local extra_flags=()
   if [[ "$ci_archive" == "1" ]]; then
     # CI verifies the unsigned bundle and discards the archive, so compile files
-    # in parallel (singlefile) and skip dsymutil. Deploy workflows keep wholemodule + dSYM.
+    # in parallel (singlefile) and skip dsymutil. Archives that ship keep wholemodule + dSYM.
     extra_flags+=(DEBUG_INFORMATION_FORMAT=dwarf SWIFT_COMPILATION_MODE=singlefile)
   fi
   rm -rf "$archive_path"
@@ -371,6 +372,7 @@ run_archive_check() {
     -destination 'generic/platform=iOS' \
     -configuration Release \
     -archivePath "$archive_path" \
+    DEVELOPMENT_TEAM=43AWMS3YJX \
     CODE_SIGNING_ALLOWED=NO \
     "${common_build_flags[@]}" \
     "${extra_flags[@]+"${extra_flags[@]}"}" \

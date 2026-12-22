@@ -221,7 +221,51 @@ assert(
   'Deploy workflow should skip archive inside CI only when readiness enables build-archive'
 )
 
+# Skipping CI after a merge is only safe while every shortcut names the passing run.
+readiness_outputs = readiness_job.fetch('outputs')
+%w[merge-queue-run-id archive-run-id].each do |name|
+  assert(readiness_outputs[name] == "${{ steps.merge-queue.outputs.#{name} }}", "readiness must output #{name}")
+end
+assert(
+  deploy_jobs.dig('ci', 'if').include?("needs.readiness.outputs.merge-queue-run-id == ''"),
+  'Deploy CI must run whenever the merge queue has not tested the commit'
+)
+assert(
+  deploy_jobs.dig('build-archive', 'if').include?("needs.readiness.outputs.archive-run-id == ''"),
+  'build-archive must run whenever there is no merge queue archive to reuse'
+)
+ci_guard = "(needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.readiness.outputs.merge-queue-run-id != ''))"
+archive_guard = "(needs.build-archive.result == 'success' || (needs.build-archive.result == 'skipped' && needs.readiness.outputs.archive-run-id != ''))"
+beta_if = beta_job['if'].split.join(' ')
+assert(beta_if.include?(ci_guard), 'TestFlight must require passing CI here or in the merge queue')
+assert(beta_if.include?(archive_guard), 'TestFlight must require an archive')
+assert(deploy_jobs.dig('firebase', 'if').split.join(' ').include?(archive_guard), 'Firebase must require an archive')
+%w[beta firebase].each do |job_id|
+  job = deploy_jobs.fetch(job_id)
+  download = job.fetch('steps').find { |step| step['uses'].to_s.start_with?('actions/download-artifact@') }
+  assert(
+    download.dig('with', 'run-id') == '${{ needs.readiness.outputs.archive-run-id || github.run_id }}' &&
+    job.dig('permissions', 'actions') == 'read',
+    "#{job_id} must be able to download the merge queue archive"
+  )
+  assert(
+    job.fetch('steps').any? { |step| step['run'].to_s.include?('Scripts/set-archive-build-number.py') },
+    "#{job_id} must stamp a build number because the shared archive has none"
+  )
+end
+
+release_job = deploy_jobs.fetch('testflight-release')
+assert(release_job['if'].include?("needs.beta.result == 'success'"), 'Only uploaded builds can be released')
+assert(!release_job.key?('concurrency'), 'Waiting for Apple must not block the next upload')
+assert(upload_step['run'].include?('wait_for_processing:false'), 'The upload lock must not cover Apple processing')
+
 ci_workflow = YAML.safe_load(File.read(File.join(Delivery::ROOT, '.github/workflows/ci.yml')))
+archive_upload = ci_workflow.dig('jobs', 'archive', 'steps').find { |step| step['uses'].to_s.start_with?('actions/upload-artifact@') }
+assert(
+  archive_upload && archive_upload['if'] == "github.event_name == 'merge_group'" &&
+  archive_upload.dig('with', 'name') == deploy_workflow.dig('env', 'ARTIFACT_NAME'),
+  'The merge queue must upload its archive under the name delivery looks for'
+)
 assert(!ci_workflow.key?('concurrency'), 'CI concurrency must be job-scoped so workflow_call serializes main CI')
 ci_on = ci_workflow['on'] || ci_workflow.fetch(true)
 assert(

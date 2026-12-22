@@ -178,12 +178,34 @@ platform :ios do
           end
 
     UI.user_error!('Xcode did not export the iOS package') unless ipa && File.file?(ipa)
+    if options[:wait_for_processing].to_s == 'false'
+      # Omit the changelog: pilot waits for the build to appear if it has one.
+      # The release_beta lane adds it once Apple has processed the build.
+      pilot(api_key: key, app_identifier: Delivery::APP, ipa: ipa, skip_waiting_for_build_processing: true)
+    else
+      pilot(
+        api_key: key,
+        app_identifier: Delivery::APP,
+        ipa: ipa,
+        changelog: ReleaseNotes.testflight,
+        skip_waiting_for_build_processing: false,
+        skip_submission: false,
+        distribute_external: false,
+        uses_non_exempt_encryption: false
+      )
+    end
+  end
+
+  desc 'Wait for an uploaded build to finish processing, then add its notes and release it to internal testers'
+  lane :release_beta do
     pilot(
-      api_key: key,
+      api_key: credentials(match: false),
       app_identifier: Delivery::APP,
-      ipa: ipa,
+      app_platform: 'ios',
+      app_version: ENV.fetch('MB_BUILD_NAME'),
+      build_number: ENV.fetch('MB_BUILD_NUMBER'),
+      distribute_only: true,
       changelog: ReleaseNotes.testflight,
-      skip_waiting_for_build_processing: false,
       skip_submission: false,
       distribute_external: false,
       uses_non_exempt_encryption: false
