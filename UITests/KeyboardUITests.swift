@@ -9,10 +9,7 @@ private func waitFor(_ element: XCUIElement, timeout: TimeInterval = 4) -> Bool 
 @MainActor
 private enum SharedAppSession {
     static var app: XCUIApplication?
-    // Resetting practice state for a test or Pro review screenshot must not clear the Mac clipboard.
-    static let defaultLaunchArguments = [
-        "-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES", "-uiTestPrivateClipboard"
-    ]
+    static let defaultLaunchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES"]
     static let defaultLaunchEnvironment = [
         "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ? Replace Thursday with Monday.",
         "MONKEY_DICTATION_TEST_PROMPT_RESPONSE": "Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex",
@@ -646,8 +643,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
     func testProOffersAreInCompanionAndEditorRemainsFree() throws {
         let session = try makeStoreSession()
         defer { session.clearTransactions() }
-        let kb = makeDriver()
-        let app = kb.app
+        // Keep this capture separate. Tests of UIPasteControl need the general pasteboard.
+        let app = XCUIApplication()
+        app.launchArguments = SharedAppSession.defaultLaunchArguments + ["-uiTestPrivateClipboard"]
+        app.launch()
+        defer { app.terminate() }
+        let kb = KeyboardDriver(app: app)
+        kb.refreshFrames()
         let pro = app.buttons["openPro"]
         XCTAssertTrue(pro.isHittable)
         XCTAssertEqual(pro.frame.midY, app.buttons["Set Up"].frame.midY, accuracy: 2)
