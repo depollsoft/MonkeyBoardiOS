@@ -8,6 +8,11 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private var sizedDocumentID: UUID?
     private var remeasureOffset: CGFloat = 0
     private var remeasureTask: Task<Void, Never>?
+    // Milliseconds between height changes after the keyboard becomes visible.
+    // They land 0.1, 1, 3 and 7 seconds in. An even count ends on the exact
+    // height. Keep the list short: MonkeySSH reloads its keyboard after each
+    // change and limits how often it does so.
+    var remeasureDelays = [100, 900, 2000, 4000]
     private var access: ProAccess?
     private var expirationTask: Task<Void, Never>?
 
@@ -168,16 +173,19 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     // After a keyboard or field switch the host app can hide Apple's prediction
     // bar but keep its 44 points reserved, leaving a blank band above our view.
     // The host only rebuilds that layout when our height really changes:
-    // invalidating an unchanged size never leaves this process. Grow by one
-    // pixel once the switch settles, then return to the exact height. The second
-    // change also catches a slower handoff.
+    // invalidating an unchanged size never leaves this process. Nothing here
+    // reveals the band, so alternate between one extra pixel and the exact
+    // height for the first seconds. The later changes catch a slow handoff, such
+    // as the one after this keyboard is updated.
     private func remeasureInHost() {
         remeasureTask?.cancel()
         let pixel = 1 / max(1, traitCollection.displayScale)
         // An interrupted pass may have left us one pixel tall already.
         let grown = remeasureOffset == pixel ? 2 * pixel : pixel
         remeasureTask = Task { [weak self] in
-            for (delay, offset) in [(100, grown), (900, 0)] {
+            guard let delays = self?.remeasureDelays else { return }
+            for (index, delay) in delays.enumerated() {
+                let offset = index == 0 ? grown : index.isMultiple(of: 2) ? pixel : 0
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard !Task.isCancelled, let self else { return }
                 remeasureOffset = offset

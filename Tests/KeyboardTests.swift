@@ -11580,10 +11580,15 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     // The host drops a stale prediction bar only when our height really changes,
-    // so each appearance must publish a new height and then the exact one again.
+    // so each appearance must publish several changes and end on the exact height.
     @MainActor
     func testInstalledKeyboardChangesHeightAfterAppearingThenRestoresIt() async throws {
         let controller = KeyboardViewController()
+        XCTAssertTrue(controller.remeasureDelays.count.isMultiple(of: 2))
+        // Later changes must outlast a slow handoff from Apple's keyboard.
+        XCTAssertGreaterThanOrEqual(controller.remeasureDelays.reduce(0, +), 7_000)
+        controller.remeasureDelays = controller.remeasureDelays.map { _ in 150 }
+        let expected = controller.remeasureDelays.count + 1
         controller.loadViewIfNeeded()
         let input = try XCTUnwrap(controller.inputView)
         input.frame = CGRect(x: 0, y: 0, width: 801, height: 255)
@@ -11592,8 +11597,8 @@ final class KeyboardToolsTests: XCTestCase {
         let target = controller.preferredContentSize.height
         let keyboard = try XCTUnwrap(input.subviews.compactMap { $0 as? KeyboardView }.first)
         var heights = [target]
-        let deadline = ContinuousClock.now + .seconds(5)
-        while heights.count < 3, ContinuousClock.now < deadline {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while heights.count < expected, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
             let fitting = input.systemLayoutSizeFitting(
                 CGSize(width: 801, height: 0),
@@ -11610,10 +11615,15 @@ final class KeyboardToolsTests: XCTestCase {
         }
         controller.beginAppearanceTransition(false, animated: false)
         controller.endAppearanceTransition()
-        XCTAssertEqual(heights.count, 3, "\(heights)")
-        XCTAssertEqual(heights.last, target)
-        XCTAssertGreaterThan(heights[min(1, heights.count - 1)], target)
-        XCTAssertLessThanOrEqual(heights[min(1, heights.count - 1)], target + 1)
+        XCTAssertEqual(heights.count, expected, "\(heights)")
+        for (index, height) in heights.enumerated() {
+            if index.isMultiple(of: 2) {
+                XCTAssertEqual(height, target)
+            } else {
+                XCTAssertGreaterThan(height, target)
+                XCTAssertLessThanOrEqual(height, target + 1)
+            }
+        }
     }
 
     @MainActor
