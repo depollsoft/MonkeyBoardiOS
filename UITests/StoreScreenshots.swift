@@ -1,0 +1,406 @@
+import XCTest
+
+/// Captures the raw images for the App Store screenshots. `Scripts/store-screenshots.sh` runs this
+/// and then frames and annotates the results. It is skipped in ordinary test runs.
+///
+/// Every scene drives the real practice keyboard and checks the text it produces, so a caption
+/// can't promise something the keyboard didn't do. Each image is saved with the positions of the
+/// keys on screen, which is what the annotations point at. The script sets light or dark mode.
+@MainActor
+final class StoreScreenshots: XCTestCase {
+    private struct Scene {
+        var arguments = [String]()
+        var environment = [String: String]()
+        /// The message already in the field.
+        var draft = ""
+        let run: (StoreScreenshots) throws -> Void
+    }
+
+    private var app = XCUIApplication()
+    private var draft = ""
+    private var output = URL(fileURLWithPath: "/")
+    private var editor: XCUIElement { app.textViews["sample"] }
+
+    func testCapture() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let folder = environment["MB_SCREENSHOT_DIR"], !folder.isEmpty else {
+            throw XCTSkip("Run Scripts/store-screenshots.sh to capture App Store screenshots.")
+        }
+        continueAfterFailure = false
+        // An iPad's split keyboard fills the frame when it is held sideways.
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        output = URL(fileURLWithPath: folder)
+        for name in (environment["MB_SCREENSHOT_SCENES"] ?? "").split(separator: ",").map(String.init) {
+            let scene = try XCTUnwrap(scene(named: name), "Unknown scene \(name)")
+            try XCTContext.runActivity(named: name) { _ in
+                app = XCUIApplication()
+                // An iPad has room for a longer message.
+                let pad = UIDevice.current.userInterfaceIdiom == .pad
+                draft = scene.draft.isEmpty ? "" : pad ? "Hi both,\n\n\(scene.draft)\n\n" : "\(scene.draft) "
+                app.launchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-uiTestPrivateClipboard"]
+                    + scene.arguments
+                if pad {
+                    app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+                }
+                app.launchEnvironment = scene.environment.merging(["MONKEY_UI_TEST_TEXT": draft]) { $1 }
+                app.launch()
+                XCTAssertTrue(editor.waitForExistence(timeout: 20))
+                findDisplay()
+                try waitForKeys()
+                try scene.run(self)
+                app.terminate()
+            }
+        }
+    }
+
+    // MARK: Display
+
+    /// The unfolded iPhone Duo shows the app on a second screen, held sideways.
+    private var display = XCUIScreen.main
+    /// Touches use the screen's own coordinates, which stay upright when the app is sideways.
+    private var onScreen = CGAffineTransform.identity
+
+    private func findDisplay() {
+        let window = app.windows.firstMatch.frame.size
+        display = XCUIScreen.screens.first { abs($0.screenshot().image.size.width - window.width) < 2 } ?? .main
+        let corner = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        let zero = corner.screenPoint
+        let right = corner.withOffset(CGVector(dx: 100, dy: 0)).screenPoint
+        let down = corner.withOffset(CGVector(dx: 0, dy: 100)).screenPoint
+        onScreen = CGAffineTransform(
+            a: (right.x - zero.x) / 100, b: (right.y - zero.y) / 100,
+            c: (down.x - zero.x) / 100, d: (down.y - zero.y) / 100, tx: zero.x, ty: zero.y
+        )
+    }
+
+    // MARK: Scenes
+
+    private func scene(named name: String) -> Scene? {
+        if name.hasPrefix("theme.") {
+            // For example "theme.dark.iterm2-nord".
+            let parts = name.split(separator: ".", maxSplits: 2).map(String.init)
+            let slot = parts[1]
+            return Scene(arguments: ["-\(slot)ColorTheme", parts[2]]) { test in
+                try test.type("pick a color")
+                try test.expectText("Pick a color")
+                try test.save(name)
+            }
+        }
+        switch name {
+        case "symbols":
+            return Scene(draft: "They had a cancellation, so we got the big table by the window.") { test in
+                try test.type("what time is dinner")
+                try test.expectText(test.draft + "What time is dinner")
+                try test.touch([test.key("m")], hold: 5) {
+                    try test.save(name, touches: [test.key("m")])
+                }
+                try test.expectText(test.draft + "What time is dinner?")
+            }
+        case "swipe":
+            return Scene(draft: "It's freezing out here and I'm ten minutes early.") { test in
+                try test.type("lets get ")
+                try test.expectText(test.draft + "Let's get ")
+                let path = curve(through: try "cofe".map { try test.key(String($0)) })
+                try test.touch(path, hold: 5) {
+                    try test.save(name, touches: path)
+                }
+                try test.expectText(test.draft + "Let's get coffee")
+                try test.save("\(name).after")
+            }
+        case "autocorrect":
+            return Scene(draft: "Please ignore the last calendar invite.") { test in
+                try test.type("i made a misatkee")
+                try test.expectText(test.draft + "I made a misatkee")
+                XCTAssertTrue(test.app.buttons["Insert mistake"].waitForExistence(timeout: 5))
+                try test.save(name)
+                try test.type(" ")
+                try test.expectText(test.draft + "I made a mistake ")
+                try test.save("\(name).after")
+            }
+        case "dictation":
+            // The simulator has no microphone, so the app's test hook supplies the words that
+            // speech recognition would. The keyboard's own cleanup turns them into the result.
+            let spoken = "um , can we meet on Friday , I mean , Thursday at 4 ?"
+            return Scene(environment: ["MONKEY_DICTATION_TEST_TRANSCRIPT": spoken]) { test in
+                try test.type("hi coach. ")
+                try test.expectText("Hi coach. ")
+                test.app.keys["key.dictate"].firstMatch.tap()
+                XCTAssertTrue(test.app.otherElements["dictation.panel"].waitForExistence(timeout: 5))
+                test.settle()
+                try test.save(name)
+                test.app.buttons["dictation.action"].tap()
+                try test.expectText("Hi coach. Can we meet on Thursday at 4?", timeout: 20)
+                try test.save("\(name).after")
+            }
+        case "privacy":
+            return Scene(draft: "Don't tell the kids, but I just got back from the shelter.") { test in
+                try test.type("we have a pup")
+                try test.expectText(test.draft + "We have a pup")
+                try test.save(name)
+            }
+        case "onehanded":
+            return Scene(arguments: ["-oneHandedMode", "Right"], draft: "One hand for the bags, one for the phone.") { test in
+                try test.type("home soon")
+                try test.expectText(test.draft + "Home soon")
+                try test.save(name)
+            }
+        case "clipboard":
+            let clips = ["Order number 20418", "Gate code 4471", "Table for six at 7", "See you there"]
+            return Scene { test in
+                try test.openClipboard()
+                test.app.switches["Save copied text"].tap()
+                test.app.buttons["Back to keyboard"].tap()
+                for clip in clips {
+                    try test.type(clip.lowercased())
+                    try test.expectText(clip)
+                    test.app.buttons["Copy"].tap()
+                    test.app.buttons["Clear"].tap()
+                    try test.openClipboard()
+                    XCTAssertTrue(test.app.cells["clipboard.item.0"].waitForExistence(timeout: 5))
+                    test.app.buttons["Back to keyboard"].tap()
+                }
+                try test.type("here is everything for tonight. ")
+                try test.openClipboard()
+                XCTAssertTrue(test.app.cells["clipboard.item.3"].waitForExistence(timeout: 5))
+                // These images are public, so nothing but the sample clips may show.
+                XCTAssertFalse(test.app.cells["clipboard.item.4"].exists)
+                for (index, clip) in clips.reversed().enumerated() {
+                    let cell = test.app.cells["clipboard.item.\(index)"]
+                    XCTAssertTrue(cell.label.contains(clip) || cell.staticTexts[clip].exists, cell.debugDescription)
+                }
+                try test.save(name)
+            }
+        case "unfolded", "folded":
+            return Scene(draft: "Last train is running late.") { test in
+                try test.type("almost there")
+                try test.expectText(test.draft + "Almost there")
+                try test.save(name)
+            }
+        default:
+            return nil
+        }
+    }
+
+    private func openClipboard() throws {
+        try waitForKeys()
+        try touch([key("pasteText")], hold: 0.8) {}
+        XCTAssertTrue(app.switches["Save copied text"].waitForExistence(timeout: 5))
+        settle()
+    }
+
+    // MARK: Keys
+
+    private var frames = [String: CGRect]()
+
+    /// Reads the key positions the app reports, once its language models have loaded.
+    private func waitForKeys() throws {
+        let deadline = Date().addingTimeInterval(20)
+        while !readKeys() {
+            if Date() > deadline { return XCTFail("The keyboard never reported its keys") }
+            settle(0.1)
+        }
+    }
+
+    private func readKeys() -> Bool {
+        let probe = app.otherElements["uiTest.keyFrames"]
+        let lines = ((probe.value as? String) ?? "").split(separator: "\n").map { $0.split(separator: "\t") }
+        guard lines.contains(where: { $0 == ["lexicon", "1"] }), lines.count > 20 else { return false }
+        frames = [:]
+        for line in lines where line.count == 2 {
+            let numbers = line[1].split(separator: ",").compactMap { Double($0) }
+            guard numbers.count == 4 else { continue }
+            let rect = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+            let id = String(line[0])
+            // The split keyboard has two of G, V and the space bar. Keep the left one plain.
+            if let first = frames[id], first.minX != rect.minX {
+                frames[id] = first.minX < rect.minX ? first : rect
+                frames["\(id).right"] = first.minX < rect.minX ? rect : first
+            } else {
+                frames[id] = rect
+            }
+        }
+        return true
+    }
+
+    private func key(_ id: String) throws -> CGPoint {
+        let name = id == "pasteText" || id.hasPrefix("key.") ? id : "key.\(id)"
+        let rect = try XCTUnwrap(frames[name], "No key \(name) on screen")
+        return CGPoint(x: rect.midX, y: rect.midY)
+    }
+
+    private func type(_ text: String) throws {
+        let taps = try text.map { try [key($0 == " " ? "space" : String($0))] }
+        let finished = try TouchSynthesizer.start(
+            taps.map { $0.map { $0.applying(onScreen) } }, spacing: 0.15, hold: 0.05, on: display
+        )
+        wait(for: [finished], timeout: Double(taps.count) * 0.15 + 15)
+        settle(0.3)
+    }
+
+    /// Drags through `points`, holds still at the end, and runs `during` while the finger is down.
+    private func touch(_ points: [CGPoint], hold: TimeInterval, during: () throws -> Void) throws {
+        let finished = try TouchSynthesizer.start(
+            [points.map { $0.applying(onScreen) }], spacing: 0, hold: hold, on: display
+        )
+        settle(points.count > 1 ? TouchSynthesizer.duration(of: points) + 0.6 : 1.2)
+        try during()
+        wait(for: [finished], timeout: hold + 10)
+        settle(0.3)
+    }
+
+    private func expectText(_ text: String, timeout: TimeInterval = 5) throws {
+        let matched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: editor)
+        if XCTWaiter.wait(for: [matched], timeout: timeout) != .completed {
+            XCTAssertEqual(editor.value as? String, text)
+        }
+    }
+
+    private func settle(_ seconds: TimeInterval = 0.6) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    // MARK: Saving
+
+    private func save(_ name: String, touches: [CGPoint] = []) throws {
+        let image = display.screenshot()
+        // Reading the probe can wait for the app to be idle, which a held finger prevents.
+        if touches.isEmpty { _ = readKeys() }
+        var elements = frames
+        if touches.isEmpty {
+            for id in ["dictation.transcript", "dictation.action", "dictation.mode", "dictation.panel", "key.dictate"] {
+                let element = app.descendants(matching: .any)[id].firstMatch
+                if element.exists { elements[id] = element.frame }
+            }
+            for index in 0..<4 where app.cells["clipboard.item.\(index)"].exists {
+                elements["clipboard.item.\(index)"] = app.cells["clipboard.item.\(index)"].frame
+            }
+        }
+        elements["editor"] = elements["editor"] ?? editorFrame
+        let marks = Marks(
+            scale: image.image.scale,
+            elements: elements.mapValues { [$0.minX, $0.minY, $0.width, $0.height] },
+            touches: touches.map { [$0.x, $0.y] }
+        )
+        // The unfolded Duo and a turned iPad store their pixels sideways. Save them upright.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.image.scale
+        format.opaque = true
+        let upright = UIGraphicsImageRenderer(size: image.image.size, format: format).pngData { _ in
+            image.image.draw(at: .zero)
+        }
+        try upright.write(to: output.appendingPathComponent("\(name).png"))
+        try JSONEncoder().encode(marks).write(to: output.appendingPathComponent("\(name).json"))
+    }
+
+    private lazy var editorFrame: CGRect = editor.frame
+
+    private struct Marks: Encodable {
+        let scale: CGFloat
+        let elements: [String: [CGFloat]]
+        let touches: [[CGFloat]]
+    }
+}
+
+/// A smooth path through the points, rounding corners the way a finger does.
+private func curve(through points: [CGPoint]) -> [CGPoint] {
+    guard points.count > 2 else { return points }
+    // Leave each point heading from the one before toward the one after. The shorter neighbor
+    // limits how far that pulls the path, so a long stroke can't bulge over other keys.
+    let tangents = points.indices.map { index -> CGVector in
+        guard index > 0, index < points.count - 1 else { return .zero }
+        let before = points[index - 1], point = points[index], after = points[index + 1]
+        let heading = CGVector(dx: after.x - before.x, dy: after.y - before.y)
+        let reach = min(
+            80, hypot(point.x - before.x, point.y - before.y), hypot(after.x - point.x, after.y - point.y)
+        )
+        let scale = reach / max(1, hypot(heading.dx, heading.dy))
+        return CGVector(dx: heading.dx * scale, dy: heading.dy * scale)
+    }
+    var result = [points[0]]
+    for index in 0..<(points.count - 1) {
+        let start = points[index], end = points[index + 1], out = tangents[index], into = tangents[index + 1]
+        let steps = max(4, Int(hypot(end.x - start.x, end.y - start.y) / 7))
+        for step in 1...steps {
+            let t = CGFloat(step) / CGFloat(steps)
+            let toEnd = t * t * (3 - 2 * t), leaving = t * (1 - t) * (1 - t), arriving = t * t * (t - 1)
+            result.append(CGPoint(
+                x: start.x + (end.x - start.x) * toEnd + out.dx * leaving + into.dx * arriving,
+                y: start.y + (end.y - start.y) * toEnd + out.dy * leaving + into.dy * arriving
+            ))
+        }
+    }
+    return result
+}
+
+/// Sends touches with several points, or without waiting for them to finish.
+///
+/// XCTest's public gestures only drag in a straight line and block until the finger lifts. These
+/// are the private classes underneath them, looked up by name so nothing else links to them.
+@MainActor
+private enum TouchSynthesizer {
+    /// Points per second, about the pace of an unhurried swipe.
+    private static let speed: CGFloat = 520
+
+    static func duration(of points: [CGPoint]) -> TimeInterval {
+        zip(points, points.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) / speed }
+    }
+
+    static func start(
+        _ strokes: [[CGPoint]], spacing: TimeInterval, hold: TimeInterval, on display: XCUIScreen
+    ) throws -> XCTestExpectation {
+        let screen = display.value(forKey: "displayID") as? Int ?? 1
+        let record = try make(
+            "XCSynthesizedEventRecord", "initWithName:displayID:"
+        ) { object, selector, imp in
+            typealias Function = @convention(c) (AnyObject, Selector, NSString, Int64) -> Unmanaged<AnyObject>
+            return unsafeBitCast(imp, to: Function.self)(object, selector, "Store screenshot", Int64(screen))
+        }
+        for (index, points) in strokes.enumerated() {
+            var time = Double(index) * spacing
+            let path = try make("XCPointerEventPath", "initForTouchAtPoint:offset:") { object, selector, imp in
+                typealias Function = @convention(c) (AnyObject, Selector, CGPoint, Double) -> Unmanaged<AnyObject>
+                return unsafeBitCast(imp, to: Function.self)(object, selector, points[0], time)
+            }
+            for (from, to) in zip(points, points.dropFirst()) {
+                time += hypot(to.x - from.x, to.y - from.y) / speed
+                try call(path, "moveToPoint:atOffset:") { selector, imp in
+                    typealias Function = @convention(c) (AnyObject, Selector, CGPoint, Double) -> Void
+                    unsafeBitCast(imp, to: Function.self)(path, selector, to, time)
+                }
+            }
+            try call(path, "liftUpAtOffset:") { selector, imp in
+                typealias Function = @convention(c) (AnyObject, Selector, Double) -> Void
+                unsafeBitCast(imp, to: Function.self)(path, selector, time + hold)
+            }
+            _ = record.perform(NSSelectorFromString("addPointerEventPath:"), with: path)
+        }
+        let finished = XCTestExpectation(description: "Touches finished")
+        let synthesizer = try XCTUnwrap(XCUIDevice.shared.perform(NSSelectorFromString("eventSynthesizer"))?.takeUnretainedValue())
+        let completion: @convention(block) (Bool, NSError?) -> Void = { success, error in
+            XCTAssertTrue(success, error?.localizedDescription ?? "Couldn't send touches")
+            finished.fulfill()
+        }
+        try call(synthesizer, "synthesizeEvent:completion:") { selector, imp in
+            typealias Function = @convention(c) (AnyObject, Selector, AnyObject, Any) -> Void
+            unsafeBitCast(imp, to: Function.self)(synthesizer, selector, record, completion)
+        }
+        return finished
+    }
+
+    private static func make(
+        _ className: String, _ initializer: String,
+        _ body: (AnyObject, Selector, IMP) -> Unmanaged<AnyObject>
+    ) throws -> NSObject {
+        let type = try XCTUnwrap(NSClassFromString(className) as? NSObject.Type, "\(className) is missing in this Xcode")
+        let selector = NSSelectorFromString(initializer)
+        let method = try XCTUnwrap(class_getInstanceMethod(type, selector), "\(className) lacks \(initializer)")
+        let object = try XCTUnwrap((type as AnyObject).perform(NSSelectorFromString("alloc")))
+        return try XCTUnwrap(body(object.takeUnretainedValue(), selector, method_getImplementation(method)).takeUnretainedValue() as? NSObject)
+    }
+
+    private static func call(_ object: AnyObject, _ name: String, _ body: (Selector, IMP) -> Void) throws {
+        let selector = NSSelectorFromString(name)
+        let method = try XCTUnwrap(class_getInstanceMethod(type(of: object), selector), "Missing \(name) in this Xcode")
+        body(selector, method_getImplementation(method))
+    }
+}

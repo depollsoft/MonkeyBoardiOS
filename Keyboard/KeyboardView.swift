@@ -262,10 +262,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
          overrideStore: AppThemeOverrideStore = .shared,
          pasteboard: @escaping () -> UIPasteboard = { .general },
          pasteChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
-         pasteHasImageOnly: @escaping () -> Bool = {
-             let board = UIPasteboard.general
-             return board.hasImages && !board.contains(pasteboardTypes: KeyButton.pasteAcceptableTypeIdentifiers)
-         },
+         pasteHasImageOnly: @escaping () -> Bool = { KeyboardView.hasImageOnly(.general) },
          pasteMonitorInterval: Duration = .milliseconds(600),
          pasteHintDuration: Duration = .seconds(3.2),
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
@@ -2703,6 +2700,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         coveredChangeCount = nil
         let current = pasteboard().changeCount
         if current != before { _ = try? clipboard.capture(changeCount: current) { nil } }
+    }
+
+    /// Checks types without reading the contents.
+    static func hasImageOnly(_ board: UIPasteboard) -> Bool {
+        board.hasImages && !board.contains(pasteboardTypes: KeyButton.pasteAcceptableTypeIdentifiers)
     }
 
     /// Paste joins text from every item, and `types` covers only the first.

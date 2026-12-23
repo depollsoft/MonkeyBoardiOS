@@ -128,6 +128,8 @@ run_delivery_checks() {
   python3 -m unittest Scripts/test-find-merge-queue-run.py
   python3 -m unittest Scripts/test-report-xcresult.py
   python3 -m unittest Scripts/test-archive-entitlements.py
+  python3 -m unittest Scripts/test-check-store-screenshots.py
+  python3 Scripts/check-store-screenshots.py fastlane/screenshots/en-US
   plutil -lint \
     App/Info.plist \
     Extension/Info.plist \

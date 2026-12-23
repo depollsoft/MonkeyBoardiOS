@@ -91,6 +91,19 @@ To use the shared Match profiles instead, set `IOS_SIGNING_MODE=match` and suppl
 | `MATCH_GIT_WRITE_BASIC_AUTHORIZATION` | Separate write credential for profile maintenance and main ad hoc device updates. If omitted, maintenance uses the basic credential, which would then need write access. |
 | `MATCH_GIT_URL` | Optional HTTPS repository URL. Defaults to `https://github.com/depollsoft/certificates.git`. |
 
+## App Store screenshots
+
+`Scripts/store-screenshots.sh` makes the images in `fastlane/screenshots/en-US` for iPhone, iPad and iPhone Duo. It drives the real practice keyboard on temporary simulators, then adds the headlines and notes. Run it again whenever the keyboard's look changes. Nothing uploads them, so add them to the version in App Store Connect yourself.
+
+| To change | Edit | Then run |
+| --- | --- | --- |
+| Headlines, notes, colors or layout | `Scripts/render-store-screenshots.swift` | `Scripts/store-screenshots.sh --render-only` |
+| What gets typed, swiped or tapped | `UITests/StoreScreenshots.swift` | `Scripts/store-screenshots.sh` |
+
+Each scene checks the text the keyboard produced before saving, so a changed correction or suggestion fails the run instead of leaving a false caption. Two inputs are staged. The simulator has no microphone, so the dictation shot supplies the spoken words and the keyboard's own cleanup produces the result. The swipe shot turns on Reduce Motion, which keeps the full trail on screen until the finger lifts.
+
+Shots of Pro features say so in the image, because [App Review 2.3.2](https://developer.apple.com/app-store/review/guidelines/#accurate-metadata) asks screenshots to show what needs a purchase. Keep that label if you add more. Sizes follow Apple's [screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/), and `Scripts/check-store-screenshots.py` checks them here and in CI.
+
 ## Local checks
 
 Use Ruby 3.3 and run `bundle install`, then `bundle exec fastlane lanes`. Run `ruby Scripts/test-delivery.rb` and `python3 -m unittest Scripts/test-fetch-pr-commits.py` to check the signing, Firebase and release-notes configuration without any credentials. Run `Scripts/ci.sh` for the simulator and archive checks. Set `SIMULATOR_UDID` to choose a specific simulator. The CI script prints the path of its test results and keeps the archive alongside them.
