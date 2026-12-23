@@ -2506,7 +2506,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         for button in buttons {
             // Pad keys are wider than a fingertip, so the pressed color is enough.
             button.showsPressPopup = preferences.keyPreview && displayed.layer != .pad
-            button.configure(shift: displayed.shift, layer: displayed.layer, returnType: returnType, showHints: preferences.hints)
+            button.configure(shift: displayed.shift, layer: displayed.layer, returnType: returnType, showHints: preferences.hints,
+                             returnsToPad: displayed.field.usesPad)
         }
     }
 

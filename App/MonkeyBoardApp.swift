@@ -739,12 +739,14 @@ private struct SetupGuide: View {
                     }
                 }
                 .accessibilityIdentifier("setup.contacts")
+            } else if contactsStatus == .authorized {
+                Label("Contacts allowed", systemImage: "checkmark.circle")
             } else {
+                // Some or no contacts are shared. Only Settings can change that now.
                 if ContactEmails.isAllowed {
-                    Label(contactsStatus == .authorized ? "Contacts allowed" : "Selected contacts allowed",
-                          systemImage: "checkmark.circle")
+                    Label("Selected contacts allowed", systemImage: "checkmark.circle")
                 } else {
-                    Text("Contacts access is off.")
+                    Label("Contacts not allowed", systemImage: "xmark.circle")
                 }
                 Button("Contacts Settings", systemImage: "gear") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {

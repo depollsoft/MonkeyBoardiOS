@@ -56,7 +56,7 @@ The keyboard follows what the text field asks for.
 | Search or address bar | Hold period for `.com`. |
 | Social post | Adds **@** beside period when there is room. Hold it for #. |
 | Numbers and punctuation | Opens on the symbols page and stays there after a space. |
-| Whole or decimal number | A large digit pad. **ABC** opens the letters and **?123** returns. |
+| Whole or decimal number | A large digit pad. **ABC** opens the letters and **123** returns. |
 
 On the unfolded Duo, the digit pad sits under the right thumb. Left-handed mode moves it to the other side.
 

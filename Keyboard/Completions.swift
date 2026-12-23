@@ -2809,6 +2809,8 @@ final class SuggestionBar: UIView {
             let isAutoCorrect = index == autoCorrect
             button.setTitle(displayedTitles[index], for: .normal)
             button.setTitleColor(titleColor(isSelected: isSelected), for: .normal)
+            // The domain tells two addresses for one person apart, so keep both ends.
+            button.titleLabel?.lineBreakMode = word.contains("@") ? .byTruncatingMiddle : .byTruncatingTail
             if let customLabels = accessibilityLabels, customLabels.indices.contains(index) {
                 button.accessibilityLabel = customLabels[index]
             } else {

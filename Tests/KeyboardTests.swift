@@ -13634,6 +13634,44 @@ final class FieldLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testNumberFieldLettersNameThePadTheyReturnTo() throws {
+        let host = MockKeyboardHost()
+        host.keyboardType = .numberPad
+        let keyboard = makeKeyboard(host)
+        try press(.letters, in: keyboard)
+        XCTAssertEqual(try button(.symbols, in: keyboard).accessibilityLabel, "123")
+        host.keyboardType = .default
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        XCTAssertEqual(try button(.symbols, in: keyboard).accessibilityLabel, "?123")
+    }
+
+    @MainActor
+    func testCommaHintSitsLowSoItDoesNotReadAsAnApostrophe() throws {
+        let host = MockKeyboardHost()
+        host.keyboardType = .emailAddress
+        for width in [320.0, 390, 801] {
+            let keyboard = makeKeyboard(host, width: width)
+            func hint(_ key: Key, _ text: String) throws -> CGRect {
+                let button = try button(key, in: keyboard)
+                button.layoutIfNeeded()
+                let label = try XCTUnwrap(findLabels(in: button).first { $0.text == text })
+                XCTAssertTrue(button.bounds.contains(label.convert(label.bounds, to: button)), "\(width)")
+                return label.convert(label.bounds, to: button)
+            }
+            let comma = try hint(.text("@"), ",")
+            let apostrophe = try hint(.text("c"), "'")
+            XCTAssertGreaterThan(comma.midY, try button(.text("@"), in: keyboard).bounds.midY)
+            XCTAssertLessThan(apostrophe.midY, try button(.text("c"), in: keyboard).bounds.midY)
+        }
+    }
+
+    @MainActor
+    private func findLabels(in view: UIView) -> [UILabel] {
+        view.subviews.flatMap { ($0 as? UILabel).map { [$0] } ?? findLabels(in: $0) }
+    }
+
+    @MainActor
     func testLayoutFollowsTheFieldAndRestartsInANewDocument() throws {
         let host = MockKeyboardHost()
         host.documentIdentifier = UUID()
