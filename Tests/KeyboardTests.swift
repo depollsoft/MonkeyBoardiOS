@@ -128,10 +128,10 @@ final class ProTests: XCTestCase {
             return nil
         }
         for mode in [DictationCleanupMode.verbatim, .smart, .prompt] {
-            for useBackspace in [false, true] {
+            for startsPro in [false, true] where startsPro || mode == .verbatim {
                 let host = MockKeyboardHost()
                 host.isPreview = false
-                host.hasProAccess = mode != .verbatim || !useBackspace
+                host.hasProAccess = startsPro
                 host.beforeCursor = "Hello "
                 host.afterCursor = "!"
                 host.selectedText = "original"
@@ -149,14 +149,42 @@ final class ProTests: XCTestCase {
                 keyboard.layoutIfNeeded()
                 XCTAssertNil(button("Rewrite with model", in: keyboard))
                 XCTAssertNil(button("Use raw transcript", in: keyboard))
-                if useBackspace {
-                    let keys = keyboard.subviews.compactMap { $0 as? KeyButton }
-                    try XCTUnwrap(keys.first { $0.key == .backspace }).onPress?(.backspace, nil)
-                } else {
-                    try XCTUnwrap(button("Undo dictation", in: keyboard)).sendActions(for: .touchUpInside)
-                }
-                XCTAssertEqual(host.beforeCursor, "Hello original", "\(mode), backspace = \(useBackspace)")
+                try XCTUnwrap(button("Undo dictation", in: keyboard)).sendActions(for: .touchUpInside)
+                XCTAssertEqual(host.beforeCursor, "Hello original", "\(mode), startsPro = \(startsPro)")
                 XCTAssertEqual(host.afterCursor, "!")
+            }
+        }
+    }
+
+    @MainActor
+    func testBackspaceAfterDictationDeletesOneCharacterAtATime() throws {
+        for mode in [DictationCleanupMode.verbatim, .smart, .prompt] {
+            for selection in [nil, "original"] as [String?] {
+                let label = "\(mode), selection = \(selection ?? "none")"
+                let host = MockKeyboardHost()
+                host.isPreview = false
+                host.hasProAccess = true
+                host.beforeCursor = "Hello "
+                host.afterCursor = "!"
+                host.selectedText = selection
+                host.hasSelection = selection != nil
+                let controller = DictationController()
+                let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                            userDictionary: .shared, dictation: controller)
+                keyboard.host = host
+                keyboard.layoutIfNeeded()
+                controller.onDeliver?(.init(cleanedText: "new words", rawText: mode == .verbatim ? "new words" : "other",
+                                            mode: mode, usedLocalLLM: false, replacedSelection: selection))
+                let dictated = try XCTUnwrap(host.beforeCursor)
+                XCTAssertTrue(dictated.hasPrefix("Hello ") && dictated.count > "Hello ".count + 3, label)
+
+                let backspace = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }
+                    .first { $0.key == .backspace })
+                for count in 1...3 {
+                    backspace.onPress?(.backspace, nil)
+                    XCTAssertEqual(host.beforeCursor, String(dictated.dropLast(count)), label)
+                    XCTAssertEqual(host.afterCursor, "!", label)
+                }
             }
         }
     }
