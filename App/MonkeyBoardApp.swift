@@ -912,7 +912,8 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private var resetCopy: Task<Void, Never>?
     let keyboard = KeyboardView(
         frame: .zero, userDictionary: .shared, phraseLearning: .shared,
-        pasteboard: { UITestSupport.pasteboard }, pasteChangeCount: { UITestSupport.pasteboard.changeCount }
+        pasteboard: { UITestSupport.pasteboard }, pasteChangeCount: { UITestSupport.pasteboard.changeCount },
+        pasteHasImageOnly: { KeyboardView.hasImageOnly(UITestSupport.pasteboard) }
     )
     private let inputView: KeyboardInputView
     let isPreview = true

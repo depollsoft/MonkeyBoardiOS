@@ -194,10 +194,17 @@ fi
 
 echo "==> Rendering"
 xcrun swiftc -O -swift-version 5 -parse-as-library Scripts/render-store-screenshots.swift -o "$work/render"
+# A run for some devices, or some images, only has to produce those.
+expected=()
 for device in "${devices[@]}"; do
-  name="$device"
-  [[ "$device" != iphone ]] || name="iphone_6_9"
+  case "$device" in
+    iphone) name="iphone_6_9" ;;
+    ipad) name="ipad_13" ;;
+    duo) name="iphone_duo" ;;
+  esac
   "$work/render" "$raw" "$output" App/AppIcon.icon/Assets/monkey.svg "$name" "$only"
+  expected+=(--device "$name")
 done
+[[ -z "$only" ]] || expected=(--partial)
 
-python3 Scripts/check-store-screenshots.py "$output"
+python3 Scripts/check-store-screenshots.py "$output" "${expected[@]}"
