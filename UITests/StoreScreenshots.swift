@@ -88,13 +88,15 @@ final class StoreScreenshots: XCTestCase {
         }
         switch name {
         case "symbols":
-            return Scene(draft: "They had a cancellation, so we got the big table by the window.") { test in
-                try test.type("what time is dinner")
-                try test.expectText(test.draft + "What time is dinner")
+            return Scene(draft: "The banana stand is open.") { test in
+                try test.type("6 bananas for ")
+                try test.touch([test.key("d")], hold: 1.6) {}
+                try test.type("3")
+                try test.expectText(test.draft + "6 bananas for $3")
                 try test.touch([test.key("m")], hold: 5) {
                     try test.save(name, touches: [test.key("m")])
                 }
-                try test.expectText(test.draft + "What time is dinner?")
+                try test.expectText(test.draft + "6 bananas for $3?")
             }
         case "swipe":
             return Scene(draft: "It's freezing out here and I'm ten minutes early.") { test in
@@ -108,7 +110,7 @@ final class StoreScreenshots: XCTestCase {
                 try test.save("\(name).after")
             }
         case "autocorrect":
-            return Scene(draft: "Please ignore the last calendar invite.") { test in
+            return Scene(draft: "I ordered 600 bananas instead of 6.") { test in
                 try test.type("i made a misatkee")
                 try test.expectText(test.draft + "I made a misatkee")
                 XCTAssertTrue(test.app.buttons["Insert mistake"].waitForExistence(timeout: 5))
@@ -133,19 +135,19 @@ final class StoreScreenshots: XCTestCase {
                 try test.save("\(name).after")
             }
         case "privacy":
-            return Scene(draft: "Don't tell the kids, but I just got back from the shelter.") { test in
-                try test.type("we have a pup")
-                try test.expectText(test.draft + "We have a pup")
+            return Scene(draft: "Don't tell Grandma I bought the banana bread.") { test in
+                try test.type("our secret")
+                try test.expectText(test.draft + "Our secret")
                 try test.save(name)
             }
         case "onehanded":
-            return Scene(arguments: ["-oneHandedMode", "Right"], draft: "One hand for the bags, one for the phone.") { test in
+            return Scene(arguments: ["-oneHandedMode", "Right"], draft: "One hand for the bananas, one for the phone.") { test in
                 try test.type("home soon")
                 try test.expectText(test.draft + "Home soon")
                 try test.save(name)
             }
         case "clipboard":
-            let clips = ["Order number 20418", "Gate code 4471", "Table for six at 7", "See you there"]
+            let clips = ["Order number 20418", "Gate code 4471", "Banana stand at 7", "See you there"]
             return Scene { test in
                 try test.openClipboard()
                 test.app.switches["Save copied text"].tap()
@@ -171,7 +173,7 @@ final class StoreScreenshots: XCTestCase {
                 try test.save(name)
             }
         case "unfolded", "folded":
-            return Scene(draft: "Last train is running late.") { test in
+            return Scene(draft: "Meet me at the banana stand.") { test in
                 try test.type("almost there")
                 try test.expectText(test.draft + "Almost there")
                 try test.save(name)

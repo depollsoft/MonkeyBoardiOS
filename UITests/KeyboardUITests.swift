@@ -643,8 +643,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
     func testProOffersAreInCompanionAndEditorRemainsFree() throws {
         let session = try makeStoreSession()
         defer { session.clearTransactions() }
-        let kb = makeDriver()
-        let app = kb.app
+        // Keep this capture separate. Tests of UIPasteControl need the general pasteboard.
+        let app = XCUIApplication()
+        app.launchArguments = SharedAppSession.defaultLaunchArguments + ["-uiTestPrivateClipboard"]
+        app.launch()
+        defer { app.terminate() }
+        let kb = KeyboardDriver(app: app)
+        kb.refreshFrames()
         let pro = app.buttons["openPro"]
         XCTAssertTrue(pro.isHittable)
         XCTAssertEqual(pro.frame.midY, app.buttons["Set Up"].frame.midY, accuracy: 2)

@@ -8,16 +8,17 @@ usage() {
 Usage: Scripts/store-screenshots.sh [options]
 
 Runs the practice keyboard on temporary simulators, then frames and annotates what it captured.
-Takes about ten minutes. Your own simulators and the Mac's clipboard are left alone.
+Uses a private clipboard and removes only the simulators it creates.
 
-  --device <name>   iphone, ipad or duo. Repeat for more than one (default: all three)
+  --device <name>   medium (6.3"), iphone (6.9"), ipad or duo. Repeat to select multiple sizes.
+                    The default is all four.
   --render-only     Change the design or copy without capturing again
   --only <text>     Render only files whose name contains <text>, such as 02_ or ipad
   --output <path>   Where to save (default: fastlane/screenshots/en-US)
   -h, --help        Show this help
 
 The copy and design are in Scripts/render-store-screenshots.swift. What happens on screen is in
-UITests/StoreScreenshots.swift. Raw captures stay in build/store-screenshots.
+UITests/StoreScreenshots.swift. Raw captures stay in build/store-screenshots/raw-v2.
 
 The iPhone Duo needs hingectl to fold its simulator. Set HINGECTL if it isn't in
 ~/.agents/skills/iphone-duo-simulator/scripts.
@@ -31,7 +32,7 @@ output="fastlane/screenshots/en-US"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --device)
-      [[ "${2:-}" =~ ^(iphone|ipad|duo)$ ]] || { echo "Unknown device: ${2:-}" >&2; exit 2; }
+      [[ "${2:-}" =~ ^(medium|iphone|ipad|duo)$ ]] || { echo "Unknown device: ${2:-}" >&2; exit 2; }
       devices+=("$2"); shift 2 ;;
     --render-only) render_only=1; shift ;;
     --only) only="$2"; shift 2 ;;
@@ -40,11 +41,12 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
-[[ ${#devices[@]} -gt 0 ]] || devices=(iphone ipad duo)
+[[ ${#devices[@]} -gt 0 ]] || devices=(medium iphone ipad duo)
 
 hingectl="${HINGECTL:-$HOME/.agents/skills/iphone-duo-simulator/scripts/hingectl}"
 build="$PWD/build/store-screenshots"
-raw="$build/raw"
+# Older captures show different messages. Never put the new captions on them.
+raw="$build/raw-v2"
 logs="$build/logs"
 work="$(mktemp -d "${TMPDIR:-/tmp}/monkeyboard-store.XXXXXX")"
 mkdir -p "$raw" "$logs"
@@ -68,6 +70,7 @@ create_simulator() {
   local type
   case "$1" in
     iphone) type="iPhone-18-Pro-Max" ;;
+    medium) type="iPhone-18-Pro" ;;
     ipad) type="iPad-Pro-13-inch-M5-12GB" ;;
     duo) type="iPhone-Duo" ;;
   esac
@@ -137,10 +140,10 @@ capture_device() {
   mkdir -p "$raw/$device"
   prepare "$udid" light
   case "$device" in
-    iphone)
-      capture iphone "$udid" light "symbols,swipe,autocorrect,dictation,onehanded,$light_themes"
+    iphone|medium)
+      capture "$device" "$udid" light "symbols,swipe,autocorrect,dictation,onehanded,$light_themes"
       prepare "$udid" dark
-      capture iphone "$udid" dark "privacy,clipboard,$dark_themes"
+      capture "$device" "$udid" dark "privacy,clipboard,$dark_themes"
       ;;
     ipad)
       capture ipad "$udid" light "symbols,swipe,autocorrect,dictation,$light_themes"
@@ -162,7 +165,7 @@ capture_device() {
 if [[ $render_only -eq 0 ]]; then
   if [[ " ${devices[*]} " == *" duo "* && ! -x "$hingectl" ]]; then
     echo "The iPhone Duo needs hingectl, which isn't at $hingectl." >&2
-    echo "Set HINGECTL, or choose devices with --device iphone --device ipad." >&2
+    echo "Set HINGECTL, or choose devices with --device medium --device iphone --device ipad." >&2
     exit 1
   fi
   echo "==> Building"
@@ -198,6 +201,7 @@ xcrun swiftc -O -swift-version 5 -parse-as-library Scripts/render-store-screensh
 expected=()
 for device in "${devices[@]}"; do
   case "$device" in
+    medium) name="iphone_6_3" ;;
     iphone) name="iphone_6_9" ;;
     ipad) name="ipad_13" ;;
     duo) name="iphone_duo" ;;
