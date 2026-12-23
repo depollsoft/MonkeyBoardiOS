@@ -2292,18 +2292,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 lastSwipeCommittedAt = -.infinity
             }
         }
-        let undoDictation = dictationInsertion
+        // Backspace edits dictated text one character at a time. Only the explicit
+        // Undo action removes the whole insertion.
         if !isLayerSwitch { dictationInsertion = nil }
-        if key == .backspace, let undoDictation, !host.hasSelection,
-           (host.afterCursor ?? "").prefix(20) == undoDictation.following,
-           host.beforeCursor?.hasSuffix(undoDictation.context) == true {
-            for _ in undoDictation.inserted { host.apply(.delete) }
-            if let originalSelection = undoDictation.replacedSelection {
-                host.apply(.insert(originalSelection))
-            }
-            sync(cursorMoved: true)
-            return
-        }
         let undo = correction
         if !isLayerSwitch { correction = nil }
         let skipCorrection = keepSpelling
