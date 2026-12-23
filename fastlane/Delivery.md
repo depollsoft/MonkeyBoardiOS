@@ -1,5 +1,7 @@
 # Delivering MonkeyBoard
 
+Use [prepare-release](../.agents/skills/prepare-release/SKILL.md) for release prep. Try `$prepare-release --dry-run` in Codex or `/prepare-release --dry-run` in Claude Code to preview the steps. Use `--sync` for the Apple draft. Production `--ship` submits the version for review and can lead to automatic release after approval.
+
 ## App Store Connect and Firebase records
 
 [MonkeyBoard – Swipe & Type](https://appstoreconnect.apple.com/apps/6848937481/distribution/info) is the iOS app for this repository. Its Apple ID is `6848937481`, its immutable SKU is `MonkeyKeyboardiOS` and its primary language is English (U.S.). The Home Screen and keyboard picker use **MonkeyBoard**.
