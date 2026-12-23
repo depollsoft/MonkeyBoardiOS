@@ -129,8 +129,11 @@
 		7B0000060000000000000002 /* KeyboardThemeIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B00F0060000000000000001 /* KeyboardThemeIntents.swift */; };
 		FB9EAE8BE864E55041407BAB /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 575DA5DC1870B0FDFE9A8107 /* PrivacyInfo.xcprivacy */; };
 		AACC00110022003300440002 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440001 /* ProAccess.swift */; };
+		AACC00110022003300550002 /* ContactEmails.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300550001 /* ContactEmails.swift */; };
 		AACC00110022003300440003 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440001 /* ProAccess.swift */; };
+		AACC00110022003300550003 /* ContactEmails.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300550001 /* ContactEmails.swift */; };
 		AACC00110022003300440004 /* ProAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440001 /* ProAccess.swift */; };
+		AACC00110022003300550004 /* ContactEmails.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300550001 /* ContactEmails.swift */; };
 		AACC00110022003300440006 /* ProStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440005 /* ProStore.swift */; };
 		AACC00110022003300440009 /* ProView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AACC00110022003300440008 /* ProView.swift */; };
 		DACC00110022003300440002 /* DataCreditsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DACC00110022003300440001 /* DataCreditsView.swift */; };
@@ -225,6 +228,7 @@
 		D1C7F0050000000000000001 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F5F2E67FC97BE37420CDF040 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AACC00110022003300440001 /* ProAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProAccess.swift; sourceTree = "<group>"; };
+		AACC00110022003300550001 /* ContactEmails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactEmails.swift; sourceTree = "<group>"; };
 		AACC00110022003300440005 /* ProStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProStore.swift; sourceTree = "<group>"; };
 		AACC00110022003300440008 /* ProView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProView.swift; sourceTree = "<group>"; };
 		DACC00110022003300440001 /* DataCreditsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataCreditsView.swift; sourceTree = "<group>"; };
@@ -311,6 +315,7 @@
 				7B00F0050000000000000001 /* AppThemeOverride.swift */,
 				7B00F0030000000000000001 /* ItermColorSchemeService.swift */,
 				AACC00110022003300440001 /* ProAccess.swift */,
+				AACC00110022003300550001 /* ContactEmails.swift */,
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
 				40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */,
 				D1C7F0010000000000000001 /* DictationCleaner.swift */,
@@ -580,6 +585,7 @@
 				B6B64ABC1E73C9713D7CCB57 /* SwipeDecoder.swift in Sources */,
 				4DB82FFDAA48C8CAA58B7DDA /* SwipeInput.swift in Sources */,
 				AACC00110022003300440002 /* ProAccess.swift in Sources */,
+				AACC00110022003300550002 /* ContactEmails.swift in Sources */,
 				38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */,
 				7B0000010000000000000001 /* KeyboardTheme.swift in Sources */,
 				7B0000020000000000000001 /* ThemeStore.swift in Sources */,
@@ -620,6 +626,7 @@
 				8C6FC936AA66F10EF6BA68FE /* SwipeDecoder.swift in Sources */,
 				587510428E9FD2812B3D0051 /* SwipeInput.swift in Sources */,
 				AACC00110022003300440003 /* ProAccess.swift in Sources */,
+				AACC00110022003300550003 /* ContactEmails.swift in Sources */,
 				81ED621F054FF1CADED64D60 /* KeyboardSettings.swift in Sources */,
 				7B0000010000000000000002 /* KeyboardTheme.swift in Sources */,
 				7B0000020000000000000002 /* ThemeStore.swift in Sources */,
@@ -668,6 +675,7 @@
 				59DAB7939CF375A71D6717F9 /* SwipeDecoder.swift in Sources */,
 				73ABDEC6A3857550C4BBB9D4 /* SwipeInput.swift in Sources */,
 				AACC00110022003300440004 /* ProAccess.swift in Sources */,
+				AACC00110022003300550004 /* ContactEmails.swift in Sources */,
 				D3735F460C3755BD78C42E2E /* KeyboardSettings.swift in Sources */,
 				7B0000010000000000000003 /* KeyboardTheme.swift in Sources */,
 				7B0000020000000000000003 /* ThemeStore.swift in Sources */,

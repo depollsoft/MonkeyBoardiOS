@@ -13482,3 +13482,253 @@ final class ThemePackTests: XCTestCase {
         """
     }
 }
+
+final class FieldLayoutTests: XCTestCase {
+    private func layout(_ field: FieldLayout, layer: Layer? = nil, width: CGFloat = 390, globe: Bool = true,
+                        tools: ToolPlacement = .toolbar,
+                        oneHanded: KeyboardPreferences.OneHanded = .off) -> KeyboardLayout {
+        KeyboardLayout(size: CGSize(width: width, height: 255), layer: layer ?? field.initialLayer, showsGlobe: globe,
+                       tools: tools, oneHanded: oneHanded, field: field, decimalSeparator: ".")
+    }
+
+    @MainActor
+    private func makeKeyboard(_ host: MockKeyboardHost, width: CGFloat = 390,
+                              contacts: [EmailSuggester.Contact] = []) -> KeyboardView {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 271))
+        keyboard.persistsPreferences = false
+        keyboard.emailContacts = { contacts }
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.showsGlobe = true
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        return keyboard
+    }
+
+    @MainActor
+    private func button(_ key: Key, in keyboard: KeyboardView) throws -> KeyButton {
+        try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }, "Missing \(key)")
+    }
+
+    @MainActor
+    private func press(_ key: Key, in keyboard: KeyboardView) throws {
+        try button(key, in: keyboard).onPress?(key, nil)
+        keyboard.layoutIfNeeded()
+    }
+
+    @MainActor
+    private func titles(in keyboard: KeyboardView) throws -> [String] {
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        return bar.visibleButtons.compactMap { $0.title(for: .normal) }
+    }
+
+    func testFieldTraitsChooseTheLayout() {
+        let types: [(UIKeyboardType, FieldLayout)] = [
+            (.default, .standard), (.asciiCapable, .standard), (.emailAddress, .email), (.URL, .url),
+            (.webSearch, .webSearch), (.twitter, .social), (.numbersAndPunctuation, .numbersAndPunctuation),
+            (.numberPad, .numberPad), (.asciiCapableNumberPad, .numberPad), (.decimalPad, .decimalPad)
+        ]
+        for (type, field) in types { XCTAssertEqual(FieldLayout(keyboardType: type), field) }
+        XCTAssertEqual(FieldLayout(keyboardType: .default, contentType: .emailAddress), .email)
+        XCTAssertEqual(FieldLayout(keyboardType: .default, contentType: .URL), .url)
+        XCTAssertEqual(FieldLayout(keyboardType: .numberPad, contentType: .emailAddress), .numberPad)
+    }
+
+    func testBottomRowSwapsKeepEveryOtherKeyInPlace() throws {
+        for width in [320.0, 390, 801] {
+            for tools in ToolPlacement.allCases {
+                let standard = layout(.standard, width: width, tools: tools).placements()
+                for field in [FieldLayout.email, .url, .webSearch] {
+                    let adapted = layout(field, width: width, tools: tools).placements()
+                    XCTAssertEqual(adapted.map(\.frame), standard.map(\.frame))
+                    let period = try XCTUnwrap(adapted.first { $0.key == .text(".") })
+                    let picker = try XCTUnwrap(period.hold?.picker)
+                    // Releasing without sliding picks the next-to-last item in the last row.
+                    XCTAssertEqual(picker[1][picker[1].count - 2], ".com")
+                    let leading = adapted.first { $0.key == field.leadingKey?.key }
+                    XCTAssertEqual(leading?.hold?.symbol, field == .webSearch ? nil : ",")
+                    XCTAssertEqual(adapted.contains { $0.key == .text(",") }, field == .webSearch)
+                }
+                let symbols = layout(.email, layer: .symbols, width: width, tools: tools).placements()
+                XCTAssertTrue(symbols.contains { $0.key == .text(",") })
+            }
+        }
+    }
+
+    func testSocialFieldAddsMentionOnlyWhereSpaceStaysUsable() {
+        for width in [320.0, 390, 801] {
+            for tools in ToolPlacement.allCases {
+                for globe in [false, true] {
+                    let board = layout(.social, width: width, globe: globe, tools: tools)
+                    let keys = board.placements()
+                    XCTAssertTrue(keys.contains { $0.key == .text(",") })
+                    for space in keys where space.key == .space {
+                        XCTAssertGreaterThanOrEqual(space.frame.width, board.columnPitch * 1.49)
+                    }
+                    if tools == .toolbar {
+                        XCTAssertEqual(keys.first { $0.key == .text("@") }?.hold?.symbol, "#")
+                    }
+                }
+            }
+        }
+    }
+
+    func testDigitPadFillsTheKeyAreaWithoutOverlap() throws {
+        for field in [FieldLayout.numberPad, .decimalPad] {
+            for width in [320.0, 390, 801] {
+                for tools in ToolPlacement.allCases {
+                    for globe in [false, true] {
+                        for hand in [KeyboardPreferences.OneHanded.off, .left, .right] {
+                            let board = layout(field, width: width, globe: globe, tools: tools, oneHanded: hand)
+                            let grid = board.placements().filter { $0.frame.minY >= 16 }
+                            for (i, a) in grid.enumerated() {
+                                for b in grid[(i + 1)...] {
+                                    XCTAssertFalse(a.frame.insetBy(dx: 0.1, dy: 0.1).intersects(b.frame.insetBy(dx: 0.1, dy: 0.1)))
+                                }
+                            }
+                            let bounds = grid.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+                            XCTAssertLessThanOrEqual(bounds.width, width > 640 ? 336 : width)
+                            let area = grid.map { $0.frame.width * $0.frame.height }.reduce(0, +)
+                            XCTAssertEqual(area, bounds.width * bounds.height, accuracy: 1)
+                            for digit in "0123456789" { XCTAssertTrue(grid.contains { $0.key == .text(String(digit)) }) }
+                            XCTAssertEqual(grid.contains { $0.key == .text(".") }, field == .decimalPad)
+                            XCTAssertEqual(grid.contains { $0.key == .globe }, globe)
+                            XCTAssertTrue(board.placements().contains { $0.key == .paste })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testDigitPadHasNoDeadSpaceAndSwitchesToLettersAndBack() throws {
+        let host = MockKeyboardHost()
+        host.allowsCorrection = false
+        host.keyboardType = .numberPad
+        for width in [390.0, 801] {
+            let keyboard = makeKeyboard(host, width: width)
+            for x in stride(from: 1.0, to: width, by: 11) {
+                for y in stride(from: 42.0, to: 270, by: 9) {
+                    let hit = keyboard.hitTest(CGPoint(x: x, y: y), with: nil)
+                    // The unfolded Duo keeps the pad under the right thumb and ignores the rest.
+                    if width > 640, x < width - 5 - 285 - 16 {
+                        XCTAssertTrue(hit === keyboard, "\(x), \(y)")
+                    } else {
+                        XCTAssertTrue(hit is KeyButton, "\(x), \(y)")
+                    }
+                }
+            }
+            for key in keyboard.subviews.compactMap({ $0 as? KeyButton }) where key.frame.minY >= 16 {
+                XCTAssertTrue(keyboard.hitTest(key.center, with: nil) === key)
+            }
+            host.beforeCursor = ""
+            try press(.text("4"), in: keyboard)
+            try press(.letters, in: keyboard)
+            try press(.text("q"), in: keyboard)
+            try press(.space, in: keyboard)
+            try press(.symbols, in: keyboard)
+            try press(.text("2"), in: keyboard)
+            XCTAssertEqual(host.beforeCursor, "4q 2")
+        }
+    }
+
+    @MainActor
+    func testLayoutFollowsTheFieldAndRestartsInANewDocument() throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.keyboardType = .numbersAndPunctuation
+        host.allowsCorrection = false
+        let keyboard = makeKeyboard(host)
+        XCTAssertNoThrow(try button(.text("&"), in: keyboard))
+        try press(.text("4"), in: keyboard)
+        try press(.space, in: keyboard)
+        XCTAssertNoThrow(try button(.text("&"), in: keyboard), "Space stays on the symbols page here")
+        try press(.letters, in: keyboard)
+        host.documentIdentifier = UUID()
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        XCTAssertNoThrow(try button(.text("&"), in: keyboard))
+        host.keyboardType = .default
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        XCTAssertNoThrow(try button(.text("q"), in: keyboard))
+        XCTAssertNoThrow(try button(.text(","), in: keyboard))
+    }
+
+    @MainActor
+    func testAddressFieldsSkipCapitalsAndSpacesBetweenSwipes() throws {
+        let host = MockKeyboardHost()
+        host.keyboardType = .emailAddress
+        host.allowsCorrection = false
+        let keyboard = makeKeyboard(host)
+        try press(.text("n"), in: keyboard)
+        try press(.text("@"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "n@")
+        let spaced = SwipeInsertion(words: ["smith"], before: "nora", after: "", shift: .off, selected: false)
+        let joined = SwipeInsertion(words: ["smith"], before: "nora", after: "", shift: .off, selected: false, joinsWords: true)
+        XCTAssertEqual(spaced?.text, " smith")
+        XCTAssertEqual(joined?.text, "smith")
+    }
+
+    func testEmailSuggesterMatchesNamesAndAddresses() {
+        let suggester = EmailSuggester(contacts: [
+            .init(name: "Nóra Smith", email: "nsmith@acme.example"),
+            .init(name: "Nora Jones", email: "nora.jones@acme.example"),
+            .init(name: "Lee Nolan", email: "lee@home.example"),
+            .init(name: "Duplicate", email: "LEE@home.example"),
+            .init(name: "Broken", email: "not an address")
+        ])
+        func addresses(_ text: String) -> [String] { suggester.suggestions(for: text).map(\.address) }
+        XCTAssertEqual(addresses("nora"), ["nora.jones@acme.example", "nsmith@acme.example"])
+        XCTAssertEqual(addresses("Nora Sm"), ["nsmith@acme.example"])
+        XCTAssertEqual(addresses("jon"), ["nora.jones@acme.example"])
+        XCTAssertEqual(addresses("LEE"), ["lee@home.example"])
+        XCTAssertEqual(addresses("lee@home.example"), [])
+        XCTAssertEqual(addresses(""), [])
+        XCTAssertEqual(addresses("not"), [])
+        // Shared contact domains come before the common ones.
+        XCTAssertEqual(addresses("zed@").first, "zed@acme.example")
+        XCTAssertEqual(addresses("Zed@g"), ["Zed@gmail.com"])
+        XCTAssertEqual(addresses("zed@gmail.com"), [])
+        XCTAssertEqual(EmailSuggester.typed(before: "a@b.co, Nora S"), "Nora S")
+        XCTAssertEqual(EmailSuggester.typed(before: "a@b.co; "), "")
+    }
+
+    @MainActor
+    func testContactSuggestionReplacesOnlyTheCurrentRecipient() async throws {
+        let host = MockKeyboardHost()
+        host.keyboardType = .emailAddress
+        host.allowsCorrection = false
+        host.beforeCursor = "a@b.co, nor"
+        let contacts = [EmailSuggester.Contact(name: "Nora Smith", email: "nora@acme.example")]
+        let keyboard = makeKeyboard(host, contacts: contacts)
+        await keyboard.emailContactsTask?.value
+        XCTAssertEqual(try titles(in: keyboard), ["nora@acme.example"])
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        bar.visibleButtons.first?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "a@b.co, nora@acme.example")
+        XCTAssertEqual(try titles(in: keyboard), [])
+
+        // Leaving the field drops the bar along with the addresses.
+        host.beforeCursor = "nor"
+        keyboard.sync()
+        XCTAssertEqual(try titles(in: keyboard), ["nora@acme.example"])
+        host.keyboardType = .URL
+        keyboard.sync()
+        XCTAssertEqual(try titles(in: keyboard), [])
+    }
+
+    @MainActor
+    func testContactsNeedFullAccessInTheInstalledKeyboard() async throws {
+        let host = MockKeyboardHost()
+        host.keyboardType = .emailAddress
+        host.allowsCorrection = false
+        host.isPreview = false
+        host.hasFullAccess = false
+        host.beforeCursor = "nor"
+        let keyboard = makeKeyboard(host, contacts: [.init(name: "Nora", email: "nora@acme.example")])
+        XCTAssertNil(keyboard.emailContactsTask)
+        XCTAssertEqual(try titles(in: keyboard), [])
+    }
+}

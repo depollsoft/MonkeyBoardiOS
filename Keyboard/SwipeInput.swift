@@ -60,11 +60,12 @@ struct SwipeInsertion {
     private(set) var index = 0
     var text: String { leading + choices[index] }
 
-    init?(words: [String], before: String?, after: String?, shift: TypingState.Shift, selected: Bool) {
+    init?(words: [String], before: String?, after: String?, shift: TypingState.Shift, selected: Bool,
+          joinsWords: Bool = false) {
         guard !words.isEmpty else { return nil }
         let previous = before ?? ""
         let needsSpace = previous.last.map { $0.isLetter || $0.isNumber || ".,?!;:…)]".contains($0) } ?? false
-        leading = !selected && needsSpace ? " " : ""
+        leading = !selected && !joinsWords && needsSpace ? " " : ""
         prior = String(previous.suffix(20))
         following = String((after ?? "").prefix(20))
         choices = words.map { word in

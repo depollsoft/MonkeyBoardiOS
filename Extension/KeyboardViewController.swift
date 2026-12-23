@@ -268,6 +268,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
     var returnType: UIReturnKeyType { textDocumentProxy.returnKeyType ?? .default }
     var keyboardType: UIKeyboardType { textDocumentProxy.keyboardType ?? .default }
+    var contentType: UITextContentType? { textDocumentProxy.textContentType ?? nil }
     var isSensitiveField: Bool {
         if textDocumentProxy.isSecureTextEntry == true { return true }
         guard let contentType = textDocumentProxy.textContentType else { return false }

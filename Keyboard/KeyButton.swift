@@ -76,6 +76,9 @@ final class KeyButton: UIControl {
     private(set) var hasImageOnlyClipboard = false
     private var pasteControlNeedsWindowRefresh = false
     let inToolbar: Bool
+    let hold: Key.Hold?
+    /// The digit pad draws digits at letter size and spaces every key evenly.
+    var onDigitPad = false
     var onMoveCursor: ((Int) -> Void)?
 
     private static let classicCapColor = UIColor { traits in
@@ -289,7 +292,7 @@ final class KeyButton: UIControl {
         var rightInset = side
         if (key == .shift || key == .more) && rect.width > 56 {
             rightInset = side + (pitch >= 52 ? 4.5 : 4.0)
-        } else if key == .backspace && rect.width > 56 {
+        } else if key == .backspace && rect.width > 56 && !onDigitPad {
             leftInset = side + (pitch >= 52 ? 4.5 : 4.0)
         }
         return CGRect(x: leftInset, y: gap,
@@ -307,8 +310,9 @@ final class KeyButton: UIControl {
         return expanded.contains(point)
     }
 
-    init(key: Key, inToolbar: Bool, appearance: KeyboardAppearance) {
+    init(key: Key, inToolbar: Bool, appearance: KeyboardAppearance, hold: Key.Hold?) {
         self.inToolbar = inToolbar
+        self.hold = hold
         self.key = key
         self.appearance = appearance
         super.init(frame: .zero)
@@ -348,12 +352,14 @@ final class KeyButton: UIControl {
                 return true
             }]
         }
-        if let alternate = key.alternate {
+        if let alternate = hold?.symbol {
             hint.text = alternate
             hint.textColor = .label.withAlphaComponent(0.74)
-            hint.textAlignment = .center
+            hint.textAlignment = alternate.count > 1 ? .right : .center
+            hint.adjustsFontSizeToFitWidth = true
+            hint.minimumScaleFactor = 0.6
             cap.addSubview(hint)
-            if let picker = key.alternatePicker {
+            if let picker = hold?.picker {
                 accessibilityHint = "Hold for punctuation"
                 let ordered = picker.reversed().flatMap { $0.reversed() }
                 accessibilityCustomActions = ordered.map { symbol in
@@ -372,6 +378,10 @@ final class KeyButton: UIControl {
                 ]
             }
         }
+    }
+
+    convenience init(key: Key, inToolbar: Bool, appearance: KeyboardAppearance) {
+        self.init(key: key, inToolbar: inToolbar, appearance: appearance, hold: key.hold)
     }
 
     convenience init(key: Key, inToolbar: Bool, theme: KeyboardPreferences.Theme = .adaptive) {
@@ -487,7 +497,7 @@ final class KeyButton: UIControl {
         let symbolSize: CGFloat = min(22, min(height * 0.62, width * 0.66))
         let size: CGFloat
         if case .text = key {
-            size = key.isLetter ? letterSize : (isNumber ? numberSize : symbolSize)
+            size = key.isLetter ? letterSize : (isNumber && !onDigitPad ? numberSize : symbolSize)
         } else {
             size = 16
         }
@@ -507,6 +517,9 @@ final class KeyButton: UIControl {
             title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
             hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
             hint.frame = CGRect(x: width - 16, y: hintTop, width: 14, height: 14)
+        }
+        if let text = hint.text, text.count > 1 {
+            hint.frame = CGRect(x: 2, y: hintTop, width: max(0, width - 5), height: hint.frame.height)
         }
         if inToolbar {
             let pointSize = min(15.5, max(13, bounds.height * 0.48))
@@ -1380,7 +1393,7 @@ final class KeyButton: UIControl {
                 self?.onFeedback?()
                 self?.onPromptDictation?()
             }
-        } else if let picker = key.alternatePicker {
+        } else if let picker = hold?.picker {
             let delay = holdMilliseconds
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(delay))
@@ -1391,7 +1404,7 @@ final class KeyButton: UIControl {
                 }
                 self.showPicker(picker)
             }
-        } else if let alternate = key.alternate {
+        } else if let alternate = hold?.symbol {
             let delay = holdMilliseconds
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(delay))
@@ -2017,6 +2030,8 @@ private final class PunctuationPickerView: UIView {
                 let label = UILabel()
                 label.text = symbol
                 label.textAlignment = .center
+                label.adjustsFontSizeToFitWidth = true
+                label.minimumScaleFactor = 0.6
                 label.layer.cornerCurve = .continuous
                 label.layer.cornerRadius = 9
                 label.layer.masksToBounds = true

@@ -13,6 +13,7 @@ protocol KeyboardHost: AnyObject {
     var allowsCorrection: Bool { get }
     var returnType: UIReturnKeyType { get }
     var keyboardType: UIKeyboardType { get }
+    var contentType: UITextContentType? { get }
     var isSensitiveField: Bool { get }
     var conversationContext: ConversationSnapshot? { get }
     var isPreview: Bool { get }
@@ -34,6 +35,7 @@ extension KeyboardHost {
     var documentIdentifier: UUID? { nil }
     var selectedText: String? { nil }
     var keyboardType: UIKeyboardType { .default }
+    var contentType: UITextContentType? { nil }
     var isSensitiveField: Bool { false }
     var conversationContext: ConversationSnapshot? { nil }
     var hasProAccess: Bool { isPreview }
@@ -144,6 +146,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
     private var completionRun: CompletionRun?
+    /// Tests replace this to avoid reading the simulator's address book.
+    var emailContacts: @Sendable () async -> [EmailSuggester.Contact] = { await ContactEmails.load() }
+    private var emailSuggester = EmailSuggester()
+    private(set) var emailContactsTask: Task<Void, Never>?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -210,6 +216,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private struct ButtonReuseKey: Hashable {
         let key: Key
         let inToolbar: Bool
+        let hold: Key.Hold?
     }
     private var hitTestGrid: HitTestGrid?
     private var lastLayout: KeyboardLayout?
@@ -512,7 +519,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             numberRow: preferences.numbers,
             bottomPadding: bottomPadding,
             emojiSearch: emojiSearch != nil,
-            oneHanded: preferences.oneHanded
+            oneHanded: preferences.oneHanded,
+            field: gridState.field
         )
     }
 
@@ -565,7 +573,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             || layout.usesToolbarTools != lastLayout?.usesToolbarTools
             || layout.numberRow != lastLayout?.numberRow
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
-            || layout.emojiSearch != lastLayout?.emojiSearch
+            || layout.emojiSearch != lastLayout?.emojiSearch || layout.field != lastLayout?.field
         guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding
             || lastLayout?.activeOneHanded != layout.activeOneHanded else { return }
         lastLayout = layout
@@ -614,12 +622,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     existing.removeFromSuperview()
                     continue
                 }
-                let reuseKey = ButtonReuseKey(key: existing.key, inToolbar: existing.inToolbar)
+                let reuseKey = ButtonReuseKey(key: existing.key, inToolbar: existing.inToolbar, hold: existing.hold)
                 reusable[reuseKey, default: []].append(existing)
             }
             buttons = placements.map { placement in
                 let inToolbar = layout.usesToolbarTools && [.voice, .paste].contains(placement.key)
-                let reuseKey = ButtonReuseKey(key: placement.key, inToolbar: inToolbar)
+                let reuseKey = ButtonReuseKey(key: placement.key, inToolbar: inToolbar, hold: placement.hold)
                 let button: KeyButton
                 let isNew: Bool
                 if var bucket = reusable[reuseKey], !bucket.isEmpty {
@@ -630,7 +638,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                         button.applyAppearance(currentAppearance)
                     }
                 } else {
-                    button = KeyButton(key: placement.key, inToolbar: inToolbar, appearance: currentAppearance)
+                    button = KeyButton(key: placement.key, inToolbar: inToolbar, appearance: currentAppearance,
+                                       hold: placement.hold)
                     isNew = true
                 }
                 button.onTouchesBegan = { [weak self] touches, event in
@@ -675,7 +684,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     }
                 }
                 button.holdMilliseconds = preferences.hold.milliseconds
-                button.showsPressPopup = preferences.keyPreview
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
                 if placement.key == .voice {
@@ -738,6 +746,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         for (button, placement) in zip(buttons, placements) {
             button.columnPitch = layout.columnPitch
+            button.onDigitPad = layout.isPad
             button.frame = placement.frame
             button.setNeedsLayout()
             if placement.frame.minY >= bottomRowMinY - 4 {
@@ -749,7 +758,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         rebuildHitTestGrid()
         if host != nil, currentSwipe == nil, dictationInsertion == nil {
-            suggestions.update(wordContext, autoCorrect: canAutoCorrect, tapPoints: nil, keyMap: keyMap)
+            if state.field == .email {
+                refreshSuggestions()
+            } else {
+                suggestions.update(wordContext, autoCorrect: canAutoCorrect, tapPoints: nil, keyMap: keyMap)
+            }
         }
     }
 
@@ -760,6 +773,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             stopPasteMonitor()
             phraseLearning.flush()
             phraseRun = nil
+            // startEditing reads Contacts again the next time the keyboard appears.
+            emailContactsTask?.cancel()
+            emailSuggester = EmailSuggester()
             setClipboardActive(false)
             cancelGapSwipe()
             cancelDictation()
@@ -882,6 +898,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if (direct === self || direct == nil), point.y < keyGridMinY,
            let target = resolveToolbarHit(at: point) {
             return target
+        }
+        // Beside a docked digit pad there is nothing to reach for.
+        if let layout = lastLayout, layout.isPad,
+           point.x < layout.padFrame.minX - 16 || point.x > layout.padFrame.maxX + 16 {
+            return self
         }
         guard let grid = hitTestGrid else { return direct ?? self }
 
@@ -1225,7 +1246,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === pinchRecognizer {
-            return bounds.width >= 640 && panel == nil
+            return bounds.width >= 640 && panel == nil && gridState.layer != .pad
         }
         guard gestureRecognizer === toolbarSwipeRecognizer else { return true }
         guard allowsOneHandedSwipe else { return false }
@@ -1502,18 +1523,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             settings.refreshOverrides()
         }
         if currentSwipe == nil, dictationInsertion == nil {
-            let context = wordContext
-            suggestions.update(context, autoCorrect: canAutoCorrect,
-                               tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+            refreshSuggestions()
         }
     }
 
     func reloadUserDictionary() {
         userDictionary.reload()
         if currentSwipe == nil, dictationInsertion == nil {
-            let context = wordContext
-            suggestions.update(context, autoCorrect: canAutoCorrect,
-                               tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+            refreshSuggestions()
         }
     }
 
@@ -1570,6 +1587,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             pendingRewrite = nil
             cancelDictation()
         }
+        // Field traits can change without the host assigning a new document ID.
+        let field = FieldLayout(keyboardType: host.keyboardType, contentType: host.contentType)
+        if state.field != field || (field.keepsLayer && lastSyncedDocumentID != host.documentIdentifier) {
+            state.enterField(field)
+            loadEmailContacts(for: field)
+            setNeedsLayout()
+        }
         if lastSyncedDocumentID != host.documentIdentifier {
             lastSyncedDocumentID = host.documentIdentifier
             promptPreset = .auto
@@ -1577,7 +1601,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             dictationInsertion = nil
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
-        // Field traits can change without the host assigning a new document ID.
         if panel is ClipboardPanel,
            toolDocumentID != host.documentIdentifier || clipboardPanelAllowed != allowsClipboardHistory {
             dismissPanel()
@@ -1604,7 +1627,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 clearTapTrace()
             }
         }
-        state.updateCapitalization(before: host.beforeCursor, style: preferences.autoCapitalize ? host.capitalization : .none)
+        state.updateCapitalization(before: host.beforeCursor, style: capitalization(in: host))
         if previous != state.shift || host.returnType != lastReturnType { refreshKeys() }
         if let correction, host.hasSelection || host.beforeCursor?.hasSuffix(correction.context) != true ||
             (host.afterCursor ?? "").prefix(20) != correction.following {
@@ -1617,12 +1640,58 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         if currentSwipe == nil && dictationInsertion == nil {
             swipeInsertion = nil
-            let context = wordContext
-            suggestions.update(context, autoCorrect: canAutoCorrect,
-                               tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+            refreshSuggestions()
         } else if !host.allowsCorrection && dictationInsertion == nil {
-            suggestions.update(nil)
+            refreshSuggestions()
         }
+    }
+
+    private func refreshSuggestions() {
+        if state.field == .email {
+            showEmailSuggestions()
+            return
+        }
+        let context = wordContext
+        suggestions.update(context, autoCorrect: canAutoCorrect,
+                           tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+    }
+
+    /// Reads Contacts each time an email field opens, so edits and revoked permission apply,
+    /// and forgets the addresses once the field closes.
+    private func loadEmailContacts(for field: FieldLayout) {
+        emailContactsTask?.cancel()
+        emailContactsTask = nil
+        guard field == .email, let host, host.isPreview || host.hasFullAccess else {
+            emailSuggester = EmailSuggester()
+            return
+        }
+        emailContactsTask = Task { [weak self, emailContacts] in
+            let suggester = EmailSuggester(contacts: await emailContacts())
+            guard !Task.isCancelled, let self, self.state.field == .email else { return }
+            self.emailSuggester = suggester
+            if self.dictationInsertion == nil { self.refreshSuggestions() }
+        }
+    }
+
+    private func showEmailSuggestions() {
+        let typed = EmailSuggester.typed(before: host?.beforeCursor)
+        // Only complete at the end of an address, never inside one.
+        let atEnd = host?.afterCursor?.first.map { $0.isWhitespace || ",;>".contains($0) } ?? true
+        let matches = host?.hasSelection == false && atEnd && host?.isSensitiveField == false
+            ? emailSuggester.suggestions(for: typed) : []
+        suggestions.showEmails(matches) { [weak self] suggestion in
+            guard let self, let host = self.host, !host.hasSelection,
+                  EmailSuggester.typed(before: host.beforeCursor) == typed else { return }
+            self.keyFeedback()
+            self.swipeInsertion = nil
+            self.replaceTypedText(typed.count, with: suggestion.address, in: host)
+            self.sync(cursorMoved: true)
+        }
+    }
+
+    private func capitalization(in host: KeyboardHost) -> UITextAutocapitalizationType {
+        // Apps often leave the default sentence style on address fields.
+        preferences.autoCapitalize && !state.field.isAddress ? host.capitalization : .none
     }
 
     private func validateTypedRun(in host: KeyboardHost) {
@@ -1657,7 +1726,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         case .shift, .backspace, .space, .symbols, .enter:
             return true
         case .text(let value):
-            return value == "," || value == "."
+            // The keys beside Space, including the ones address and social fields put there.
+            return [",", ".", "@", "/"].contains(value)
         case .globe, .more, .letters, .paste, .voice:
             return false
         }
@@ -2049,10 +2119,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         var effective = state
         if let lastChar = before?.last, ".!?…".contains(lastChar) {
-            effective.updateCapitalization(before: (before ?? "") + " ", style: preferences.autoCapitalize ? host.capitalization : .none)
+            effective.updateCapitalization(before: (before ?? "") + " ", style: capitalization(in: host))
         }
         guard let result = SwipeInsertion(words: words, before: before, after: after,
-                                          shift: effective.shift, selected: host.hasSelection) else { return false }
+                                          shift: effective.shift, selected: host.hasSelection,
+                                          joinsWords: state.field.isAddress) else { return false }
         lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
         tapsSinceLastSwipe = 0
         swipeInsertion = nil
@@ -2067,7 +2138,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func showAlternatives(_ result: SwipeInsertion) {
         swipeInsertion = result
         guard host?.allowsCorrection == true else {
-            suggestions.update(nil)
+            refreshSuggestions()
             return
         }
         suggestions.showSwipe(result) { [weak self] index in
@@ -2250,7 +2321,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             sync(cursorMoved: true)
             return
         }
-        if swipe != nil && key.isLetter {
+        if swipe != nil && key.isLetter && !state.field.isAddress {
             replaceTypedText(0, with: " ", in: host)
             clearTapTrace()
         }
@@ -2275,7 +2346,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             typedRun = nil
             switch edit {
             case .insert(let value):
-                let replacesSpace = [".", ",", "!", "?", ":", ";", "…"].contains(value)
+                let replacesSpace = ([".", ",", "!", "?", ":", ";", "…"] + Key.domainEndings).contains(value)
                     && autoSpaceContext.map { before?.hasSuffix($0) == true } == true && !host.hasSelection
                 replaceTypedText(replacesSpace ? 1 : 0, with: value, in: host)
             case .delete:
@@ -2301,11 +2372,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                                     expectedBeforeHash: updatedBefore.hashValue)
             }
             recordTap(key: key, edit: edit, at: point)
-            state.updateCapitalization(before: updatedBefore, style: preferences.autoCapitalize ? host.capitalization : .none)
+            state.updateCapitalization(before: updatedBefore, style: capitalization(in: host))
         }
-        let context = wordContext
-        suggestions.update(context, autoCorrect: canAutoCorrect,
-                           tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+        refreshSuggestions()
         if state.layer != previous.layer {
             clearTapTrace()
             setNeedsLayout()
@@ -2417,7 +2486,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else {
             replaceTypedText(original.count, with: inserted, in: host)
         }
-        if state.layer != .letters && (key == .space || key == .enter) {
+        if state.layer != .letters && !state.field.keepsLayer && (key == .space || key == .enter) {
             state.returnToLetters()
             setNeedsLayout()
         }
@@ -2435,7 +2504,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let displayed = gridState
         let returnType: UIReturnKeyType = emojiSearch == nil ? lastReturnType : .search
         for button in buttons {
-            button.showsPressPopup = preferences.keyPreview
+            // Pad keys are wider than a fingertip, so the pressed color is enough.
+            button.showsPressPopup = preferences.keyPreview && displayed.layer != .pad
             button.configure(shift: displayed.shift, layer: displayed.layer, returnType: returnType, showHints: preferences.hints)
         }
     }
@@ -2878,6 +2948,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             lastPasteChangeCount = nil
             hasImageOnlyClipboard = false
             dismissPanel()
+            emailContactsTask?.cancel()
+            emailSuggester = EmailSuggester()
             suggestions.update(nil)
             resetStrokes()
             buttons.forEach { $0.removeFromSuperview() }
@@ -3269,9 +3341,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             } else if self.dictationInsertion != nil {
                 self.showDictationPostActions()
             } else if self.host != nil {
-                let context = self.wordContext
-                self.suggestions.update(context, autoCorrect: self.canAutoCorrect,
-                                        tapPoints: self.activeTapPoints(for: context), keyMap: self.keyMap)
+                self.refreshSuggestions()
             }
         }
     }

@@ -24,6 +24,23 @@ enum Key: Equatable, Hashable {
         ]
     }
 
+    /// What holding a key offers. A picker opens in place of the single symbol.
+    struct Hold: Hashable {
+        let symbol: String
+        var picker: [[String]]?
+    }
+
+    var hold: Hold? {
+        alternate.map { Hold(symbol: $0, picker: alternatePicker) }
+    }
+
+    /// Period in address fields. The picker preselects the next-to-last item, so release inserts ".com".
+    static let domainHold = Hold(symbol: ".com", picker: [
+        [",", "/", "-", "_", ":", "?"],
+        domainEndings
+    ])
+    static let domainEndings = [".edu", ".org", ".com", ".net"]
+
     var wordDelimiter: String? {
         switch self {
         case .space: " "
@@ -44,14 +61,62 @@ enum Key: Equatable, Hashable {
     }
 }
 
+/// The arrangement a text field asks for through its keyboard type and content type.
+/// iOS shows its own keyboard for passwords and phone pads, so those never arrive here.
+enum FieldLayout {
+    case standard, webSearch, email, url, social, numbersAndPunctuation, numberPad, decimalPad
+
+    init(keyboardType: UIKeyboardType, contentType: UITextContentType? = nil) {
+        switch keyboardType {
+        case .emailAddress: self = .email
+        case .URL: self = .url
+        case .webSearch: self = .webSearch
+        case .twitter: self = .social
+        case .numbersAndPunctuation: self = .numbersAndPunctuation
+        case .numberPad, .asciiCapableNumberPad: self = .numberPad
+        case .decimalPad: self = .decimalPad
+        default:
+            // Some apps only describe the content and leave the keyboard type alone.
+            switch contentType {
+            case .emailAddress: self = .email
+            case .URL: self = .url
+            default: self = .standard
+            }
+        }
+    }
+
+    var usesPad: Bool { self == .numberPad || self == .decimalPad }
+    var initialLayer: Layer {
+        if usesPad { return .pad }
+        return self == .numbersAndPunctuation ? .symbols : .letters
+    }
+    /// Space and Return normally go back to letters. Fields that start on digits stay put.
+    var keepsLayer: Bool { initialLayer != .letters }
+    /// Addresses contain no spaces and should not start with a capital.
+    var isAddress: Bool { self == .email || self == .url }
+
+    /// Replaces comma beside the space bar on the letters layer. Comma moves to its hold.
+    var leadingKey: (key: Key, hold: Key.Hold)? {
+        switch self {
+        case .email: (.text("@"), Key.Hold(symbol: ","))
+        case .url: (.text("/"), Key.Hold(symbol: ","))
+        default: nil
+        }
+    }
+    var periodHold: Key.Hold? {
+        isAddress || self == .webSearch ? Key.domainHold : Key.text(".").hold
+    }
+}
+
 enum Layer {
-    case letters, symbols, more
+    case letters, symbols, more, pad
 
     var rows: [String] {
         switch self {
         case .letters: ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
         case .symbols: ["1234567890", "@#$_&-+()/", "*\"':;!?"]
         case .more: ["~`|•√π÷×¶∆", "£¢€¥^°={}\\", "%©®™✓[]"]
+        case .pad: ["123", "456", "789"]
         }
     }
 }
@@ -66,6 +131,7 @@ struct KeyboardLayout {
     struct Placement {
         let key: Key
         let frame: CGRect
+        let hold: Key.Hold?
     }
 
     // iOS adds its own top and bottom insets around the extension. On an open
@@ -115,15 +181,21 @@ struct KeyboardLayout {
     var bottomPadding: CGFloat = 0
     var emojiSearch = false
     var oneHanded: KeyboardPreferences.OneHanded = .off
+    var field = FieldLayout.standard
+    var decimalSeparator = Locale.current.decimalSeparator ?? "."
+    var isPad: Bool { layer == .pad }
     var wide: Bool { size.width >= 640 }
     var activeOneHanded: KeyboardPreferences.OneHanded { size.width >= 300 ? oneHanded : .off }
-    var split: Bool { wide && splitEnabled && activeOneHanded == .off }
+    var split: Bool { !isPad && wide && splitEnabled && activeOneHanded == .off }
 
     // Match Apple's stock split Duo geometry: 57 pt pitch, 0.5-key home-row
     // stagger, and a 221 pt top/bottom center hit gap.
-    var atEdges: Bool { activeOneHanded == .off && tools == .sides && size.width - 2 * safeInset >= 720 }
+    var atEdges: Bool { !isPad && activeOneHanded == .off && tools == .sides && size.width - 2 * safeInset >= 720 }
     /// Keep Paste and Dictate in the toolbar unless compact one-handed width needs that room for readable suggestions.
-    var usesToolbarTools: Bool { tools == .toolbar && !(activeOneHanded != .off && contentFrame.width < 296) }
+    /// The digit pad has no room beside its keys and shows no suggestions, so its tools always go there.
+    var usesToolbarTools: Bool {
+        isPad || (tools == .toolbar && !(activeOneHanded != .off && contentFrame.width < 296))
+    }
     private var usesWideToolbar: Bool { wide && activeOneHanded == .off }
     private var inset: CGFloat { wide ? max(5, safeInset) : 0 }
     private var oneHandedLeftEdge: CGFloat { wide ? max(5, leftSafeInset ?? safeInset) : 0 }
@@ -232,6 +304,7 @@ struct KeyboardLayout {
 
     // Hit areas tile each row. KeyButton draws the cap inside the hit area.
     func placements() -> [Placement] {
+        if isPad { return padPlacements() }
         let width = size.width
         let pitch = self.pitch
         let right = width - left - 5 * pitch
@@ -241,11 +314,12 @@ struct KeyboardLayout {
         let rowHeight = (size.height - bottomPadding - keyGridTop - 2) / (CGFloat(bottom + 1) - topAdjustment)
         var result: [Placement] = []
 
-        func place(_ key: Key, _ row: Int, _ column: CGFloat, span: CGFloat = 1, onRight: Bool = false) {
+        func place(_ key: Key, _ row: Int, _ column: CGFloat, span: CGFloat = 1, onRight: Bool = false,
+                   hold: Key.Hold? = nil) {
             let x = (onRight ? right : left) + column * pitch
             let y = keyGridTop + max(0, CGFloat(row) - topAdjustment) * rowHeight
             let frame = CGRect(x: x, y: y, width: pitch * span, height: rowHeight * (row == 0 ? 1 - topAdjustment : 1))
-            result.append(Placement(key: key, frame: frame))
+            result.append(Placement(key: key, frame: frame, hold: hold ?? key.hold))
         }
 
         for (row, letters) in rows.enumerated() {
@@ -277,12 +351,19 @@ struct KeyboardLayout {
             place(leftTool, bottom, -1)
             place(rightTool, bottom, 5, onRight: true)
         } else if usesToolbarTools && !emojiSearch {
-            let toolWidth = toolbarButtonWidth
-            let inset = contentFrame.minX + toolbarInset
-            result.append(Placement(key: .paste, frame: CGRect(x: inset, y: toolbarTop, width: pasteWidth, height: toolbarHeight)))
-            let voiceX = usesWideToolbar ? inset + toolWidth + toolbarSpacing : dismissFrame.minX - toolWidth
-            result.append(Placement(key: .voice, frame: CGRect(x: voiceX, y: toolbarTop, width: toolWidth, height: toolbarHeight)))
+            result += toolbarToolPlacements()
         }
+        let onLetters = layer == .letters
+        let comma: Key = onLetters ? field.leadingKey?.key ?? .text(",") : .text(layer == .more ? "<" : ",")
+        let commaHold = onLetters ? field.leadingKey?.hold : nil
+        let period: Key = .text(layer == .more ? ">" : ".")
+        let periodHold = layer == .more ? nil : field.periodHold
+        // Social fields keep comma and period for sentences and add @ where Space can spare the width.
+        // Without room, holding A still types it.
+        func mentionSpan(space: CGFloat, key: CGFloat) -> CGFloat {
+            onLetters && field == .social && space - key >= 1.5 ? key : 0
+        }
+        let mentionHold = Key.Hold(symbol: "#")
         if split {
             // Keep the bottom row aligned to the 0...5 outer columns (under Q...T and Y...P),
             // matching the stock Duo's bottom row alignment and wider Return key.
@@ -298,7 +379,7 @@ struct KeyboardLayout {
                 place(leftTool, bottom, column, span: auxSpan)
                 column += auxSpan
             }
-            place(.text(layer == .more ? "<" : ","), bottom, column, span: auxSpan)
+            place(comma, bottom, column, span: auxSpan, hold: commaHold)
             let leftSpaceStart = column + auxSpan
             place(.space, bottom, leftSpaceStart, span: 5 - leftSpaceStart)
 
@@ -306,8 +387,12 @@ struct KeyboardLayout {
             let voiceSpan: CGFloat = inline ? 0.97 : 0
             let periodSpan: CGFloat = 0.97
             let periodStart = 5 - returnSpan - voiceSpan - periodSpan
-            place(.space, bottom, 0, span: periodStart, onRight: true)
-            place(.text(layer == .more ? ">" : "."), bottom, periodStart, span: periodSpan, onRight: true)
+            let mention = mentionSpan(space: periodStart, key: periodSpan)
+            place(.space, bottom, 0, span: periodStart - mention, onRight: true)
+            if mention > 0 {
+                place(.text("@"), bottom, periodStart - mention, span: mention, onRight: true, hold: mentionHold)
+            }
+            place(period, bottom, periodStart, span: periodSpan, onRight: true, hold: periodHold)
             if inline { place(rightTool, bottom, 5 - returnSpan - voiceSpan, span: voiceSpan, onRight: true) }
             place(.enter, bottom, 5 - returnSpan, span: returnSpan, onRight: true)
         } else {
@@ -326,15 +411,69 @@ struct KeyboardLayout {
                 place(leftTool, bottom, column, span: pasteSpan)
                 column += pasteSpan
             }
-            place(.text(layer == .more ? "<" : ","), bottom, column, span: punctSpan)
+            place(comma, bottom, column, span: punctSpan, hold: commaHold)
             let start = column + punctSpan
             let end: CGFloat = 10 - enterSpan
-            let period = end - (inline ? 1 + punctSpan : punctSpan)
-            place(.space, bottom, start, span: period - start)
-            place(.text(layer == .more ? ">" : "."), bottom, period, span: punctSpan)
+            let periodStart = end - (inline ? 1 + punctSpan : punctSpan)
+            let mention = mentionSpan(space: periodStart - start, key: punctSpan)
+            place(.space, bottom, start, span: periodStart - start - mention)
+            if mention > 0 {
+                place(.text("@"), bottom, periodStart - mention, span: mention, hold: mentionHold)
+            }
+            place(period, bottom, periodStart, span: punctSpan, hold: periodHold)
             if inline { place(rightTool, bottom, end - 1) }
             place(.enter, bottom, end, span: enterSpan)
         }
+        return result
+    }
+
+    private func toolbarToolPlacements() -> [Placement] {
+        let toolWidth = toolbarButtonWidth
+        let inset = contentFrame.minX + toolbarInset
+        let voiceX = usesWideToolbar ? inset + toolWidth + toolbarSpacing : dismissFrame.minX - toolWidth
+        return [
+            Placement(key: .paste, frame: CGRect(x: inset, y: toolbarTop, width: pasteWidth, height: toolbarHeight), hold: nil),
+            Placement(key: .voice, frame: CGRect(x: voiceX, y: toolbarTop, width: toolWidth, height: toolbarHeight), hold: nil)
+        ]
+    }
+
+    /// Where the digit pad sits. On a wide display it stays within reach of one thumb, over the
+    /// columns that hold the right half of the split keys. One-handed mode can move it left.
+    var padFrame: CGRect {
+        let height = max(0, size.height - bottomPadding - keyGridTop - 2)
+        guard wide, activeOneHanded == .off else {
+            return CGRect(x: contentFrame.minX, y: keyGridTop, width: contentFrame.width, height: height)
+        }
+        let width = min(5 * 57, size.width - 2 * inset)
+        return CGRect(x: size.width - inset - width, y: keyGridTop, width: width, height: height)
+    }
+
+    /// Digits in the phone order with actions in a fourth column. ABC leads to every other character.
+    private func padPlacements() -> [Placement] {
+        let pad = padFrame
+        let columnWidth = pad.width / 4
+        let rowHeight = pad.height / 4
+        var result = toolbarToolPlacements()
+
+        func place(_ key: Key, _ row: Int, _ column: Int, columns: Int = 1, rows: Int = 1) {
+            let frame = CGRect(x: pad.minX + CGFloat(column) * columnWidth, y: pad.minY + CGFloat(row) * rowHeight,
+                               width: columnWidth * CGFloat(columns), height: rowHeight * CGFloat(rows))
+            result.append(Placement(key: key, frame: frame, hold: nil))
+        }
+
+        for (row, digits) in layer.rows.enumerated() {
+            for (column, digit) in digits.enumerated() { place(.text(String(digit)), row, column) }
+        }
+        if field == .decimalPad {
+            place(.text(decimalSeparator), 3, 0)
+            place(.text("0"), 3, 1, columns: 2)
+        } else {
+            place(.text("0"), 3, 0, columns: 3)
+        }
+        place(.backspace, 0, 3, rows: showsGlobe ? 1 : 2)
+        if showsGlobe { place(.globe, 1, 3) }
+        place(.letters, 2, 3)
+        place(.enter, 3, 3)
         return result
     }
 }

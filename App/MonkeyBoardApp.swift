@@ -1,8 +1,15 @@
+import Contacts
 import SwiftUI
 
 private enum UITestSupport {
     static let isEnabled = ProcessInfo.processInfo.arguments.contains("-uiTesting")
     static let shouldResetOnLaunch = isEnabled && ProcessInfo.processInfo.arguments.contains("-resetUITestState")
+
+    /// Gives the practice field a keyboard type, for example `-uiTestKeyboardType 7` for email.
+    static var keyboardType: UIKeyboardType {
+        guard isEnabled else { return .default }
+        return UIKeyboardType(rawValue: UserDefaults.standard.integer(forKey: "uiTestKeyboardType")) ?? .default
+    }
 
     @MainActor
     @discardableResult
@@ -610,6 +617,7 @@ private struct UserDictionaryView: View {
 private struct SetupGuide: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var permissionIssue = DictationPermissions.issue
+    @State private var contactsStatus = ContactEmails.status
     @State private var showPro = false
     @State private var requesting = false
     private let appVersion = AppVersion.current
@@ -670,8 +678,12 @@ private struct SetupGuide: View {
                     Text("Allow Microphone and Speech Recognition once. Tap the mic on the keyboard to speak. Insert or Cancel turns it off.")
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { permissionIssue = DictationPermissions.issue }
+                    if phase == .active {
+                        permissionIssue = DictationPermissions.issue
+                        contactsStatus = ContactEmails.status
+                    }
                 }
+                contactsSection
                 Section("Typing tips") {
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
@@ -714,6 +726,36 @@ private struct SetupGuide: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+
+    private var contactsSection: some View {
+        Section {
+            if contactsStatus == .notDetermined {
+                Button("Suggest Contact Emails", systemImage: "person.crop.circle") {
+                    Task {
+                        await ContactEmails.requestAccess()
+                        contactsStatus = ContactEmails.status
+                    }
+                }
+                .accessibilityIdentifier("setup.contacts")
+            } else {
+                if ContactEmails.isAllowed {
+                    Label(contactsStatus == .authorized ? "Contacts allowed" : "Selected contacts allowed",
+                          systemImage: "checkmark.circle")
+                } else {
+                    Text("Contacts access is off.")
+                }
+                Button("Contacts Settings", systemImage: "gear") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+            }
+        } header: {
+            Text("Email suggestions")
+        } footer: {
+            Text("In email fields, type a name or address to see matches from your contacts. Other apps also need Allow Full Access. Contacts stay on your device.")
         }
     }
 
@@ -890,6 +932,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         editor.inputAssistantItem.leadingBarButtonGroups = []
         editor.inputAssistantItem.trailingBarButtonGroups = []
         editor.autocorrectionType = .no
+        editor.keyboardType = UITestSupport.keyboardType
         editor.smartDashesType = .no
         editor.smartQuotesType = .no
         editor.delegate = self
@@ -1044,7 +1087,8 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     var hasSelection: Bool { editor.selectedRange.length > 0 }
 
     var capitalization: UITextAutocapitalizationType { .sentences }
-    var allowsCorrection: Bool { true }
+    var keyboardType: UIKeyboardType { editor.keyboardType }
+    var allowsCorrection: Bool { TypingState.allowsCorrection(keyboardType: keyboardType) }
     var smartPeriod: Bool { editor.selectedRange.length == 0 }
     var returnType: UIReturnKeyType { .default }
 
