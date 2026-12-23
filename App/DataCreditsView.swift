@@ -37,10 +37,6 @@ struct DataCreditsView: View {
                 note("TokyoNight by Folke Lemaitre is available under the Apache License 2.0.")
                 link("TokyoNight", "https://github.com/folke/tokyonight.nvim")
                 license("Apache License 2.0", "Apache-2.0")
-                note("Bluloco by Umut Topuzoğlu is available under the GNU LGPL 3.0.")
-                link("Bluloco Light", "https://github.com/uloco/theme-bluloco-light")
-                license("GNU LGPL 3.0", "LGPL-3.0")
-                license("GNU GPL 3.0, referenced by the LGPL", "GPL-3.0")
             }
             Section("MIT License") {
                 note(Self.mitLicense).textSelection(.enabled)

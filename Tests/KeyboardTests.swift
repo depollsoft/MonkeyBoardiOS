@@ -12079,8 +12079,8 @@ final class ThemePackTests: XCTestCase {
 
     func testBuiltInThemePackResolvesAliasesAndMeetsContrastThresholds() {
         XCTAssertEqual(ColorThemes.darkThemes.count, 11)
-        XCTAssertEqual(ColorThemes.lightThemes.count, 10)
-        XCTAssertEqual(ColorThemes.all.count, 21)
+        XCTAssertEqual(ColorThemes.lightThemes.count, 9)
+        XCTAssertEqual(ColorThemes.all.count, 20)
         XCTAssertEqual(Set(ColorThemes.all.map(\.id)).count, ColorThemes.all.count)
 
         // MonkeySSH IDs and legacy aliases resolve to built-in themes.
