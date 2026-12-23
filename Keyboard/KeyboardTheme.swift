@@ -670,8 +670,7 @@ enum ColorThemes {
         solarizedLight,
         nordLight,
         atomOneLight,
-        ayuLight,
-        blulocoLight
+        ayuLight
     ]
 
     static let all: [ColorThemeData] = darkThemes + lightThemes
@@ -1240,31 +1239,5 @@ enum ColorThemes {
         brightMagenta: RGBColor(argb: 0xFFA37ACC),
         brightCyan: RGBColor(argb: 0xFF4CBF99),
         brightWhite: RGBColor(argb: 0xFFD1D1D1)
-    )
-
-    static let blulocoLight = ColorThemeData(
-        id: "iterm2-bluloco-light",
-        name: "Bluloco Light",
-        isDark: false,
-        foreground: RGBColor(argb: 0xFF373A41),
-        background: RGBColor(argb: 0xFFF9F9F9),
-        cursor: RGBColor(argb: 0xFFF32759),
-        selection: RGBColor(argb: 0xFFDAF0FF),
-        black: RGBColor(argb: 0xFF373A41),
-        red: RGBColor(argb: 0xFFD52753),
-        green: RGBColor(argb: 0xFF23974A),
-        yellow: RGBColor(argb: 0xFFDF631C),
-        blue: RGBColor(argb: 0xFF275FE4),
-        magenta: RGBColor(argb: 0xFF823FF1),
-        cyan: RGBColor(argb: 0xFF27618D),
-        white: RGBColor(argb: 0xFFBABBC2),
-        brightBlack: RGBColor(argb: 0xFF676A77),
-        brightRed: RGBColor(argb: 0xFFFF6480),
-        brightGreen: RGBColor(argb: 0xFF3CBC66),
-        brightYellow: RGBColor(argb: 0xFFC5A332),
-        brightBlue: RGBColor(argb: 0xFF0099E1),
-        brightMagenta: RGBColor(argb: 0xFFCE33C0),
-        brightCyan: RGBColor(argb: 0xFF6D93BB),
-        brightWhite: RGBColor(argb: 0xFFD3D3D3)
     )
 }
