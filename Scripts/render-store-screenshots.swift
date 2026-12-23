@@ -246,11 +246,14 @@ struct Format {
     let headline: CGFloat
     let callout: CGFloat
 
+    var portrait: Bool { canvas.width < canvas.height }
     var line: CGFloat { callout * 0.13 }
     var bezel: CGFloat { callout * 0.36 }
 
     static let phone = Format(canvas: CGSize(width: 1320, height: 2868), screenWidth: 1168, bottom: 78, corner: 156,
                               capHeight: 704, headline: 152, callout: 60)
+    static let medium = Format(canvas: CGSize(width: 1206, height: 2622), screenWidth: 1067, bottom: 71, corner: 143,
+                               capHeight: 644, headline: 139, callout: 55)
     static let pad = Format(canvas: CGSize(width: 2752, height: 2064), screenWidth: 2440, bottom: 78, corner: 66,
                             capHeight: 462, headline: 172, callout: 68)
     static let duo = Format(canvas: CGSize(width: 2853, height: 2007), screenWidth: 2420, bottom: 78, corner: 150,
@@ -308,8 +311,39 @@ struct ProBadge: View {
     }
 }
 
+struct Caption {
+    let title: String
+    let detail: String
+
+    // Newlines mark the preferred break on portrait screens.
+    func title(for format: Format) -> String {
+        format.portrait ? title : title.replacingOccurrences(of: "\n", with: " ")
+    }
+}
+
+struct CaptionView: View {
+    let caption: Caption
+    let format: Format
+    let width: CGFloat
+    let pro: Bool
+
+    var body: some View {
+        let small = format.portrait
+        let title = caption.title(for: format)
+        let sub = caption.detail
+        let size = fitted(title, format.headline * (small ? 0.91 : pro ? 0.84 : 0.98), width: width)
+        let detail = fitted(sub, format.callout * (small ? 0.95 : 1.08), width: width)
+        VStack(spacing: format.callout * 0.39) {
+            Text(title).font(display(size)).tracking(-size * 0.026).lineSpacing(-size * 0.12)
+            Text(sub).font(display(detail, .semibold)).lineSpacing(-detail * 0.04)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize()
+    }
+}
+
 struct HeadlineCap: View {
-    let text: String
+    let text: Caption
     let pro: Bool
     let look: Look
     let format: Format
@@ -317,19 +351,13 @@ struct HeadlineCap: View {
     var body: some View {
         let lip = format.callout * 0.5
         let width = format.canvas.width - format.callout * 2.4
-        let headline = fitted(text, format.headline, width: width)
         ZStack(alignment: .bottom) {
             Keycap(color: look.cap, radius: format.callout * 1.7, line: format.line * 1.5, lip: lip)
                 .frame(width: format.canvas.width + format.line * 6, height: format.capHeight + 400)
                 .compositingGroup()
                 .shadow(color: .black.opacity(0.28), radius: format.callout * 0.5, y: format.callout * 0.7)
-            VStack(spacing: format.headline * 0.2) {
-                Text(text)
-                    .font(display(headline))
-                    .tracking(-headline * 0.02)
-                    .lineSpacing(-headline * 0.1)
-                    .multilineTextAlignment(.center)
-                    .fixedSize()
+            VStack(spacing: format.callout * 0.38) {
+                CaptionView(caption: text, format: format, width: width, pro: pro)
                     .foregroundStyle(look.capText)
                 if pro { ProBadge(size: format.callout * 0.72, look: look) }
             }
@@ -342,7 +370,7 @@ struct HeadlineCap: View {
 
 /// A headline, a device, and whatever points at it.
 struct Page<Notes: View>: View {
-    let headline: String
+    let headline: Caption
     var pro = false
     let look: Look
     let format: Format
@@ -404,24 +432,23 @@ struct Shots {
     }
 
     /// The first thing people see: the icon's monkey looking over its keycap.
-    func symbols(_ file: String, _ device: String, _ format: Format, _ headline: String, monkeyWidth: CGFloat) throws {
+    func symbols(_ file: String, _ device: String, _ format: Format, _ headline: Caption, monkeyWidth: CGFloat) throws {
         guard wants(file) else { return }
         let capture = try capture(device, "symbols")
         let rise = monkeyWidth * 0.46
-        let hero = Format(canvas: format.canvas, screenWidth: format.screenWidth * (format.canvas.width < 2000 ? 0.92 : 0.86),
-                          bottom: format.bottom, corner: format.corner * 0.92, capHeight: format.capHeight * 0.88,
+        let hero = Format(canvas: format.canvas, screenWidth: format.screenWidth * (format.portrait ? 0.92 : 0.86),
+                          bottom: format.bottom, corner: format.corner * 0.92, capHeight: format.capHeight * (format.portrait ? 0.88 : 0.94),
                           headline: format.headline, callout: format.callout)
         let place = Page<EmptyView>.placement(hero, capture)
         let look = Look.icon
         let popup = place(capture["key.k"])
-        let number = place(capture["key.3"])
+        let dollar = place(capture["key.d"])
         let size = format.callout
         let capTop = rise + size * 0.9
-        let type = fitted(headline, format.headline, width: format.canvas.width - size * 3.6)
         let held = place(capture["key.m"])
         let notes = place(capture["editor"]).maxY - size
         let hold = CGPoint(x: min(popup.midX - size, format.canvas.width - size * 5), y: notes - size * 2.4)
-        let numbers = CGPoint(x: max(number.midX, place.origin.x + size * 5.2), y: notes)
+        let dollarLabel = CGPoint(x: max(dollar.midX, place.origin.x + size * 5.2), y: notes)
         try save(file, format.canvas, ZStack(alignment: .topLeading) {
             look.ground
             Device(capture: capture, place: place, corner: hero.corner, bezel: hero.bezel)
@@ -431,19 +458,23 @@ struct Shots {
                 .frame(width: format.canvas.width - size * 1.6, height: hero.capHeight - size)
                 .compositingGroup()
                 .shadow(color: .black.opacity(0.28), radius: size * 0.5, y: size * 0.7)
-                .overlay(Text(headline).font(display(type)).tracking(-type * 0.02).lineSpacing(-type * 0.1)
-                    .multilineTextAlignment(.center).foregroundStyle(look.capText).fixedSize())
+                .overlay {
+                    CaptionView(caption: headline, format: format, width: format.canvas.width - size * 3.6, pro: false)
+                        .offset(y: -size * 0.21)
+                        .foregroundStyle(look.capText)
+                }
                 .position(x: format.canvas.width / 2, y: capTop + (hero.capHeight - size) / 2)
             Pointer(from: hold, to: CGPoint(x: popup.midX, y: popup.minY - size * 0.05), bend: -size * 0.4, width: format.line)
-            Pointer(from: CGPoint(x: number.midX, y: numbers.y), to: CGPoint(x: number.midX, y: number.minY - format.line * 1.6),
+            Pointer(from: dollarLabel,
+                    to: CGPoint(x: dollar.maxX - dollar.width * 0.17, y: dollar.minY - format.line * 0.65),
                     width: format.line)
             Finger(size: held.height * 1.12).position(held.center)
             Callout(text: "Hold M for ?", size: size).position(hold)
-            Callout(text: "Numbers stay put", size: size).position(numbers)
+            Callout(text: "Hold D for $", size: size).position(dollarLabel)
         })
     }
 
-    func swipe(_ file: String, _ device: String, _ format: Format, _ headline: String) throws {
+    func swipe(_ file: String, _ device: String, _ format: Format, _ headline: Caption) throws {
         guard wants(file) else { return }
         let capture = try capture(device, "swipe")
         let size = format.callout
@@ -462,7 +493,7 @@ struct Shots {
         })
     }
 
-    func autocorrect(_ file: String, _ device: String, _ format: Format, _ headline: String) throws {
+    func autocorrect(_ file: String, _ device: String, _ format: Format, _ headline: Caption) throws {
         guard wants(file) else { return }
         let capture = try capture(device, "autocorrect")
         let size = format.callout
@@ -480,7 +511,7 @@ struct Shots {
         })
     }
 
-    func dictation(_ file: String, _ device: String, _ format: Format, _ headline: String) throws {
+    func dictation(_ file: String, _ device: String, _ format: Format, _ headline: Caption) throws {
         guard wants(file) else { return }
         let capture = try capture(device, "dictation"), after = try self.capture(device, "dictation.after")
         let size = format.callout
@@ -513,7 +544,7 @@ struct Shots {
     }
 
     /// Real keyboards in different palettes, stacked like cards.
-    func themes(_ file: String, _ device: String, _ format: Format, _ headline: String, _ themes: [String]) throws {
+    func themes(_ file: String, _ device: String, _ format: Format, _ headline: Caption, _ themes: [String]) throws {
         guard wants(file) else { return }
         let captures = try themes.map { try capture(device, "theme.\($0)") }
         let size = format.callout
@@ -548,7 +579,7 @@ struct Shots {
         })
     }
 
-    func privacy(_ file: String, _ device: String, _ format: Format, _ headline: String) throws {
+    func privacy(_ file: String, _ device: String, _ format: Format, _ headline: Caption) throws {
         guard wants(file) else { return }
         let capture = try capture(device, "privacy")
         let size = format.callout
@@ -566,7 +597,7 @@ struct Shots {
         })
     }
 
-    func oneHanded(_ file: String, _ device: String, _ format: Format, _ headline: String) throws {
+    func oneHanded(_ file: String, _ device: String, _ format: Format, _ headline: Caption) throws {
         guard wants(file) else { return }
         let capture = try capture(device, "onehanded")
         let size = format.callout
@@ -579,7 +610,7 @@ struct Shots {
         })
     }
 
-    func clipboard(_ file: String, _ device: String, _ format: Format, _ headline: String) throws {
+    func clipboard(_ file: String, _ device: String, _ format: Format, _ headline: Caption) throws {
         guard wants(file) else { return }
         let capture = try capture(device, "clipboard")
         let size = format.callout
@@ -593,7 +624,7 @@ struct Shots {
     }
 
     /// The Duo open and closed, side by side at their true relative size.
-    func folding(_ file: String, _ format: Format, _ headline: String) throws {
+    func folding(_ file: String, _ format: Format, _ headline: Caption) throws {
         guard wants(file) else { return }
         let open = try capture("duo", "unfolded"), closed = try capture("duo", "folded")
         let size = format.callout
@@ -624,33 +655,48 @@ struct Shots {
             "light.iterm2-catppuccin-latte", "dark.iterm2-nord", "light.iterm2-iterm2-solarized-light",
             "dark.iterm2-gruvbox-dark", "dark.iterm2-dracula"
         ]
-        let phone = Format.phone
-        try symbols("01_iphone_6_9", "iphone", phone, "Every symbol is\none hold away", monkeyWidth: 620)
-        try swipe("02_iphone_6_9", "iphone", phone, "Swipe a word\nin one go")
-        try autocorrect("03_iphone_6_9", "iphone", phone, "Sloppy thumbs\nwelcome")
-        try dictation("04_iphone_6_9", "iphone", phone, "Change your mind\nmid-sentence")
-        try themes("05_iphone_6_9", "iphone", phone, "Pick your colors", palettes)
-        try privacy("06_iphone_6_9", "iphone", phone, "We can’t see\nwhat you type")
-        try oneHanded("07_iphone_6_9", "iphone", phone, "One thumb\nis plenty")
-        try clipboard("08_iphone_6_9", "iphone", phone, "Copy now,\npaste whenever")
+        let price = Caption(title: "6 bananas\nfor $3?", detail: "Type it all without leaving the letters.")
+        let coffee = Caption(title: "One coffee.\nOne swipe.", detail: "Slide through the letters. Lift to type.")
+        let splitSwipe = Caption(title: coffee.title, detail: "Swipe a whole word across the gap.")
+        let typo = Caption(title: "Nice misatkee.", detail: "See the fix before you press Space.")
+        let speech = Caption(title: "Friday. Wait.\nThursday.", detail: "Correct yourself out loud as you dictate.")
+        let colors = Caption(title: "Ripe for a change?", detail: "Pick separate colors for light and dark.")
+        let secret = Caption(title: "We won’t tell\nGrandma.", detail: "What you type stays between you and your app.")
+        let reach = Caption(title: "One hand full\nof bananas.", detail: "Bring the keys within reach of one thumb.")
+        let clips = Caption(title: "Where are we\nmeeting? Again?", detail: "Save up to 20 clips on your device.")
+        let fold = Caption(title: "Big phone.\nSame two thumbs.", detail: "Unfold to split the keys. Fold to bring them back.")
 
-        let pad = Format.pad
-        try symbols("01_ipad_13", "ipad", pad, "Every symbol is one hold away", monkeyWidth: 620)
-        try swipe("02_ipad_13", "ipad", pad, "Swipe across the gap in one go")
-        try autocorrect("03_ipad_13", "ipad", pad, "Sloppy thumbs welcome")
-        try dictation("04_ipad_13", "ipad", pad, "Change your mind mid-sentence")
-        try themes("05_ipad_13", "ipad", pad, "Pick your colors", Array(palettes.suffix(4)))
-        try privacy("06_ipad_13", "ipad", pad, "We can’t see what you type")
+        let phones: [(String, String, Format, CGFloat)] = [
+            ("iphone", "iphone_6_9", .phone, 620),
+            ("medium", "iphone_6_3", .medium, 566)
+        ]
+        for (device, suffix, format, monkeyWidth) in phones {
+            try symbols("01_\(suffix)", device, format, price, monkeyWidth: monkeyWidth)
+            try swipe("02_\(suffix)", device, format, coffee)
+            try autocorrect("03_\(suffix)", device, format, typo)
+            try dictation("04_\(suffix)", device, format, speech)
+            try themes("05_\(suffix)", device, format, colors, palettes)
+            try privacy("06_\(suffix)", device, format, secret)
+            try oneHanded("07_\(suffix)", device, format, reach)
+            try clipboard("08_\(suffix)", device, format, clips)
+        }
 
-        let duo = Format.duo
-        try folding("01_iphone_duo", duo, "Unfold it and the keys split")
-        try symbols("02_iphone_duo", "duo", duo, "Every symbol is one hold away", monkeyWidth: 560)
-        try swipe("03_iphone_duo", "duo", duo, "Swipe across the gap in one go")
-        try autocorrect("04_iphone_duo", "duo", duo, "Sloppy thumbs welcome")
-        try dictation("05_iphone_duo", "duo", duo, "Change your mind mid-sentence")
-        try themes("06_iphone_duo", "duo", duo, "Pick your colors", Array(palettes.suffix(4)))
-        try privacy("07_iphone_duo", "duo", duo, "We can’t see what you type")
-        try clipboard("08_iphone_duo", "duo", duo, "Copy now, paste whenever")
+        let widePalettes = Array(palettes.suffix(4))
+        try symbols("01_ipad_13", "ipad", .pad, price, monkeyWidth: 564)
+        try swipe("02_ipad_13", "ipad", .pad, splitSwipe)
+        try autocorrect("03_ipad_13", "ipad", .pad, typo)
+        try dictation("04_ipad_13", "ipad", .pad, speech)
+        try themes("05_ipad_13", "ipad", .pad, colors, widePalettes)
+        try privacy("06_ipad_13", "ipad", .pad, secret)
+
+        try folding("01_iphone_duo", .duo, fold)
+        try symbols("02_iphone_duo", "duo", .duo, price, monkeyWidth: 504)
+        try swipe("03_iphone_duo", "duo", .duo, splitSwipe)
+        try autocorrect("04_iphone_duo", "duo", .duo, typo)
+        try dictation("05_iphone_duo", "duo", .duo, speech)
+        try themes("06_iphone_duo", "duo", .duo, colors, widePalettes)
+        try privacy("07_iphone_duo", "duo", .duo, secret)
+        try clipboard("08_iphone_duo", "duo", .duo, clips)
     }
 }
 

@@ -33,7 +33,14 @@ class CheckStoreScreenshotsTests(unittest.TestCase):
         files = {"01_iphone_6_9.png": png(self.phone)}
         self.assertEqual(self.check(files, ["iphone_6_9"]), [])
         self.assertEqual(self.check(files, []), [])
-        self.assertEqual(len(self.check(files, list(checker.SIZES))), 2)
+        missing = self.check(files, list(checker.SIZES))
+        self.assertEqual({issue.split(":")[0] for issue in missing}, {"iphone_6_3", "ipad_13", "iphone_duo"})
+
+    def test_medium_and_large_iphone_have_distinct_sizes(self):
+        medium = {"01_iphone_6_3.png": png((1206, 2622))}
+        self.assertEqual(self.check(medium, ["iphone_6_3"]), [])
+        wrong = {"01_iphone_6_3.png": png(self.phone)}
+        self.assertIn("1320 x 2868", self.check(wrong, ["iphone_6_3"])[0])
 
     def test_rejects_an_empty_folder(self):
         self.assertEqual(len(self.check({}, [])), 1)

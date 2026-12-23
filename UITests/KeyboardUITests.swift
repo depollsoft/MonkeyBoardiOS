@@ -9,7 +9,10 @@ private func waitFor(_ element: XCUIElement, timeout: TimeInterval = 4) -> Bool 
 @MainActor
 private enum SharedAppSession {
     static var app: XCUIApplication?
-    static let defaultLaunchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES"]
+    // Resetting practice state for a test or Pro review screenshot must not clear the Mac clipboard.
+    static let defaultLaunchArguments = [
+        "-uiTesting", "YES", "-resetUITestState", "YES", "-resetUserDictionary", "YES", "-uiTestPrivateClipboard"
+    ]
     static let defaultLaunchEnvironment = [
         "MONKEY_DICTATION_TEST_TRANSCRIPT": "um , can we meet on Friday , I mean , Thursday at 4 ? Replace Thursday with Monday.",
         "MONKEY_DICTATION_TEST_PROMPT_RESPONSE": "Dear Coach,\n\nI'm so sorry I was late to practice today.\n\nBest,\nAlex",

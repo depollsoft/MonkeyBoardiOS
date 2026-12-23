@@ -91,9 +91,24 @@ To use the shared Match profiles instead, set `IOS_SIGNING_MODE=match` and suppl
 | `MATCH_GIT_WRITE_BASIC_AUTHORIZATION` | Separate write credential for profile maintenance and main ad hoc device updates. If omitted, maintenance uses the basic credential, which would then need write access. |
 | `MATCH_GIT_URL` | Optional HTTPS repository URL. Defaults to `https://github.com/depollsoft/certificates.git`. |
 
+## App Store listing
+
+The [US listing](metadata/en-US/) and [review notes](metadata/review_information/notes.txt) match the 1.0 draft. Keep the private review contact in App Store Connect. The [Pro folders](pro/) contain each product’s US text, identifiers, reviewer notes and purchase screen. Keep these review images separate from the storefront screenshots. To refresh them, use the three Pro attachments from `KeyboardFeaturesUITests/testProOffersAreInCompanionAndEditorRemainsFree` with the US StoreKit configuration on a 6.9-inch iPhone simulator.
+
+`Scripts/ci.sh --delivery` checks the listing, StoreKit products and image sets. Merging updates the files in this repo. The delivery workflow distributes beta builds. Upload listing changes to App Store Connect separately.
+
 ## App Store screenshots
 
-`Scripts/store-screenshots.sh` makes the images in `fastlane/screenshots/en-US` for iPhone, iPad and iPhone Duo. It drives the real practice keyboard on temporary simulators, then adds the headlines and notes. Run it again whenever the keyboard's look changes. Nothing uploads them, so add them to the version in App Store Connect yourself.
+`Scripts/store-screenshots.sh` drives the practice keyboard on temporary simulators, then adds the headlines and notes. The [US screenshots](screenshots/en-US/) are numbered in display order within each set.
+
+| Device flag | Filename suffix | Images |
+| --- | --- | ---: |
+| `--device medium` | `iphone_6_3` | 8 |
+| `--device iphone` | `iphone_6_9` | 8 |
+| `--device ipad` | `ipad_13` | 6 |
+| `--device duo` | `iphone_duo` | 8 |
+
+Omit `--device` for all four sets. Run a fresh capture before the first `--render-only` run for the banana stand scenes. The previous captures contain different messages.
 
 | To change | Edit | Then run |
 | --- | --- | --- |
