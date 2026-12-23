@@ -339,6 +339,7 @@ final class KeyboardSettings: UIView {
     private let done = UIButton(type: .system)
     private let footnote = UILabel()
     private let versionLabel = UILabel()
+    private static let scrollGutter: CGFloat = 12
     private let scroll = UIScrollView()
     private let columns = UIStackView()
     private let first = UIStackView()
@@ -399,11 +400,12 @@ final class KeyboardSettings: UIView {
         footnote.textColor = .label.withAlphaComponent(0.7)
         footnote.numberOfLines = 0
         footnote.textAlignment = .center
-        let content = UIStackView(arrangedSubviews: [header, scroll, footnote])
-        content.axis = .vertical
-        content.spacing = 4
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
+        let content = UILayoutGuide()
+        addLayoutGuide(content)
+        for view in [header, scroll, footnote] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
         for column in [first, second] {
             column.axis = .vertical
             column.spacing = 2
@@ -434,14 +436,25 @@ final class KeyboardSettings: UIView {
             content.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
             content.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            header.topAnchor.constraint(equalTo: content.topAnchor),
+            header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            // Extend into the side margins so the scroll indicator clears the controls.
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: -Self.scrollGutter),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: Self.scrollGutter),
+            footnote.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
+            footnote.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            footnote.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            footnote.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
             done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             scrollContent.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             scrollContent.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            scrollContent.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            scrollContent.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            scrollContent.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
+            scrollContent.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: Self.scrollGutter),
+            scrollContent.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -Self.scrollGutter),
+            scrollContent.widthAnchor.constraint(equalTo: content.widthAnchor)
         ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) {
             (view: KeyboardSettings, previous: UITraitCollection) in

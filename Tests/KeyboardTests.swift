@@ -1214,6 +1214,44 @@ final class KeyboardTests: XCTestCase {
     }
 
     @MainActor
+    func testKeyboardSettingsScrollIndicatorClearsControls() throws {
+        func findViews<T: UIView>(of type: T.Type, in view: UIView) -> [T] {
+            (view as? T).map { [$0] } ?? view.subviews.flatMap { findViews(of: type, in: $0) }
+        }
+
+        // UIKit draws the indicator within about 6 points of the scroll view's edge.
+        let indicatorWidth: CGFloat = 8
+        for width in [CGFloat(320), 390, 801, 951] {
+            let settings = KeyboardSettings(preferences: KeyboardPreferences(), preview: false)
+            settings.frame = CGRect(x: 0, y: 0, width: width, height: 220)
+            settings.layoutIfNeeded()
+            let scroll = try XCTUnwrap(findViews(of: UIScrollView.self, in: settings).first)
+            let tabs = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings).first {
+                $0.accessibilityIdentifier == "settings.tabs"
+            })
+            XCTAssertTrue(settings.bounds.contains(scroll.frame))
+
+            for tab in 0..<tabs.numberOfSegments {
+                tabs.selectedSegmentIndex = tab
+                tabs.sendActions(for: .valueChanged)
+                settings.setNeedsLayout()
+                settings.layoutIfNeeded()
+                XCTAssertEqual(scroll.contentSize.width, scroll.bounds.width, accuracy: 0.5)
+                let controls = findViews(of: UIControl.self, in: scroll).filter { $0.bounds.width > 0 }
+                XCTAssertFalse(controls.isEmpty)
+                for control in controls {
+                    let frame = control.convert(control.bounds, to: scroll)
+                    // Both edges matter: the indicator moves to the left in right-to-left layouts.
+                    XCTAssertGreaterThanOrEqual(frame.minX, indicatorWidth, "Tab \(tab) at width \(width)")
+                    XCTAssertLessThanOrEqual(
+                        frame.maxX, scroll.bounds.width - indicatorWidth, "Tab \(tab) at width \(width)"
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testSettingsPanelMatchesBetweenPreviewAndExtension() throws {
         final class HostStub: KeyboardHost {
             let isPreview: Bool
@@ -1275,7 +1313,8 @@ final class KeyboardTests: XCTestCase {
             return matches
         }
         let scroll = try XCTUnwrap(findViews(of: UIScrollView.self, in: accessibleSettings).first)
-        XCTAssertEqual(scroll.bounds.width, 704, accuracy: 1)
+        let scrollContent = try XCTUnwrap(scroll.subviews.first { $0 is UIStackView })
+        XCTAssertEqual(scrollContent.bounds.width, 704, accuracy: 1)
         let themeControl = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: scroll).first { $0.accessibilityLabel == "Theme" })
         let expectedColumnWidth = (704 - 4 - 52) / 2.0
         XCTAssertEqual(themeControl.bounds.width, expectedColumnWidth, accuracy: 2)
