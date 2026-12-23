@@ -41,6 +41,11 @@ class StoreListingTests(unittest.TestCase):
             with self.subTest(plan=plan):
                 folder = STORE / "pro" / plan
                 us = next(loc for loc in product["localizations"] if loc["locale"] == "en_US")
+                # Use the stricter App Store Connect limit for a non-consumable purchase.
+                limit = {"NonConsumable": 45, "RecurringSubscription": 55}[product["type"]]
+                self.assertTrue(2 <= len(us["displayName"]) <= 30)
+                self.assertTrue(us["description"].strip())
+                self.assertLessEqual(len(us["description"]), limit)
                 for field, value in (("product_id", product["productID"]), ("apple_id", product["internalID"]),
                                      ("display_name", us["displayName"]), ("description", us["description"])):
                     self.assertEqual((folder / f"{field}.txt").read_text(encoding="utf-8").strip(), value)
