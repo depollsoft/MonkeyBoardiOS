@@ -50,6 +50,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     weak var host: KeyboardHost? {
         didSet {
             lastSyncedDocumentID = host?.documentIdentifier
+            fieldDocumentID = lastSyncedDocumentID
             hasPausedHistory = !hasProAccess && clipboard.enabled
             phraseRun = nil
             applyTheme()
@@ -99,6 +100,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let dictation: DictationController
     private var dictationDocumentID: UUID?
     private var lastSyncedDocumentID: UUID?
+    /// The last document UIKit named. It can briefly report none while the same field stays focused.
+    private var fieldDocumentID: UUID?
     private var promptPreset: PromptContextPreset = .auto
     private var pendingRewrite: DictationInsertion?
     private weak var dictationPanel: DictationPanel?
@@ -1555,6 +1558,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         promptPreset = .auto
         pendingRewrite = nil
         lastSyncedDocumentID = host?.documentIdentifier
+        fieldDocumentID = lastSyncedDocumentID
         clearTapTrace()
         state = TypingState()
         completionRun = nil
@@ -1589,11 +1593,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         // Field traits can change without the host assigning a new document ID.
         let field = FieldLayout(keyboardType: host.keyboardType, contentType: host.contentType)
-        if state.field != field || (field.keepsLayer && lastSyncedDocumentID != host.documentIdentifier) {
+        let document = host.documentIdentifier
+        let changedDocument = document != nil && fieldDocumentID != nil && document != fieldDocumentID
+        fieldDocumentID = document ?? fieldDocumentID
+        let changedField = state.field != field
+        if changedField || (field.keepsLayer && changedDocument) {
             state.enterField(field)
-            loadEmailContacts(for: field)
             setNeedsLayout()
         }
+        if changedField || changedDocument { loadEmailContacts(for: field) }
         if lastSyncedDocumentID != host.documentIdentifier {
             lastSyncedDocumentID = host.documentIdentifier
             promptPreset = .auto
@@ -1674,14 +1682,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func showEmailSuggestions() {
-        let typed = EmailSuggester.typed(before: host?.beforeCursor)
+        let document = host?.documentIdentifier
+        let before = host?.beforeCursor
+        let after = host?.afterCursor
+        let typed = EmailSuggester.typed(before: before)
         // Only complete at the end of an address, never inside one.
         let atEnd = host?.afterCursor?.first.map { $0.isWhitespace || ",;>".contains($0) } ?? true
         let matches = host?.hasSelection == false && atEnd && host?.isSensitiveField == false
             ? emailSuggester.suggestions(for: typed) : []
         suggestions.showEmails(matches) { [weak self] suggestion in
-            guard let self, let host = self.host, !host.hasSelection,
-                  EmailSuggester.typed(before: host.beforeCursor) == typed else { return }
+            // A held touch keeps this action after focus or the cursor moves elsewhere.
+            guard let self, let host = self.host, !host.hasSelection, !host.isSensitiveField,
+                  host.documentIdentifier == document, host.beforeCursor == before, host.afterCursor == after,
+                  FieldLayout(keyboardType: host.keyboardType, contentType: host.contentType) == .email else { return }
             self.keyFeedback()
             self.swipeInsertion = nil
             self.replaceTypedText(typed.count, with: suggestion.address, in: host)

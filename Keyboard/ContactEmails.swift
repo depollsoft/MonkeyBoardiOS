@@ -19,7 +19,8 @@ struct EmailSuggester: Sendable {
 
     private struct Entry: Sendable {
         let contact: Contact
-        let email: String
+        /// Without accents, for matching only: "müller.de" and "muller.de" are different domains.
+        let searchEmail: String
         let nameWords: [String]
         let localParts: [String]
     }
@@ -33,13 +34,13 @@ struct EmailSuggester: Sendable {
         var seen = Set<String>()
         var domainCounts = [String: Int]()
         entries = contacts.compactMap { contact in
-            let email = Self.fold(contact.email)
+            let email = contact.email.lowercased()
             let parts = email.split(separator: "@", omittingEmptySubsequences: false)
             guard parts.count == 2, !parts[0].isEmpty, parts[1].contains("."),
                   !email.contains(where: \.isWhitespace), seen.insert(email).inserted else { return nil }
             domainCounts[String(parts[1]), default: 0] += 1
-            return Entry(contact: contact, email: email, nameWords: Self.words(in: contact.name),
-                         localParts: parts[0].split { !$0.isLetter && !$0.isNumber }.map(String.init))
+            return Entry(contact: contact, searchEmail: Self.fold(email), nameWords: Self.words(in: contact.name),
+                         localParts: Self.words(in: String(parts[0])))
         }
         // A domain several contacts share is probably work or school.
         let shared = domainCounts.filter { $0.value > 1 && !Self.commonDomains.contains($0.key) }
@@ -56,7 +57,9 @@ struct EmailSuggester: Sendable {
     func suggestions(for typed: String) -> [Suggestion] {
         let query = Self.fold(typed)
         guard !query.isEmpty else { return [] }
-        let people = entries.compactMap { entry in rank(entry, query: query).map { (rank: $0, contact: entry.contact) } }
+        let exact = typed.lowercased()
+        let people = entries.filter { $0.contact.email.lowercased() != exact }
+            .compactMap { entry in rank(entry, query: query).map { (rank: $0, contact: entry.contact) } }
             .sorted { ($0.rank, $0.contact.name, $0.contact.email) < ($1.rank, $1.contact.name, $1.contact.email) }
             .map { match in
                 let name = match.contact.name
@@ -68,8 +71,7 @@ struct EmailSuggester: Sendable {
     }
 
     private func rank(_ entry: Entry, query: String) -> Int? {
-        guard entry.email != query else { return nil }
-        if entry.email.hasPrefix(query) { return 0 }
+        if entry.searchEmail.hasPrefix(query) { return 0 }
         if query.contains("@") { return nil }
         let words = Self.words(in: query)
         guard !words.isEmpty else { return nil }
@@ -85,7 +87,7 @@ struct EmailSuggester: Sendable {
         guard parts.count == 2, !parts[0].isEmpty, !typed.contains(where: \.isWhitespace) else { return [] }
         let start = parts[1].lowercased()
         guard !domains.contains(start) else { return [] }
-        return domains.filter { $0.hasPrefix(start) }.map {
+        return domains.filter { Self.fold($0).hasPrefix(Self.fold(start)) }.map {
             Suggestion(title: "@" + $0, address: "\(parts[0])@\($0)", accessibilityLabel: "Insert \(parts[0])@\($0)",
                        isDomain: true)
         }

@@ -13757,6 +13757,80 @@ final class FieldLayoutTests: XCTestCase {
         XCTAssertEqual(try titles(in: keyboard), [])
     }
 
+    func testEmailSuggesterKeepsAccentsInDomains() {
+        let suggester = EmailSuggester(contacts: [
+            .init(name: "A", email: "a@müller.example"), .init(name: "B", email: "b@Müller.example"),
+            .init(name: "C", email: "a@muller.example")
+        ])
+        func addresses(_ text: String) -> [String] { suggester.suggestions(for: text).map(\.address) }
+        XCTAssertEqual(addresses("new@mü"), ["new@müller.example"])
+        XCTAssertEqual(addresses("new@mu"), ["new@müller.example"])
+        XCTAssertEqual(addresses("a@mu"), ["a@müller.example", "a@muller.example"])
+        XCTAssertEqual(addresses("a@muller.example"), ["a@müller.example"])
+    }
+
+    @MainActor
+    func testEmailSuggestionIgnoresATapAfterItsContextChanges() async throws {
+        let changes: [(MockKeyboardHost) -> Void] = [
+            { $0.documentIdentifier = UUID() }, { $0.beforeCursor = "Hi nor" }, { $0.afterCursor = " later" },
+            { $0.keyboardType = .default }, { $0.isSensitiveField = true }
+        ]
+        for (index, change) in changes.enumerated() {
+            let host = MockKeyboardHost()
+            host.documentIdentifier = UUID()
+            host.keyboardType = .emailAddress
+            host.allowsCorrection = false
+            host.beforeCursor = "nor"
+            let keyboard = makeKeyboard(host, contacts: [.init(name: "Nora", email: "nora@acme.example")])
+            await keyboard.emailContactsTask?.value
+            let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+            let suggestion = try XCTUnwrap(bar.visibleButtons.first)
+            change(host)
+            let before = host.beforeCursor
+            suggestion.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, before, "Change \(index)")
+        }
+    }
+
+    @MainActor
+    func testBrieflyMissingDocumentKeepsTheChosenLayer() throws {
+        let host = MockKeyboardHost()
+        let document = UUID()
+        host.documentIdentifier = document
+        host.keyboardType = .numberPad
+        let keyboard = makeKeyboard(host)
+        try press(.letters, in: keyboard)
+        for id in [nil, document] {
+            host.documentIdentifier = id
+            keyboard.sync()
+            keyboard.layoutIfNeeded()
+            XCTAssertNoThrow(try button(.text("q"), in: keyboard))
+        }
+        host.documentIdentifier = nil
+        keyboard.sync()
+        host.documentIdentifier = UUID()
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        XCTAssertNoThrow(try button(.letters, in: keyboard), "A new number field starts on the pad")
+    }
+
+    @MainActor
+    func testContactsReloadInTheNextEmailField() async throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.allowsCorrection = false
+        host.beforeCursor = "nor"
+        let keyboard = makeKeyboard(host, contacts: [.init(name: "Nora", email: "nora@old.example")])
+        await keyboard.emailContactsTask?.value
+        XCTAssertEqual(try titles(in: keyboard), ["nora@old.example"])
+        keyboard.emailContacts = { [.init(name: "Nora", email: "nora@new.example")] }
+        host.documentIdentifier = UUID()
+        keyboard.sync()
+        await keyboard.emailContactsTask?.value
+        XCTAssertEqual(try titles(in: keyboard), ["nora@new.example"])
+    }
+
     @MainActor
     func testContactsNeedFullAccessInTheInstalledKeyboard() async throws {
         let host = MockKeyboardHost()
