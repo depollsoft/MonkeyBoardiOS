@@ -2709,6 +2709,21 @@ final class SuggestionBar: UIView {
         display(items.map(\.title), selected: selected, accessibilityLabels: items.map(\.accessibilityLabel), choose: choose)
     }
 
+    /// Addresses are long, so show only as many as stay readable.
+    func showEmails(_ items: [EmailSuggester.Suggestion], choose: @escaping (EmailSuggester.Suggestion) -> Void) {
+        guard let first = items.first else {
+            update(nil)
+            return
+        }
+        clearHint()
+        updateTask?.cancel()
+        pendingDisplay = nil
+        showingSwipe = true
+        let count = max(1, Int(bounds.width / (first.isDomain ? 88 : 150)))
+        let shown = Array(items.prefix(min(3, count)))
+        display(shown.map(\.title), accessibilityLabels: shown.map(\.accessibilityLabel)) { choose(shown[$0]) }
+    }
+
     func update(_ newContext: WordContext?, autoCorrect: Bool = false,
                 tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
         let dictVersion = completions.userDictionary.version
@@ -2794,6 +2809,8 @@ final class SuggestionBar: UIView {
             let isAutoCorrect = index == autoCorrect
             button.setTitle(displayedTitles[index], for: .normal)
             button.setTitleColor(titleColor(isSelected: isSelected), for: .normal)
+            // The domain tells two addresses for one person apart, so keep both ends.
+            button.titleLabel?.lineBreakMode = word.contains("@") ? .byTruncatingMiddle : .byTruncatingTail
             if let customLabels = accessibilityLabels, customLabels.indices.contains(index) {
                 button.accessibilityLabel = customLabels[index]
             } else {

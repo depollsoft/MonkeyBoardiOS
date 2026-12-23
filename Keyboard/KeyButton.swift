@@ -76,6 +76,9 @@ final class KeyButton: UIControl {
     private(set) var hasImageOnlyClipboard = false
     private var pasteControlNeedsWindowRefresh = false
     let inToolbar: Bool
+    let hold: Key.Hold?
+    /// The digit pad draws digits at letter size and spaces every key evenly.
+    var onDigitPad = false
     var onMoveCursor: ((Int) -> Void)?
 
     private static let classicCapColor = UIColor { traits in
@@ -289,7 +292,7 @@ final class KeyButton: UIControl {
         var rightInset = side
         if (key == .shift || key == .more) && rect.width > 56 {
             rightInset = side + (pitch >= 52 ? 4.5 : 4.0)
-        } else if key == .backspace && rect.width > 56 {
+        } else if key == .backspace && rect.width > 56 && !onDigitPad {
             leftInset = side + (pitch >= 52 ? 4.5 : 4.0)
         }
         return CGRect(x: leftInset, y: gap,
@@ -307,8 +310,9 @@ final class KeyButton: UIControl {
         return expanded.contains(point)
     }
 
-    init(key: Key, inToolbar: Bool, appearance: KeyboardAppearance) {
+    init(key: Key, inToolbar: Bool, appearance: KeyboardAppearance, hold: Key.Hold?) {
         self.inToolbar = inToolbar
+        self.hold = hold
         self.key = key
         self.appearance = appearance
         super.init(frame: .zero)
@@ -348,12 +352,14 @@ final class KeyButton: UIControl {
                 return true
             }]
         }
-        if let alternate = key.alternate {
+        if let alternate = hold?.symbol {
             hint.text = alternate
             hint.textColor = .label.withAlphaComponent(0.74)
-            hint.textAlignment = .center
+            hint.textAlignment = alternate.count > 1 ? .right : .center
+            hint.adjustsFontSizeToFitWidth = true
+            hint.minimumScaleFactor = 0.6
             cap.addSubview(hint)
-            if let picker = key.alternatePicker {
+            if let picker = hold?.picker {
                 accessibilityHint = "Hold for punctuation"
                 let ordered = picker.reversed().flatMap { $0.reversed() }
                 accessibilityCustomActions = ordered.map { symbol in
@@ -374,13 +380,18 @@ final class KeyButton: UIControl {
         }
     }
 
+    convenience init(key: Key, inToolbar: Bool, appearance: KeyboardAppearance) {
+        self.init(key: key, inToolbar: inToolbar, appearance: appearance, hold: key.hold)
+    }
+
     convenience init(key: Key, inToolbar: Bool, theme: KeyboardPreferences.Theme = .adaptive) {
         self.init(key: key, inToolbar: inToolbar, appearance: KeyboardAppearance(style: theme))
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(shift: TypingState.Shift, layer: Layer, returnType: UIReturnKeyType, showHints: Bool) {
+    func configure(shift: TypingState.Shift, layer: Layer, returnType: UIReturnKeyType, showHints: Bool,
+                   returnsToPad: Bool = false) {
         hint.isHidden = !showHints
         var label: String
         var symbol: String?
@@ -408,7 +419,8 @@ final class KeyButton: UIControl {
             label = "Delete"
             symbol = "delete.left"
         case .symbols:
-            label = "?123"
+            // Number fields return to the digit pad, which has no symbols.
+            label = returnsToPad ? "123" : "?123"
         case .letters:
             label = "ABC"
         case .more:
@@ -487,11 +499,12 @@ final class KeyButton: UIControl {
         let symbolSize: CGFloat = min(22, min(height * 0.62, width * 0.66))
         let size: CGFloat
         if case .text = key {
-            size = key.isLetter ? letterSize : (isNumber ? numberSize : symbolSize)
+            size = onDigitPad ? min(26, height * 0.56)
+                : (key.isLetter ? letterSize : (isNumber ? numberSize : symbolSize))
         } else {
             size = 16
         }
-        title.font = .systemFont(ofSize: size, weight: key.isLetter ? .regular : .medium)
+        title.font = .systemFont(ofSize: size, weight: key.isLetter || onDigitPad ? .regular : .medium)
         let showsHint = hint.text != nil && !hint.isHidden
         let hintTop: CGFloat = height > 34 ? 1 : 0
         if width < 34 {
@@ -507,6 +520,17 @@ final class KeyButton: UIControl {
             title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
             hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
             hint.frame = CGRect(x: width - 16, y: hintTop, width: 14, height: 14)
+        }
+        if let text = hint.text, text.count > 1 {
+            hint.frame = CGRect(x: 2, y: hintTop, width: max(0, width - 5), height: hint.frame.height)
+        } else if hint.text == "," {
+            // Raised to the corner, a comma reads as the apostrophe on C. Set it on the main character's baseline.
+            let baseline = title.frame.midY + (title.font.ascender + title.font.descender) / 2
+            hint.font = .systemFont(ofSize: min(15, height * 0.36), weight: .semibold)
+            let line = hint.font.lineHeight
+            // Balance the pair on narrow caps, where @ nearly fills the width.
+            if width < 44 { title.frame = title.frame.offsetBy(dx: -2.5, dy: 0) }
+            hint.frame = CGRect(x: width - 11, y: baseline - hint.font.ascender, width: 8, height: line)
         }
         if inToolbar {
             let pointSize = min(15.5, max(13, bounds.height * 0.48))
@@ -1380,7 +1404,7 @@ final class KeyButton: UIControl {
                 self?.onFeedback?()
                 self?.onPromptDictation?()
             }
-        } else if let picker = key.alternatePicker {
+        } else if let picker = hold?.picker {
             let delay = holdMilliseconds
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(delay))
@@ -1391,7 +1415,7 @@ final class KeyButton: UIControl {
                 }
                 self.showPicker(picker)
             }
-        } else if let alternate = key.alternate {
+        } else if let alternate = hold?.symbol {
             let delay = holdMilliseconds
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(delay))
@@ -1962,7 +1986,6 @@ private final class PunctuationPickerView: UIView {
     private var backdropView: UIVisualEffectView?
     private var cells = [[UILabel]]()
     private var selected: (row: Int, col: Int)?
-    private var cellWidth: CGFloat = 42
     private let cellHeight: CGFloat = 38
     private let spacing: CGFloat = 4
     private let padding: CGFloat = 6
@@ -2017,6 +2040,8 @@ private final class PunctuationPickerView: UIView {
                 let label = UILabel()
                 label.text = symbol
                 label.textAlignment = .center
+                label.adjustsFontSizeToFitWidth = true
+                label.minimumScaleFactor = 0.6
                 label.layer.cornerCurve = .continuous
                 label.layer.cornerRadius = 9
                 label.layer.masksToBounds = true
@@ -2033,11 +2058,15 @@ private final class PunctuationPickerView: UIView {
     func place(above anchor: CGRect, in container: CGRect) {
         let cols = rows.map(\.count).max() ?? 1
         let maxWidth = max(160, container.width - 12)
-        cellWidth = min(42, floor((maxWidth - 2 * padding - CGFloat(cols - 1) * spacing) / CGFloat(cols)))
+        let cellWidth = min(42, floor((maxWidth - 2 * padding - CGFloat(cols - 1) * spacing) / CGFloat(cols)))
         let width = CGFloat(cols) * cellWidth + CGFloat(cols - 1) * spacing + 2 * padding
         let height = CGFloat(rows.count) * cellHeight + CGFloat(rows.count - 1) * spacing + 2 * padding
-        let defaultCol = selected?.col ?? (cols - 1)
-        let defaultCenterX = padding + (CGFloat(defaultCol) + 0.5) * cellWidth + CGFloat(defaultCol) * spacing
+        // A shorter row shares the full width, which gives endings such as ".com" room.
+        frame.size = CGSize(width: width, height: height)
+        let defaultRow = selected?.row ?? (rows.count - 1)
+        let defaultCol = selected?.col ?? (rows[defaultRow].count - 1)
+        let defaultStep = step(inRow: defaultRow)
+        let defaultCenterX = padding + CGFloat(defaultCol) * defaultStep + (defaultStep - spacing) / 2
         let rawX = anchor.midX - defaultCenterX
         let x = min(max(6, rawX), max(6, container.width - width - 6))
         let y = max(2, anchor.minY - height - 6)
@@ -2045,12 +2074,18 @@ private final class PunctuationPickerView: UIView {
         backdropView?.frame = bounds
 
         for (r, line) in cells.enumerated() {
+            let step = step(inRow: r)
             for (c, label) in line.enumerated() {
-                let cx = padding + CGFloat(c) * (cellWidth + spacing)
+                let cx = padding + CGFloat(c) * step
                 let cy = padding + CGFloat(r) * (cellHeight + spacing)
-                label.frame = CGRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
+                label.frame = CGRect(x: cx, y: cy, width: step - spacing, height: cellHeight)
             }
         }
+    }
+
+    /// Distance between the leading edges of neighboring cells.
+    private func step(inRow row: Int) -> CGFloat {
+        (bounds.width - 2 * padding + spacing) / CGFloat(max(1, rows[row].count))
     }
 
     @discardableResult
@@ -2063,8 +2098,7 @@ private final class PunctuationPickerView: UIView {
             let rowSplit = frame.minY + padding + cellHeight + spacing / 2
             let row = (rows.count > 1 && point.y < rowSplit) ? 0 : (rows.count - 1)
             let cols = rows[row].count
-            let step = cellWidth + spacing
-            let rawCol = Int(floor((point.x - frame.minX - padding) / step))
+            let rawCol = Int(floor((point.x - frame.minX - padding) / step(inRow: row)))
             let col = min(max(0, rawCol), cols - 1)
             next = (row, col)
         }

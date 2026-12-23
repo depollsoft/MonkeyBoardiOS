@@ -569,6 +569,35 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertLessThanOrEqual(pro.frame.maxX, setup.frame.minX)
     }
 
+    private func launchField(_ type: UIKeyboardType) -> KeyboardDriver {
+        SharedAppSession.app?.terminate()
+        SharedAppSession.app = nil
+        let app = XCUIApplication()
+        app.launchArguments = SharedAppSession.defaultLaunchArguments + ["-uiTestKeyboardType", "\(type.rawValue)"]
+        app.launch()
+        let driver = KeyboardDriver(app: app)
+        driver.refreshFrames()
+        return driver
+    }
+
+    func testEmailAndNumberFieldsGetTheirOwnKeys() {
+        let email = launchField(.emailAddress)
+        email.typeKeys(["z", "e", "d", "@", "g"])
+        email.tapKey("completion.0")
+        email.assertEditor("zed@gmail.com")
+        email.app.buttons["Clear"].tap()
+        email.typeKeys(["a", "@", "b"])
+        email.holdKey(".")
+        email.assertEditor("a@b.com")
+        email.app.terminate()
+
+        let number = launchField(.numberPad)
+        capturePanel("Number pad")
+        number.typeKeys(["4", "2", "0", "delete", "7"])
+        number.assertEditor("427")
+        number.app.terminate()
+    }
+
     func testProAnnualTrialAndRestore() throws {
         let session = try makeStoreSession()
         defer { session.clearTransactions() }

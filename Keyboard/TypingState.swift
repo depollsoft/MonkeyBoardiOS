@@ -44,10 +44,17 @@ struct TypingState {
     }
 
     private(set) var layer = Layer.letters
+    private(set) var field = FieldLayout.standard
     private(set) var shift = Shift.off
     private var lastShift: TimeInterval?
     private var lastSpace: TimeInterval?
     private var manualShift = false
+
+    /// Starts a field on the layer it asks for.
+    mutating func enterField(_ field: FieldLayout) {
+        self.field = field
+        layer = field.initialLayer
+    }
 
     mutating func updateCapitalization(before: String?, style: UITextAutocapitalizationType) {
         guard shift != .locked, !manualShift else { return }
@@ -92,13 +99,13 @@ struct TypingState {
         case .letters:
             layer = .letters
         case .symbols:
-            layer = .symbols
+            layer = field.usesPad ? .pad : .symbols
         case .more:
             layer = layer == .more ? .symbols : .more
         case .backspace:
             return .delete
         case .space:
-            layer = .letters
+            if !field.keepsLayer { layer = .letters }
             if smartPeriod, doubleSpace, let before, before.last == " ",
                let previous = before.dropLast().last, previous.isLetter || previous.isNumber {
                 return .replaceSpaceWithPeriod
@@ -106,7 +113,7 @@ struct TypingState {
             lastSpace = time
             return .insert(" ")
         case .enter:
-            layer = .letters
+            if !field.keepsLayer { layer = .letters }
             return .insert("\n")
         case .text(let value):
             let inserted = shift == .off || !key.isLetter ? value : value.uppercased()

@@ -45,6 +45,27 @@ In any app where MonkeyBoard is active, tap the gear or hold **?123**, then tap 
 
 Toolbar is the default for new installs. Existing choices are preserved. Outer edges uses the bottom row when the keyboard is too narrow for side keys. The keyboard follows the system appearance, including [dark mode](Screenshots/04-dark.png).
 
+## Keys for each kind of field
+
+The keyboard follows what the text field asks for.
+
+| Field | What changes |
+| --- | --- |
+| Email | **@** replaces comma (hold it for a comma). Hold period for `.com` and other endings. |
+| Web address | **/** replaces comma, with the same period hold. |
+| Search or address bar | Hold period for `.com`. |
+| Social post | Adds **@** beside period when there is room. Hold it for #. |
+| Numbers and punctuation | Opens on the symbols page and stays there after a space. |
+| Whole or decimal number | A large digit pad. **ABC** opens the letters and **123** returns. |
+
+On the unfolded Duo, the digit pad sits under the right thumb. Left-handed mode moves it to the other side.
+
+In email and web address fields the keyboard doesn’t capitalize the first letter or add spaces between swiped words. iOS uses its own keyboard for passwords and phone number pads.
+
+### Email suggestions
+
+In an email field, type **@** to complete common domains. To see addresses from your contacts too, open **Set Up → Suggest Contact Emails** in the app and allow access. Then type part of a name or address and tap a match. In other apps this also needs **Allow Full Access**. Contacts are read on the device while an email field is open and are never saved or sent.
+
 ## Swipe typing
 
 1. Start on a letter and immediately slide through the letters in a word. Cross the empty middle on a split display as needed. Either G and either V work. For doubled letters, pass over the key once. The line behind your finger fades as you go, or stays until you lift when Reduce Motion is on.
