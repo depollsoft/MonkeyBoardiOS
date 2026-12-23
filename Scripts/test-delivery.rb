@@ -351,6 +351,14 @@ Dir.glob(File.join(Delivery::ROOT, 'UITests/*.swift')).sort.each do |path|
   end
 end
 
+# Scripts/store-screenshots.sh runs this class. It has nothing to check in CI, where it skips itself.
+capture_class = 'StoreScreenshots'
+assert(ui_test_classes.delete(capture_class), "Expected #{capture_class} in UITests/")
+assert(
+  File.read(File.join(Delivery::ROOT, "UITests/#{capture_class}.swift")).include?('throw XCTSkip('),
+  "#{capture_class} must skip itself unless Scripts/store-screenshots.sh runs it"
+)
+
 expected_specs = ui_test_classes.sort.map { |klass| "KeyboardUITests/#{klass}" }
 assert(!expected_specs.empty?, 'Expected at least one XCTestCase subclass with test methods in UITests/')
 assert(

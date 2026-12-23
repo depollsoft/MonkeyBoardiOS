@@ -11,6 +11,16 @@ private enum UITestSupport {
         return UIKeyboardType(rawValue: UserDefaults.standard.integer(forKey: "uiTestKeyboardType")) ?? .default
     }
 
+    /// Starts the practice field with a message, for the App Store screenshots.
+    static var startingText: String {
+        isEnabled ? ProcessInfo.processInfo.environment["MONKEY_UI_TEST_TEXT"] ?? "" : ""
+    }
+
+    /// Simulators can share the Mac's clipboard. With `-uiTestPrivateClipboard`, the practice
+    /// keyboard copies to its own instead, so screenshots neither read nor replace what's there.
+    @MainActor static let pasteboard: UIPasteboard =
+        isEnabled && ProcessInfo.processInfo.arguments.contains("-uiTestPrivateClipboard") ? .withUniqueName() : .general
+
     @MainActor
     @discardableResult
     static func resetPersistedState() -> KeyboardPreferences {
@@ -37,7 +47,7 @@ private enum UITestSupport {
         try? PhraseLearning.shared.setEnabled(false)
         try? PhraseLearning.shared.setEnabled(true)
         RecentEmoji().clear()
-        UIPasteboard.general.items = []
+        pasteboard.items = []
         return clean
     }
 }
@@ -900,7 +910,10 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private let actions = UIStackView()
     private let copyButton = UIButton(type: .system)
     private var resetCopy: Task<Void, Never>?
-    let keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
+    let keyboard = KeyboardView(
+        frame: .zero, userDictionary: .shared, phraseLearning: .shared,
+        pasteboard: { UITestSupport.pasteboard }, pasteChangeCount: { UITestSupport.pasteboard.changeCount }
+    )
     private let inputView: KeyboardInputView
     let isPreview = true
     let usesSystemKeyboardBackdrop = true
@@ -937,6 +950,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         editor.keyboardType = UITestSupport.keyboardType
         editor.smartDashesType = .no
         editor.smartQuotesType = .no
+        editor.text = UITestSupport.startingText
         editor.delegate = self
         configureWritingArea()
         keyboard.host = self
@@ -999,7 +1013,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
 
     private func copyText() {
         guard !editor.text.isEmpty else { return }
-        UIPasteboard.general.string = editor.text
+        UITestSupport.pasteboard.string = editor.text
         copyButton.setImage(UIImage(systemName: "checkmark"), for: .normal)
         UIAccessibility.post(notification: .announcement, argument: "Copied")
         resetCopy?.cancel()

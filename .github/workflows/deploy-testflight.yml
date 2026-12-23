@@ -3,7 +3,7 @@ name: Deploy TestFlight
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'Screenshots/**']
+    paths-ignore: ['**.md', 'Screenshots/**', 'fastlane/screenshots/**']
   workflow_dispatch:
     inputs:
       target:

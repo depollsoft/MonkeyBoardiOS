@@ -10,6 +10,7 @@
 		0FD91C2AFFF4ACAC21FEA6A5 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		0FF0F4507B673EFC4A17382A /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92863047F040D5CF0A8090AB /* KeyboardView.swift */; };
 		16FEA1D1CC7D6728706219D1 /* TypingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31206BC8659F1581951EF1E /* TypingState.swift */; };
+		5C4EE75A0011002200330001 /* StoreScreenshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C4EE75A0011002200330002 /* StoreScreenshots.swift */; };
 		194777D3F29500D5C40BBE28 /* KeyboardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0BBA8E7B35D544FADF7521F /* KeyboardUITests.swift */; };
 		23226428BD2AED053A70E262 /* English.txt in Resources */ = {isa = PBXBuildFile; fileRef = B9942B123D5BCEB8C396785D /* English.txt */; };
 		375773DFD483DFEB63C1EF36 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
@@ -188,6 +189,7 @@
 		90D5BA610510ADA399E49F5A /* MonkeyBoardApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MonkeyBoardApp.swift; sourceTree = "<group>"; };
 		92863047F040D5CF0A8090AB /* KeyboardView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardView.swift; sourceTree = "<group>"; };
 		9E60C584746191DB059DC540 /* KeyboardUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KeyboardUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5C4EE75A0011002200330002 /* StoreScreenshots.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StoreScreenshots.swift; sourceTree = "<group>"; };
 		A0BBA8E7B35D544FADF7521F /* KeyboardUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardUITests.swift; sourceTree = "<group>"; };
 		B831D30B779A9105E97B106B /* MonkeyBoard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MonkeyBoard.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B9942B123D5BCEB8C396785D /* English.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = English.txt; sourceTree = "<group>"; };
@@ -382,6 +384,7 @@
 			isa = PBXGroup;
 			children = (
 				A0BBA8E7B35D544FADF7521F /* KeyboardUITests.swift */,
+				5C4EE75A0011002200330002 /* StoreScreenshots.swift */,
 			);
 			name = UITests;
 			path = UITests;
@@ -659,6 +662,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				194777D3F29500D5C40BBE28 /* KeyboardUITests.swift in Sources */,
+				5C4EE75A0011002200330001 /* StoreScreenshots.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
