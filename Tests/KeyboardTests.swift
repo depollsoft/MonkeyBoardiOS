@@ -8212,6 +8212,24 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "One two water")
         delete.onDeleteWord?()
         XCTAssertEqual(host.beforeCursor, "One two ")
+
+        // It can also finish a word that gets corrected. The corrected word goes, and nothing before it.
+        host.beforeCursor = "One two im"
+        keyboard.sync(cursorMoved: true)
+        try press(.space, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "One two I'm ")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two ")
+
+        // The same goes for a correction that comes back when a swiped word is deleted.
+        host.beforeCursor = "One two im"
+        keyboard.sync(cursorMoved: true)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "One two I'm water")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two I'm ")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two ")
     }
 
     func testSentenceStarts() {

@@ -2415,6 +2415,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         // A line break is its own step, so one repeat never reaches into the line above.
         let gap = before.reversed().prefix { $0.isWhitespace && !$0.isNewline }.count
         let word = before.dropLast(gap).reversed().prefix { !$0.isWhitespace }.count
+        // A corrected word goes whole. Bringing back its typed spelling here would change the
+        // text these counts describe, and the rest of the deletes would run into earlier words.
+        correction = nil
         press(.backspace)
         guard gap + word > 1 else { return }
         replaceTypedText(gap + word - 1, with: "", in: host)
