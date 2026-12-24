@@ -124,6 +124,7 @@ run_delivery_checks() {
   ruby -c fastlane/delivery.rb
   ruby -c fastlane/release_notes.rb
   ruby Scripts/test-delivery.rb
+  ruby Scripts/test-store-previews.rb
   python3 -m unittest Scripts/test-fetch-pr-commits.py
   python3 -m unittest Scripts/test-find-merge-queue-run.py
   python3 -m unittest Scripts/test-report-xcresult.py

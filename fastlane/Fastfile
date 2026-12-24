@@ -2,6 +2,7 @@
 
 require 'fileutils'
 require_relative 'delivery'
+require_relative 'store_previews'
 require_relative 'match_git_persistence'
 require_relative 'release_notes'
 
@@ -156,6 +157,27 @@ platform :ios do
     match_type = Delivery.match_type(options[:match_type] || 'appstore')
     build_unsigned_archive(archive: archive, number: options.fetch(:number))
     export_archive_ipa(archive: archive, match_type: match_type)
+  end
+
+  desc 'Check or sync the two en-US App Store previews for the selected iOS build'
+  lane :sync_previews do |options|
+    apply = options.fetch(:apply, false)
+    UI.user_error!('apply must be true or false') unless [true, false].include?(apply)
+    sh('python3', File.join(Delivery::ROOT, 'Scripts/render-store-previews.py'), '--check', 'iphone', 'ipad')
+
+    # The local release operator can supply a .p8 path without exporting key material.
+    path = ENV['APP_STORE_CONNECT_API_KEY_PATH'].to_s
+    key = if path.empty?
+            credentials(match: false)
+          else
+            app_store_connect_api_key(
+              key_id: ENV.fetch('APP_STORE_CONNECT_API_KEY_ID'),
+              issuer_id: ENV.fetch('APP_STORE_CONNECT_API_ISSUER_ID'),
+              key_filepath: File.expand_path(path, Delivery::ROOT)
+            )
+          end
+    apple = StorePreviews::Apple.new(Spaceship::ConnectAPI::Token.create(**key))
+    StorePreviews.new(apple, version: options[:version], build: options[:build]).sync(apply: apply)
   end
 
   desc 'Sign the app and extension and upload an internal TestFlight build'
