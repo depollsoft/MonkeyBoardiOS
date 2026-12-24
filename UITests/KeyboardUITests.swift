@@ -1308,4 +1308,41 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.tapKey("a")
         kb.assertEditor("Qa")
     }
+
+    @MainActor
+    func testLanguageSwitchingInSettingsAndTyping() {
+        let app = launch(resetState: true)
+        let kb = PracticeKeyboard(app: app)
+        kb.waitForReady()
+
+        // Switch to Spanish via Settings -> Typing -> Languages.
+        app.buttons["Keyboard settings"].tap()
+        let typingTab = app.buttons["Typing"]
+        XCTAssertTrue(waitFor(typingTab, timeout: 4))
+        typingTab.tap()
+
+        let spanishOption = app.buttons["settings.language.es"]
+        for _ in 0..<4 where !spanishOption.isHittable { app.swipeUp() }
+        XCTAssertTrue(waitFor(spanishOption, timeout: 4))
+        spanishOption.tap()
+        app.buttons["Done"].tap()
+
+        // Spanish layout shows dedicated ñ key and Español label on Space.
+        let enye = app.buttons["key.ñ"]
+        XCTAssertTrue(waitFor(enye, timeout: 4))
+        kb.invalidateFrames()
+        kb.tapKey("ñ")
+        kb.assertEditor("Ñ")
+
+        // Switch back to English via Settings -> Typing -> Languages.
+        app.buttons["Keyboard settings"].tap()
+        XCTAssertTrue(waitFor(app.buttons["Typing"], timeout: 4))
+        app.buttons["Typing"].tap()
+        let englishOption = app.buttons["settings.language.en"]
+        for _ in 0..<4 where !englishOption.isHittable { app.swipeUp() }
+        XCTAssertTrue(waitFor(englishOption, timeout: 4))
+        englishOption.tap()
+        app.buttons["Done"].tap()
+        XCTAssertFalse(app.buttons["key.ñ"].exists)
+    }
 }

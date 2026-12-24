@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Prepare vocabularies, localized emoji overlays, and train/dev/test corpora for 9 languages.
+
+Sources (all open-licensed; see Keyboard/Words.md and DataCreditsView.swift):
+- FrequencyWords 2018 (CC BY-SA 4.0, OpenSubtitles 2018)
+- Tatoeba sentences (CC BY 2.0 FR)
+- Wikimedia Wikipedia 20231101 (CC BY-SA 4.0)
+- Unicode CLDR emoji annotations (Unicode License v3)
+"""
+
+from __future__ import annotations
+
+import argparse
+import bz2
+import hashlib
+import json
+import re
+import unicodedata
+from collections import Counter
+from pathlib import Path
+
+LANGS = ["es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id"]
+
+# Valid word regexes per language (preserving diacritics, apostrophes for fr/it, Cyrillic, Arabic).
+WORD_PATTERNS = {
+    "es": re.compile(r"^[a-záéíóúüñ]{2,24}$"),
+    "fr": re.compile(r"^[a-zàâäéèêëîïôöùûüÿçœæ']{2,24}$"),
+    "de": re.compile(r"^[a-zäöüß]{2,26}$"),
+    "pt": re.compile(r"^[a-záàâãéêíóôõúüç]{2,24}$"),
+    "it": re.compile(r"^[a-zàáèéìíîòóùú']{2,24}$"),
+    "ru": re.compile(r"^[а-яё]{2,26}$"),
+    "ar": re.compile(r"^[\u0621-\u063A\u0641-\u064A]{2,24}$"),
+    "tr": re.compile(r"^[a-zçğıöşüâîû]{2,26}$"),
+    "id": re.compile(r"^[a-z]{2,24}$"),
+}
+
+# Allowed 1-letter or 2-letter words that shouldn't be dropped as fragments.
+EXTRA_COMMON = {
+    "es": "y o a e u el la lo le un de en es no sí se te me mi tu su ya ha al del los las uno una qué por con sin más muy bien aquí allá día año niño niña mañana también después teléfono música película español España".split(),
+    "fr": "à y a l' d' c'est j'ai n'est s'est qu'il qu'elle d'un d'une l'on s'il aujourd'hui peut-être ça déjà très après être été français garçon voilà même bientôt plutôt idée année journée soirée".split(),
+    "de": "der die das den dem des ein eine einen einem einer ich du er sie es wir ihr und oder aber nicht auch noch schon schön für über können müssen möchte natürlich Glück Straße heißt weiß zurück später Grüße Haus Zeit Tag Jahr Welt Mensch Frau Mann Kind Arbeit Stadt Land Buch Geld Wasser Freund Freunde Morgen Abend Nacht Schule Auto Zimmer Kaffee Essen".split(),
+    "pt": "e o a é à ou em de do da no na um uma eu tu ele ela nós você vocês não sim já só até com por para mas muito mais bem também então estão são irmão coração informação atenção situação alguém ninguém porém fácil difícil rápido último número sábado manhã português Brasil".split(),
+    "it": "e è a o i il lo la le un una di da in su per con tra fra non sì più così già può ciò però città università verità libertà felicità caffè lunedì martedì mercoledì giovedì venerdì poiché finché c'è l'ho un'altra anch'io dell'anno all'ora".split(),
+    "ru": "и в я с к у о а но да не на по за из от до он мы вы ты же бы ли ещё всё её привет спасибо хорошо сейчас пожалуйста время человек жизнь работа город день ночь утро вечер дом друг друзья".split(),
+    "ar": "و في من على إلى عن مع لا ما هو هي هم أنا أنت أنتم نحن هذا هذه ذلك تلك كان كانت يكون قال قالت إن أن أو ثم لكن حتى إذا لو لم لن قد هل كيف أين متى لماذا نعم شكراً أهلاً مرحباً جداً أيضاً صباح مساء الخير السلام عليكم".split(),
+    "tr": "ve bu bir de da ne ki o şu ben sen biz siz onlar için ama veya ile çok daha en yok var değil evet hayır şimdi bugün yarın teşekkür teşekkürler güzel merhaba günaydın Türkiye Türkçe nasıl nasılsın görüşürüz özür büyük küçük çünkü başka söyle öğrenmek".split(),
+    "id": "di ke di yang dan ini itu aku saya kamu anda dia kita kami mereka tidak bukan ada bisa akan sudah belum untuk dengan dari pada oleh karena tapi tetapi atau juga sangat lebih sekali terima kasih selamat pagi siang sore malam apa siapa kapan dimana bagaimana mengapa".split(),
+}
+
+# Basic profanity/junk exclusion list per language so completions stay clean.
+EXCLUDED = {
+    "es": {"puta", "putas", "puto", "putos", "mierda", "joder", "coño", "cabrón", "cabron", "gilipollas", "pendejo", "chingar", "verga"},
+    "fr": {"merde", "putain", "connard", "salope", "enculé", "encule", "bordel", "foutre", "bite", "chatte"},
+    "de": {"scheiße", "scheisse", "arschloch", "ficken", "fotze", "hurensohn", "wichser"},
+    "pt": {"porra", "caralho", "merda", "puta", "foda", "foder", "buceta", "cuzao", "cuzão", "viado"},
+    "it": {"cazzo", "merda", "stronzo", "vaffanculo", "puttana", "troia", "coglione", "minchia"},
+    "ru": {"блядь", "блять", "сука", "хуй", "пизда", "ебать", "мудак", "пиздец", "нахер", "нахуй"},
+    "ar": {"كس", "طيز", "زب", "شرموطة", "منيك"},
+    "tr": {"siktir", "amına", "orospu", "piç", "yarrak", "göt", "sik"},
+    "id": {"anjing", "bangsat", "kontol", "memek", "ngentot", "bajingan", "brengsek"},
+}
+
+ARABIC_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+
+
+def clean_arabic(text: str) -> str:
+    return ARABIC_DIACRITICS.sub("", text)
+
+
+def tr_lower(s: str) -> str:
+    return s.replace("I", "ı").replace("İ", "i").lower()
+
+
+def lower_for(lang: str, s: str) -> str:
+    return tr_lower(s) if lang == "tr" else s.lower()
+
+
+def extract_tatoeba(path: Path, lang: str) -> list[str]:
+    sentences = []
+    with bz2.open(path, "rt", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3:
+                continue
+            text = parts[2].strip()
+            if lang == "ar":
+                text = clean_arabic(text)
+            if 8 <= len(text) <= 220:
+                sentences.append(text)
+    return sentences
+
+
+def extract_wiki_sentences(parquet_path: Path, lang: str, max_sentences: int) -> list[str]:
+    if not parquet_path.exists() or max_sentences <= 0:
+        return []
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(parquet_path, columns=["text"])
+    sentences = []
+    splitter = re.compile(r"(?<=[.!?؟])\s+|\n+")
+    for raw in table["text"].to_pylist():
+        if not raw:
+            continue
+        for seg in splitter.split(raw):
+            seg = seg.strip()
+            if lang == "ar":
+                seg = clean_arabic(seg)
+            if 15 <= len(seg) <= 200 and not seg.startswith(("==", "|", "*", "{", "http")):
+                sentences.append(seg)
+                if len(sentences) >= max_sentences:
+                    return sentences
+    return sentences
+
+
+def tokenize(lang: str, text: str) -> list[str]:
+    if lang == "ar":
+        return re.findall(r"[\u0621-\u063A\u0641-\u064A]+", clean_arabic(text))
+    if lang == "ru":
+        return re.findall(r"[А-Яа-яЁё]+", text)
+    if lang in ("fr", "it"):
+        return re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿœæŒÆ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿœæŒÆ]+)?", text)
+    if lang == "tr":
+        return re.findall(r"[A-Za-zÇçĞğİıÖöŞşÜüÂâÎîÛû]+", text)
+    if lang == "de":
+        return re.findall(r"[A-Za-zÄÖÜäöüß]+", text)
+    return re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ]+", text)
+
+
+def split_sentences(sentences: list[str], dev_target: int = 3000, test_target: int = 3000):
+    """Deterministic hash split with zero overlap between train, dev, and test."""
+    seen = set()
+    unique = []
+    for s in sentences:
+        if s not in seen:
+            seen.add(s)
+            unique.append(s)
+
+    train, dev, test = [], [], []
+    # Assign ~4% dev, ~4% test (capped so large languages stay fast to eval and small ones keep enough train).
+    total = len(unique)
+    dev_mod = max(12, min(100, int(total / max(1, dev_target))))
+    test_mod = dev_mod
+    for s in unique:
+        h = int(hashlib.blake2b(s.encode("utf-8"), digest_size=4).hexdigest(), 16)
+        bucket = h % (dev_mod * 2)
+        if bucket == 0 and len(dev) < dev_target:
+            dev.append(s)
+        elif bucket == 1 and len(test) < test_target:
+            test.append(s)
+        else:
+            train.append(s)
+    return train, dev, test
+
+
+def build_german_casing(sentences: list[str]) -> dict[str, str]:
+    """Measure non-sentence-initial capitalization ratio from real German prose/sentences.
+    Words capitalized >75% of the time mid-sentence are German nouns (or proper nouns)."""
+    upper_counts: Counter[str] = Counter()
+    lower_counts: Counter[str] = Counter()
+    for sent in sentences:
+        toks = tokenize("de", sent)
+        # Skip index 0 (sentence-initial capitalization).
+        for tok in toks[1:]:
+            low = tok.lower()
+            if tok[0].isupper() and tok[1:].islower():
+                upper_counts[low] += 1
+            elif tok.islower():
+                lower_counts[low] += 1
+    canonical = {}
+    for low, u in upper_counts.items():
+        l = lower_counts.get(low, 0)
+        if u >= 4 and u / (u + l) >= 0.72:
+            canonical[low] = low[0].upper() + low[1:]
+    return canonical
+
+
+def build_vocabulary(
+    lang: str,
+    freq_path: Path,
+    train_sentences: list[str],
+    output_path: Path,
+    max_words: int = 36_000,
+) -> list[str]:
+    pat = WORD_PATTERNS[lang]
+    excluded = EXCLUDED[lang]
+
+    # Count words from train corpus too (captures elisions like c'est/j'ai, Arabic hamza, Russian ё, German nouns).
+    corpus_counts: Counter[str] = Counter()
+    for sent in train_sentences:
+        for tok in tokenize(lang, sent):
+            tok = tok.replace("’", "'").strip("'")
+            low = lower_for(lang, tok)
+            if pat.fullmatch(low):
+                corpus_counts[low] += 1
+
+    german_case = build_german_casing(train_sentences) if lang == "de" else {}
+
+    words: dict[str, int] = {}
+    for line in freq_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        parts = line.rsplit(" ", 1)
+        if len(parts) != 2:
+            continue
+        raw_word, count_str = parts
+        try:
+            count = int(count_str)
+        except ValueError:
+            continue
+        w = clean_arabic(raw_word) if lang == "ar" else raw_word
+        w = w.replace("’", "'").strip("'")
+        low = lower_for(lang, w)
+        if not pat.fullmatch(low):
+            continue
+        if len(set(low)) < 2 and len(low) > 1:
+            continue
+        if re.search(r"(.)\1\1", low):
+            continue
+        if low in excluded:
+            continue
+        # Filter 2-letter garbage that doesn't appear in real prose.
+        if len(low) == 2 and corpus_counts.get(low, 0) < 3 and low not in EXTRA_COMMON[lang]:
+            continue
+        words[low] = max(words.get(low, 0), count)
+
+    # Blend corpus words (especially contractions/elisions/hamza forms absent from FrequencyWords).
+    max_freq = max(words.values()) if words else 100_000
+    max_corpus = max(corpus_counts.values()) if corpus_counts else 1
+    scale = (max_freq * 0.35) / max(1, max_corpus)
+    for low, c in corpus_counts.items():
+        if low in excluded or not pat.fullmatch(low):
+            continue
+        if len(low) == 2 and c < 5:
+            continue
+        if c >= 3:
+            words[low] = max(words.get(low, 0), int(c * scale))
+
+    # Ensure core everyday words / contractions / proper nouns are present with solid rank.
+    for w in EXTRA_COMMON[lang]:
+        low = lower_for(lang, w)
+        if low in excluded:
+            continue
+        if pat.fullmatch(low):
+            words[low] = max(words.get(low, 0), 8_000)
+
+    # Sort by frequency and apply canonical display forms (German nouns, proper nouns).
+    canonical_overrides = {}
+    if lang == "de":
+        canonical_overrides.update(german_case)
+    for w in EXTRA_COMMON[lang]:
+        if any(c.isupper() for c in w):
+            canonical_overrides[lower_for(lang, w)] = w
+
+    ordered = sorted(words.keys(), key=lambda w: (-words[w], w))[:max_words]
+    display_lines = [canonical_overrides.get(w, w) for w in ordered]
+    output_path.write_text("\n".join(display_lines) + "\n", encoding="utf-8")
+    return display_lines
+
+
+def build_emoji_overlay(lang: str, cldr_path: Path, base_emoji_path: Path, output_path: Path) -> int:
+    """Create a compact TSV overlay (glyph \\t localized_name \\t localized_keywords) using CLDR."""
+    raw = json.loads(cldr_path.read_text(encoding="utf-8"))
+    annotations = raw.get("annotations", {}).get("annotations", {})
+
+    # Collect supported primary glyphs from Keyboard/Emoji.txt so overlay stays exact & compact.
+    glyphs = []
+    for line in base_emoji_path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 4:
+            continue
+        first_glyph = fields[3].split(" ")[0]
+        if first_glyph.startswith(("16:", "17:")):
+            first_glyph = first_glyph[3:]
+        glyphs.append(first_glyph)
+
+    lines = [f"# CLDR emoji search overlay for {lang} (Unicode License v3)"]
+    count = 0
+    for glyph in glyphs:
+        key = glyph.replace("\ufe0f", "")
+        entry = annotations.get(key) or annotations.get(glyph)
+        if not entry:
+            continue
+        tts = " ".join(entry.get("tts", []))
+        tags = entry.get("default", [])
+        keywords = " ".join(t for t in tags if t.lower() != tts.lower())
+        if tts or keywords:
+            lines.append(f"{glyph}\t{tts}\t{keywords}")
+            count += 1
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw-dir", type=Path, required=True)
+    parser.add_argument("--splits-dir", type=Path, required=True)
+    parser.add_argument("--langs", nargs="*", default=LANGS)
+    args = parser.parse_args()
+
+    repo = Path(__file__).resolve().parents[1]
+    base_emoji = repo / "Keyboard" / "Emoji.txt"
+
+    for lang in args.langs:
+        print(f"=== Preparing {lang} ===", flush=True)
+        tatoeba_sents = extract_tatoeba(args.raw_dir / "tatoeba" / f"{lang}.tsv.bz2", lang)
+        # Supplement smaller Tatoeba sets (and German for noun capitalization!) with Wikipedia sentences.
+        wiki_target = {
+            "ar": 180_000,
+            "id": 180_000,
+            "pt": 80_000,
+            "tr": 80_000,
+            "de": 120_000,
+        }.get(lang, 0)
+        wiki_sents = extract_wiki_sentences(args.raw_dir / "wiki" / f"{lang}_0.parquet", lang, wiki_target)
+
+        # Keep dev/test strictly from conversational Tatoeba (plus wiki only if Tatoeba is tiny).
+        t_train, t_dev, t_test = split_sentences(
+            tatoeba_sents,
+            dev_target=min(2500, max(500, len(tatoeba_sents) // 10)),
+            test_target=min(2500, max(500, len(tatoeba_sents) // 10)),
+        )
+        all_train = t_train + wiki_sents
+
+        lang_split = args.splits_dir / lang
+        lang_split.mkdir(parents=True, exist_ok=True)
+        (lang_split / "train.txt").write_text("\n".join(all_train) + "\n", encoding="utf-8")
+        (lang_split / "dev.txt").write_text("\n".join(t_dev) + "\n", encoding="utf-8")
+        (lang_split / "test.txt").write_text("\n".join(t_test) + "\n", encoding="utf-8")
+
+        vocab_path = repo / "Keyboard" / f"Words_{lang}.txt"
+        vocab = build_vocabulary(lang, args.raw_dir / "freq" / f"{lang}_50k.txt", all_train, vocab_path)
+
+        emoji_path = repo / "Keyboard" / f"Emoji_{lang}.txt"
+        emoji_count = build_emoji_overlay(lang, args.raw_dir / "cldr" / f"{lang}.json", base_emoji, emoji_path)
+
+        print(
+            f"  {lang}: tatoeba={len(tatoeba_sents):,} wiki={len(wiki_sents):,} "
+            f"train={len(all_train):,} dev={len(t_dev):,} test={len(t_test):,} "
+            f"vocab={len(vocab):,} emoji={emoji_count:,}",
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    main()

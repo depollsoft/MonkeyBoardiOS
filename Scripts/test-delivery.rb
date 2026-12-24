@@ -398,6 +398,12 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
     words = File.read(File.join(Delivery::ROOT, 'Keyboard/English.txt'))
     File.write(File.join(app, 'English.txt'), words)
     File.write(File.join(ext, 'English.txt'), words)
+    %w[es fr de pt it ru ar tr id].each do |lang|
+      %W[Words_#{lang}.txt ContextModel_#{lang}.bin Predictor_#{lang}.bin SwipeModel_#{lang}.bin Emoji_#{lang}.txt].each do |res|
+        File.write(File.join(app, res), 'ok')
+        File.write(File.join(ext, res), 'ok')
+      end
+    end
     privacy = File.read(File.join(Delivery::ROOT, 'Keyboard/PrivacyInfo.xcprivacy'))
     File.write(File.join(app, 'PrivacyInfo.xcprivacy'), privacy)
     File.write(File.join(ext, 'PrivacyInfo.xcprivacy'), privacy)

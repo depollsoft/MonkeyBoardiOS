@@ -33,11 +33,23 @@ def require(condition, message):
         sys.exit(message)
 
 
+EXTRA_LANGS = ("es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id")
+
+
 def verify_bundle(path, identifier):
     info = plistlib.loads((path / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == identifier, f"Unexpected identifier for {path.name}")
     require((path / info["CFBundleExecutable"]).is_file(), f"Missing executable in {path.name}")
     require((path / "English.txt").read_bytes() == words, f"Wrong vocabulary in {path.name}")
+    for lang in EXTRA_LANGS:
+        for res in (
+            f"Words_{lang}.txt",
+            f"ContextModel_{lang}.bin",
+            f"Predictor_{lang}.bin",
+            f"SwipeModel_{lang}.bin",
+            f"Emoji_{lang}.txt",
+        ):
+            require((path / res).is_file(), f"Missing {res} in {path.name}")
     plistlib.loads((path / "PrivacyInfo.xcprivacy").read_bytes())
     return info
 
