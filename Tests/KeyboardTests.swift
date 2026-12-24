@@ -8175,6 +8175,18 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertTrue(showsLetters())
     }
 
+    func testDoubleSpaceAfterASymbolEndsTheSentence() throws {
+        for mark in [")", "$", "\""] {
+            let host = MockKeyboardHost()
+            let keyboard = makeSwipeKeyboard(host)
+            host.beforeCursor = "Hello"
+            keyboard.sync(cursorMoved: true)
+            try type(mark, in: keyboard)
+            try press(.space, .space, in: keyboard)
+            XCTAssertEqual(host.beforeCursor, "Hello\(mark). ")
+        }
+    }
+
     func testDeletingAWordAtATimeStopsAtLineBreaks() throws {
         let host = MockKeyboardHost()
         let keyboard = makeSwipeKeyboard(host)
