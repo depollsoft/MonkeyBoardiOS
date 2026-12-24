@@ -474,8 +474,8 @@ final class KeyboardCoreUITests: XCTestCase {
         // Swiping finishes the word tapped before it.
         app.buttons["Clear"].tap()
         kb.typeKeys(["n", "o", "w", "space", "i"])
-        kb.swipe(from: "t", to: "o")
-        kb.assertEditor("Now I to")
+        kb.swipe(from: "h", to: "i")
+        kb.assertEditor("Now I hi")
     }
 
     func testSwipeStartingBetweenKeys() {

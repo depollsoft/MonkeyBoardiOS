@@ -8173,6 +8173,13 @@ final class SwipeEditingTests: XCTestCase {
         try press(.symbols, .text("-"), .space, in: keyboard)
         XCTAssertEqual(host.beforeCursor, "Now I- ")
         XCTAssertTrue(showsLetters())
+
+        // Space can correct a word and leave the symbols at once. The letters are up right away.
+        host.beforeCursor = "Now i"
+        keyboard.sync(cursorMoved: true)
+        try press(.symbols, .text("4"), .backspace, .space, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now I ")
+        XCTAssertTrue(showsLetters())
     }
 
     func testDoubleSpaceAfterASymbolEndsTheSentence() throws {
@@ -8197,6 +8204,14 @@ final class SwipeEditingTests: XCTestCase {
             delete.onDeleteWord?()
             XCTAssertEqual(host.beforeCursor, expected)
         }
+
+        // Another finger can swipe a word during the hold. It counts as the word to delete.
+        host.beforeCursor = "One two"
+        keyboard.sync(cursorMoved: true)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "One two water")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two ")
     }
 
     func testSentenceStarts() {

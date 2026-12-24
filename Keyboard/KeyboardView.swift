@@ -2406,12 +2406,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// A long hold on Delete removes the rest of a word at a time.
     private func deleteWord() {
-        let before = emojiSearch == nil && host?.hasSelection == false ? host?.beforeCursor ?? "" : ""
+        // One press already removes a selection or a word another finger just swiped.
+        guard emojiSearch == nil, let host, !host.hasSelection, currentSwipe == nil else {
+            press(.backspace)
+            return
+        }
+        let before = host.beforeCursor ?? ""
         // A line break is its own step, so one repeat never reaches into the line above.
         let gap = before.reversed().prefix { $0.isWhitespace && !$0.isNewline }.count
         let word = before.dropLast(gap).reversed().prefix { !$0.isWhitespace }.count
         press(.backspace)
-        guard let host, gap + word > 1 else { return }
+        guard gap + word > 1 else { return }
         replaceTypedText(gap + word - 1, with: "", in: host)
         sync(cursorMoved: true)
     }
@@ -2527,14 +2532,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else {
             replaceTypedText(original.count, with: inserted, in: host)
         }
+        let layer = state.layer
         if key == .space || key == .enter {
-            let layer = state.layer
             state.finishWord()
-            if state.layer != layer { setNeedsLayout() }
         } else {
             state.recordSymbol()
         }
         sync(cursorMoved: true)
+        if state.layer != layer {
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
         if delimiter == " " {
             autoSpaceContext = inserted
             state.recordSpace(at: ProcessInfo.processInfo.systemUptime)
