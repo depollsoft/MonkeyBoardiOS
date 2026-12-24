@@ -255,6 +255,7 @@ struct ThemeBrowserView: View {
             MiniKeyboardArtwork(
                 theme: bannerTheme,
                 style: preferences.theme,
+                showsKeyBackgrounds: preferences.keyBackgrounds,
                 darkFallback: bannerIsDarkContext,
                 compact: false
             )
@@ -277,7 +278,7 @@ struct ThemeBrowserView: View {
                                 .id(previewingScheme.id)
                         }
                     }
-                    Text("\(editingDarkSlot ? "Dark mode" : "Light mode") · \(preferences.theme.rawValue)")
+                    Text("\(editingDarkSlot ? "Dark mode" : "Light mode") · \(preferences.theme.rawValue)\(preferences.keyBackgrounds ? "" : " · No key backgrounds")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -392,26 +393,42 @@ struct ThemeBrowserView: View {
                 }
             }
 
-            HStack {
-                Text("Keycap style")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Picker("Keycap style", selection: Binding(
-                    get: { preferences.theme },
-                    set: { newStyle in
-                        updatePreferences { $0.theme = newStyle }
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Keycap style")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Picker("Keycap style", selection: Binding(
+                        get: { preferences.theme },
+                        set: { newStyle in
+                            updatePreferences { $0.theme = newStyle }
+                        }
+                    )) {
+                        ForEach(KeyboardPreferences.Theme.allCases, id: \.self) { style in
+                            Text(style.rawValue).tag(style)
+                        }
                     }
-                )) {
-                    ForEach(KeyboardPreferences.Theme.allCases, id: \.self) { style in
-                        Text(style.rawValue).tag(style)
-                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 200)
+                    .accessibilityIdentifier("themes.stylePicker")
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 200)
-                .accessibilityIdentifier("themes.stylePicker")
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                Divider()
+                    .padding(.leading, 14)
+
+                Toggle("Key backgrounds", isOn: Binding(
+                    get: { preferences.keyBackgrounds },
+                    set: { enabled in
+                        updatePreferences { $0.keyBackgrounds = enabled }
+                    }
+                ))
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("themes.keyBackgroundsToggle")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             Button {
@@ -613,6 +630,7 @@ struct ThemeBrowserView: View {
                     ThemePreviewTile(
                         theme: nil,
                         style: preferences.theme,
+                        showsKeyBackgrounds: preferences.keyBackgrounds,
                         darkFallback: editingDarkSlot,
                         isSelected: resolvedSelectedThemeID == nil,
                         isCustom: false,
@@ -632,6 +650,7 @@ struct ThemeBrowserView: View {
                         ThemePreviewTile(
                             theme: theme,
                             style: preferences.theme,
+                            showsKeyBackgrounds: preferences.keyBackgrounds,
                             darkFallback: theme.isDark,
                             isSelected: theme.id == resolvedSelectedThemeID,
                             isCustom: true,
@@ -653,6 +672,7 @@ struct ThemeBrowserView: View {
                         ThemePreviewTile(
                             theme: theme,
                             style: preferences.theme,
+                            showsKeyBackgrounds: preferences.keyBackgrounds,
                             darkFallback: theme.isDark,
                             isSelected: theme.id == resolvedSelectedThemeID,
                             isCustom: false,
@@ -673,6 +693,7 @@ struct ThemeBrowserView: View {
                         ThemePreviewTile(
                             theme: theme,
                             style: preferences.theme,
+                            showsKeyBackgrounds: preferences.keyBackgrounds,
                             darkFallback: theme.isDark,
                             isSelected: theme.id == resolvedSelectedThemeID,
                             isCustom: false,
@@ -1091,6 +1112,7 @@ struct ThemeBrowserView: View {
 private struct ThemePreviewTile: View {
     let theme: ColorThemeData?
     let style: KeyboardPreferences.Theme
+    let showsKeyBackgrounds: Bool
     let darkFallback: Bool
     let isSelected: Bool
     let isCustom: Bool
@@ -1104,6 +1126,7 @@ private struct ThemePreviewTile: View {
                 MiniKeyboardArtwork(
                     theme: theme,
                     style: style,
+                    showsKeyBackgrounds: showsKeyBackgrounds,
                     darkFallback: darkFallback,
                     compact: true
                 )
@@ -1158,6 +1181,7 @@ private struct ThemePreviewTile: View {
 private struct MiniKeyboardArtwork: View {
     let theme: ColorThemeData?
     let style: KeyboardPreferences.Theme
+    let showsKeyBackgrounds: Bool
     let darkFallback: Bool
     let compact: Bool
 
@@ -1188,16 +1212,24 @@ private struct MiniKeyboardArtwork: View {
         return darkFallback ? Color(white: 0.25) : Color(white: 0.82)
     }
 
+    private var spaceCapColor: Color {
+        if showsKeyBackgrounds { return keyCapColor }
+        if let palette {
+            return Color(uiColor: palette.borderlessSpaceCap)
+        }
+        return darkFallback ? Color.white.opacity(0.13) : Color.black.opacity(0.08)
+    }
+
     private var keyInkColor: Color {
         if let palette {
-            return Color(uiColor: palette.keyText)
+            return Color(uiColor: showsKeyBackgrounds ? palette.keyText : palette.suggestionText)
         }
         return darkFallback ? .white : .black
     }
 
     private var hintInkColor: Color {
         if let palette {
-            return Color(uiColor: palette.hintText)
+            return Color(uiColor: showsKeyBackgrounds ? palette.hintText : palette.panelSecondaryText)
         }
         return darkFallback ? Color.white.opacity(0.62) : Color.black.opacity(0.55)
     }
@@ -1294,7 +1326,7 @@ private struct MiniKeyboardArtwork: View {
 
                 HStack(spacing: gap) {
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .fill(modifierCapColor)
+                        .fill(showsKeyBackgrounds ? modifierCapColor : Color.clear)
                         .overlay(
                             Text("123")
                                 .font(.system(size: compact ? 7.5 : 10, weight: .medium))
@@ -1303,7 +1335,7 @@ private struct MiniKeyboardArtwork: View {
                         .frame(width: compact ? 28 : 46)
 
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .fill(keyCapColor)
+                        .fill(spaceCapColor)
                         .overlay(
                             Capsule()
                                 .fill(accentColor.opacity(0.65))
@@ -1334,8 +1366,10 @@ private struct MiniKeyboardArtwork: View {
         hintSize: CGFloat
     ) -> some View {
         ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .fill(keyCapColor)
+            if showsKeyBackgrounds {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(keyCapColor)
+            }
             Text(glyph)
                 .font(.system(size: fontSize, weight: .regular))
                 .foregroundStyle(keyInkColor)

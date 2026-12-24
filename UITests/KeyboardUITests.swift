@@ -1308,4 +1308,44 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.tapKey("a")
         kb.assertEditor("Qa")
     }
+
+    func testKeyBackgroundsToggleSyncsBetweenSettingsAndThemeBrowser() throws {
+        let kb = makeDriver()
+        let app = kb.app
+
+        app.buttons["Keyboard settings"].tap()
+        let settingsToggle = app.switches["Key backgrounds"]
+        if !settingsToggle.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(waitFor(settingsToggle, timeout: 4))
+        XCTAssertEqual(settingsToggle.value as? String, "1")
+        settingsToggle.tap()
+        XCTAssertEqual(settingsToggle.value as? String, "0")
+        app.buttons["Done"].tap()
+
+        kb.invalidateFrames()
+        kb.tapKey("h")
+        kb.tapKey("i")
+        kb.assertEditor("Hi")
+
+        let themesButton = app.buttons["openThemes"]
+        XCTAssertTrue(waitFor(themesButton, timeout: 4))
+        themesButton.tap()
+
+        let themesToggle = app.switches["themes.keyBackgroundsToggle"]
+        XCTAssertTrue(waitFor(themesToggle, timeout: 4))
+        XCTAssertEqual(themesToggle.value as? String, "0")
+        themesToggle.tap()
+        XCTAssertEqual(themesToggle.value as? String, "1")
+        app.buttons["themes.done"].tap()
+
+        app.buttons["Keyboard settings"].tap()
+        if !settingsToggle.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(waitFor(settingsToggle, timeout: 4))
+        XCTAssertEqual(settingsToggle.value as? String, "1")
+        app.buttons["Done"].tap()
+    }
 }

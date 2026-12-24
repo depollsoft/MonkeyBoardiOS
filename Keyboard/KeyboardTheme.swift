@@ -340,6 +340,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let panelPillFillRGB: RGBColor
     let panelPillTextRGB: RGBColor
     let panelPillSecondaryTextRGB: RGBColor
+    let borderlessSpaceCapRGB: RGBColor
     let pasteBackgroundRGB: RGBColor
     let errorDotRGB: RGBColor
 
@@ -401,6 +402,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         let panelPillFill: RGBColor
         let panelPillText: RGBColor
         let panelPillSecondaryText: RGBColor
+        let borderlessSpaceCap: RGBColor
 
         if let systemSurface, !backdropMatchesTheme {
             let systemDark = systemBackdropIsDark == true
@@ -418,6 +420,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
             panelPillText = systemInk.legible(on: panelPillFill, minimumContrast: 4.5)
             panelPillSecondaryText = panelPillFill.blended(toward: systemInk, amount: 0.72)
                 .legible(on: panelPillFill, minimumContrast: 4.5)
+            borderlessSpaceCap = systemInk.withAlpha(systemDark ? 0.14 : 0.09)
             accent = rawAccent
                 .legible(on: systemSurface, minimumContrast: 4.5)
                 .legible(on: panelPillFill, minimumContrast: 4.5)
@@ -440,6 +443,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
                 panelPillText = systemInk.legible(on: panelPillFill, minimumContrast: 4.5)
                 panelPillSecondaryText = panelPillFill.blended(toward: systemInk, amount: 0.72)
                     .legible(on: panelPillFill, minimumContrast: 4.5)
+                borderlessSpaceCap = systemInk.withAlpha(systemDark ? 0.14 : 0.09)
                 accent = themeAccent
                     .legible(on: systemSurface, minimumContrast: 4.5)
                     .legible(on: panelPillFill, minimumContrast: 4.5)
@@ -454,6 +458,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
                 panelPillText = fg.legible(on: panelPillFill, minimumContrast: 4.5)
                 panelPillSecondaryText = panelPillFill.blended(toward: fg, amount: 0.72)
                     .legible(on: panelPillFill, minimumContrast: 4.5)
+                borderlessSpaceCap = fg.withAlpha(theme.isDark ? 0.14 : 0.09)
             }
             toolbarHighlight = fg.withAlpha(theme.isDark ? 0.16 : 0.12)
             suggestionDivider = fg.withAlpha(0.24)
@@ -551,6 +556,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         self.panelPillFillRGB = panelPillFill
         self.panelPillTextRGB = panelPillText
         self.panelPillSecondaryTextRGB = panelPillSecondaryText
+        self.borderlessSpaceCapRGB = borderlessSpaceCap
         self.pasteBackgroundRGB = keyCap
         self.errorDotRGB = errorDot
     }
@@ -595,6 +601,7 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     var panelPillFill: UIColor { panelPillFillRGB.uiColor }
     var panelPillText: UIColor { panelPillTextRGB.uiColor }
     var panelPillSecondaryText: UIColor { panelPillSecondaryTextRGB.uiColor }
+    var borderlessSpaceCap: UIColor { borderlessSpaceCapRGB.uiColor }
     var pasteBackground: UIColor { pasteBackgroundRGB.uiColor }
     var errorDot: UIColor { errorDotRGB.uiColor }
 
@@ -619,15 +626,18 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
 struct KeyboardAppearance: Equatable, Hashable, Sendable {
     var style: KeyboardPreferences.Theme
     var colorTheme: ColorThemeData?
+    var showsKeyBackgrounds: Bool
     let palette: KeyboardPalette?
 
     init(
         style: KeyboardPreferences.Theme = .adaptive,
         colorTheme: ColorThemeData? = nil,
+        showsKeyBackgrounds: Bool = true,
         systemBackdropIsDark: Bool? = nil
     ) {
         self.style = style
         self.colorTheme = colorTheme
+        self.showsKeyBackgrounds = showsKeyBackgrounds
         self.palette = colorTheme.map { KeyboardPalette(theme: $0, systemBackdropIsDark: systemBackdropIsDark) }
     }
 
