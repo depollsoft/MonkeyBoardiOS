@@ -123,7 +123,7 @@ Shots of Pro features say so in the image, because [App Review 2.3.2](https://de
 
 ## App previews and portrait promo
 
-Each movie runs for 28.8 seconds. The [iPhone preview](app-previews/en-US/iphone_67_1.mov) (886 × 1920) and [iPad preview](app-previews/en-US/ipad_pro_3gen_129_1.mov) (1200 × 1600) show the practice app full screen. Use the [branded portrait promo](../store/demo-videos/ads/monkeyboard-ios-ads.mp4) (1080 × 1920) for marketing only. All three have a silent stereo track and captions. The scripts leave App Store Connect untouched.
+Each movie runs for 28.8 seconds. The [iPhone preview](app-previews/en-US/iphone_67_1.mov) (886 × 1920) and [iPad preview](app-previews/en-US/ipad_pro_3gen_129_1.mov) (1200 × 1600) show the practice app full screen. Use the [branded portrait promo](../store/demo-videos/ads/monkeyboard-ios-ads.mp4) (1080 × 1920) for marketing only. All three have a silent stereo track and captions. Recording and rendering leave App Store Connect untouched.
 
 Run these from the repository root on a Mac with Xcode, the same iPhone and iPad runtimes as the screenshots, Python 3 with Pillow, and FFmpeg with libx264 and ffprobe.
 
@@ -138,7 +138,26 @@ Edit gestures and expected text in [StoreScreenshots.swift](../UITests/StoreScre
 
 Edit captions and timing in [render-store-previews.py](../Scripts/render-store-previews.py). The editor fits each take to its frame budget and cuts across three themes as one sentence is typed. Recapture after UI changes. Keep raw takes under ignored `build/store-preview/raw/` and commit the finished movies. Check [Apple’s preview specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/app-preview-specifications/) before changing formats.
 
-The delivery checks verify the file set. Where FFmpeg is installed they also verify dimensions, duration, video and audio formats, and motion in the keyboard area of every cut. Watch each export at phone size before upload. Check the symbol holds, swipe trail, correction and undo, layout change, corrected day, and Pro labels. For a poster frame, try the held dollar sign at 1.7 seconds.
+The delivery checks verify the file set. Where FFmpeg is installed they also verify dimensions, duration, video and audio formats, and motion in the keyboard area of every cut. Watch each export at phone size before upload. Check the symbol holds, swipe trail, correction and undo, layout change, corrected day, and Pro labels. The four-second poster frame shows the complete banana stand question.
+
+## Sync App Previews
+
+`prepare-release --sync` and production `--ship` run the `sync_previews` lane when previews are in scope. It runs after selecting or verifying the build and before adding the version for review. Merges and internal betas leave the listing alone. [Apple locks preview edits at Ready for Review](https://developer.apple.com/help/app-store-connect/reference/app-information/app-and-submission-statuses/).
+
+Use Ruby 3.3, the bundled Fastlane and FFmpeg. Set `APP_STORE_CONNECT_API_KEY_ID` and `APP_STORE_CONNECT_API_ISSUER_ID` for the selected Apple team, plus either `APP_STORE_CONNECT_API_KEY_PATH` pointing to a local .p8 file outside the checkout or `APP_STORE_CONNECT_API_KEY_CONTENT` in a secure environment. Keep key material out of shell history and Git.
+
+To run the lane directly, set `version` and `build` to the values on the intended iOS draft.
+
+```bash
+# Compare both movies without changing Apple
+bundle exec fastlane ios sync_previews version:"$version" build:"$build"
+# Upload and verify the two en-US previews
+bundle exec fastlane ios sync_previews version:"$version" build:"$build" apply:true
+```
+
+The lane checks the two MOVs and the selected build. It skips matching completed uploads and sets the poster on new ones. To replace a movie, it requires the prior file and checksum in Git history and the expected poster. It verifies the new upload before removing the old one. Use a full checkout for replacements.
+
+If the lane reports a conflict, failed upload or timeout, inspect the affected slot in App Store Connect and run the comparison again. Preserve existing work and reconcile unknown or duplicate videos before retrying. The lane never changes the selected build, submits a review, or uploads the branded ad.
 
 ## Local checks
 
