@@ -274,24 +274,30 @@ struct ContextLanguageModel: Sendable {
         }
 
         func model(for language: KeyboardLanguage) -> ContextLanguageModel {
-            lock.withLock {
-                if let loaded, loadedLanguage == language { return loaded }
-                let url = KeyboardLanguage.resourceURL(
-                    forResource: language.contextModelResource,
-                    withExtension: "bin",
-                    in: Bundle(for: ContextModelResources.self)
-                )
-                if let url, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-                   let parsed = ContextLanguageModel(data: data) {
-                    loaded = parsed
-                    loadedLanguage = language
-                    activeLanguage = language
-                    return parsed
-                }
-                if language == .english { assertionFailure("Missing or unreadable ContextModel.bin") }
-                // Do not cache an empty fallback while an on-demand language pack is not yet ready.
-                return ContextLanguageModel()
+            if let cached: ContextLanguageModel = lock.withLock({
+                (loadedLanguage == language) ? loaded : nil
+            }) {
+                return cached
             }
+            let url = KeyboardLanguage.resourceURL(
+                forResource: language.contextModelResource,
+                withExtension: "bin",
+                in: Bundle(for: ContextModelResources.self)
+            )
+            if let url, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+               let parsed = ContextLanguageModel(data: data) {
+                lock.withLock {
+                    // Only publish when this language is still active; never overwrite activeLanguage.
+                    if activeLanguage == language {
+                        loaded = parsed
+                        loadedLanguage = language
+                    }
+                }
+                return parsed
+            }
+            if language == .english { assertionFailure("Missing or unreadable ContextModel.bin") }
+            // Do not cache an empty fallback while an on-demand language pack is not yet ready.
+            return ContextLanguageModel()
         }
 
         var current: ContextLanguageModel {

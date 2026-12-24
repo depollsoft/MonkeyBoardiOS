@@ -528,11 +528,11 @@ extension Completions {
     ) -> String? {
         let language = context.language
         let raw = context.prefix
-        guard context.canCorrect, (2...28).contains(raw.count) else { return nil }
-        if userDictionary.contains(raw) { return nil }
+        guard context.canCorrect, (1...28).contains(raw.count) else { return nil }
+        if userDictionary.contains(raw, language: language) { return nil }
 
         let lower = language.lowercased(raw)
-        if userDictionary.contains(lower) { return nil }
+        if userDictionary.contains(lower, language: language) { return nil }
         guard raw.allSatisfy({ language.isLanguageLetter($0) }) else { return nil }
 
         let (lexicon, model) = activeModels(for: language)
@@ -540,7 +540,7 @@ extension Completions {
         let prediction = precomputedPrediction ?? computeMultilingualPrediction(for: context, lexicon: lexicon, model: model)
         let activeTaps = tapPoints?.count == raw.count ? tapPoints : nil
 
-        // 1. Diacritic, hamza, elision, or German noun capitalization restoration.
+        // 1. Diacritic, hamza, elision, or German noun capitalization restoration (includes 1-char pairs like a->à, e->è/é).
         let restoration = diacriticOrCaseRestoration(
             raw: raw, lower: lower, context: context,
             lexicon: lexicon, model: model, prediction: prediction, tuning: tuning
@@ -549,6 +549,7 @@ extension Completions {
             let styled = context.styled(autoRestore)
             if styled != raw { return styled }
         }
+        guard raw.count >= 2 else { return nil }
 
         // 2. If word is already valid, only replace on strong tap-position evidence, OR when
         // an obscure non-common spelling (absent from top 12k) is 1 edit away from a very common word.
@@ -749,16 +750,15 @@ extension Completions {
             words.append(styled)
         }
 
-        if let canonical = userDictionary.canonicalWord(for: raw), canonical != raw {
-            append(canonical)
-        }
-        for match in userDictionary.completions(forPrefix: lower, limit: 2) {
-            append(match)
-        }
-
-        // Ensure the pending Space autocorrection is always visible in the strip.
+        // Reserve a slot for the pending Space autocorrection so user-dictionary completions never hide it.
         if let pending, pending != raw {
             append(pending)
+        }
+        if let canonical = userDictionary.canonicalWord(for: raw, language: language), canonical != raw {
+            append(canonical)
+        }
+        for match in userDictionary.completions(forPrefix: lower, language: language, limit: 2) {
+            append(match)
         }
 
         // Offer diacritic / ambiguous-pair alternatives even when not auto-committing.

@@ -1271,8 +1271,8 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         let trimmed = DictationSpacing.normalize(input)
         guard !trimmed.isEmpty else { return "" }
         if language != .english {
-            let collapsed = collapseRepeatedWords(trimmed)
-            let normalized = normalizeSpacingAndPunctuation(collapsed)
+            // Preserve valid non-English repeated words (e.g. French "nous nous sommes rencontrés").
+            let normalized = normalizeSpacingAndPunctuation(trimmed)
             return formatMultilingualSentences(normalized, sentenceStart: sentenceStart, language: language)
         }
 

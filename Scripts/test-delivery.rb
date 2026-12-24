@@ -436,7 +436,7 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
           "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
       }, fmt=plistlib.FMT_BINARY))
       odr_tags = {
-          f"lang-{lang}": {"NSAssetPacks": [f"lang-{lang}.assetpack"]}
+          f"lang-{lang}": {"NSAssetPacks": [f"xyz.depollsoft.monkeykeyboard.lang-{lang}.assetpack"]}
           for lang in ["es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id",
                        "vi", "nl", "pl", "fa", "uk", "sv", "he", "el", "cs", "ro"]
       }
@@ -458,6 +458,32 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
     verify_out, verify_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
     assert(verify_status.success?, "verify-archive.py failed after stamping #{app_name}: #{verify_out}")
     assert(verify_out.include?('(179765999)'), "verify-archive.py did not see stamped build number: #{verify_out}")
+
+    # Verify dangling/wrong NSAssetPacks references are rejected even when all files exist in other packs.
+    break_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      odr_plist = Path(sys.argv[1]) / f"Products/Applications/{sys.argv[2]}.app/OnDemandResources.plist"
+      data = plistlib.loads(odr_plist.read_bytes())
+      original = data["NSBundleResourceRequestTags"]["lang-es"]["NSAssetPacks"]
+      data["NSBundleResourceRequestTags"]["lang-es"]["NSAssetPacks"] = ["xyz.depollsoft.monkeykeyboard.missing.assetpack"]
+      odr_plist.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_XML))
+    PY
+    restore_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      odr_plist = Path(sys.argv[1]) / f"Products/Applications/{sys.argv[2]}.app/OnDemandResources.plist"
+      data = plistlib.loads(odr_plist.read_bytes())
+      data["NSBundleResourceRequestTags"]["lang-es"]["NSAssetPacks"] = ["xyz.depollsoft.monkeykeyboard.lang-es.assetpack"]
+      odr_plist.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_XML))
+    PY
+    _, break_status = Open3.capture2e('python3', '-c', break_script, archive, app_name)
+    assert(break_status.success?, 'Failed to mutate ODR manifest for broken-reference test')
+    broken_out, broken_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    assert(!broken_status.success?, 'verify-archive.py must reject dangling NSAssetPacks references')
+    assert(broken_out.include?('missing asset pack'), "Unexpected error for dangling pack ref: #{broken_out}")
+    _, restore_status = Open3.capture2e('python3', '-c', restore_script, archive, app_name)
+    assert(restore_status.success?, 'Failed to restore ODR manifest')
 
     check_script = <<~PY
       import plistlib, sys

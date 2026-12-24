@@ -273,13 +273,15 @@ def tokenize_for_predictor(lang: str, line: str) -> list[str]:
     line = clean_text(lang, line)
     # Split clauses on comma/semicolon/colon/dash (except Greek where ';' is question mark)
     clause_chars = ",:،؛—–" if lang == "el" else ",;:،؛—–"
+    sentence_chars = ".!?؟…;" if lang == "el" else ".!?؟…"
     tokens = []
-    for chunk in re.findall(r"[,;:،؛—–]|[0-9]+|[^\s,;:،؛—–.!?؟…\"'«»()\[\]{}]+(?:'[^\s,;:،؛—–.!?؟…\"'«»()\[\]{}]+)?", line):
-        if chunk in clause_chars:
-            if tokens and tokens[-1] != "<comma>":
+    for chunk in re.findall(r"[.!?؟…]+|[,;:،؛—–]|[0-9]+|[^\s,;:،؛—–.!?؟…\"'«»()\[\]{}]+(?:'[^\s,;:،؛—–.!?؟…\"'«»()\[\]{}]+)?", line):
+        if any(c in sentence_chars for c in chunk):
+            if tokens and tokens[-1] != "<bos>":
+                tokens.append("<bos>")
+        elif chunk in clause_chars:
+            if tokens and tokens[-1] not in ("<comma>", "<bos>"):
                 tokens.append("<comma>")
-        elif chunk == ";" and lang == "el":
-            continue
         elif chunk.isdigit():
             tokens.append("<num>")
         else:
@@ -346,11 +348,14 @@ def train_predictor(lang: str, vocab_path: Path, train_path: Path, output_path: 
     words = SPECIAL + sorted(chosen)
     ids = {w: i for i, w in enumerate(words)}
 
-    # Build (8-token context, target) training rows.
+    # Build (8-token context, target) training rows, resetting history at sentence boundaries.
     rows = []
     for toks in parsed_sents:
         hist = [BOS] * HISTORY
         for tok in toks:
+            if tok == "<bos>":
+                hist = [BOS] * HISTORY
+                continue
             if tok == "<comma>":
                 tid = CLAUSE
             elif tok == "<num>":

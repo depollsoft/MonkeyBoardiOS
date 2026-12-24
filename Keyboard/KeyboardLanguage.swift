@@ -641,10 +641,42 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
             symbol = positionalAlternate(for: value) ?? key.alternate
         }
         guard let symbol else { return nil }
+        if self == .vietnamese, let rows = Self.vietnameseVowelPicker(for: value, symbol: symbol) {
+            return Key.Hold(symbol: symbol, picker: rows, defaultSelection: (rows.count - 1, 0))
+        }
         if let variants = letterVariants[value], !variants.isEmpty {
             return Key.Hold(symbol: symbol, picker: [[symbol] + variants], defaultSelection: (0, 0))
         }
         return Key.Hold(symbol: symbol)
+    }
+
+    private static func vietnameseVowelPicker(for key: String, symbol: String) -> [[String]]? {
+        switch key {
+        case "a":
+            [
+                ["ă", "ắ", "ằ", "ẳ", "ẵ", "ặ"],
+                ["â", "ấ", "ầ", "ẩ", "ẫ", "ậ"],
+                [symbol, "á", "à", "ả", "ã", "ạ"]
+            ]
+        case "e":
+            [
+                ["ê", "ế", "ề", "ể", "ễ", "ệ"],
+                [symbol, "é", "è", "ẻ", "ẽ", "ẹ"]
+            ]
+        case "o":
+            [
+                ["ô", "ố", "ồ", "ổ", "ỗ", "ộ"],
+                ["ơ", "ớ", "ờ", "ở", "ỡ", "ợ"],
+                [symbol, "ó", "ò", "ỏ", "õ", "ọ"]
+            ]
+        case "u":
+            [
+                ["ư", "ứ", "ừ", "ử", "ữ", "ự"],
+                [symbol, "ú", "ù", "ủ", "ũ", "ụ"]
+            ]
+        default:
+            nil
+        }
     }
     #endif
 

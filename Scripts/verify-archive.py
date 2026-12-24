@@ -40,23 +40,43 @@ EXTRA_LANGS = (
 
 
 def collect_odr_resources(archive_path: Path, bundle_path: Path):
-    """Collects ODR tags and packaged files from OnDemandResources.plist and *.assetpack dirs."""
+    """Collects ODR tag->pack mappings and resolves each pack directory to its contained files."""
     odr_plist = bundle_path / "OnDemandResources.plist"
     if not odr_plist.is_file():
-        return None, set()
+        return None, {}
     manifest = plistlib.loads(odr_plist.read_bytes())
-    tags = set()
+    tag_packs = {}
     section = manifest.get("NSBundleResourceRequestTags")
     if isinstance(section, dict):
-        tags.update(section.keys())
-    pack_files = set()
+        for tag, meta in section.items():
+            if isinstance(meta, dict):
+                packs = meta.get("NSAssetPacks")
+                if isinstance(packs, list):
+                    tag_packs[tag] = [p for p in packs if isinstance(p, str)]
+                else:
+                    tag_packs[tag] = []
+            else:
+                tag_packs[tag] = []
+
+    packs_by_key = {}
     for odr_dir in (archive_path / "Products/OnDemandResources", bundle_path / "OnDemandResources"):
-        if odr_dir.is_dir():
-            for pack in odr_dir.glob("*.assetpack"):
-                for item in pack.iterdir():
-                    if item.is_file():
-                        pack_files.add(item.name)
-    return tags, pack_files
+        if not odr_dir.is_dir():
+            continue
+        for pack in odr_dir.glob("*.assetpack"):
+            files = {item.name for item in pack.iterdir() if item.is_file() and item.name != "Info.plist"}
+            keys = {pack.name, pack.stem}
+            info_plist = pack / "Info.plist"
+            if info_plist.is_file():
+                try:
+                    pack_info = plistlib.loads(info_plist.read_bytes())
+                    bundle_id = pack_info.get("CFBundleIdentifier")
+                    if isinstance(bundle_id, str) and bundle_id:
+                        keys.add(bundle_id)
+                except Exception:
+                    pass
+            for key in keys:
+                packs_by_key.setdefault(key, set()).update(files)
+    return tag_packs, packs_by_key
 
 
 def verify_bundle(path, identifier, check_odr_packs: bool):
@@ -65,12 +85,21 @@ def verify_bundle(path, identifier, check_odr_packs: bool):
     require((path / info["CFBundleExecutable"]).is_file(), f"Missing executable in {path.name}")
     require((path / "English.txt").read_bytes() == words, f"Wrong vocabulary in {path.name}")
 
-    odr_tags, odr_files = collect_odr_resources(archive, path)
+    tag_packs, packs_by_key = collect_odr_resources(archive, path)
     if check_odr_packs:
-        require(odr_tags is not None, f"Missing OnDemandResources.plist in {path.name}")
+        require(tag_packs is not None, f"Missing OnDemandResources.plist in {path.name}")
         for lang in EXTRA_LANGS:
             tag = f"lang-{lang}"
-            require(tag in odr_tags, f"Missing ODR tag {tag} in {path.name}/OnDemandResources.plist")
+            require(tag in tag_packs, f"Missing ODR tag {tag} in {path.name}/OnDemandResources.plist")
+            referenced_packs = tag_packs[tag]
+            require(len(referenced_packs) > 0, f"ODR tag {tag} lists no NSAssetPacks in {path.name}/OnDemandResources.plist")
+            tag_files = set()
+            for pack_ref in referenced_packs:
+                require(
+                    pack_ref in packs_by_key,
+                    f"ODR tag {tag} references missing asset pack {pack_ref} in {path.name}/OnDemandResources.plist",
+                )
+                tag_files.update(packs_by_key[pack_ref])
             for res in (
                 f"Words_{lang}.txt",
                 f"ContextModel_{lang}.bin",
@@ -78,7 +107,7 @@ def verify_bundle(path, identifier, check_odr_packs: bool):
                 f"SwipeModel_{lang}.bin",
                 f"Emoji_{lang}.txt",
             ):
-                require(res in odr_files, f"Missing ODR resource {res} in Products/OnDemandResources")
+                require(res in tag_files, f"Missing ODR resource {res} in asset pack(s) {referenced_packs} for tag {tag}")
                 require(not (path / res).exists(), f"ODR resource {res} should not be duplicated in root of {path.name}")
     else:
         for lang in EXTRA_LANGS:

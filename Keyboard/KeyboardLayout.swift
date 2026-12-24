@@ -375,7 +375,8 @@ struct KeyboardLayout {
             let letterRowIndex = row - letterRowOffset
             for (i, symbol) in keysInRow.enumerated() {
                 let key = Key.text(symbol)
-                let keyHold: Key.Hold? = (layer == .letters && !isNumberRow && !shifted)
+                let usesSeparateShiftedRows = shifted && language.shiftedLetterRows != nil
+                let keyHold: Key.Hold? = (layer == .letters && !isNumberRow && !usesSeparateShiftedRows)
                     ? language.hold(for: key, row: letterRowIndex, columnIndex: i)
                     : key.hold
                 if isNumberRow && cols > 10 {

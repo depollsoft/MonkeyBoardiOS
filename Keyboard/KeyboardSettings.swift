@@ -536,7 +536,7 @@ final class KeyboardSettings: UIView {
 
     @objc private func languagePackStateDidChange() {
         if tabs.selectedSegmentIndex == 1 {
-            showPage()
+            showPage(preserveScrollOffset: true)
         }
     }
 
@@ -647,7 +647,8 @@ final class KeyboardSettings: UIView {
         }
     }
 
-    private func showPage() {
+    private func showPage(preserveScrollOffset: Bool = false) {
+        let savedOffset = scroll.contentOffset
         for column in [first, second] {
             column.arrangedSubviews.forEach { $0.removeFromSuperview() }
         }
@@ -659,7 +660,9 @@ final class KeyboardSettings: UIView {
         themedSegmentedControls.removeAll()
         selectedThemeSlot = nil
         lastThemeGridColumns = 0
-        scroll.setContentOffset(.zero, animated: false)
+        if !preserveScrollOffset {
+            scroll.setContentOffset(.zero, animated: false)
+        }
         let isThemesTab = hasProAccess && tabs.selectedSegmentIndex == 3
         columns.isHidden = isThemesTab
         themesContainer.isHidden = !isThemesTab
@@ -693,7 +696,13 @@ final class KeyboardSettings: UIView {
         }
         applyControlPalette()
         setNeedsLayout()
-        flashScrollIndicatorsIfNeeded()
+        if preserveScrollOffset {
+            layoutIfNeeded()
+            let maxY = max(0, scroll.contentSize.height - scroll.bounds.height)
+            scroll.setContentOffset(CGPoint(x: 0, y: min(max(0, savedOffset.y), maxY)), animated: false)
+        } else {
+            flashScrollIndicatorsIfNeeded()
+        }
     }
 
     private var effectiveUserInterfaceStyle: UIUserInterfaceStyle {

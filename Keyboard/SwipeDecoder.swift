@@ -74,30 +74,36 @@ struct SwipeLexicon: Sendable {
         }
 
         func lexicon(for language: KeyboardLanguage) -> SwipeLexicon {
-            lock.withLock {
-                if let loaded, loadedLanguage == language { return loaded }
-                let resource = KeyboardLanguage.resourceURL(
-                    forResource: language.vocabularyResource,
-                    withExtension: "txt",
-                    in: Bundle(for: SwipeResources.self)
-                )
-                if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
-                    let lexicon = SwipeLexicon(
-                        utf8Data: data,
-                        language: language,
-                        predictor: EnglishPredictor.load(for: language),
-                        swipeModel: SwipeModel.load(for: language)
-                    )
-                    loaded = lexicon
-                    loadedLanguage = language
-                    activeLanguage = language
-                    restoreToken = nil
-                    return lexicon
-                }
-                if language == .english { assertionFailure("Missing swipe vocabulary") }
-                // Do not cache an empty fallback while an on-demand language pack is not yet ready.
-                return SwipeLexicon("", language: language)
+            if let cached: SwipeLexicon = lock.withLock({
+                (loadedLanguage == language) ? loaded : nil
+            }) {
+                return cached
             }
+            let resource = KeyboardLanguage.resourceURL(
+                forResource: language.vocabularyResource,
+                withExtension: "txt",
+                in: Bundle(for: SwipeResources.self)
+            )
+            if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
+                let lexicon = SwipeLexicon(
+                    utf8Data: data,
+                    language: language,
+                    predictor: EnglishPredictor.load(for: language),
+                    swipeModel: SwipeModel.load(for: language)
+                )
+                lock.withLock {
+                    // Only publish when this language is still active; never overwrite activeLanguage.
+                    if activeLanguage == language {
+                        loaded = lexicon
+                        loadedLanguage = language
+                        restoreToken = nil
+                    }
+                }
+                return lexicon
+            }
+            if language == .english { assertionFailure("Missing swipe vocabulary") }
+            // Do not cache an empty fallback while an on-demand language pack is not yet ready.
+            return SwipeLexicon("", language: language)
         }
 
         var current: SwipeLexicon {

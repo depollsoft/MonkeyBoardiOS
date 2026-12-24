@@ -1613,6 +1613,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         fieldDocumentID = lastSyncedDocumentID
         clearTapTrace()
         state = TypingState()
+        state.language = preferences.activeLanguage
         completionRun = nil
         typedRun = nil
         correction = nil
@@ -1773,7 +1774,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func activeTapPoints(for context: WordContext?) -> [CGPoint]? {
-        guard let prefix = context?.prefix.lowercased(), !prefix.isEmpty,
+        guard let context else { return nil }
+        let prefix = context.language.lowercased(context.prefix)
+        guard !prefix.isEmpty,
               tapTrace.count == prefix.count,
               zip(tapTrace, prefix).allSatisfy({ $0.character == $1 }) else { return nil }
         return tapTrace.map(\.point)
@@ -2194,7 +2197,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return word
         }
         var effective = state
-        if let lastChar = before?.last, ".!?…؟".contains(lastChar) {
+        if let lastChar = before?.last, ".!?…؟".contains(lastChar) || (activeLanguage == .greek && lastChar == ";") {
             effective.updateCapitalization(before: (before ?? "") + " ", style: capitalization(in: host))
         }
         guard let result = SwipeInsertion(words: words, before: before, after: after,
@@ -2492,7 +2495,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard count == 0, before.last?.isWhitespace != false else { return }
             input = PhraseLearning.Input()
         }
-        phraseLearning.edit(input, deleting: count, inserting: text)
+        phraseLearning.edit(input, deleting: count, inserting: text, language: preferences.activeLanguage)
         phraseRun = PhraseRun(input: input, document: document, beforeHash: after.hashValue,
                               generation: phraseLearning.generation)
     }
@@ -2592,9 +2595,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     /// Switches the active keyboard language cleanly, evicting the previous language's models
-    /// and warming up the new language off the main thread.
+    /// and warming up the new language off the main thread. Re-selecting an active language
+    /// whose on-demand pack is not yet ready retries its download.
     func setActiveLanguage(_ language: KeyboardLanguage) {
-        guard preferences.activeLanguage != language else { return }
+        if preferences.activeLanguage == language {
+            if !LanguagePackManager.shared.state(for: language).isReady {
+                applyActiveLanguage(language)
+            }
+            return
+        }
         preferences.activeLanguage = language
         if !preferences.enabledLanguages.contains(language) {
             preferences.enabledLanguages.append(language)
@@ -3021,7 +3030,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 || old.darkThemeID != newValue.darkThemeID {
                 self.applyTheme()
             }
-            if old.activeLanguage != newValue.activeLanguage {
+            if old.activeLanguage != newValue.activeLanguage
+                || !LanguagePackManager.shared.state(for: newValue.activeLanguage).isReady {
                 self.applyActiveLanguage(newValue.activeLanguage)
             }
             if old.haptics != newValue.haptics || old.clicks != newValue.clicks {

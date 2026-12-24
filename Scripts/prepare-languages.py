@@ -421,10 +421,13 @@ def main():
             dev_target=min(2500, max(500, len(tatoeba_sents) // 10)),
             test_target=min(2500, max(500, len(tatoeba_sents) // 10)),
         )
+        # Filter Wikipedia supplements against held-out dev/test sets so evaluation sentences never leak into train.
+        held_out = {lower_for(lang, s.strip()) for s in t_dev + t_test}
+        wiki_filtered = [s for s in wiki_sents if lower_for(lang, s.strip()) not in held_out]
         # Upsample conversational Tatoeba when Wikipedia is larger so everyday phrases
         # are not drowned out by encyclopedic prose.
         conv_reps = 3 if lang in ("fa", "vi") else (2 if lang in ("el", "ro", "sv") else 1)
-        all_train = (t_train * conv_reps) + wiki_sents
+        all_train = (t_train * conv_reps) + wiki_filtered
 
         lang_split = args.splits_dir / lang
         lang_split.mkdir(parents=True, exist_ok=True)

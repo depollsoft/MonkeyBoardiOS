@@ -769,4 +769,84 @@ final class MultilingualKeyboardTests: XCTestCase {
         let faRes = faDecoder.candidates(for: faPts, lexicon: faLexicon, contextModel: ContextLanguageModel.shared(for: .persian))
         XCTAssertTrue(faRes.contains("کمک"), "Persian bounce word کمک should decode cleanly (got \(faRes))")
     }
+
+    @MainActor
+    func testPRReviewFixesAcrossLanguages() throws {
+        // 1. Stale language-specific loads never overwrite activeLanguage in SwipeLexicon or ContextLanguageModel.
+        SwipeLexicon.setActiveLanguage(.french)
+        _ = SwipeLexicon.shared(for: .spanish)
+        _ = ContextLanguageModel.shared(for: .spanish)
+        XCTAssertEqual(SwipeLexicon.activeLanguage, .french)
+        XCTAssertEqual(ContextLanguageModel.activeLanguage, .french)
+        SwipeLexicon.setActiveLanguage(.english)
+
+        // 2. Spanish opening punctuation ¿ / ¡ allows WordContext suggestions and correction.
+        let spanishQ = try XCTUnwrap(WordContext(before: "¿como", after: nil, selected: false, shift: .off, language: .spanish))
+        XCTAssertEqual(spanishQ.prefix, "como")
+        let spanishEx = try XCTUnwrap(WordContext(before: "¡hola", after: nil, selected: false, shift: .off, language: .spanish))
+        XCTAssertEqual(spanishEx.prefix, "hola")
+
+        // 3. Greek ';' acts as a sentence boundary in TypingState capitalization and EnglishPredictor history.
+        var greekState = TypingState(language: .greek)
+        greekState.updateCapitalization(before: "Πάμε; ", style: .sentences)
+        XCTAssertEqual(greekState.shift, .once)
+        let greekHistory = EnglishPredictor.history(in: "Πάμε σινεμά; Ναι ", language: .greek)
+        XCTAssertEqual(greekHistory, ["ναι"])
+
+        // 4. Shifted Latin/Cyrillic layouts keep their language-specific accent/symbol holds.
+        let shiftedES = KeyboardLayout(
+            size: CGSize(width: 390, height: 266), layer: .letters, showsGlobe: false,
+            language: .spanish, shifted: true, tools: .toolbar
+        ).placements()
+        let aPlacement = try XCTUnwrap(shiftedES.first { $0.key == .text("a") })
+        XCTAssertNotNil(aPlacement.hold?.picker, "Shifted Spanish layout must retain accent pickers")
+
+        // 5. Vietnamese vowel pickers expose tone-marked shaped vowels (ắ, ậ, ế, ớ, ự).
+        let viA = try XCTUnwrap(KeyboardLanguage.vietnamese.hold(for: .text("a"))?.picker?.flatMap { $0 })
+        XCTAssertTrue(viA.contains("ắ") && viA.contains("ậ"))
+        let viE = try XCTUnwrap(KeyboardLanguage.vietnamese.hold(for: .text("e"))?.picker?.flatMap { $0 })
+        XCTAssertTrue(viE.contains("ế"))
+        let viO = try XCTUnwrap(KeyboardLanguage.vietnamese.hold(for: .text("o"))?.picker?.flatMap { $0 })
+        XCTAssertTrue(viO.contains("ớ"))
+        let viU = try XCTUnwrap(KeyboardLanguage.vietnamese.hold(for: .text("u"))?.picker?.flatMap { $0 })
+        XCTAssertTrue(viU.contains("ự"))
+
+        // 6. Turkish UserDictionary & PhraseLearning normalize İ/i consistently.
+        let udDefaults = UserDefaults(suiteName: "TurkishUD.\(UUID().uuidString)")!
+        let ud = UserDictionary(defaults: udDefaults, syncShared: false)
+        XCTAssertTrue(ud.add("İpek"))
+        XCTAssertTrue(ud.contains("ipek", language: .turkish))
+        XCTAssertEqual(ud.canonicalWord(for: "ipek", language: .turkish), "İpek")
+        XCTAssertEqual(ud.completions(forPrefix: "ip", language: .turkish, limit: 2), ["İpek"])
+
+        let learner = PhraseLearning()
+        for _ in 0..<2 {
+            let run = PhraseLearning.Input()
+            learner.edit(run, inserting: "İstanbul güzel ", language: .turkish)
+        }
+        let trCtx = try XCTUnwrap(WordContext(before: "İstanbul g", after: nil, selected: false, shift: .off, language: .turkish))
+        XCTAssertTrue(learner.suggestions(for: trCtx).contains("güzel"))
+
+        // 7. Pending correction is never hidden by two user-dictionary prefix completions.
+        let frUD = UserDictionary(defaults: UserDefaults(suiteName: "FrenchUD.\(UUID().uuidString)")!, syncShared: false)
+        frUD.add("cestina")
+        frUD.add("cestino")
+        let frEngine = Completions(userDictionary: frUD, contextModel: ContextLanguageModel.shared(for: .french))
+        let frCtx = try XCTUnwrap(WordContext(before: "oui cest", after: nil, selected: false, shift: .off, language: .french))
+        let frSug = frEngine.suggestions(for: frCtx, autoCorrect: true)
+        XCTAssertTrue(frSug.words.contains("c'est"), "Pending correction c'est must stay visible despite 2 user-dictionary completions (got \(frSug.words))")
+
+        // 8. Dictation spacing removes space before Arabic ؟ and smart clean preserves French reflexive "nous nous".
+        XCTAssertEqual(DictationSpacing.normalize("مرحبا ؟"), "مرحبا؟")
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("nous nous sommes rencontrés", sentenceStart: true, language: .french),
+            "Nous nous sommes rencontrés"
+        )
+
+        // 9. EmojiPanel initializes its search TypingState with the active language.
+        var trPrefs = KeyboardPreferences()
+        trPrefs.activeLanguage = .turkish
+        let emojiPanel = EmojiPanel(preferences: trPrefs)
+        XCTAssertEqual(emojiPanel.typingState.language, .turkish)
+    }
 }

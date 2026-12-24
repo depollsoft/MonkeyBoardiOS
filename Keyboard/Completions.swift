@@ -108,7 +108,7 @@ struct WordContext: Equatable {
         }
         let leading = text.dropLast(fragment.count)
         // Never change a URL, identifier, address or a suffix inside a word.
-        let boundary = leading.reversed().drop(while: { "([{\"“'‘’«„".contains($0) }).first
+        let boundary = leading.reversed().drop(while: { "([{\"“'‘’«„¿¡".contains($0) }).first
         if let last = boundary, !last.isWhitespace { return nil }
         prefix = fragment
         previous = language.lowercased(String(leading.reversed().drop(while: { $0 == " " })

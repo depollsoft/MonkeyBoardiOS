@@ -161,7 +161,7 @@ final class EnglishPredictor: Sendable {
         scan: for chunk in chunks.reversed() {
             let address = isAddress(chunk)
             for ch in chunk.reversed() {
-                if ".!?…؟".contains(ch) {
+                if ".!?…؟".contains(ch) || (language == .greek && ch == ";") {
                     finish()
                     break scan
                 }

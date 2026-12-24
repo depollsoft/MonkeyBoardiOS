@@ -145,29 +145,33 @@ def build_for_language(
     raw_bigrams: dict[tuple[str, str], float] = defaultdict(float)
     raw_trigrams: dict[tuple[str, str, str], float] = defaultdict(float)
 
-    # 1. Count n-grams from conversational training split (Tatoeba + Wiki).
+    # 1. Count n-grams from conversational training split (Tatoeba + Wiki),
+    # splitting multi-sentence lines on sentence boundaries (including Greek ';')
+    # so BOS/EOS and n-grams match inference boundaries.
+    sentence_splitter = re.compile(r"[.!?؟…;]+") if lang == "el" else re.compile(r"[.!?؟…]+")
     corpus_bi: Counter[tuple[str, str]] = Counter()
     corpus_tri: Counter[tuple[str, str, str]] = Counter()
     with train_path.open("r", encoding="utf-8") as f:
         for line in f:
-            toks = [lower_for(lang, t) for t in tokenize(lang, line)]
-            toks = [t for t in toks if t]
-            if len(toks) < 2:
-                continue
-            if toks[0] in allowed:
-                corpus_bi[(BOS, toks[0])] += 1
-            if toks[-1] in allowed:
-                corpus_bi[(toks[-1], EOS)] += 1
-            if len(toks) >= 2 and toks[0] in allowed and toks[1] in allowed:
-                corpus_tri[(BOS, toks[0], toks[1])] += 1
-            for i in range(len(toks) - 1):
-                w1, w2 = toks[i], toks[i + 1]
-                if w1 in allowed and w2 in allowed:
-                    corpus_bi[(w1, w2)] += 1
-            for i in range(len(toks) - 2):
-                w1, w2, w3 = toks[i], toks[i + 1], toks[i + 2]
-                if w1 in allowed and w2 in allowed and w3 in allowed:
-                    corpus_tri[(w1, w2, w3)] += 1
+            for sent in sentence_splitter.split(line):
+                toks = [lower_for(lang, t) for t in tokenize(lang, sent)]
+                toks = [t for t in toks if t]
+                if len(toks) < 2:
+                    continue
+                if toks[0] in allowed:
+                    corpus_bi[(BOS, toks[0])] += 1
+                if toks[-1] in allowed:
+                    corpus_bi[(toks[-1], EOS)] += 1
+                if len(toks) >= 2 and toks[0] in allowed and toks[1] in allowed:
+                    corpus_tri[(BOS, toks[0], toks[1])] += 1
+                for i in range(len(toks) - 1):
+                    w1, w2 = toks[i], toks[i + 1]
+                    if w1 in allowed and w2 in allowed:
+                        corpus_bi[(w1, w2)] += 1
+                for i in range(len(toks) - 2):
+                    w1, w2, w3 = toks[i], toks[i + 1], toks[i + 2]
+                    if w1 in allowed and w2 in allowed and w3 in allowed:
+                        corpus_tri[(w1, w2, w3)] += 1
 
     # Require minimum support >= 2 unless small corpus.
     min_bi = 2

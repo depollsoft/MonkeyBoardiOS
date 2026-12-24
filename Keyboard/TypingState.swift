@@ -51,6 +51,10 @@ struct TypingState {
     private var lastSpace: TimeInterval?
     private var manualShift = false
 
+    init(language: KeyboardLanguage = .english) {
+        self.language = language
+    }
+
     /// Starts a field on the layer it asks for.
     mutating func enterField(_ field: FieldLayout) {
         self.field = field
@@ -71,7 +75,8 @@ struct TypingState {
         case .sentences:
             let line = (before ?? "").reversed().prefix { !$0.isNewline }
             let end = line.drop(while: { $0.isWhitespace }).drop(while: { "\"'”’)]»".contains($0) }).first
-            let nextSentence = line.first?.isWhitespace == true && end.map { ".!?…؟".contains($0) } == true
+            let isBoundary = end.map { ".!?…؟".contains($0) || (language == .greek && $0 == ";") } == true
+            let nextSentence = line.first?.isWhitespace == true && isBoundary
             shift = end == nil || nextSentence ? .once : .off
         default:
             shift = .off
