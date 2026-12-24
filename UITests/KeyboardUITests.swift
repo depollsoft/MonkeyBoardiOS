@@ -1309,11 +1309,9 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.assertEditor("Qa")
     }
 
-    @MainActor
     func testLanguageSwitchingInSettingsAndTyping() {
-        let app = launch(resetState: true)
-        let kb = PracticeKeyboard(app: app)
-        kb.waitForReady()
+        let kb = makeDriver()
+        let app = kb.app
 
         // Switch to Spanish via Settings -> Typing -> Languages.
         app.buttons["Keyboard settings"].tap()
@@ -1328,7 +1326,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         app.buttons["Done"].tap()
 
         // Spanish layout shows dedicated ñ key and Español label on Space.
-        let enye = app.buttons["key.ñ"]
+        let enye = app.keys["key.ñ"].firstMatch
         XCTAssertTrue(waitFor(enye, timeout: 4))
         kb.invalidateFrames()
         kb.tapKey("ñ")
@@ -1343,7 +1341,7 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(waitFor(englishOption, timeout: 4))
         englishOption.tap()
         app.buttons["Done"].tap()
-        XCTAssertFalse(app.buttons["key.ñ"].exists)
+        XCTAssertFalse(app.keys["key.ñ"].exists)
     }
 
     func testKeyBackgroundsToggleSyncsBetweenSettingsAndThemeBrowser() throws {
