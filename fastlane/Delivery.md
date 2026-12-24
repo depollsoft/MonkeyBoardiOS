@@ -121,6 +121,25 @@ Each scene checks the text the keyboard produced before saving, so a changed cor
 
 Shots of Pro features say so in the image, because [App Review 2.3.2](https://developer.apple.com/app-store/review/guidelines/#accurate-metadata) asks screenshots to show what needs a purchase. Keep that label if you add more. Sizes follow Apple's [screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/), and `Scripts/check-store-screenshots.py` checks them here and in CI.
 
+## App previews and portrait promo
+
+Each movie runs for 28.8 seconds. The [iPhone preview](app-previews/en-US/iphone_67_1.mov) (886 × 1920) and [iPad preview](app-previews/en-US/ipad_pro_3gen_129_1.mov) (1200 × 1600) show the practice app full screen. Use the [branded portrait promo](../store/demo-videos/ads/monkeyboard-ios-ads.mp4) (1080 × 1920) for marketing only. All three have a silent stereo track and captions. The scripts leave App Store Connect untouched.
+
+Run these from the repository root on a Mac with Xcode, the same iPhone and iPad runtimes as the screenshots, Python 3 with Pillow, and FFmpeg with libx264 and ffprobe.
+
+```bash
+Scripts/store-previews.sh                      # Record and render both devices
+Scripts/store-previews.sh --device iphone      # Refresh the iPhone preview and promo
+Scripts/store-previews.sh --render-only        # Reuse matching recordings after editing captions
+Scripts/store-previews.sh --check              # Check the finished movies with FFmpeg
+```
+
+Edit gestures and expected text in [StoreScreenshots.swift](../UITests/StoreScreenshots.swift). The recorder waits for the keyboard, starts each take on a temporary simulator and waits for the first frame before sending touches. The test uses a private clipboard. As with the screenshots, the simulator supplies a sample transcript and MonkeyBoard runs Clean and Insert. The iPad shows pinch and spread where the iPhone shows one-handed mode.
+
+Edit captions and timing in [render-store-previews.py](../Scripts/render-store-previews.py). The editor fits each take to its frame budget and cuts across three themes as one sentence is typed. Recapture after UI changes. Keep raw takes under ignored `build/store-preview/raw/` and commit the finished movies. Check [Apple’s preview specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/app-preview-specifications/) before changing formats.
+
+The delivery checks verify the file set. Where FFmpeg is installed they also verify dimensions, duration, video and audio formats, and motion in the keyboard area of every cut. Watch each export at phone size before upload. Check the symbol holds, swipe trail, correction and undo, layout change, corrected day, and Pro labels. For a poster frame, try the held dollar sign at 1.7 seconds.
+
 ## Local checks
 
 Use Ruby 3.3 and run `bundle install`, then `bundle exec fastlane lanes`. Run `ruby Scripts/test-delivery.rb` and `python3 -m unittest Scripts/test-fetch-pr-commits.py` to check the signing, Firebase and release-notes configuration without any credentials. Run `Scripts/ci.sh` for the simulator and archive checks. Set `SIMULATOR_UDID` to choose a specific simulator. The CI script prints the path of its test results and keeps the archive alongside them.

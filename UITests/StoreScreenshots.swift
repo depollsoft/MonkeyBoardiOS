@@ -33,24 +33,29 @@ final class StoreScreenshots: XCTestCase {
         for name in (environment["MB_SCREENSHOT_SCENES"] ?? "").split(separator: ",").map(String.init) {
             let scene = try XCTUnwrap(scene(named: name), "Unknown scene \(name)")
             try XCTContext.runActivity(named: name) { _ in
-                app = XCUIApplication()
                 // An iPad has room for a longer message.
                 let pad = UIDevice.current.userInterfaceIdiom == .pad
                 draft = scene.draft.isEmpty ? "" : pad ? "Hi both,\n\n\(scene.draft)\n\n" : "\(scene.draft) "
-                app.launchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-uiTestPrivateClipboard"]
-                    + scene.arguments
-                if pad {
-                    app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
-                }
-                app.launchEnvironment = scene.environment.merging(["MONKEY_UI_TEST_TEXT": draft]) { $1 }
-                app.launch()
-                XCTAssertTrue(editor.waitForExistence(timeout: 20))
-                findDisplay()
-                try waitForKeys()
+                try launch(scene, text: draft)
                 try scene.run(self)
                 app.terminate()
             }
         }
+    }
+
+    /// Both capture paths use the same private practice editor and key-frame probe.
+    private func launch(_ scene: Scene, text: String) throws {
+        app = XCUIApplication()
+        app.launchArguments = ["-uiTesting", "YES", "-resetUITestState", "YES", "-uiTestPrivateClipboard"]
+            + scene.arguments
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        }
+        app.launchEnvironment = scene.environment.merging(["MONKEY_UI_TEST_TEXT": text]) { $1 }
+        app.launch()
+        XCTAssertTrue(editor.waitForExistence(timeout: 20))
+        findDisplay()
+        try waitForKeys()
     }
 
     // MARK: Display
@@ -74,6 +79,8 @@ final class StoreScreenshots: XCTestCase {
     }
 
     // MARK: Scenes
+
+    private let spoken = "um , can we meet on Friday , I mean , Thursday at 4 ?"
 
     private func scene(named name: String) -> Scene? {
         if name.hasPrefix("theme.") {
@@ -122,7 +129,6 @@ final class StoreScreenshots: XCTestCase {
         case "dictation":
             // The simulator has no microphone, so the app's test hook supplies the words that
             // speech recognition would. The keyboard's own cleanup turns them into the result.
-            let spoken = "um , can we meet on Friday , I mean , Thursday at 4 ?"
             return Scene(environment: ["MONKEY_DICTATION_TEST_TRANSCRIPT": spoken]) { test in
                 try test.type("hi coach. ")
                 try test.expectText("Hi coach. ")
@@ -404,5 +410,134 @@ private enum TouchSynthesizer {
         let selector = NSSelectorFromString(name)
         let method = try XCTUnwrap(class_getInstanceMethod(type(of: object), selector), "Missing \(name) in this Xcode")
         body(selector, method_getImplementation(method))
+    }
+}
+
+// MARK: - App Preview recordings
+
+extension StoreScreenshots {
+    /// The Mac records only while this test is between the ready and done markers.
+    /// The app stays in the foreground until simctl has closed each movie.
+    func testPreview() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let folder = env["MB_PREVIEW_DIR"], let scenes = env["MB_PREVIEW_SCENES"] else {
+            throw XCTSkip("Run Scripts/store-previews.sh to record App Store previews.")
+        }
+        continueAfterFailure = false
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        let directory = URL(fileURLWithPath: folder)
+        for name in scenes.split(separator: ",").map(String.init) {
+            let scene = try XCTUnwrap(previewScene(name, pad: pad), "Unknown preview scene \(name)")
+            try launch(scene, text: scene.draft)
+            settle()
+            func signal(_ marker: String, waitFor reply: String) throws {
+                try Data().write(to: directory.appendingPathComponent("\(name).\(marker)"))
+                let deadline = Date().addingTimeInterval(20)
+                let path = directory.appendingPathComponent("\(name).\(reply)").path
+                while !FileManager.default.fileExists(atPath: path) {
+                    if Date() > deadline { return XCTFail("Recorder didn't send \(reply) for \(name)") }
+                    settle(0.04)
+                }
+            }
+            try signal("ready", waitFor: "go")
+            try scene.run(self)
+            settle(0.85)
+            try signal("done", waitFor: "stop")
+            app.terminate()
+        }
+    }
+
+    private func previewScene(_ name: String, pad: Bool) -> Scene? {
+        switch name {
+        case "symbols":
+            return Scene(draft: "6 bananas ") { test in
+                try test.type("for ")
+                try test.touch([test.key("d")], hold: 0.88) {}
+                try test.type("3")
+                try test.touch([test.key("m")], hold: 0.88) {}
+                try test.expectText("6 bananas for $3?")
+            }
+        case "swipe":
+            return Scene(draft: "Let's ") { test in
+                try test.type("get ")
+                let path = curve(through: try "cofe".map { try test.key(String($0)) })
+                try test.touch(path, hold: 0.2) {}
+                try test.expectText("Let's get coffee")
+            }
+        case "correction":
+            return Scene(draft: "I made a ") { test in
+                try test.type("misatkee")
+                try test.expectText("I made a misatkee")
+                XCTAssertTrue(test.app.buttons["Insert mistake"].waitForExistence(timeout: 4))
+                test.settle(0.5)
+                try test.type(" ")
+                try test.expectText("I made a mistake ")
+                test.settle(0.55)
+                try test.touch([test.key("delete")], hold: 0.08) {}
+                try test.expectText("I made a misatkee")
+            }
+        case "layout":
+            return Scene { test in
+                if pad {
+                    try test.pinch(join: true)
+                    try test.type("home ")
+                    try test.pinch(join: false)
+                } else {
+                    let path = curve(through: try [test.key("emoji"), test.key("dismiss")])
+                    try test.touch(path, hold: 0.02) {}
+                    XCTAssertTrue(test.app.buttons["key.oneHanded.expand"].waitForExistence(timeout: 4))
+                    try test.waitForKeys()
+                    try test.type("home ")
+                    test.app.buttons["key.oneHanded.switch"].tap()
+                    test.settle(0.4)
+                    try test.waitForKeys()
+                }
+                try test.type("soon")
+                try test.expectText("Home soon")
+            }
+        case "cleanup":
+            // As in the screenshot test, supply the transcript. Run the actual Clean and Insert actions.
+            return Scene(environment: ["MONKEY_DICTATION_TEST_TRANSCRIPT": spoken], draft: "Hi coach. ") { test in
+                test.app.keys["key.dictate"].firstMatch.tap()
+                let action = test.app.buttons["dictation.action"]
+                XCTAssertTrue(action.waitForExistence(timeout: 5))
+                test.settle(1.65)
+                action.tap()
+                try test.expectText("Hi coach. Can we meet on Thursday at 4?", timeout: 20)
+                test.settle(0.5)
+            }
+        case "day":
+            return Scene(arguments: ["-lightColorTheme", "iterm2-iterm2-solarized-light"]) { test in
+                try test.type("meet me ")
+                try test.expectText("Meet me ")
+            }
+        case "dusk":
+            return Scene(arguments: ["-darkColorTheme", "iterm2-nord"], draft: "Meet me ") { test in
+                try test.type("at the ")
+                try test.expectText("Meet me at the ")
+            }
+        case "night":
+            return Scene(arguments: ["-darkColorTheme", "iterm2-dracula"], draft: "Meet me at the ") { test in
+                try test.type("stand.")
+                try test.expectText("Meet me at the stand.")
+            }
+        default:
+            return nil
+        }
+    }
+
+    private func pinch(join: Bool) throws {
+        let center = app.windows.firstMatch.frame.midX
+        let y = try key("f").y
+        let strokes = [-1.0, 1.0].map { side in
+            curve(through: (join ? [230, 100] : [100, 230]).map {
+                CGPoint(x: center + CGFloat($0) * side, y: y).applying(onScreen)
+            })
+        }
+        let finished = try TouchSynthesizer.start(strokes, spacing: 0, hold: 0.04, on: display)
+        wait(for: [finished], timeout: 5)
+        settle(0.55)
+        try waitForKeys()
+        XCTAssertEqual(frames["key.g.right"] == nil, join)
     }
 }
