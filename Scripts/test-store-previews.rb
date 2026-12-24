@@ -19,7 +19,7 @@ end
 class PreviewAPI < StorePreviews::Apple
   attr_reader :writes, :movies
   attr_accessor :state, :build, :fail_processing, :change_build, :bad_checksum, :bad_poster, :processing
-  attr_accessor :edit_phone_poster, :poster_processing, :poster_failure
+  attr_accessor :edit_phone_poster, :poster_processing, :poster_failure, :switch_on_slot_read
 
   def initialize
     super(Struct.new(:text, :expiration).new('fixture-token', Time.now + 1200))
@@ -50,6 +50,7 @@ class PreviewAPI < StorePreviews::Apple
     when 'appStoreVersionLocalizations/us/appPreviewSets'
       @sets.values.select { |s| s['id'] == query.fetch('filter[previewType]') }
     when %r{\AappPreviewSets/(.+)/appPreviews\z}
+      @build = '43' if switch_on_slot_read
       @movies.fetch(Regexp.last_match(1))
     when %r{\AappPreviews/(.+)\z}
       movie = find_movie(Regexp.last_match(1))
@@ -165,8 +166,14 @@ check(!api.processing && !api.poster_processing, 'Processing check skipped')
 check(api.movies.keys.sort == %w[IPAD_PRO_3GEN_129 IPHONE_67], 'Wrong slots')
 check(api.movies.values.map(&:size) == [1, 1], 'Expected one movie per slot')
 api.writes.clear
+api.state = 'READY_FOR_REVIEW'
 sync(api)
+api.switch_on_slot_read = true
+expect_failure('selected') { sync(api) }
 check(api.writes.empty?, 'Unchanged sync wrote to Apple')
+api.switch_on_slot_read = false
+api.build = '42'
+api.state = 'PREPARE_FOR_SUBMISSION'
 
 # A retry must report an unexpected poster even if the bytes are identical.
 phone = api.movies.fetch('IPHONE_67').first.fetch('attributes')

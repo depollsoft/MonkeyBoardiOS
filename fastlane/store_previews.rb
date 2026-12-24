@@ -135,7 +135,11 @@ class StorePreviews
     # disappear just because a file in the checkout has the same name.
     plans = MOVIES.map { |type, filename| plan(type, filename) }
     changes = plans.reject { |item| item[:action] == 'unchanged' }
+    # The selected build can change while the two slots are being read.
+    # Unchanged media can still be verified on a locked version.
+    verify_draft!(version, editable: false)
     return if changes.empty?
+
     unless EDITABLE.include?(state)
       raise "Preview edits are locked (#{state})" if apply
 
@@ -144,13 +148,9 @@ class StorePreviews
     return puts 'Read only. Use apply:true to sync.' unless apply
 
     changes.each { |item| upload(version, item) }
-    check_editable!(version)
-    plans.each do |item|
-      type = item[:type]
-      verify_slot!(item)
-
-      puts "Verified #{type} preview."
-    end
+    plans.each { |item| verify_slot!(item) }
+    verify_draft!(version)
+    plans.each { |item| puts "Verified #{item[:type]} preview." }
   end
 
   private
@@ -184,13 +184,13 @@ class StorePreviews
   end
 
   def upload(version, item)
-    check_editable!(version)
     type = item[:type]
     previous = item[:previous]
     set = preview_set(type)
     unless set&.fetch('id') == item[:set]&.fetch('id') && previews(set) == [previous].compact
       raise "#{type} changed during sync"
     end
+    verify_draft!(version)
     set ||= @api.create('appPreviewSets', { previewType: type }, 'appStoreVersionLocalization', @locale)
     movie = @api.create('appPreviews', {
       fileName: item[:name], fileSize: item[:bytes].bytesize, mimeType: 'video/quicktime',
@@ -202,8 +202,8 @@ class StorePreviews
     wait_for_movie(item)
     return unless previous
 
-    check_editable!(version)
     verify_slot!(item, keep: [previous])
+    verify_draft!(version)
     @api.remove(previous.fetch('id'))
   end
 
@@ -240,10 +240,11 @@ class StorePreviews
     version
   end
 
-  def check_editable!(version)
+  def verify_draft!(version, editable: true)
     current = draft
-    unless current['id'] == version['id'] && EDITABLE.include?(current.dig('attributes', 'appVersionState'))
-      raise 'Draft changed during preview sync'
+    raise 'Draft changed during preview sync' unless current['id'] == version['id']
+    if editable && !EDITABLE.include?(current.dig('attributes', 'appVersionState'))
+      raise 'Draft locked during preview sync'
     end
   end
 
