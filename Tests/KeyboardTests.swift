@@ -8232,6 +8232,49 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "One two ")
     }
 
+    @MainActor
+    func testHoldingDeleteSpeedsUpToWordsAndStopsOnRelease() async throws {
+        let keyboard = makeSwipeKeyboard(MockKeyboardHost())
+        let delete = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .backspace })
+        let clock = ContinuousClock()
+        var deletes = [(isWord: Bool, at: ContinuousClock.Instant)]()
+        delete.onPress = { key, _ in
+            XCTAssertEqual(key, .backspace)
+            deletes.append((false, clock.now))
+        }
+        delete.onDeleteWord = { deletes.append((true, clock.now)) }
+        let touch = StubTouch(view: keyboard, point: CGPoint(x: delete.frame.midX, y: delete.frame.midY))
+
+        // Letting go before the first repeat deletes once.
+        XCTAssertTrue(delete.beginTracking(touch, with: nil))
+        XCTAssertEqual(deletes.count, 1)
+        delete.endTracking(touch, with: nil)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(deletes.count, 1)
+
+        // The touch deletes a character, then 20 repeats do, then whole words go.
+        // Only minimum times are checked, so a slow machine can't fail this.
+        deletes.removeAll()
+        let start = clock.now
+        XCTAssertTrue(delete.beginTracking(touch, with: nil))
+        while deletes.count < 23, clock.now - start < .seconds(30) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        delete.endTracking(touch, with: nil)
+        let count = deletes.count
+        XCTAssertGreaterThanOrEqual(count, 23)
+        XCTAssertEqual(deletes.prefix(23).map(\.isWord), Array(repeating: false, count: 21) + [true, true])
+        guard count >= 23 else { return }
+        XCTAssertGreaterThanOrEqual(deletes[1].at - start, .milliseconds(500))
+        for index in 2..<23 {
+            XCTAssertGreaterThanOrEqual(deletes[index].at - deletes[index - 1].at, .milliseconds(95))
+        }
+
+        // Nothing more goes after the finger lifts.
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(deletes.count, count)
+    }
+
     func testSentenceStarts() {
         for text in ["", "Hi. ", "Hi! ", "Hi?? ", "Hi.\" ", "Hi.' ", "Hi\n", "Hi. (", "Hi. \"", "(", "\"", "Hi\n1. ", "Now Mr. "] {
             XCTAssertTrue(TypingState.startsSentence(after: text), text)
