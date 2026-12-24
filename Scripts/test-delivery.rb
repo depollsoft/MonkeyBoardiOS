@@ -90,6 +90,7 @@ expect_error('simulate manual export failure') do
     manual_plist_path = export_args[export_args.index('-exportOptionsPlist') + 1]
     contents = File.read(manual_plist_path)
     assert(contents.include?('<string>release-testing</string>'), 'Manual adhoc plist missing release-testing method')
+    assert(contents.include?('<key>embedOnDemandResourcesAssetPacksInBundle</key>'), 'Manual adhoc plist missing ODR embedding key')
     assert(contents.include?(adhoc_profiles[Delivery::APP]), 'Manual plist missing host profile')
     assert(contents.include?(adhoc_profiles[Delivery::KEYBOARD]), 'Manual plist missing keyboard profile')
     if RUBY_PLATFORM.include?('darwin')
