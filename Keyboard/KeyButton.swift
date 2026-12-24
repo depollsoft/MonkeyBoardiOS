@@ -46,21 +46,6 @@ final class KeyButton: UIControl {
     }
     private var secondaryStrokes = [ObjectIdentifier: SecondaryStroke]()
     var onSettings: (() -> Void)?
-    var onSpaceHold: (() -> Void)?
-    var onGlobeHold: (() -> Void)? {
-        didSet {
-            globeHold?.isEnabled = onGlobeHold != nil
-            guard key == .globe else { return }
-            accessibilityHint = onGlobeHold == nil ? nil : "Hold to switch language"
-            accessibilityCustomActions = onGlobeHold == nil ? nil : [
-                UIAccessibilityCustomAction(name: "Switch language") { [weak self] _ in
-                    self?.onGlobeHold?()
-                    return true
-                }
-            ]
-        }
-    }
-    private(set) var globeHold: UILongPressGestureRecognizer?
     var language: KeyboardLanguage = .english
     var spaceTitle: String?
     private var currentShift: TypingState.Shift = .off
@@ -347,14 +332,6 @@ final class KeyButton: UIControl {
         cap.addSubview(title)
         icon.contentMode = .center
         cap.addSubview(icon)
-        if key == .globe {
-            let hold = UILongPressGestureRecognizer(target: self, action: #selector(globeHeld(_:)))
-            hold.minimumPressDuration = 0.42
-            hold.cancelsTouchesInView = true
-            hold.isEnabled = false
-            addGestureRecognizer(hold)
-            globeHold = hold
-        }
         if key == .paste {
             pasteConfiguration = Self.makePasteConfiguration()
             let control = makePasteControl()
@@ -790,14 +767,6 @@ final class KeyButton: UIControl {
         guard !isHidden, isUserInteractionEnabled, alpha >= 0.01, self.point(inside: point, with: event) else {
             return nil
         }
-        if key == .globe {
-            let hold = UILongPressGestureRecognizer(target: self, action: #selector(globeHeld(_:)))
-            hold.minimumPressDuration = 0.42
-            hold.cancelsTouchesInView = true
-            hold.isEnabled = false
-            addGestureRecognizer(hold)
-            globeHold = hold
-        }
         if key == .paste {
             if let pasteControl, routesPasteToNativeControl, pasteControl.isEnabled {
                 return pasteControl
@@ -1020,13 +989,6 @@ final class KeyButton: UIControl {
         resetTracking()
         onFeedback?()
         onClipboardHistory?()
-    }
-
-    @objc private func globeHeld(_ recognizer: UILongPressGestureRecognizer) {
-        guard recognizer.state == .began else { return }
-        isHighlighted = false
-        onFeedback?()
-        onGlobeHold?()
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
@@ -1481,19 +1443,6 @@ final class KeyButton: UIControl {
                     }
                 }
             }
-        } else if key == .space, onSpaceHold != nil {
-            pending = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(450))
-                guard !Task.isCancelled, let self, !self.dragging, !self.swiping, !self.cancelled else { return }
-                if let start = self.touchOrigin,
-                   let current = self.primaryActivity?.point,
-                   hypot(start.x - current.x, start.y - current.y) > 8 {
-                    return
-                }
-                self.resetTracking()
-                self.onFeedback?()
-                self.onSpaceHold?()
-            }
         } else if key == .symbols {
             pending = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(420))
@@ -1780,15 +1729,7 @@ final class KeyButton: UIControl {
         if newWindow == nil {
             cancelAllSecondaryStrokes()
             resetTracking()
-            if key == .globe {
-            let hold = UILongPressGestureRecognizer(target: self, action: #selector(globeHeld(_:)))
-            hold.minimumPressDuration = 0.42
-            hold.cancelsTouchesInView = true
-            hold.isEnabled = false
-            addGestureRecognizer(hold)
-            globeHold = hold
-        }
-        if key == .paste {
+            if key == .paste {
                 pasteControlNeedsWindowRefresh = true
             }
         }

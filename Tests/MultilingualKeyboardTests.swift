@@ -673,54 +673,24 @@ final class MultilingualKeyboardTests: XCTestCase {
     }
 
     @MainActor
-    func testGlobeLongPressOpensLanguagePickerAndSpaceHoldFollowsGlobeVisibility() throws {
-        final class GlobeHost: KeyboardHost {
-            var switchCount = 0
-            var beforeCursor: String? { nil }
-            var afterCursor: String? { nil }
-            var hasSelection: Bool { false }
-            var capitalization: UITextAutocapitalizationType { .none }
-            var smartPeriod: Bool { true }
-            var allowsCorrection: Bool { true }
-            var returnType: UIReturnKeyType { .default }
-            var isPreview: Bool { false }
-            var hasFullAccess: Bool { true }
-            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
-            func dismissKeyboard() {}
-            func apply(_ edit: TypingState.Edit) {}
-            func moveCursor(by offset: Int) {}
-            func configureGlobe(_ button: UIControl) {}
-            func switchToNextKeyboard() { switchCount += 1 }
-        }
-
-        let host = GlobeHost()
+    func testSettingsLongPressOpensLanguagePicker() throws {
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
         keyboard.persistsPreferences = false
-        keyboard.host = host
         keyboard.showsGlobe = true
         keyboard.layoutIfNeeded()
 
-        let globeButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
-        let globe = try XCTUnwrap(globeButtons.first { $0.key == .globe })
-        let space = try XCTUnwrap(globeButtons.first { $0.key == .space })
-        XCTAssertTrue(globe.globeHold?.isEnabled == true)
-        XCTAssertNotNil(globe.onGlobeHold)
-        XCTAssertEqual(globe.accessibilityHint, "Hold to switch language")
-        XCTAssertNil(space.onSpaceHold, "When inline globe is visible, language picker lives on globe hold instead of Space")
+        let settings = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityLabel == "Keyboard settings" })
+        XCTAssertEqual(settings.accessibilityHint, "Hold to switch language")
+        let switchAction = try XCTUnwrap(settings.accessibilityCustomActions?.first { $0.name == "Switch language" })
+        XCTAssertTrue(switchAction.actionHandler?(switchAction) == true)
+        XCTAssertNotNil(keyboard.subviews.first { $0 is LanguageSwitcherPanel })
 
-        // Triggering globe hold presents LanguageSwitcherPanel with next-keyboard button wired.
-        globe.onGlobeHold?()
-        let picker = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? LanguageSwitcherPanel }.first)
-        XCTAssertNotNil(picker.onSwitchKeyboard)
-        picker.onSwitchKeyboard?()
-        XCTAssertEqual(host.switchCount, 1)
+        // Tapping Settings still opens KeyboardSettings cleanly.
+        XCTAssertTrue(settings.accessibilityActivate())
+        XCTAssertNotNil(keyboard.subviews.first { $0 is KeyboardSettings })
 
-        // When iOS hides the inline globe key (notched iPhone in other apps), Space hold stays available as fallback.
-        keyboard.showsGlobe = false
-        keyboard.layoutIfNeeded()
-        let compactButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
-        XCTAssertNil(compactButtons.first { $0.key == .globe })
-        let compactSpace = try XCTUnwrap(compactButtons.first { $0.key == .space })
-        XCTAssertNotNil(compactSpace.onSpaceHold)
+        // Globe stays native (no custom hold recognizer attached).
+        let globe = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .globe })
+        XCTAssertNil(globe.accessibilityHint)
     }
 }

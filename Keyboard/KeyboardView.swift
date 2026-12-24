@@ -29,7 +29,6 @@ protocol KeyboardHost: AnyObject {
     func apply(_ edit: TypingState.Edit)
     func moveCursor(by offset: Int)
     func configureGlobe(_ button: UIControl)
-    func switchToNextKeyboard()
 }
 
 extension KeyboardHost {
@@ -45,7 +44,6 @@ extension KeyboardHost {
     func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {}
     func refreshProAccess() {}
     func openURL(_ url: URL) -> Bool { false }
-    func switchToNextKeyboard() {}
 }
 
 final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
@@ -293,6 +291,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         oneHandedButtons.forEach { $0.isHidden = true }
         settingsButton.onTap = { [weak self] in self?.showSettings() }
+        settingsButton.onHold = { [weak self] in self?.showLanguagePicker() }
         emojiButton.onTap = { [weak self] in self?.showEmoji() }
         dismissButton.onTap = { [weak self] in self?.host?.dismissKeyboard() }
         oneHandedExpandButton.onTap = { [weak self] in self?.setOneHanded(.off, animated: true) }
@@ -701,16 +700,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.holdMilliseconds = preferences.hold.milliseconds
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
-                if placement.key == .globe {
-                    button.onGlobeHold = { [weak self] in self?.showLanguagePicker() }
-                } else {
-                    button.onGlobeHold = nil
-                }
-                if placement.key == .space, !layout.showsGlobe {
-                    button.onSpaceHold = { [weak self] in self?.showLanguagePicker() }
-                } else {
-                    button.onSpaceHold = nil
-                }
                 if placement.key == .voice {
                     button.onPromptDictation = hasProAccess ? { [weak self] in self?.startDictation(mode: .prompt) } : nil
                 }
@@ -2642,14 +2631,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.dismissPanel()
             self.setActiveLanguage(lang)
         }
-        if showsGlobe || host?.isPreview == true {
-            picker.onSwitchKeyboard = { [weak self] in
-                guard let self else { return }
-                self.keyFeedback()
-                self.dismissPanel()
-                self.host?.switchToNextKeyboard()
-            }
-        }
         picker.onClose = { [weak self] in
             self?.dismissPanel()
         }
@@ -3513,12 +3494,25 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 private final class ToolbarActionButton: UIControl {
     var onFeedback: (() -> Void)?
     var onTap: (() -> Void)?
+    var onHold: (() -> Void)? {
+        didSet {
+            accessibilityHint = onHold == nil ? nil : "Hold to switch language"
+            accessibilityCustomActions = onHold == nil ? nil : [
+                UIAccessibilityCustomAction(name: "Switch language") { [weak self] _ in
+                    self?.onFeedback?()
+                    self?.onHold?()
+                    return true
+                }
+            ]
+        }
+    }
     private let highlightView = UIView()
     private let iconView = UIImageView()
     private let maxIconPointSize: CGFloat
     private var appearance: KeyboardAppearance = .defaultAdaptive
     private var activeTouch: UITouch?
     private var localOrigin: CGPoint?
+    private var holdTask: Task<Void, Never>?
     private var cancelled = false
 
     init(systemImage: String, label: String, identifier: String? = nil, maxIconPointSize: CGFloat = 15.5) {
@@ -3661,12 +3655,32 @@ private final class ToolbarActionButton: UIControl {
         localOrigin = touch.location(in: self)
         isHighlighted = true
         onFeedback?()
+        holdTask?.cancel()
+        if onHold != nil {
+            holdTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(420))
+                guard !Task.isCancelled, let self, !self.cancelled else { return }
+                self.holdTask = nil
+                self.cancelled = true
+                self.activeTouch = nil
+                self.localOrigin = nil
+                self.isHighlighted = false
+                self.onFeedback?()
+                self.onHold?()
+            }
+        }
         return true
     }
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let point = touch.location(in: self)
+        if let origin = localOrigin, hypot(point.x - origin.x, point.y - origin.y) > 10 {
+            holdTask?.cancel()
+            holdTask = nil
+        }
         if !KeyButton.isWithinTrackingBounds(point: point, bounds: bounds, origin: localOrigin, dx: -36, dy: -44) {
+            holdTask?.cancel()
+            holdTask = nil
             cancelled = true
             localOrigin = nil
             isHighlighted = false
@@ -3676,6 +3690,8 @@ private final class ToolbarActionButton: UIControl {
     }
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        holdTask?.cancel()
+        holdTask = nil
         let withinBounds = touch.map {
             KeyButton.isWithinTrackingBounds(
                 point: $0.location(in: self), bounds: bounds, origin: localOrigin, dx: -36, dy: -44
@@ -3689,6 +3705,8 @@ private final class ToolbarActionButton: UIControl {
     }
 
     override func cancelTracking(with event: UIEvent?) {
+        holdTask?.cancel()
+        holdTask = nil
         activeTouch = nil
         cancelled = true
         localOrigin = nil

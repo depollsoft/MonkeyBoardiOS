@@ -1,18 +1,14 @@
 import UIKit
 
-/// Compact keyboard-hosted panel opened by holding the globe key (or Space when iOS
-/// hides the inline globe key) so the user can switch among all 20 languages in one tap.
+/// Compact keyboard-hosted panel opened by holding the settings gear so the user can
+/// switch among all 20 languages in one tap without leaving the active app.
 final class LanguageSwitcherPanel: UIView {
     var onSelect: ((KeyboardLanguage) -> Void)?
-    var onSwitchKeyboard: (() -> Void)? {
-        didSet { switchKeyboardButton.isHidden = onSwitchKeyboard == nil }
-    }
     var onClose: (() -> Void)?
 
     private var activeLanguage: KeyboardLanguage
     private var appearance: KeyboardAppearance
     private let titleLabel = UILabel()
-    private let switchKeyboardButton = UIButton(type: .system)
     private let doneButton = UIButton(type: .system)
     private let scroll = UIScrollView()
     private let grid = UIStackView()
@@ -29,23 +25,13 @@ final class LanguageSwitcherPanel: UIView {
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.adjustsFontForContentSizeCategory = true
 
-        switchKeyboardButton.setImage(
-            UIImage(systemName: "globe", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)),
-            for: .normal
-        )
-        switchKeyboardButton.accessibilityLabel = "Next keyboard"
-        switchKeyboardButton.accessibilityIdentifier = "language.picker.nextKeyboard"
-        switchKeyboardButton.addAction(UIAction { [weak self] _ in self?.onSwitchKeyboard?() }, for: .touchUpInside)
-        switchKeyboardButton.setContentHuggingPriority(.required, for: .horizontal)
-        switchKeyboardButton.isHidden = true
-
         doneButton.setTitle("Done", for: .normal)
         doneButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         doneButton.accessibilityIdentifier = "language.picker.done"
         doneButton.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         doneButton.setContentHuggingPriority(.required, for: .horizontal)
 
-        let header = UIStackView(arrangedSubviews: [titleLabel, switchKeyboardButton, doneButton])
+        let header = UIStackView(arrangedSubviews: [titleLabel, doneButton])
         header.axis = .horizontal
         header.alignment = .center
         header.spacing = 10
@@ -124,7 +110,6 @@ final class LanguageSwitcherPanel: UIView {
         self.appearance = appearance
         let accent = appearance.palette?.accent ?? .monkeyTeal
         tintColor = accent
-        switchKeyboardButton.tintColor = accent
         doneButton.tintColor = accent
         titleLabel.textColor = appearance.palette?.suggestionText ?? .label
         updateButtonStyles()

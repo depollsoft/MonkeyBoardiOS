@@ -266,18 +266,18 @@ private struct Playground: View {
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
-                            .accessibilityHint("Hold to switch language")
-                            .highPriorityGesture(
-                                LongPressGesture(minimumDuration: 0.42).onEnded { _ in
-                                    sample.openLanguagePicker()
-                                }
-                            )
                         }
                         Button("Settings", systemImage: "slider.horizontal.3") {
                             openKeyboardSettings()
                         }
                         .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
+                        .accessibilityHint("Hold to switch language")
+                        .highPriorityGesture(
+                            LongPressGesture(minimumDuration: 0.42).onEnded { _ in
+                                sample.openLanguagePicker()
+                            }
+                        )
                     }
                 }
                 headerActions
@@ -316,6 +316,12 @@ private struct Playground: View {
                             systemImage: "slider.horizontal.3",
                             action: openKeyboardSettings
                         )
+                        .accessibilityHint("Hold to switch language")
+                        .highPriorityGesture(
+                            LongPressGesture(minimumDuration: 0.42).onEnded { _ in
+                                sample.openLanguagePicker()
+                            }
+                        )
                         if sample.needsHeaderGlobe {
                             Button(action: sample.useSystemKeyboard) {
                                 Label("Use system keyboard", systemImage: "globe")
@@ -327,12 +333,6 @@ private struct Playground: View {
                                     .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityHint("Hold to switch language")
-                            .highPriorityGesture(
-                                LongPressGesture(minimumDuration: 0.42).onEnded { _ in
-                                    sample.openLanguagePicker()
-                                }
-                            )
                         }
                     }
                 }
@@ -719,7 +719,7 @@ private struct SetupGuide: View {
                     .accessibilityIdentifier("setup.languages")
                 }
                 Section("Typing tips") {
-                    Label("Hold the globe key to switch among all 20 languages while typing.", systemImage: "globe")
+                    Label("Hold the settings gear to switch among all 20 languages while typing.", systemImage: "globe")
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
@@ -962,10 +962,6 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
             if self?.needsHeaderGlobe != needed { self?.needsHeaderGlobe = needed }
         }
         configureGlobe(inputView.dockGlobe)
-        let dockGlobeHold = UILongPressGestureRecognizer(target: self, action: #selector(dockGlobeHeld(_:)))
-        dockGlobeHold.minimumPressDuration = 0.42
-        inputView.dockGlobe.addGestureRecognizer(dockGlobeHold)
-        inputView.dockGlobe.accessibilityHint = "Hold to switch language"
         editor.accessibilityIdentifier = "sample"
         editor.accessibilityLabel = "Try MonkeyBoard"
         editor.font = .preferredFont(forTextStyle: .title2)
@@ -1206,16 +1202,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
         button.addAction(UIAction { [weak self] _ in self?.useSystemKeyboard() }, for: .touchUpInside)
     }
 
-    func switchToNextKeyboard() {
-        useSystemKeyboard()
-    }
-
     func openLanguagePicker() {
-        keyboard.showLanguagePicker(withFeedback: true)
-    }
-
-    @objc private func dockGlobeHeld(_ recognizer: UILongPressGestureRecognizer) {
-        guard recognizer.state == .began else { return }
         keyboard.showLanguagePicker(withFeedback: true)
     }
 
@@ -1333,7 +1320,7 @@ private struct LanguagesSettingsView: View {
                     }
                 }
             } footer: {
-                Text("English is bundled in the app. Other language packs (~2 MB each) download on demand through Apple's On-Demand Resources when you select them. Hold the globe key (or Space when iOS hides the inline globe key) to switch languages while typing.")
+                Text("English is bundled in the app. Other language packs (~2 MB each) download on demand through Apple's On-Demand Resources when you select them. Hold the settings gear on the keyboard to switch languages while typing.")
             }
         }
         .navigationTitle("Languages")
