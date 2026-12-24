@@ -28,6 +28,20 @@ enum Key: Equatable, Hashable {
     struct Hold: Hashable {
         let symbol: String
         var picker: [[String]]?
+        var defaultRow: Int?
+        var defaultCol: Int?
+
+        init(symbol: String, picker: [[String]]? = nil, defaultSelection: (Int, Int)? = nil) {
+            self.symbol = symbol
+            self.picker = picker
+            self.defaultRow = defaultSelection?.0
+            self.defaultCol = defaultSelection?.1
+        }
+
+        var defaultSelection: (row: Int, col: Int)? {
+            guard let defaultRow, let defaultCol else { return nil }
+            return (defaultRow, defaultCol)
+        }
     }
 
     var hold: Hold? {
@@ -41,11 +55,13 @@ enum Key: Equatable, Hashable {
     ])
     static let domainEndings = [".edu", ".org", ".com", ".net"]
 
-    var wordDelimiter: String? {
+    func wordDelimiter(in language: KeyboardLanguage) -> String? {
         switch self {
         case .space: " "
         case .enter: "\n"
-        case let .text(value) where [".", ",", "!", "?", ":", ";", "…", "-", "/", ")", "}", "\"", "+", "="].contains(value): value
+        case let .text(value) where [".", ",", "!", "?", ":", ";", "…", "/", ")", "}", "+", "=", "،", "؛", "؟"].contains(value): value
+        // Elsewhere these can sit inside a word, as in "fazê-lo" or a Hebrew acronym.
+        case let .text(value) where language == .english && ["-", "\""].contains(value): value
         default: nil
         }
     }
@@ -54,17 +70,25 @@ enum Key: Equatable, Hashable {
     /// joiners attach to the word. Letters, digits and other symbols start a new one.
     func startsNewWord(after before: String?) -> Bool {
         guard case let .text(value) = self, let first = value.first else { return false }
-        if first == "\"" {
-            // The second quote on a line closes the first.
-            let line = (before ?? "").reversed().prefix { !$0.isNewline }
-            return line.count { $0 == "\"" }.isMultiple(of: 2)
-        }
-        return !".,?!:;…'’-/)]}”".contains(first)
+        let line = (before ?? "").reversed().prefix { !$0.isNewline }
+        // The second quote on a line closes the first.
+        if first == "\"" { return line.count { $0 == first }.isMultiple(of: 2) }
+        // German and its neighbors close „ with the mark that opens a quote in English.
+        if first == "“" { return !line.contains("„") }
+        // Vowel marks belong to the letter before them.
+        if first.unicodeScalars.first?.properties.generalCategory == .nonspacingMark { return false }
+        return !".,?!:;…'’-/)]}”»،؛؟׳״".contains(first)
     }
 
     var isLetter: Bool {
-        guard case let .text(value) = self else { return false }
-        return value.first?.isASCII == true && value.first?.isLetter == true
+        guard case let .text(value) = self, value.count == 1, let first = value.first, first.isLetter else { return false }
+        return first != "π"
+    }
+
+    func isLetter(in language: KeyboardLanguage) -> Bool {
+        guard case let .text(value) = self, value.count == 1, let first = value.first, first.isLetter else { return false }
+        if first == "π" { return language == .greek }
+        return true
     }
 
     var isNumber: Bool {
@@ -184,6 +208,8 @@ struct KeyboardLayout {
     let size: CGSize
     let layer: Layer
     let showsGlobe: Bool
+    var language: KeyboardLanguage = .english
+    var shifted: Bool = false
     var tools: ToolPlacement = .toolbar
     var safeInset: CGFloat = 0
     var leftSafeInset: CGFloat?
@@ -266,12 +292,20 @@ struct KeyboardLayout {
         return (expand, switchSide)
     }
 
+    private var gridColumns: CGFloat {
+        layer == .letters ? CGFloat(language.columnCount) : 10
+    }
+    private var halfColumns: CGFloat {
+        layer == .letters ? CGFloat(language.splitHalfColumns) : 5
+    }
+
     private var pitch: CGFloat {
-        if activeOneHanded != .off { return contentFrame.width / 10 }
-        if !split { return (size.width - 2 * inset) / 10 }
-        let columns: CGFloat = atEdges ? 13 : 11
+        let cols = gridColumns
+        if activeOneHanded != .off { return contentFrame.width / cols }
+        if !split { return (size.width - 2 * inset) / cols }
+        let splitCols: CGFloat = halfColumns * 2 + (atEdges ? 3 : 1)
         let minInnerGap: CGFloat = size.width - 2 * inset >= 720 ? 64 : 52
-        return min(57, (size.width - 2 * inset - minInnerGap) / columns)
+        return min(57, (size.width - 2 * inset - minInnerGap) / splitCols)
     }
     var columnPitch: CGFloat { pitch }
     private var left: CGFloat {
@@ -319,10 +353,25 @@ struct KeyboardLayout {
         if isPad { return padPlacements() }
         let width = size.width
         let pitch = self.pitch
-        let right = width - left - 5 * pitch
-        let rows = layer == .letters && !numberRow ? Array(layer.rows.dropFirst()) : layer.rows
-        let bottom = rows.count
-        let topAdjustment: CGFloat = rows.first == "1234567890" ? 0.30 : 0
+        let cols = gridColumns
+        let halfCols = halfColumns
+        let right = width - left - halfCols * pitch
+        let keyRows: [[String]]
+        if layer == .letters {
+            var built = [[String]]()
+            if numberRow { built.append(Array("1234567890").map(String.init)) }
+            if shifted, let shiftedRows = language.shiftedLetterRows {
+                built.append(contentsOf: shiftedRows)
+            } else {
+                built.append(contentsOf: language.letterRows.map { Array($0).map(String.init) })
+            }
+            keyRows = built
+        } else {
+            keyRows = layer.rows.map { Array($0).map(String.init) }
+        }
+        let bottom = keyRows.count
+        let hasNumberTop = layer == .letters ? numberRow : (layer == .symbols)
+        let topAdjustment: CGFloat = hasNumberTop ? 0.30 : 0
         let rowHeight = (size.height - bottomPadding - keyGridTop - 2) / (CGFloat(bottom + 1) - topAdjustment)
         var result: [Placement] = []
 
@@ -334,25 +383,49 @@ struct KeyboardLayout {
             result.append(Placement(key: key, frame: frame, hold: hold ?? key.hold))
         }
 
-        for (row, letters) in rows.enumerated() {
-            let chars = Array(letters)
-            let rowInset = CGFloat(10 - chars.count) / 2
-            for (i, letter) in chars.enumerated() {
-                let column = CGFloat(i) + rowInset
-                let key = Key.text(String(letter))
-                if !split || column < 5 {
-                    place(key, row, column)
+        let letterRowOffset = (layer == .letters && numberRow) ? 1 : 0
+        for (row, keysInRow) in keyRows.enumerated() {
+            let isNumberRow = (layer == .letters && numberRow && row == 0)
+            let rowPitchScale: CGFloat = (isNumberRow && cols > 10) ? (cols / CGFloat(keysInRow.count)) : 1.0
+            let rowInset = isNumberRow ? 0 : (cols - CGFloat(keysInRow.count)) / 2
+            let letterRowIndex = row - letterRowOffset
+            for (i, symbol) in keysInRow.enumerated() {
+                let key = Key.text(symbol)
+                let usesSeparateShiftedRows = shifted && language.shiftedLetterRows != nil
+                let keyHold: Key.Hold? = (layer == .letters && !isNumberRow && !usesSeparateShiftedRows)
+                    ? language.hold(for: key, row: letterRowIndex, columnIndex: i)
+                    : key.hold
+                if isNumberRow && cols > 10 {
+                    // Spread the 10 digits evenly across an 11-column grid (5 left + 5 right when split).
+                    if split {
+                        let digitSpan = halfCols / 5
+                        if i < 5 {
+                            place(key, row, CGFloat(i) * digitSpan, span: digitSpan, hold: nil)
+                        } else {
+                            place(key, row, CGFloat(i - 5) * digitSpan, span: digitSpan, onRight: true, hold: nil)
+                        }
+                    } else {
+                        place(key, row, CGFloat(i) * rowPitchScale, span: rowPitchScale, hold: nil)
+                    }
+                    continue
                 }
-                // Duplicate the center key (G or V) so either thumb can reach it,
-                // matching the stock Duo's 0.5-key stagger on rows 2 and 3.
-                if split && column >= 4.5 {
-                    place(key, row, column - 5, onRight: true)
+                let column = CGFloat(i) + rowInset
+                if !split || column < halfCols {
+                    place(key, row, column, hold: keyHold)
+                }
+                // Duplicate the center key (G/V on 10-col, center key on 11-col) so either thumb can reach it.
+                let rightThreshold = cols > 10 ? (halfCols - 1) : (halfCols - 0.5)
+                if split && column >= rightThreshold {
+                    let rightCol = cols > 10 ? (column - (halfCols - 1)) : (column - halfCols)
+                    place(key, row, rightCol, onRight: true, hold: keyHold)
                 }
             }
         }
 
-        place(layer == .letters ? .shift : .more, bottom - 1, 0, span: 1.5)
-        place(.backspace, bottom - 1, split ? 3.5 : 8.5, span: 1.5, onRight: split)
+        let sideActionSpan: CGFloat = cols > 10 ? 1.0 : 1.5
+        place(layer == .letters ? .shift : .more, bottom - 1, 0, span: sideActionSpan)
+        place(.backspace, bottom - 1, split ? (halfCols - sideActionSpan) : (cols - sideActionSpan),
+              span: sideActionSpan, onRight: split)
         // Beside the thumb groups when there is room, in the last row on a narrow display.
         let inline = !usesToolbarTools && !atEdges
         // Preserve the user's thumb positions. The search strip replaces the
@@ -361,15 +434,20 @@ struct KeyboardLayout {
         let rightTool: Key = emojiSearch ? .text("'") : .voice
         if atEdges {
             place(leftTool, bottom, -1)
-            place(rightTool, bottom, 5, onRight: true)
+            place(rightTool, bottom, halfCols, onRight: true)
         } else if usesToolbarTools && !emojiSearch {
             result += toolbarToolPlacements()
         }
         let onLetters = layer == .letters
-        let comma: Key = onLetters ? field.leadingKey?.key ?? .text(",") : .text(layer == .more ? "<" : ",")
-        let commaHold = onLetters ? field.leadingKey?.hold : nil
+        let defaultComma = Key.text(language.commaKey)
+        let comma: Key = onLetters ? field.leadingKey?.key ?? defaultComma : .text(layer == .more ? "<" : language.commaKey)
+        let commaHold: Key.Hold? = onLetters
+            ? (field.leadingKey?.hold ?? language.hold(for: defaultComma))
+            : nil
         let period: Key = .text(layer == .more ? ">" : ".")
-        let periodHold = layer == .more ? nil : field.periodHold
+        let periodHold: Key.Hold? = layer == .more
+            ? nil
+            : (field.isAddress || field == .webSearch ? Key.domainHold : language.hold(for: .text(".")))
         // Social fields keep comma and period for sentences and add @ where Space can spare the width.
         // Without room, holding A still types it.
         func mentionSpan(space: CGFloat, key: CGFloat) -> CGFloat {
@@ -377,7 +455,7 @@ struct KeyboardLayout {
         }
         let mentionHold = Key.Hold(symbol: "#")
         if split {
-            // Keep the bottom row aligned to the 0...5 outer columns (under Q...T and Y...P),
+            // Keep the bottom row aligned to the outer columns (0...halfCols),
             // matching the stock Duo's bottom row alignment and wider Return key.
             let leftMode: CGFloat = (inline && showsGlobe) ? 0.90 : 0.97
             let auxSpan: CGFloat = inline ? (showsGlobe ? 0.85 : 0.92) : 0.97
@@ -393,20 +471,20 @@ struct KeyboardLayout {
             }
             place(comma, bottom, column, span: auxSpan, hold: commaHold)
             let leftSpaceStart = column + auxSpan
-            place(.space, bottom, leftSpaceStart, span: 5 - leftSpaceStart)
+            place(.space, bottom, leftSpaceStart, span: halfCols - leftSpaceStart)
 
             let returnSpan: CGFloat = 1.47
             let voiceSpan: CGFloat = inline ? 0.97 : 0
             let periodSpan: CGFloat = 0.97
-            let periodStart = 5 - returnSpan - voiceSpan - periodSpan
+            let periodStart = halfCols - returnSpan - voiceSpan - periodSpan
             let mention = mentionSpan(space: periodStart, key: periodSpan)
             place(.space, bottom, 0, span: periodStart - mention, onRight: true)
             if mention > 0 {
                 place(.text("@"), bottom, periodStart - mention, span: mention, onRight: true, hold: mentionHold)
             }
             place(period, bottom, periodStart, span: periodSpan, onRight: true, hold: periodHold)
-            if inline { place(rightTool, bottom, 5 - returnSpan - voiceSpan, span: voiceSpan, onRight: true) }
-            place(.enter, bottom, 5 - returnSpan, span: returnSpan, onRight: true)
+            if inline { place(rightTool, bottom, halfCols - returnSpan - voiceSpan, span: voiceSpan, onRight: true) }
+            place(.enter, bottom, halfCols - returnSpan, span: returnSpan, onRight: true)
         } else {
             let compactInlinePaste = inline && activeOneHanded != .off && pitch < 36
             let modeWidth: CGFloat = compactInlinePaste ? 1.2 : 1.3
@@ -425,7 +503,7 @@ struct KeyboardLayout {
             }
             place(comma, bottom, column, span: punctSpan, hold: commaHold)
             let start = column + punctSpan
-            let end: CGFloat = 10 - enterSpan
+            let end: CGFloat = cols - enterSpan
             let periodStart = end - (inline ? 1 + punctSpan : punctSpan)
             let mention = mentionSpan(space: periodStart - start, key: punctSpan)
             place(.space, bottom, start, span: periodStart - start - mention)

@@ -15,12 +15,19 @@ struct SwipeLexicon: Sendable {
     struct PrefixPrediction: Sendable {
         let letterProbabilities: [Double]
         let endOfWordProbability: Double
+        let alphabet: KeyboardAlphabet
+
+        init(letterProbabilities: [Double], endOfWordProbability: Double,
+             alphabet: KeyboardAlphabet = KeyboardLanguage.english.alphabet) {
+            self.letterProbabilities = letterProbabilities
+            self.endOfWordProbability = endOfWordProbability
+            self.alphabet = alphabet
+        }
 
         func probability(for letter: Character) -> Double {
-            guard let ascii = letter.asciiValue else { return 0 }
-            let lower = ascii | 32
-            guard (97...122).contains(lower) else { return 0 }
-            return letterProbabilities[Int(lower - 97)]
+            guard let index = alphabet.keyIndex(for: letter),
+                  index < letterProbabilities.count else { return 0 }
+            return letterProbabilities[index]
         }
     }
 
@@ -46,23 +53,62 @@ struct SwipeLexicon: Sendable {
 
     private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
+        private var activeLanguage: KeyboardLanguage = .english
+        private var loadedLanguage: KeyboardLanguage?
         private var loaded: SwipeLexicon?
         private var restoreToken: UUID?
 
-        var current: SwipeLexicon {
+        var currentLanguage: KeyboardLanguage {
+            lock.withLock { activeLanguage }
+        }
+
+        func setActiveLanguage(_ language: KeyboardLanguage) {
             lock.withLock {
-                if let loaded { return loaded }
-                let resource = Bundle(for: SwipeResources.self).url(forResource: "English", withExtension: "txt")
-                let lexicon: SwipeLexicon
-                if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
-                    lexicon = SwipeLexicon(utf8Data: data, predictor: EnglishPredictor.load(), swipeModel: SwipeModel.load())
-                } else {
-                    assertionFailure("Missing swipe vocabulary")
-                    lexicon = SwipeLexicon("")
+                activeLanguage = language
+                if loadedLanguage != language {
+                    loaded = nil
+                    loadedLanguage = nil
+                    restoreToken = nil
                 }
-                loaded = lexicon
+            }
+        }
+
+        func lexicon(for language: KeyboardLanguage) -> SwipeLexicon {
+            if let cached: SwipeLexicon = lock.withLock({
+                (loadedLanguage == language) ? loaded : nil
+            }) {
+                return cached
+            }
+            let resource = KeyboardLanguage.resourceURL(
+                forResource: language.vocabularyResource,
+                withExtension: "txt",
+                in: Bundle(for: SwipeResources.self)
+            )
+            if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
+                let lexicon = SwipeLexicon(
+                    utf8Data: data,
+                    language: language,
+                    predictor: EnglishPredictor.load(for: language),
+                    swipeModel: SwipeModel.load(for: language)
+                )
+                lock.withLock {
+                    // Only publish when this language is still active; never overwrite activeLanguage.
+                    if activeLanguage == language {
+                        loaded = lexicon
+                        loadedLanguage = language
+                        restoreToken = nil
+                    }
+                }
                 return lexicon
             }
+            if language == .english { assertionFailure("Missing swipe vocabulary") }
+            // Do not cache an empty fallback while an on-demand language pack is not yet ready.
+            return SwipeLexicon("", language: language)
+        }
+
+        var current: SwipeLexicon {
+            let lang = lock.withLock { activeLanguage }
+            return lexicon(for: lang)
         }
 
         var isLoaded: Bool {
@@ -74,7 +120,7 @@ struct SwipeLexicon: Sendable {
         var needsWarmup: Bool {
             guard lock.try() else { return true }
             defer { lock.unlock() }
-            return loaded == nil || restoreToken != nil
+            return loaded == nil || loadedLanguage != activeLanguage || restoreToken != nil
         }
 
         func dropPredictor() {
@@ -88,13 +134,14 @@ struct SwipeLexicon: Sendable {
 
         // Never rebuild the optional models on the next keystroke. Wait
         // for another presentation and ignore a superseded warm-up.
-        func warmUp() {
-            _ = current
+        func warmUp(for language: KeyboardLanguage? = nil) {
+            let target = language ?? lock.withLock { activeLanguage }
+            _ = lexicon(for: target)
             guard !Task.isCancelled, let token = lock.withLock({ restoreToken }) else { return }
-            let predictor = EnglishPredictor.load()
-            let swipeModel = SwipeModel.load()
+            let predictor = EnglishPredictor.load(for: target)
+            let swipeModel = SwipeModel.load(for: target)
             lock.withLock {
-                guard !Task.isCancelled, restoreToken == token else { return }
+                guard !Task.isCancelled, restoreToken == token, loadedLanguage == target else { return }
                 loaded?.predictor = predictor
                 loaded?.swipeModel = swipeModel
                 restoreToken = nil
@@ -104,17 +151,24 @@ struct SwipeLexicon: Sendable {
         func clear() {
             lock.withLock {
                 loaded = nil
+                loadedLanguage = nil
                 restoreToken = nil
             }
         }
     }
 
     private static let cache = Cache()
+    static var activeLanguage: KeyboardLanguage { cache.currentLanguage }
+    static func setActiveLanguage(_ language: KeyboardLanguage) {
+        cache.setActiveLanguage(language)
+        ContextLanguageModel.setActiveLanguage(language)
+    }
     static var isLoaded: Bool { cache.isLoaded }
     static var shared: SwipeLexicon { cache.current }
+    static func shared(for language: KeyboardLanguage) -> SwipeLexicon { cache.lexicon(for: language) }
     static func clearCache() { cache.clear() }
     static var needsWarmup: Bool { cache.needsWarmup }
-    static func warmUp() { cache.warmUp() }
+    static func warmUp(for language: KeyboardLanguage? = nil) { cache.warmUp(for: language) }
     static func dropPredictor() { cache.dropPredictor() }
 
     // Broken contraction stems and joined-word typos split out of OpenSubtitles
@@ -161,6 +215,10 @@ struct SwipeLexicon: Sendable {
         "american": "American", "americans": "Americans"
     ]
 
+    let language: KeyboardLanguage
+    let alphabet: KeyboardAlphabet
+    var alphabetCount: Int { alphabet.count }
+
     // Clean memory-mapped UTF-8 backing data plus flat index tables avoid ~46k
     // per-word String and [UInt8] heap allocations in the keyboard extension.
     private let utf8Data: Data
@@ -179,8 +237,9 @@ struct SwipeLexicon: Sendable {
     }
 
     var buckets: [[Entry]] {
-        var result = Array(repeating: [Entry](), count: 26 * 26)
-        for bucket in 0..<(26 * 26) {
+        let totalBuckets = alphabetCount * alphabetCount
+        var result = Array(repeating: [Entry](), count: totalBuckets)
+        for bucket in 0..<totalBuckets {
             let start = bucketOffsets[bucket]
             let end = bucketOffsets[bucket + 1]
             guard start < end else { continue }
@@ -201,6 +260,10 @@ struct SwipeLexicon: Sendable {
     // Share the most frequent spellings with tap correction and completions. No history
     // from the host text field is stored in the lexicon.
     private(set) var commonWords = [String: Int]()
+    // Canonical display forms preserved from the vocabulary (e.g. German nouns, proper nouns).
+    private(set) var canonicalForms = [String: String]()
+    // Maps diacritic/hamza-folded spellings (e.g. "manana", "cafe", "nao", "uber") to ranked canonical words.
+    private(set) var foldedSpellings = [String: [String]]()
     // Both optional models share the lexicon cache so memory pressure
     // can release them without dropping the essential word indexes.
     private(set) var predictor: EnglishPredictor?
@@ -208,7 +271,7 @@ struct SwipeLexicon: Sendable {
     private let completionEntries: [CompletionEntry]
     private let completionOffsets: [Int]
     // Only ranks below UInt16.max are eligible for the typo index.
-    // Store the postings for the 26³ three-letter keys in one array.
+    // Store the postings for the N³ three-letter keys in one array.
     private let typoOffsets: [UInt32]
     private let typoStarts: [UInt16]
 
@@ -216,23 +279,30 @@ struct SwipeLexicon: Sendable {
     private let initialPrediction: PrefixPrediction
     private let bigramPredictions: [PrefixPrediction]
 
-    init(_ text: String) {
-        self.init(utf8Data: Data(text.utf8))
+    init(_ text: String, language: KeyboardLanguage = .english) {
+        self.init(utf8Data: Data(text.utf8), language: language)
     }
 
-    init(utf8Data data: Data, predictor: EnglishPredictor? = nil, swipeModel: SwipeModel? = nil) {
+    init(utf8Data data: Data, language: KeyboardLanguage = .english,
+         predictor: EnglishPredictor? = nil, swipeModel: SwipeModel? = nil) {
+        self.language = language
+        let alphabet = language.alphabet
+        self.alphabet = alphabet
+        let alphaCount = alphabet.count
         self.swipeModel = swipeModel
         self.predictor = predictor
+        let isEnglish = language == .english
+
         // Both passes must agree on eligibility. Extend only the completion
         // index for rarer words in the model, leaving swipe priors unchanged.
         func includeCompletion(_ lower: String, rank: Int) -> Bool {
             (rank < 15_000 || (rank < Int(UInt16.max) && predictor?.recognizes(lower) == true))
-                && !Self.excludedCompletions.contains(lower)
+                && (!isEnglish || !Self.excludedCompletions.contains(lower))
         }
-        let bucketCount = 26 * 26
+        let bucketCount = alphaCount * alphaCount
         var bucketCounts = Array(repeating: 0, count: bucketCount)
-        var completionCounts = Array(repeating: 0, count: 26)
-        var typoOffsets = [UInt32](repeating: 0, count: 26 * 26 * 26 + 1)
+        var completionCounts = Array(repeating: 0, count: alphaCount)
+        var typoOffsets = [UInt32](repeating: 0, count: alphaCount * alphaCount * alphaCount + 1)
         var totalEntries = 0
         var totalKeyBytes = 0
         var commonCount = 0
@@ -268,37 +338,29 @@ struct SwipeLexicon: Sendable {
             dedupKeys.reserveCapacity(32)
             forEachLine(in: bytes) { rank, _, slice in
                 guard slice.count <= Int(UInt8.max) else { return }
-                let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
-                if Self.excludedTokens.contains(lowerWord) { return }
+                let rawWord = String(decoding: slice, as: UTF8.self)
+                let lowerWord = language.lowercased(rawWord)
+                if isEnglish && Self.excludedTokens.contains(lowerWord) { return }
                 if rank < 12_000 { commonCount += 1 }
-                if includeCompletion(lowerWord, rank: rank),
-                   let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
-                    completionCounts[Int(firstByte - 97)] += 1
-                    let bare = Self.withoutApostrophes(lowerWord)
-                    if bare.utf8.count > 4 {
-                        for key in Self.typoStartKeys(bare) { typoOffsets[key + 1] += 1 }
-                    }
-                }
-                if rank < 20_000 {
-                    var hasLetter = false
-                    for byte in slice {
-                        let lower = byte | 32
-                        if (97...122).contains(lower) {
-                            hasLetter = true
-                            break
+                let keys = isEnglish ? Self.asciiKeyIndices(slice) : alphabet.keyIndices(for: lowerWord)
+                if includeCompletion(lowerWord, rank: rank), let firstKey = keys.first {
+                    completionCounts[Int(firstKey)] += 1
+                    if keys.count > 4 {
+                        for key in Self.typoStartKeys(keys, alphaCount: alphaCount) {
+                            typoOffsets[key + 1] += 1
                         }
                     }
-                    if hasLetter { prefixRawCount += 1 }
+                }
+                if rank < 20_000 && !keys.isEmpty {
+                    prefixRawCount += 1
                 }
                 dedupKeys.removeAll(keepingCapacity: true)
-                for byte in slice {
-                    let lower = byte | 32
-                    guard (97...122).contains(lower), dedupKeys.last != lower - 97 else { continue }
-                    dedupKeys.append(lower - 97)
+                for k in keys {
+                    if dedupKeys.last != k { dedupKeys.append(k) }
                 }
                 guard dedupKeys.count >= 2, dedupKeys.count <= Int(UInt8.max),
                       let start = dedupKeys.first, let end = dedupKeys.last else { return }
-                bucketCounts[Int(start) * 26 + Int(end)] += 1
+                bucketCounts[Int(start) * alphaCount + Int(end)] += 1
                 totalEntries += 1
                 totalKeyBytes += dedupKeys.count
             }
@@ -308,8 +370,8 @@ struct SwipeLexicon: Sendable {
         for i in 0..<bucketCount { bucketOffsets[i + 1] = bucketOffsets[i] + bucketCounts[i] }
         var bucketWriteCursor = bucketOffsets
 
-        var completionOffsets = Array(repeating: 0, count: 27)
-        for i in 0..<26 { completionOffsets[i + 1] = completionOffsets[i] + completionCounts[i] }
+        var completionOffsets = Array(repeating: 0, count: alphaCount + 1)
+        for i in 0..<alphaCount { completionOffsets[i + 1] = completionOffsets[i] + completionCounts[i] }
         var completionWriteCursor = completionOffsets
 
         let placeholderEntry = CompactEntry(wordOffset: 0, wordLength: 0, keyCount: 0, keyOffset: 0, prior: 0)
@@ -318,15 +380,17 @@ struct SwipeLexicon: Sendable {
         keyBytes.reserveCapacity(totalKeyBytes)
 
         var completionEntries = Array(repeating: CompletionEntry(wordOffset: 0, wordLength: 0, rank: 0, letters: 0),
-                                      count: completionOffsets[26])
+                                      count: completionOffsets[alphaCount])
         var commonWords = [String: Int](minimumCapacity: commonCount)
+        var canonicalForms = [String: String]()
+        var foldedSpellings = [String: [String]]()
 
         var rawPrefixEntries = [PrefixEntry]()
         rawPrefixEntries.reserveCapacity(prefixRawCount)
-        var initialCounts = Array(repeating: 0.0, count: 26)
+        var initialCounts = Array(repeating: 0.0, count: alphaCount)
         var initialTotal = 0.0
-        var bigramCounts = Array(repeating: Array(repeating: 0.0, count: 26), count: 26)
-        var bigramTotals = Array(repeating: 0.0, count: 26)
+        var bigramCounts = Array(repeating: Array(repeating: 0.0, count: alphaCount), count: alphaCount)
+        var bigramTotals = Array(repeating: 0.0, count: alphaCount)
 
         for i in 1..<typoOffsets.count { typoOffsets[i] += typoOffsets[i - 1] }
         var typoWriteCursor = typoOffsets
@@ -335,79 +399,90 @@ struct SwipeLexicon: Sendable {
         // Pass 2: populate compact flat tables directly.
         data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
-            var cleanBytes = [UInt8]()
-            cleanBytes.reserveCapacity(32)
             var dedupKeys = [UInt8]()
             dedupKeys.reserveCapacity(32)
             forEachLine(in: bytes) { rank, lineStart, slice in
                 guard slice.count <= Int(UInt8.max) else { return }
-                let lowerWord = String(decoding: slice, as: UTF8.self).lowercased()
-                if Self.excludedTokens.contains(lowerWord) { return }
+                let rawWord = String(decoding: slice, as: UTF8.self)
+                let lowerWord = language.lowercased(rawWord)
+                if isEnglish && Self.excludedTokens.contains(lowerWord) { return }
                 if rank < 12_000 { commonWords[lowerWord] = rank }
-                if includeCompletion(lowerWord, rank: rank),
-                   let firstByte = lowerWord.utf8.first, (97...122).contains(firstByte) {
-                    let letterIdx = Int(firstByte - 97)
+                if !isEnglish {
+                    if rawWord != lowerWord {
+                        canonicalForms[lowerWord] = rawWord
+                    }
+                    if rank < 20_000 {
+                        let folded = alphabet.fold(lowerWord)
+                        if folded != lowerWord && !folded.isEmpty {
+                            var list = foldedSpellings[folded] ?? []
+                            if list.count < 4 && !list.contains(rawWord) {
+                                list.append(rawWord)
+                                foldedSpellings[folded] = list
+                            }
+                        }
+                    }
+                }
+                let keys = isEnglish ? Self.asciiKeyIndices(slice) : alphabet.keyIndices(for: lowerWord)
+                if includeCompletion(lowerWord, rank: rank), let firstKey = keys.first {
+                    let letterIdx = Int(firstKey)
                     let dst = completionWriteCursor[letterIdx]
+                    let mask = isEnglish ? Self.asciiLetterMask(lowerWord) : alphabet.letterMask(lowerWord)
                     completionEntries[dst] = CompletionEntry(wordOffset: UInt32(lineStart),
                                                              wordLength: UInt8(slice.count),
                                                              rank: UInt16(rank),
-                                                             letters: Self.letterMask(lowerWord))
+                                                             letters: mask)
                     completionWriteCursor[letterIdx] = dst + 1
-                    let bare = Self.withoutApostrophes(lowerWord)
-                    if bare.utf8.count > 4 {
-                        for key in Self.typoStartKeys(bare) {
-                            // A posting can span multiple initial letters.
-                            // All eligible ranks fit in UInt16.
+                    if keys.count > 4 {
+                        for key in Self.typoStartKeys(keys, alphaCount: alphaCount) {
                             typoStarts[Int(typoWriteCursor[key])] = UInt16(dst)
                             typoWriteCursor[key] += 1
                         }
                     }
                 }
-                if rank < 20_000 {
-                    cleanBytes.removeAll(keepingCapacity: true)
-                    for byte in slice {
-                        let lower = byte | 32
-                        if (97...122).contains(lower) {
-                            cleanBytes.append(lower)
-                        }
-                    }
-                    if !cleanBytes.isEmpty {
-                        let clean = String(decoding: cleanBytes, as: UTF8.self)
-                        let weight = 1.0 / pow(Double(rank + 20), 0.85)
-                        rawPrefixEntries.append(PrefixEntry(word: clean, weight: Float(weight)))
-                        let first = Int(cleanBytes[0] - 97)
-                        initialCounts[first] += weight
-                        initialTotal += weight
-                        if cleanBytes.count >= 2 {
-                            for i in 0..<(cleanBytes.count - 1) {
-                                let a = Int(cleanBytes[i] - 97)
-                                let b = Int(cleanBytes[i + 1] - 97)
-                                bigramCounts[a][b] += weight
-                                bigramTotals[a] += weight
-                            }
+                if rank < 20_000 && !keys.isEmpty {
+                    let cleanKeyString = String(keys.map { alphabet.keys[Int($0)] })
+                    let weight = 1.0 / pow(Double(rank + 20), 0.85)
+                    rawPrefixEntries.append(PrefixEntry(word: cleanKeyString, weight: Float(weight)))
+                    let first = Int(keys[0])
+                    initialCounts[first] += weight
+                    initialTotal += weight
+                    if keys.count >= 2 {
+                        for i in 0..<(keys.count - 1) {
+                            let a = Int(keys[i])
+                            let b = Int(keys[i + 1])
+                            bigramCounts[a][b] += weight
+                            bigramTotals[a] += weight
                         }
                     }
                 }
                 dedupKeys.removeAll(keepingCapacity: true)
-                for byte in slice {
-                    let lower = byte | 32
-                    guard (97...122).contains(lower), dedupKeys.last != lower - 97 else { continue }
-                    dedupKeys.append(lower - 97)
+                for k in keys {
+                    if dedupKeys.last != k { dedupKeys.append(k) }
                 }
                 guard dedupKeys.count >= 2, dedupKeys.count <= Int(UInt8.max),
                       let start = dedupKeys.first, let end = dedupKeys.last else { return }
-                // Keep the slope gentle across everyday words so geometry decides between common
-                // neighbors ("the"/"there", "is"/"its", "people"/"purple"), with a steeper tail
-                // so rare subtitle tokens ("ita", "yiu", "thr") don't beat everyday words.
-                var prior = 0.08 * log(Double(rank + 180) / 180.0)
-                let tailStart = dedupKeys.count <= 3 ? 4_500 : 6_000
-                if rank >= tailStart {
-                    let tail = log(Double(rank) / Double(tailStart))
-                    prior += (dedupKeys.count <= 3 ? 0.42 : 0.18) * tail
+                var prior: Double
+                if isEnglish {
+                    prior = 0.08 * log(Double(rank + 180) / 180.0)
+                    let tailStart = dedupKeys.count <= 3 ? 4_500 : 6_000
+                    if rank >= tailStart {
+                        let tail = log(Double(rank) / Double(tailStart))
+                        prior += (dedupKeys.count <= 3 ? 0.42 : 0.18) * tail
+                    }
+                } else {
+                    // Non-English vocabularies include many rare inflected forms; a steeper
+                    // frequency prior and earlier tail ramp keep common words ahead of obscure
+                    // neighbors when fast swipes cut sharp corners.
+                    prior = 0.13 * log(Double(rank + 150) / 150.0)
+                    let tailStart = dedupKeys.count <= 3 ? 2_500 : 3_000
+                    if rank >= tailStart {
+                        let tail = log(Double(rank) / Double(tailStart))
+                        prior += (dedupKeys.count <= 3 ? 0.52 : 0.32) * tail
+                    }
                 }
                 let keyOffset = UInt32(keyBytes.count)
                 keyBytes.append(contentsOf: dedupKeys)
-                let bucket = Int(start) * 26 + Int(end)
+                let bucket = Int(start) * alphaCount + Int(end)
                 let dst = bucketWriteCursor[bucket]
                 entries[dst] = CompactEntry(wordOffset: UInt32(lineStart),
                                             wordLength: UInt8(slice.count),
@@ -442,6 +517,8 @@ struct SwipeLexicon: Sendable {
         self.bucketOffsets = bucketOffsets
         self.keyBytes = keyBytes
         self.commonWords = commonWords
+        self.canonicalForms = canonicalForms
+        self.foldedSpellings = foldedSpellings
         self.completionEntries = completionEntries
         self.completionOffsets = completionOffsets
         self.typoOffsets = typoOffsets
@@ -451,31 +528,62 @@ struct SwipeLexicon: Sendable {
         if initialTotal > 0 {
             initialPrediction = PrefixPrediction(
                 letterProbabilities: initialCounts.map { $0 / initialTotal },
-                endOfWordProbability: 0
+                endOfWordProbability: 0,
+                alphabet: alphabet
             )
         } else {
-            initialPrediction = PrefixPrediction(letterProbabilities: Array(repeating: 0, count: 26), endOfWordProbability: 0)
+            initialPrediction = PrefixPrediction(
+                letterProbabilities: Array(repeating: 0, count: alphaCount),
+                endOfWordProbability: 0,
+                alphabet: alphabet
+            )
         }
-        bigramPredictions = (0..<26).map { i in
+        bigramPredictions = (0..<alphaCount).map { i in
             let total = bigramTotals[i]
             if total > 0 {
-                return PrefixPrediction(letterProbabilities: bigramCounts[i].map { $0 / total }, endOfWordProbability: 0)
+                return PrefixPrediction(
+                    letterProbabilities: bigramCounts[i].map { $0 / total },
+                    endOfWordProbability: 0,
+                    alphabet: alphabet
+                )
             }
-            return PrefixPrediction(letterProbabilities: Array(repeating: 0, count: 26), endOfWordProbability: 0)
+            return PrefixPrediction(
+                letterProbabilities: Array(repeating: 0, count: alphaCount),
+                endOfWordProbability: 0,
+                alphabet: alphabet
+            )
         }
     }
 
-    /// Predicts next-letter and end-of-word probabilities for the lowercase ASCII prefix being typed.
-    func nextKeyPrediction(for prefix: String) -> PrefixPrediction {
-        var cleanBytes = [UInt8]()
-        cleanBytes.reserveCapacity(prefix.utf8.count)
-        for byte in prefix.utf8 {
+    private static func asciiKeyIndices(_ slice: UnsafeBufferPointer<UInt8>) -> [UInt8] {
+        var result = [UInt8]()
+        result.reserveCapacity(slice.count)
+        for byte in slice {
             let lower = byte | 32
-            if (97...122).contains(lower) { cleanBytes.append(lower) }
+            if (97...122).contains(lower) {
+                result.append(lower - 97)
+            }
         }
-        guard !cleanBytes.isEmpty else { return initialPrediction }
-        let clean = String(decoding: cleanBytes, as: UTF8.self)
-        let prefixLength = cleanBytes.count
+        return result
+    }
+
+    private static func asciiLetterMask(_ word: String) -> UInt64 {
+        var seen: UInt64 = 0, repeats: UInt64 = 0
+        for byte in word.utf8 {
+            guard (97...122).contains(byte) else { return 0 }
+            let bit = UInt64(1) << (byte - 97)
+            repeats |= seen & bit
+            seen |= bit
+        }
+        return seen | (repeats << 32)
+    }
+
+    /// Predicts next-letter and end-of-word probabilities for the prefix being typed.
+    func nextKeyPrediction(for prefix: String) -> PrefixPrediction {
+        let keys = alphabet.keyIndices(for: prefix)
+        guard !keys.isEmpty else { return initialPrediction }
+        let clean = String(keys.map { alphabet.keys[Int($0)] })
+        let prefixLength = clean.count
 
         // Binary search for the first word >= clean.
         var lo = 0
@@ -489,22 +597,22 @@ struct SwipeLexicon: Sendable {
             }
         }
 
-        var counts = Array(repeating: 0.0, count: 26)
+        let alphaCount = alphabetCount
+        var counts = Array(repeating: 0.0, count: alphaCount)
         var endWeight = 0.0
         var total = 0.0
         var index = lo
         while index < prefixEntries.count {
             let entry = prefixEntries[index]
-            let utf8 = entry.word.utf8
             guard entry.word.hasPrefix(clean) else { break }
             let weight = Double(entry.weight)
             total += weight
-            if utf8.count == prefixLength {
+            if entry.word.count == prefixLength {
                 endWeight += weight
             } else {
-                let nextByte = utf8[utf8.index(utf8.startIndex, offsetBy: prefixLength)]
-                if (97...122).contains(nextByte) {
-                    counts[Int(nextByte - 97)] += weight
+                let nextIdx = entry.word.index(entry.word.startIndex, offsetBy: prefixLength)
+                if let keyIdx = alphabet.keyIndex(for: entry.word[nextIdx]) {
+                    counts[keyIdx] += weight
                 }
             }
             index += 1
@@ -513,12 +621,13 @@ struct SwipeLexicon: Sendable {
         if total > 0 {
             return PrefixPrediction(
                 letterProbabilities: counts.map { $0 / total },
-                endOfWordProbability: endWeight / total
+                endOfWordProbability: endWeight / total,
+                alphabet: alphabet
             )
         }
-        // Prefix not found (likely already contains a typo): fall back to English character bigrams.
-        if let last = cleanBytes.last {
-            return bigramPredictions[Int(last - 97)]
+        // Prefix not found (likely already contains a typo): fall back to character bigrams.
+        if let last = keys.last {
+            return bigramPredictions[Int(last)]
         }
         return initialPrediction
     }
@@ -530,57 +639,41 @@ struct SwipeLexicon: Sendable {
         let base = nextKeyPrediction(for: prefix)
         guard let context, contextModel.isLoaded, context.hasNeighborWords else { return base }
 
-        let normalized = prefix.replacingOccurrences(of: "’", with: "'")
-        var lookupBytes = [UInt8]()
-        lookupBytes.reserveCapacity(normalized.utf8.count)
-        var letterCount = 0
-        for byte in normalized.utf8 {
-            if byte == 39 { // '\''
-                lookupBytes.append(byte)
-            } else {
-                let lower = byte | 32
-                if (97...122).contains(lower) {
-                    lookupBytes.append(lower)
-                    letterCount += 1
-                }
-            }
-        }
+        let alphaCount = alphabetCount
+        let normalized = language.lowercased(prefix.replacingOccurrences(of: "’", with: "'"))
+        let keys = alphabet.keyIndices(for: normalized)
 
-        var contextCounts = Array(repeating: 0.0, count: 26)
+        var contextCounts = Array(repeating: 0.0, count: alphaCount)
         var contextTotal = 0.0
 
-        if letterCount == 0 {
+        if keys.isEmpty {
             let predictions = contextModel.nextWordPredictions(in: context, limit: 12)
             for (rank, word) in predictions.enumerated() {
-                let firstByte = word.utf8.first.map { $0 | 32 } ?? 0
-                guard (97...122).contains(firstByte) else { continue }
+                guard let firstChar = word.first, let keyIdx = alphabet.keyIndex(for: firstChar) else { continue }
                 let weight = 1.0 / Double(rank + 1)
-                contextCounts[Int(firstByte - 97)] += weight
+                contextCounts[keyIdx] += weight
                 contextTotal += weight
             }
             guard contextTotal > 0 else { return base }
-            let blended = (0..<26).map { i in
+            let blended = (0..<alphaCount).map { i in
                 0.55 * base.letterProbabilities[i] + 0.45 * (contextCounts[i] / contextTotal)
             }
-            return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: base.endOfWordProbability)
+            return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: base.endOfWordProbability, alphabet: alphabet)
         }
 
-        let lookup = String(decoding: lookupBytes, as: UTF8.self)
-        let prefixLength = lookupBytes.count
+        let lookup = normalized
+        let prefixCount = lookup.count
         let matches = contextModel.prefixPredictions(for: lookup, in: context, limit: 10)
         for item in matches {
-            let lower = Self.lexicalKey(item.word)
-            let utf8 = lower.utf8
-            guard utf8.count > prefixLength else { continue }
-            var idx = utf8.index(utf8.startIndex, offsetBy: prefixLength)
-            while idx < utf8.endIndex && utf8[idx] == 39 {
-                idx = utf8.index(after: idx)
+            let lower = language == .english ? Self.lexicalKey(item.word) : language.lowercased(item.word)
+            guard lower.count > prefixCount else { continue }
+            var idx = lower.index(lower.startIndex, offsetBy: prefixCount)
+            while idx < lower.endIndex && lower[idx] == "'" {
+                idx = lower.index(after: idx)
             }
-            guard idx < utf8.endIndex else { continue }
-            let nextByte = utf8[idx]
-            guard (97...122).contains(nextByte) else { continue }
+            guard idx < lower.endIndex, let keyIdx = alphabet.keyIndex(for: lower[idx]) else { continue }
             let weight = exp(min(item.fit, 10.0) * 0.45)
-            contextCounts[Int(nextByte - 97)] += weight
+            contextCounts[keyIdx] += weight
             contextTotal += weight
         }
 
@@ -597,17 +690,18 @@ struct SwipeLexicon: Sendable {
                 let scale = remainingMass / baseLetterSum
                 return PrefixPrediction(
                     letterProbabilities: base.letterProbabilities.map { $0 * scale },
-                    endOfWordProbability: endProb
+                    endOfWordProbability: endProb,
+                    alphabet: alphabet
                 )
             }
-            return PrefixPrediction(letterProbabilities: base.letterProbabilities, endOfWordProbability: endProb)
+            return PrefixPrediction(letterProbabilities: base.letterProbabilities, endOfWordProbability: endProb, alphabet: alphabet)
         }
-        let blended = (0..<26).map { i -> Double in
+        let blended = (0..<alphaCount).map { i -> Double in
             let baseNorm = baseLetterSum > 0 ? base.letterProbabilities[i] / baseLetterSum : 0
             let contextNorm = contextCounts[i] / contextTotal
             return remainingMass * (0.50 * baseNorm + 0.50 * contextNorm)
         }
-        return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb)
+        return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb, alphabet: alphabet)
     }
 
     // Most display spellings differ only in case. For the remainder
@@ -627,6 +721,13 @@ struct SwipeLexicon: Sendable {
         return canonicalCompletions[lower] ?? lower
     }
 
+    func displayWord(for lower: String) -> String {
+        if language == .english {
+            return Self.displayWord(lower)
+        }
+        return canonicalForms[lower] ?? lower
+    }
+
     static func isExcludedCompletion(_ word: String) -> Bool {
         let lower = word.lowercased()
         return excludedTokens.contains(lower) || excludedCompletions.contains(lower)
@@ -640,23 +741,43 @@ struct SwipeLexicon: Sendable {
     // Reuse it for uncommon exact spellings and longer prefixes without
     // building another dictionary in the keyboard extension.
     private func matchingEntries(_ lower: String, exact: Bool) -> [CompactEntry] {
-        let bytes = Array(lower.utf8)
-        guard bytes.count >= (exact ? 2 : 4), let first = bytes.first, let last = bytes.last,
-              bytes.allSatisfy({ (97...122).contains($0) }) else { return [] }
-        let firstBucket = Int(first - 97) * 26
-        let bucket = firstBucket + Int(last - 97)
+        let keys = alphabet.keyIndices(for: lower)
+        guard keys.count >= (exact ? 2 : 4), let first = keys.first, let last = keys.last else { return [] }
+        let alphaCount = alphabetCount
+        let firstBucket = Int(first) * alphaCount
+        let bucket = firstBucket + Int(last)
         let start = bucketOffsets[exact ? bucket : firstBucket]
-        let end = bucketOffsets[exact ? bucket + 1 : firstBucket + 26]
+        let end = bucketOffsets[exact ? bucket + 1 : firstBucket + alphaCount]
         var matches = [CompactEntry]()
-        utf8Data.withUnsafeBytes { raw in
-            let words = raw.bindMemory(to: UInt8.self)
-            search: for i in start..<end {
-                let entry = entries[i]
-                guard exact ? entry.wordLength == bytes.count : entry.wordLength > bytes.count else { continue }
-                let offset = Int(entry.wordOffset)
-                for j in bytes.indices where (words[offset + j] | 32) != bytes[j] { continue search }
-                matches.append(entry)
-                if exact { break }
+        if language == .english {
+            let bytes = Array(lower.utf8)
+            utf8Data.withUnsafeBytes { raw in
+                let words = raw.bindMemory(to: UInt8.self)
+                search: for i in start..<end {
+                    let entry = entries[i]
+                    guard exact ? entry.wordLength == bytes.count : entry.wordLength > bytes.count else { continue }
+                    let offset = Int(entry.wordOffset)
+                    for j in bytes.indices where (words[offset + j] | 32) != bytes[j] { continue search }
+                    matches.append(entry)
+                    if exact { break }
+                }
+            }
+            return matches
+        }
+        let foldedTarget = alphabet.fold(lower)
+        for i in start..<end {
+            let entry = entries[i]
+            let raw = word(atOffset: entry.wordOffset, length: entry.wordLength)
+            let candLower = language.lowercased(raw)
+            if exact {
+                if candLower == lower {
+                    matches.append(entry)
+                    break
+                }
+            } else {
+                if candLower.count > lower.count && (candLower.hasPrefix(lower) || alphabet.fold(candLower).hasPrefix(foldedTarget)) {
+                    matches.append(entry)
+                }
             }
         }
         return matches
@@ -668,73 +789,100 @@ struct SwipeLexicon: Sendable {
     }
 
     func longerSpellings(for prefix: String) -> [String] {
-        // Byte offset is frequency order in English.txt.
+        // Byte offset is frequency order in the vocabulary file.
         let ordered = matchingEntries(prefix, exact: false).sorted { $0.wordOffset < $1.wordOffset }
         return ordered.prefix(6).compactMap {
-            let lower = word(atOffset: $0.wordOffset, length: $0.wordLength).lowercased()
-            return Self.isExcludedCompletion(lower) ? nil : Self.displayWord(lower)
+            let raw = word(atOffset: $0.wordOffset, length: $0.wordLength)
+            let lower = language.lowercased(raw)
+            if language == .english {
+                return Self.isExcludedCompletion(lower) ? nil : Self.displayWord(lower)
+            }
+            return canonicalForms[lower] ?? raw
         }
-    }
-
-    // Two bits per letter encode presence and repetition. One edit can
-    // add or remove at most one bit in each direction. The mask only
-    // rules words out. The caller still verifies the actual spelling.
-    private static func letterMask(_ word: String) -> UInt64 {
-        var seen: UInt64 = 0, repeats: UInt64 = 0
-        for byte in word.utf8 {
-            guard (97...122).contains(byte) else { return 0 }
-            let bit = UInt64(1) << (byte - 97)
-            repeats |= seen & bit
-            seen |= bit
-        }
-        return seen | (repeats << 26)
     }
 
     func forEachSimilarSpelling(to typed: String, visit: (String) -> Void) {
-        let mask = Self.letterMask(typed)
+        let mask = language == .english ? Self.asciiLetterMask(typed) : alphabet.letterMask(typed)
         guard mask != 0 else { return }
-        let n = typed.utf8.count
+        let n = typed.count
         for entry in completionEntries where entry.rank < 12_000 && entry.letters != 0 {
-            let length = Int(entry.wordLength)
-            guard length >= 5, abs(length - n) <= 2,
-                  (entry.letters & ~mask).nonzeroBitCount <= min(2, 2 + length - n),
-                  (mask & ~entry.letters).nonzeroBitCount <= min(2, 2 + n - length) else { continue }
-            visit(word(atOffset: entry.wordOffset, length: entry.wordLength).lowercased())
+            if language == .english {
+                let length = Int(entry.wordLength)
+                guard length >= 5, abs(length - n) <= 2,
+                      (entry.letters & ~mask).nonzeroBitCount <= min(2, 2 + length - n),
+                      (mask & ~entry.letters).nonzeroBitCount <= min(2, 2 + n - length) else { continue }
+                visit(word(atOffset: entry.wordOffset, length: entry.wordLength).lowercased())
+            } else {
+                // Quick bitmask pre-filter before decoding UTF-8 string.
+                guard (entry.letters & ~mask).nonzeroBitCount <= 2,
+                      (mask & ~entry.letters).nonzeroBitCount <= 2 else { continue }
+                let decoded = language.lowercased(word(atOffset: entry.wordOffset, length: entry.wordLength))
+                let length = decoded.count
+                guard length >= 5, abs(length - n) <= 2,
+                      (entry.letters & ~mask).nonzeroBitCount <= min(2, 2 + length - n),
+                      (mask & ~entry.letters).nonzeroBitCount <= min(2, 2 + n - length) else { continue }
+                visit(decoded)
+            }
         }
     }
 
-    /// Every spelling with one letter near each tap. `costs` holds 26 values
+    /// Every spelling with one letter near each tap. `costs` holds `alphabetCount` values
     /// per tap. Apostrophes don't use a tap. The first/last-letter index rules
     /// out most of the vocabulary before any spelling is read.
     func forEachSpelling(nearTaps costs: [Float], limit: Float,
                          visit: (_ word: String, _ rank: Int, _ cost: Double) -> Void) {
-        let count = costs.count / 26
+        let alphaCount = alphabetCount
+        let count = costs.count / alphaCount
         guard count > 1 else { return }
-        utf8Data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            costs.withUnsafeBufferPointer { costs in
-                for first in 0..<26 where costs[first] <= limit {
-                    for last in 0..<26 where costs[first] + costs[(count - 1) * 26 + last] <= limit {
-                        search: for index in bucketOffsets[first * 26 + last]..<bucketOffsets[first * 26 + last + 1] {
-                            let entry = entries[index]
-                            let length = Int(entry.wordLength)
-                            guard length == count || length == count + 1 else { continue }
-                            var total: Float = 0
-                            var tap = 0
-                            for position in 0..<length {
-                                let byte = bytes[Int(entry.wordOffset) + position]
-                                if byte == 39 { continue }
-                                let letter = Int(byte | 32) - 97
-                                guard tap < count, (0..<26).contains(letter) else { continue search }
-                                total += costs[tap * 26 + letter]
-                                guard total <= limit else { continue search }
-                                tap += 1
+        if language == .english {
+            utf8Data.withUnsafeBytes { raw in
+                let bytes = raw.bindMemory(to: UInt8.self)
+                costs.withUnsafeBufferPointer { costs in
+                    for first in 0..<alphaCount where costs[first] <= limit {
+                        for last in 0..<alphaCount where costs[first] + costs[(count - 1) * alphaCount + last] <= limit {
+                            search: for index in bucketOffsets[first * alphaCount + last]..<bucketOffsets[first * alphaCount + last + 1] {
+                                let entry = entries[index]
+                                let length = Int(entry.wordLength)
+                                guard length == count || length == count + 1 else { continue }
+                                var total: Float = 0
+                                var tap = 0
+                                for position in 0..<length {
+                                    let byte = bytes[Int(entry.wordOffset) + position]
+                                    if byte == 39 { continue }
+                                    let letter = Int(byte | 32) - 97
+                                    guard tap < count, (0..<alphaCount).contains(letter) else { continue search }
+                                    total += costs[tap * alphaCount + letter]
+                                    guard total <= limit else { continue search }
+                                    tap += 1
+                                }
+                                guard tap == count else { continue }
+                                let word = word(atOffset: entry.wordOffset, length: entry.wordLength).lowercased()
+                                visit(word, commonWords[word] ?? max(12_000, Int(entry.wordOffset) / 8), Double(total))
                             }
-                            guard tap == count else { continue }
-                            let word = word(atOffset: entry.wordOffset, length: entry.wordLength).lowercased()
-                            // Byte offset follows frequency. Lines average eight bytes.
-                            visit(word, commonWords[word] ?? max(12_000, Int(entry.wordOffset) / 8), Double(total))
                         }
+                    }
+                }
+            }
+            return
+        }
+
+        // Generalized Unicode path for the other 9 languages.
+        costs.withUnsafeBufferPointer { costs in
+            for first in 0..<alphaCount where costs[first] <= limit {
+                for last in 0..<alphaCount where costs[first] + costs[(count - 1) * alphaCount + last] <= limit {
+                    search: for index in bucketOffsets[first * alphaCount + last]..<bucketOffsets[first * alphaCount + last + 1] {
+                        let entry = entries[index]
+                        guard Int(entry.keyCount) <= count else { continue }
+                        let rawWord = word(atOffset: entry.wordOffset, length: entry.wordLength)
+                        let lower = language.lowercased(rawWord)
+                        let keys = alphabet.keyIndices(for: lower)
+                        guard keys.count == count else { continue }
+                        var total: Float = 0
+                        for tap in 0..<count {
+                            total += costs[tap * alphaCount + Int(keys[tap])]
+                            if total > limit { continue search }
+                        }
+                        visit(lower, commonWords[lower] ?? max(12_000, Int(entry.wordOffset) / 10), Double(total))
                     }
                 }
             }
@@ -743,15 +891,16 @@ struct SwipeLexicon: Sendable {
 
     // One slip anywhere in the first four letters preserves at least
     // three in order. A dropped tap can also leave just those three.
-    private static func typoStartKeys(_ bare: String) -> [Int] {
-        let bytes = Array(bare.utf8.prefix(4))
-        guard bytes.count >= 3, bytes.allSatisfy({ (97...122).contains($0) }) else { return [] }
-        func key(_ i: Int, _ j: Int, _ k: Int) -> Int {
-            (Int(bytes[i] - 97) * 26 + Int(bytes[j] - 97)) * 26 + Int(bytes[k] - 97)
+    private static func typoStartKeys(_ keys: [UInt8], alphaCount: Int) -> [Int] {
+        guard keys.count >= 3 else { return [] }
+        let k0 = Int(keys[0]), k1 = Int(keys[1]), k2 = Int(keys[2])
+        func encode(_ a: Int, _ b: Int, _ c: Int) -> Int {
+            (a * alphaCount + b) * alphaCount + c
         }
-        var result = [key(0, 1, 2)]
-        if bytes.count == 4 {
-            for other in [key(0, 1, 3), key(0, 2, 3), key(1, 2, 3)] where !result.contains(other) {
+        var result = [encode(k0, k1, k2)]
+        if keys.count >= 4 {
+            let k3 = Int(keys[3])
+            for other in [encode(k0, k1, k3), encode(k0, k2, k3), encode(k1, k2, k3)] where !result.contains(other) {
                 result.append(other)
             }
         }
@@ -765,8 +914,10 @@ struct SwipeLexicon: Sendable {
     func typoCompletions(for typed: String, limit: Int,
                          cost: (String) -> Double?) -> [(word: String, cost: Double)] {
         guard limit > 0 else { return [] }
+        let keys = alphabet.keyIndices(for: typed)
+        guard keys.count >= 3 else { return [] }
         var offsets = Set<UInt16>()
-        for key in Self.typoStartKeys(typed) {
+        for key in Self.typoStartKeys(keys, alphaCount: alphabetCount) {
             offsets.formUnion(postings(for: key))
         }
         var results = [(word: String, cost: Double)]()
@@ -776,9 +927,10 @@ struct SwipeLexicon: Sendable {
         for item in candidates {
             if item.rank >= 15_000 && predictor == nil { break }
             let rawWord = word(atOffset: item.wordOffset, length: item.wordLength)
-            let lower = rawWord.lowercased()
-            guard let value = cost(Self.withoutApostrophes(lower)) else { continue }
-            let display = Self.canonicalCompletions[lower] ?? rawWord
+            let lower = language.lowercased(rawWord)
+            let probe = language == .english ? Self.withoutApostrophes(lower) : alphabet.fold(Self.withoutApostrophes(lower))
+            guard let value = cost(probe) else { continue }
+            let display = language == .english ? (Self.canonicalCompletions[lower] ?? rawWord) : (canonicalForms[lower] ?? rawWord)
             results.append((display, value))
             if results.count == limit { break }
         }
@@ -786,39 +938,58 @@ struct SwipeLexicon: Sendable {
     }
 
     func completions(forPrefix prefix: String, limit: Int = 5) -> [(word: String, rank: Int)] {
-        guard limit > 0, let firstByte = prefix.utf8.first, (97...122).contains(firstByte) else { return [] }
-        let prefixBytes = Array(prefix.utf8)
-        let prefixLen = prefixBytes.count
-        let letterIdx = Int(firstByte - 97)
+        guard limit > 0, let firstChar = prefix.first, let letterIdx = alphabet.keyIndex(for: firstChar) else { return [] }
         let start = completionOffsets[letterIdx]
         let end = completionOffsets[letterIdx + 1]
         var result = [(word: String, rank: Int)]()
         result.reserveCapacity(limit)
-        utf8Data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-            let totalBytes = raw.count
-            for idx in start..<end {
-                let item = completionEntries[idx]
-                if item.rank >= 15_000 && (prefixLen < 4 || predictor == nil) { break }
-                let wordLen = Int(item.wordLength)
-                guard wordLen > prefixLen else { continue }
-                let wordStart = Int(item.wordOffset)
-                guard wordStart + wordLen <= totalBytes else { continue }
-                var matched = true
-                for i in 0..<prefixLen {
-                    let wb = base[wordStart + i]
-                    let lowerW = (65...90).contains(wb) ? (wb | 32) : wb
-                    if lowerW != prefixBytes[i] {
-                        matched = false
-                        break
+        if language == .english {
+            let prefixBytes = Array(prefix.utf8)
+            let prefixLen = prefixBytes.count
+            utf8Data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                let totalBytes = raw.count
+                for idx in start..<end {
+                    let item = completionEntries[idx]
+                    if item.rank >= 15_000 && (prefixLen < 4 || predictor == nil) { break }
+                    let wordLen = Int(item.wordLength)
+                    guard wordLen > prefixLen else { continue }
+                    let wordStart = Int(item.wordOffset)
+                    guard wordStart + wordLen <= totalBytes else { continue }
+                    var matched = true
+                    for i in 0..<prefixLen {
+                        let wb = base[wordStart + i]
+                        let lowerW = (65...90).contains(wb) ? (wb | 32) : wb
+                        if lowerW != prefixBytes[i] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        let rawWord = String(decoding: UnsafeBufferPointer(start: base.advanced(by: wordStart), count: wordLen), as: UTF8.self)
+                        let display = Self.canonicalCompletions[rawWord.lowercased()] ?? rawWord
+                        result.append((display, Int(item.rank)))
+                        if result.count >= limit { break }
                     }
                 }
-                if matched {
-                    let rawWord = String(decoding: UnsafeBufferPointer(start: base.advanced(by: wordStart), count: wordLen), as: UTF8.self)
-                    let display = Self.canonicalCompletions[rawWord.lowercased()] ?? rawWord
-                    result.append((display, Int(item.rank)))
-                    if result.count >= limit { break }
-                }
+            }
+            return result
+        }
+
+        // Generalized diacritic-tolerant prefix matching for all other languages.
+        let lowerPrefix = language.lowercased(prefix)
+        let foldedPrefix = alphabet.fold(lowerPrefix)
+        let prefixCount = lowerPrefix.count
+        for idx in start..<end {
+            let item = completionEntries[idx]
+            if item.rank >= 15_000 && (prefixCount < 4 || predictor == nil) { break }
+            let rawWord = word(atOffset: item.wordOffset, length: item.wordLength)
+            let lowerWord = language.lowercased(rawWord)
+            guard lowerWord.count > prefixCount else { continue }
+            if lowerWord.hasPrefix(lowerPrefix) || alphabet.fold(lowerWord).hasPrefix(foldedPrefix) {
+                let display = canonicalForms[lowerWord] ?? rawWord
+                result.append((display, Int(item.rank)))
+                if result.count >= limit { break }
             }
         }
         return result
@@ -839,40 +1010,83 @@ struct SwipeDecoder: Sendable {
         }
     }
 
+    let language: KeyboardLanguage
+    let alphabet: KeyboardAlphabet
     private let pitch: CGSize
     private let gapStart, gapEnd: Double
     private let topRowY, bottomRowY: Double
-    private var centers = Array(repeating: [Point](), count: 26)
+    private let modelOriginX: Double
+    private var centers: [[Point]]
 
-    init(keys: [(String, CGRect)]) {
+    init(keys: [(String, CGRect)], language: KeyboardLanguage = .english) {
+        self.language = language
+        let alphabet = language.alphabet
+        self.alphabet = alphabet
         pitch = keys.first?.1.size ?? CGSize(width: 1, height: 1)
-        // The two G centers delimit the thumb groups. Collapsing the empty split gap
-        // keeps cross-gap swipes close to standard QWERTY proportions.
-        let g = keys.filter { $0.0 == "g" }.map { $0.1.midX }
-        gapStart = g.min() ?? 0
-        gapEnd = g.max() ?? 0
+
+        // Find any duplicated center keys (e.g. G/V on 10-col split, or center keys on 11-col split)
+        // to measure and collapse the empty split gap consistently across every language.
+        var xsByLetter = [String: [Double]]()
+        for (letter, frame) in keys {
+            xsByLetter[letter, default: []].append(Double(frame.midX))
+        }
+        var foundGapStart = 0.0
+        var foundGapEnd = 0.0
+        if let gs = xsByLetter["g"], gs.count >= 2 {
+            foundGapStart = gs.min() ?? 0
+            foundGapEnd = gs.max() ?? 0
+        } else {
+            // Find the widest duplicated key pair (for Cyrillic, Arabic, etc.)
+            var widest = 0.0
+            for xs in xsByLetter.values where xs.count >= 2 {
+                if let lo = xs.min(), let hi = xs.max(), hi - lo > widest {
+                    widest = hi - lo
+                    foundGapStart = lo
+                    foundGapEnd = hi
+                }
+            }
+        }
+        gapStart = foundGapStart
+        gapEnd = foundGapEnd
+
         let ys = keys.map { Double($0.1.midY) }
         topRowY = ys.min() ?? 0
         bottomRowY = ys.max() ?? 0
+
+        // Compute left edge of the full column grid for generalized modelPoint mapping.
+        // Layouts whose widest row is inset (e.g. Greek 9/9/7 on a 10-column grid) must
+        // subtract that row inset so continuous strokes align with the trained key centers.
+        let minX = keys.map { Double($0.1.minX) }.min() ?? 0
+        let minInset = language.letterRows.map { Double(language.columnCount - $0.count) / 2.0 }.min() ?? 0
+        modelOriginX = minX - minInset * Double(pitch.width)
+
+        var mappedCenters = Array(repeating: [Point](), count: alphabet.count)
         for (letter, frame) in keys {
-            guard let byte = letter.utf8.first, (97...122).contains(byte) else { continue }
-            let center = normalize(CGPoint(x: frame.midX, y: frame.midY))
-            centers[Int(byte - 97)].append(center)
+            guard let first = letter.first, let idx = alphabet.keyIndex(for: first) else { continue }
+            let center = Self.normalizePoint(
+                CGPoint(x: frame.midX, y: frame.midY),
+                pitch: pitch, gapStart: gapStart, gapEnd: gapEnd,
+                topRowY: topRowY, bottomRowY: bottomRowY
+            )
+            mappedCenters[idx].append(center)
         }
+        self.centers = mappedCenters
     }
 
-    private func normalize(_ p: CGPoint) -> Point {
+    private static func normalizePoint(_ p: CGPoint, pitch: CGSize,
+                                       gapStart: Double, gapEnd: Double,
+                                       topRowY: Double, bottomRowY: Double) -> Point {
         let span = gapEnd - gapStart
-        // Keep a small offset between duplicated left/right G and V while collapsing
-        // the wide split gap so cross-gap turns match standard QWERTY geometry.
+        // Keep a small offset between duplicated left/right center keys while collapsing
+        // the wide split gap so cross-gap turns match standard layout geometry.
         let compressed = max(0, span - 0.35 * pitch.width)
-        let progress = min(1, max(0, (p.x - gapStart) / max(span, 1)))
+        let progress = min(1, max(0, (Double(p.x) - gapStart) / max(span, 1)))
         let rawY = Double(p.y)
         // Continuous vertical compression avoids abrupt discontinuities when a finger
         // crosses the top number-row band or mildly overshoots below the bottom row.
         let adjustedY: Double
-        let topBand = 1.35 * pitch.height
-        let bottomBand = 1.0 * pitch.height
+        let topBand = 1.35 * Double(pitch.height)
+        let bottomBand = 1.0 * Double(pitch.height)
         if rawY < topRowY {
             let up = topRowY - rawY
             if up <= topBand {
@@ -890,17 +1104,27 @@ struct SwipeDecoder: Sendable {
         } else {
             adjustedY = rawY
         }
-        return Point(x: (p.x - compressed * progress) / pitch.width, y: adjustedY / pitch.height)
+        return Point(x: (Double(p.x) - compressed * progress) / Double(pitch.width), y: adjustedY / Double(pitch.height))
     }
 
-    // The learned model uses ten columns and three rows. Map the two
-    // copies of G and V to the same column. The template scorer still
-    // considers each physical route and allows overshoots on both edges.
+    private func normalize(_ p: CGPoint) -> Point {
+        Self.normalizePoint(p, pitch: pitch, gapStart: gapStart, gapEnd: gapEnd,
+                            topRowY: topRowY, bottomRowY: bottomRowY)
+    }
+
+    // The learned model uses `cols` columns (10 or 11) and three rows. Map duplicated
+    // center keys to the same column. The template scorer still considers each physical route.
     private func modelPoint(_ p: CGPoint) -> CGPoint {
-        let gap = min(max(0, p.x - gapStart), gapEnd - gapStart)
-        let x = (p.x - gapStart - gap) / pitch.width + 5
-        let y = (p.y - topRowY) / pitch.height + 0.5
-        return CGPoint(x: min(10, max(0, x)), y: min(3, max(0, y)))
+        let cols = Double(language.columnCount)
+        let y = (Double(p.y) - topRowY) / Double(pitch.height) + 0.5
+        if gapEnd > gapStart {
+            let gap = min(max(0, Double(p.x) - gapStart), gapEnd - gapStart)
+            let mid = cols / 2.0
+            let x = (Double(p.x) - gapStart - gap) / Double(pitch.width) + mid
+            return CGPoint(x: min(cols, max(0, x)), y: min(3, max(0, y)))
+        }
+        let x = (Double(p.x) - modelOriginX) / Double(pitch.width)
+        return CGPoint(x: min(cols, max(0, x)), y: min(3, max(0, y)))
     }
 
     private func nearby(_ p: Point, radiusSq: Double = 2.4, limit: Int = 6) -> [Int] {
@@ -1048,6 +1272,7 @@ struct SwipeDecoder: Sendable {
         var score: Double
         let geometry: Double
         let error: Double
+        let lastKeyOverride: UInt8?
     }
 
     func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared,
@@ -1055,6 +1280,7 @@ struct SwipeDecoder: Sendable {
                     context: SurroundingContext? = nil,
                     contextModel: ContextLanguageModel = .shared) -> [String] {
         guard let first = input.first, let last = input.last else { return [] }
+        let alphaCount = lexicon.alphabetCount
         let origin = normalize(first), end = normalize(last)
         var trace = [origin]
         var length = 0.0
@@ -1069,10 +1295,12 @@ struct SwipeDecoder: Sendable {
             if dispSq > maxDisplacementSq { maxDisplacementSq = dispSq }
         }
         guard trace.count > 1, length > 0.30 else { return [] }
+        let isEnglish = lexicon.language == .english
+        let isSplit = gapEnd > gapStart
         // Reject same-key back-and-forth jitter regardless of cumulative length;
-        // real start==end words (e.g. "pop", "dad", "did") travel away to a neighbor key.
+        // real start==end words (e.g. "pop", "dad", "did", Persian "کمک") travel away to a neighbor key.
         let sameKey = closestKey(origin) == closestKey(end)
-        if sameKey && maxDisplacementSq < 0.52 { return [] }
+        if sameKey && maxDisplacementSq < (isEnglish ? 0.52 : 0.42) { return [] }
         if !sameKey && maxDisplacementSq < 0.11 { return [] }
 
         let starts = nearby(origin)
@@ -1115,22 +1343,26 @@ struct SwipeDecoder: Sendable {
         var dtwCurr = Array(repeating: Double.infinity, count: sampleCount)
 
         let useContext = context != nil && contextModel.isLoaded
-        let gesture = lexicon.swipeModel?.predict(input.map(modelPoint), split: gapEnd > gapStart)
+        let gesture: SwipeModel.Prediction?
+        if let model = lexicon.swipeModel, model.keyCount == alphaCount {
+            gesture = model.predict(input.map(modelPoint), split: gapEnd > gapStart)
+        } else {
+            gesture = nil
+        }
         // A longer lift-off flick can put the last key beyond both
         // endpoint searches. Admit at most one more bucket per start.
-        if let likely = gesture?.likelyEnd, !ends.contains(likely) { ends.append(likely) }
-        let poolLimit = (useContext || gesture != nil) ? 14 : 3
-        // Shortlist by letter presence before doing the ordered alignment.
-        // With no gesture model we can still use the old exact context bound.
+        if let likely = gesture?.likelyEnd, likely < alphaCount, !ends.contains(likely) { ends.append(likely) }
+        let poolLimit = (useContext || gesture != nil) ? (isEnglish ? 14 : 22) : 3
         let margin: Double
         if gesture != nil {
-            margin = 2
+            margin = isEnglish ? 2.0 : 3.2
         } else if let context, useContext {
             let bounds = contextModel.swipeCostBounds(in: context)
             margin = bounds.maxBonus + bounds.maxPenalty + 0.01
         } else {
             margin = 0
         }
+        let roughScale = isEnglish ? 0.14 : (isSplit ? 0.22 : 0.28)
         var best = [Candidate]()
         best.reserveCapacity(poolLimit + 1)
         var ideal = [Point]()
@@ -1143,18 +1375,15 @@ struct SwipeDecoder: Sendable {
         let lexiconEntries = lexicon.entries
         let lexiconKeyBytes = lexicon.keyBytes
 
-        func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String) {
-            // Use unordered letter evidence only to find a shortlist. The
-            // geometric acceptance threshold also applies with a model.
-            let rough = 0.14 * (gesture?.roughCost(count: keyCount, keyAt: keyAt) ?? 0)
-            var bestScore = 3.05
+        func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String,
+                            endOverrideCode: Int? = nil) {
+            let rough = roughScale * (gesture?.roughCost(count: keyCount, keyAt: keyAt) ?? 0)
+            var bestScore = isEnglish ? 3.05 : 3.45
             if best.count == poolLimit { bestScore = min(bestScore, best[poolLimit - 1].score - rough) }
             if best.count >= 3 {
                 bestScore = min(bestScore, best[2].score + margin - rough)
             }
             guard prior < bestScore else { return }
-            // For repeated G and V, compare both routes. Bound the
-            // search even for unusual words with many repetitions.
             var variants = 1
             var variant = 0
             var matches = false
@@ -1163,13 +1392,15 @@ struct SwipeDecoder: Sendable {
                 var bit = 1
                 var distance = 0.0, miss = 0.0
                 for keyIdx in 0..<keyCount {
-                    let code = keyAt(keyIdx)
-                    let locations = centers[Int(code)]
+                    let rawCode = Int(keyAt(keyIdx))
+                    let code = (keyIdx == keyCount - 1 ? (endOverrideCode ?? rawCode) : rawCode)
+                    guard code < centers.count else { break }
+                    let locations = centers[code]
                     guard !locations.isEmpty else { break }
                     let side = locations.count > 1 && variant & bit != 0 ? 1 : 0
                     let point = locations[side]
                     if !ideal.isEmpty && ideal.count < keyCount - 1 {
-                        miss += misses[Int(code)][side]
+                        miss += misses[code][side]
                     }
                     if locations.count > 1 { bit <<= 1 }
                     if let previous = ideal.last {
@@ -1187,7 +1418,6 @@ struct SwipeDecoder: Sendable {
                 let missTerm = keyCount > 2 ? 1.10 * miss / Double(interiorCount) : 0.0
 
                 let mismatch = abs(distance - length) / max(distance, length)
-                // Corner-cutting shortens strokes; penalize traces noticeably longer than the template.
                 let excessLength = max(0.0, length - distance - 0.6) / max(distance, length)
                 let baseFull = prior + missTerm + 0.55 * (startError + endError)
                     + 0.65 * mismatch * mismatch + 1.15 * excessLength
@@ -1231,8 +1461,10 @@ struct SwipeDecoder: Sendable {
             if matches {
                 let candidateWord = word()
                 let candidate = Candidate(word: candidateWord, score: bestScore + rough,
-                                          geometry: bestScore, error: bestScore - prior)
-                if let existing = best.firstIndex(where: { $0.word.lowercased() == candidateWord.lowercased() }) {
+                                          geometry: bestScore, error: bestScore - prior,
+                                          lastKeyOverride: endOverrideCode.map(UInt8.init))
+                let lowerCandidate = lexicon.language.lowercased(candidateWord)
+                if let existing = best.firstIndex(where: { lexicon.language.lowercased($0.word) == lowerCandidate }) {
                     if candidate.score < best[existing].score {
                         best[existing] = candidate
                     }
@@ -1244,9 +1476,9 @@ struct SwipeDecoder: Sendable {
             }
         }
 
-        for start in starts {
-            for finish in ends {
-                let bucketIndex = start * 26 + finish
+        for start in starts where start < alphaCount {
+            for finish in ends where finish < alphaCount {
+                let bucketIndex = start * alphaCount + finish
                 let baseStart = lexicon.bucketOffsets[bucketIndex]
                 let baseEnd = lexicon.bucketOffsets[bucketIndex + 1]
                 for idx in baseStart..<baseEnd {
@@ -1269,31 +1501,68 @@ struct SwipeDecoder: Sendable {
                 }
             }
         }
+        // Hebrew final-letter fallback: if a user ends a swipe on a regular letter (מ, נ, כ, פ, צ)
+        // where almost no Hebrew words end, also score words ending in its final form (ם, ן, ך, ף, ץ)
+        // with a soft penalty so swiping "שלום" toward מ still rescues the intended word.
+        if lexicon.language == .hebrew {
+            let pairs: [(Character, Character)] = [("מ", "ם"), ("נ", "ן"), ("כ", "ך"), ("פ", "ף"), ("צ", "ץ")]
+            for (regChar, finChar) in pairs {
+                guard let regIdx = alphabet.keyIndex(for: regChar),
+                      let finIdx = alphabet.keyIndex(for: finChar),
+                      ends.contains(regIdx), !ends.contains(finIdx) else { continue }
+                for start in starts where start < alphaCount {
+                    let bucketIndex = start * alphaCount + finIdx
+                    let baseStart = lexicon.bucketOffsets[bucketIndex]
+                    let baseEnd = lexicon.bucketOffsets[bucketIndex + 1]
+                    for idx in baseStart..<baseEnd {
+                        let entry = lexiconEntries[idx]
+                        let keyStart = Int(entry.keyOffset)
+                        scoreCandidate(
+                            prior: Double(entry.prior) + 0.50,
+                            keyCount: Int(entry.keyCount),
+                            keyAt: { offset in
+                                let code = lexiconKeyBytes[keyStart + offset]
+                                return offset == Int(entry.keyCount) - 1 ? UInt8(regIdx) : code
+                            },
+                            word: { lexicon.word(atOffset: entry.wordOffset, length: entry.wordLength) },
+                            endOverrideCode: regIdx
+                        )
+                    }
+                }
+            }
+        }
         // Apply the same cutoff to early entries as to later ones.
         if gesture != nil, best.count > 3 {
             let cutoff = best[2].score + margin
             best.removeAll { $0.score > cutoff }
         }
-        return rerank(best, gesture: gesture, lexicon: lexicon,
+        return rerank(best, gesture: gesture, lexicon: lexicon, isSplit: isSplit,
                       context: useContext ? context : nil, contextModel: contextModel)
     }
 
     private func rerank(_ pool: [Candidate], gesture: SwipeModel.Prediction?, lexicon: SwipeLexicon,
-                        context: SurroundingContext?, contextModel: ContextLanguageModel) -> [String] {
+                        isSplit: Bool, context: SurroundingContext?, contextModel: ContextLanguageModel) -> [String] {
         guard pool.count > 1 else { return pool.map(\.word) }
+        let isEnglish = lexicon.language == .english
         // A deliberate stroke through the key centers is stronger evidence
         // than inferred turns. Fade in the learned scores as the best fit
         // gets worse. Exclude word frequency when measuring that fit.
         let close = 0.10
         let weight = gesture == nil ? 0 : min(1, pool.reduce(close) { min($0, $1.error) } / close)
+        let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 1.5 : 2.4)
+        let gestureWeight = isEnglish ? 0.14 : (isSplit ? 0.28 : 0.36)
         var ranked = pool
         for i in ranked.indices {
             let item = pool[i]
             let contextCost = context.map { contextModel.swipeCostAdjustment(for: item.word, in: $0) } ?? 0
-            var score = item.geometry + (gesture == nil ? 1 : 1.5) * contextCost
+            var score = item.geometry + contextWeight * contextCost
             if let gesture {
                 score -= 0.5 * max(0, 1 - item.error / close)
-                score += 0.14 * weight * gesture.cost(for: item.word)
+                score += gestureWeight * weight * gesture.cost(
+                    for: item.word,
+                    alphabet: lexicon.alphabet,
+                    lastKeyOverride: item.lastKeyOverride
+                )
             }
             ranked[i].score = score
         }
@@ -1304,15 +1573,17 @@ struct SwipeDecoder: Sendable {
         ranked.sort(by: order)
 
         // Only run the word predictor when it could change the winner.
-        // Leave two-sided edits to the phrase model.
-        let scale = 0.08 * weight
+        // Leave two-sided edits to the phrase model. For non-English languages, keep
+        // a floor on the predictor weight so clean same-path diacritic/tonal ties still
+        // get contextual disambiguation.
+        let scale = isEnglish ? (0.08 * weight) : max(0.16, 0.20 * weight)
         if ranked[1].score - ranked[0].score < 9 * scale,
            let context, !context.afterClauseBreak, context.next1 == nil,
            context.previous1 != nil || context.atSentenceStart, let predictor = lexicon.predictor {
             let history = [context.previous2, context.previous1].compactMap { $0 }
             let prediction = predictor.predict(history: history)
             for i in ranked.indices {
-                let word = ranked[i].word.lowercased()
+                let word = lexicon.language.lowercased(ranked[i].word)
                 if let evidence = prediction.logProbabilities(for: word) {
                     ranked[i].score -= scale * min(9, max(0, 12 + evidence.context))
                 }

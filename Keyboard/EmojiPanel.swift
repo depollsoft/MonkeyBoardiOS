@@ -17,7 +17,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     private let preferences: KeyboardPreferences
     private let recent = RecentEmoji()
-    private let catalog = EmojiCatalog.shared
+    private let catalog: EmojiCatalog
     private let back = UIButton(type: .system)
     private let search = UIButton(type: .system)
     private let clear = UIButton(type: .system)
@@ -34,13 +34,14 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     private var variants: [String]?
     private var glyphs = [String]()
     private(set) var searching = false
-    var typingState: TypingState { query?.state ?? TypingState() }
+    var typingState: TypingState { query?.state ?? TypingState(language: preferences.activeLanguage) }
     private var layoutSize: CGSize = .zero
     private var previousOffset: CGPoint = .zero
     private var appearance: KeyboardAppearance = .defaultAdaptive
 
     init(preferences: KeyboardPreferences) {
         self.preferences = preferences
+        self.catalog = EmojiCatalog.shared(for: preferences.activeLanguage)
         super.init(frame: .zero)
         back.setTitle("ABC", for: .normal)
         back.titleLabel?.font = .preferredFont(forTextStyle: .headline)
@@ -52,7 +53,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         search.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.onFeedback?()
-            if self.query == nil { self.query = EmojiQuery() }
+            if self.query == nil { self.query = EmojiQuery(language: self.preferences.activeLanguage) }
             self.editing = true
             self.refresh()
         }, for: .touchUpInside)
@@ -404,11 +405,15 @@ private final class EmojiCell: UICollectionViewCell {
 
 /// Text and typing modes for the picker never touch the host document.
 private struct EmojiQuery {
-    private(set) var state = TypingState()
+    private(set) var state: TypingState
     private(set) var before = ""
     private var after = ""
     private var swipeLength = 0
     var text: String { before + after }
+
+    init(language: KeyboardLanguage = .english) {
+        self.state = TypingState(language: language)
+    }
 
     mutating func clear() {
         before = ""
@@ -432,7 +437,8 @@ private struct EmojiQuery {
 
     mutating func insertSwipe(_ words: [String]) -> Bool {
         guard let swipe = SwipeInsertion(words: words, before: before, after: after,
-                                         shift: state.shift, selected: false) else { return false }
+                                         shift: state.shift, selected: false,
+                                         language: state.language) else { return false }
         let inserted = insert(swipe.text)
         // A decoded swipe at the limit is handled. Don't fall back to a tap
         // or replace the undo length of the last successful swipe.

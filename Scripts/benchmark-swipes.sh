@@ -18,6 +18,10 @@ trap cleanup EXIT
 
 flags=(-O -swift-version 6)
 sources=(SwipeDecoder.swift EnglishPredictor.swift ContextModel.swift)
+if [[ -z "$revision" && -f "$root/Keyboard/KeyboardLanguage.swift" ]] ||
+    { [[ -n "$revision" ]] && git -C "$root" cat-file -e "$revision:Keyboard/KeyboardLanguage.swift" 2>/dev/null; }; then
+    sources+=(KeyboardLanguage.swift)
+fi
 resources=(English.txt ContextModel.bin EnglishPredictor.bin)
 if [[ -z "$revision" && -f "$root/Keyboard/SwipeModel.swift" ]] ||
     { [[ -n "$revision" ]] && git -C "$root" cat-file -e "$revision:Keyboard/SwipeModel.swift" 2>/dev/null; }; then

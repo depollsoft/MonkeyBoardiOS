@@ -8147,6 +8147,47 @@ final class SwipeEditingTests: XCTestCase {
         }
     }
 
+    func testSpacingAndCorrectionRulesFollowTheLanguage() {
+        // A swipe joins an apostrophe where words use one to join, and spaces off closing marks.
+        for (text, language) in [("l'", KeyboardLanguage.french), ("dell’", .italian), ("İstanbul'", .turkish), ("«", .french),
+                                 ("Er sagt „", .german), ("Hola ¿", .spanish)] {
+            XCTAssertFalse(SwipeInsertion.needsSpace(after: text, in: language), text)
+        }
+        for (text, language) in [("كيف؟", KeyboardLanguage.arabic), ("سلام،", .persian), ("«Привет»", .russian),
+                                 ("„Hallo“", .german), ("Πάμε;", .greek)] {
+            XCTAssertTrue(SwipeInsertion.needsSpace(after: text, in: language), text)
+        }
+
+        for (key, before) in [("؟", "كيف"), ("،", "سلام"), ("»", "«Привет"), ("“", "„Hallo"), ("\u{064E}", "كتب"), ("׳", "ג")] {
+            XCTAssertFalse(Key.text(key).startsNewWord(after: before), before + key)
+        }
+        for (key, before) in [("«", "Привет"), ("„", "Hallo"), ("“", "Hello"), ("¿", "Hola"), ("ж", "Привет")] {
+            XCTAssertTrue(Key.text(key).startsNewWord(after: before), before + key)
+        }
+
+        // Hyphens and quotes can sit inside a word outside English.
+        for mark in ["-", "\""] {
+            XCTAssertEqual(Key.text(mark).wordDelimiter(in: .english), mark)
+            XCTAssertNil(Key.text(mark).wordDelimiter(in: .portuguese))
+            XCTAssertNil(Key.text(mark).wordDelimiter(in: .hebrew))
+        }
+        XCTAssertEqual(Key.text("؟").wordDelimiter(in: .arabic), "؟")
+
+        for (text, language) in [("Πάμε; ", KeyboardLanguage.greek), ("Hola. ¿", .spanish), ("¡", .spanish),
+                                 ("«Привет.» ", .russian), ("„Hallo!“ ", .german)] {
+            XCTAssertTrue(TypingState.startsSentence(after: text, in: language), text)
+        }
+        for (text, language) in [("Hi; ", KeyboardLanguage.english), ("Hola ¿", .spanish), ("«Привет» ", .russian)] {
+            XCTAssertFalse(TypingState.startsSentence(after: text, in: language), text)
+        }
+
+        var arabic = TypingState(language: .arabic)
+        arabic.recordSpace(at: 1)
+        guard case .insert(" ") = arabic.press(.space, before: "كيف؟ ", smartPeriod: true, at: 1.2) else {
+            return XCTFail("A question already ends the sentence")
+        }
+    }
+
     func testSymbolsLayerStaysUntilASymbolIsTyped() throws {
         let host = MockKeyboardHost()
         let keyboard = makeSwipeKeyboard(host)

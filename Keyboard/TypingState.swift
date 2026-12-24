@@ -45,12 +45,17 @@ struct TypingState {
 
     private(set) var layer = Layer.letters
     private(set) var field = FieldLayout.standard
+    var language: KeyboardLanguage = .english
     private(set) var shift = Shift.off
     private var lastShift: TimeInterval?
     private var lastSpace: TimeInterval?
     private var manualShift = false
     /// Space and Return leave the symbols only after one was typed, so "?123, Space, 42" works.
     private var typedSymbol = false
+
+    init(language: KeyboardLanguage = .english) {
+        self.language = language
+    }
 
     /// Starts a field on the layer it asks for.
     mutating func enterField(_ field: FieldLayout) {
@@ -60,6 +65,10 @@ struct TypingState {
     }
 
     mutating func updateCapitalization(before: String?, style: UITextAutocapitalizationType) {
+        guard language.hasCase else {
+            if shift != .locked && !manualShift { shift = .off }
+            return
+        }
         guard shift != .locked, !manualShift else { return }
         switch style {
         case .allCharacters:
@@ -67,23 +76,23 @@ struct TypingState {
         case .words:
             shift = before?.last?.isWhitespace != false ? .once : .off
         case .sentences:
-            shift = Self.startsSentence(after: before ?? "") ? .once : .off
+            shift = Self.startsSentence(after: before ?? "", in: language) ? .once : .off
         default:
             shift = .off
         }
     }
 
     /// Matches the system keyboard, which also keeps lowercase after an ellipsis or "etc."
-    static func startsSentence(after before: String) -> Bool {
+    static func startsSentence(after before: String, in language: KeyboardLanguage = .english) -> Bool {
         let line = before.reversed().prefix { !$0.isNewline }
-        // An opening quote or parenthesis belongs to the word that follows it.
-        let opened = line.drop { "\"'“‘(".contains($0) }
+        // An opening mark belongs to the word that follows it.
+        let opened = line.drop { "\"'“‘(«„¿¡".contains($0) }
         let text = opened.drop(while: \.isWhitespace)
-        guard let last = text.first else { return true }
+        guard !text.isEmpty else { return true }
         guard opened.first?.isWhitespace == true else { return false }
-        let end = "\"'”’".contains(last) ? text.drop { "\"'”’".contains($0) } : text
+        let end = text.drop { "\"'”’“»".contains($0) }
         guard let mark = end.first else { return true }
-        if "!?".contains(mark) { return true }
+        if "!?؟".contains(mark) || (language == .greek && mark == ";") { return true }
         guard mark == "." else { return false }
         let word = String(end.dropFirst().prefix { !$0.isWhitespace }.reversed()).lowercased()
         let bare = word.drop { !$0.isLetter && !$0.isNumber }
@@ -94,7 +103,7 @@ struct TypingState {
     private static let doubleSpaceWindow: TimeInterval = 1.2
 
     private static func canEndSentence(_ character: Character) -> Bool {
-        !character.isWhitespace && !".,?!:;…-–—".contains(character)
+        !character.isWhitespace && !".,?!:;…-–—،؛؟".contains(character)
     }
 
     // Written without the final period. Titles such as "Mr." are left out because a name follows.
@@ -154,7 +163,12 @@ struct TypingState {
             finishWord()
             return .insert("\n")
         case .text(let value):
-            let inserted = shift == .off || !key.isLetter ? value : value.uppercased()
+            let inserted: String
+            if shift == .off || !key.isLetter(in: language) || !language.hasCase {
+                inserted = value
+            } else {
+                inserted = language.uppercased(value)
+            }
             if shift == .once { shift = .off }
             recordSymbol()
             // An apostrophe is usually the middle of a word.

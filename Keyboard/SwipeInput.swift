@@ -75,27 +75,33 @@ struct SwipeInsertion {
     /// Once the word is deleted, another Delete can still take back a correction the swipe made.
     var correction: WordCorrection?
 
-    static func needsSpace(after text: String?) -> Bool {
+    static func needsSpace(after text: String?, in language: KeyboardLanguage = .english) -> Bool {
         guard let text, let last = text.last else { return false }
-        if last.isLetter || last.isNumber || ".,?!;:…)]}&”".contains(last) { return true }
-        // A quote mark closes when it follows a word and opens after a space.
-        guard "\"'’".contains(last), let previous = text.dropLast().last else { return false }
+        if last.isLetter || last.isNumber || ".,?!;:…)]}&”،؛؟".contains(last) { return true }
+        // A quote mark closes when it follows a word and opens after a space. Outside English an
+        // apostrophe joins what follows, as in "l'homme" or "İstanbul'da".
+        let quotes = language == .english ? "\"'’“»" : "\"“»"
+        guard quotes.contains(last), let previous = text.dropLast().last else { return false }
         return !previous.isWhitespace && !"([{".contains(previous)
     }
 
     init?(words: [String], before: String?, after: String?, shift: TypingState.Shift, selected: Bool,
-          joinsWords: Bool = false) {
+          joinsWords: Bool = false, language: KeyboardLanguage = .english) {
         guard !words.isEmpty else { return nil }
         let previous = before ?? ""
-        leading = !selected && !joinsWords && Self.needsSpace(after: previous) ? " " : ""
+        leading = !selected && !joinsWords && Self.needsSpace(after: previous, in: language) ? " " : ""
         addsSpaceAfter = !selected && !joinsWords && after?.first.map { $0.isLetter || $0.isNumber } == true
         prior = String(previous.suffix(20))
         following = String(((addsSpaceAfter ? " " : "") + (after ?? "")).prefix(20))
         choices = words.map { word in
+            guard language.hasCase else { return word }
             switch shift {
-            case .locked: word.uppercased()
-            case .once: word.dropFirst().contains(where: \.isUppercase) ? word : word.prefix(1).uppercased() + word.dropFirst()
-            case .off: word
+            case .locked:
+                return language.uppercased(word)
+            case .once:
+                return word.dropFirst().contains(where: \.isUppercase) ? word : language.capitalizedFirst(word)
+            case .off:
+                return word
             }
         }
     }
