@@ -138,11 +138,12 @@ final class PhraseLearning {
 
     /// Each contribution belongs to its terminating delimiter. Revisit
     /// punctuation when the next tap might turn it into part of an address.
-    func edit(_ input: Input = Input(), deleting count: Int = 0, inserting text: String) {
+    func edit(_ input: Input = Input(), deleting count: Int = 0, inserting text: String,
+              language: KeyboardLanguage = .english) {
         guard enabled, count <= input.length else { return }
         let retained = String(input.suffix.dropLast(count))
         let updated = retained + text
-        let punctuation = retained.last.map { ".,!?;:…".contains($0) } == true
+        let punctuation = retained.last.map { ".,!?;:…،؛؟".contains($0) } == true
         let offset = retained.count - (punctuation ? 1 : 0)
         let start = input.length - count - retained.count
         var changed = false
@@ -152,7 +153,7 @@ final class PhraseLearning {
         }
         // If the left edge clipped a word, skip it until the next space.
         let skip = start == 0 ? 0 : updated.prefix(while: { !$0.isWhitespace }).count
-        for (index, phrase) in Self.phrases(in: String(updated.dropFirst(skip)), after: max(0, offset - skip)) {
+        for (index, phrase) in Self.phrases(in: String(updated.dropFirst(skip)), after: max(0, offset - skip), language: language) {
             let entry = Contribution(offset: start + skip + index, phrase: phrase)
             state.record(phrase, fingerprint: entry.fingerprint)
             input.contributions.append(entry)
@@ -170,8 +171,8 @@ final class PhraseLearning {
         }
     }
 
-    private static func phrases(in text: String, after offset: Int) -> [(Int, String)] {
-        let delimiters = " .,!?;:…\n"
+    private static func phrases(in text: String, after offset: Int, language: KeyboardLanguage = .english) -> [(Int, String)] {
+        let delimiters = " .,!?;:…،؛؟\n"
         guard offset < text.count, text.dropFirst(offset).contains(where: delimiters.contains) else { return [] }
         var result = [(Int, String)]()
         var words = [String]()
@@ -184,10 +185,10 @@ final class PhraseLearning {
                 token.append(ch == "’" ? "'" : ch)
                 continue
             }
-            let word = token.lowercased()
+            let word = language.lowercased(token)
             token = ""
             if (1...24).contains(word.count), word.first?.isLetter == true, word.last?.isLetter == true,
-               word.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }),
+               word.allSatisfy({ $0.isLetter || $0 == "'" }),
                !SwipeLexicon.isExcludedCompletion(word) {
                 words.append(word)
                 if index >= offset {
@@ -205,7 +206,7 @@ final class PhraseLearning {
 
     func suggestions(for context: WordContext) -> [String] {
         guard enabled, context.atEnd, context.timeSuggestions.isEmpty else { return [] }
-        let prefix = context.prefix.lowercased().replacingOccurrences(of: "’", with: "'")
+        let prefix = context.language.lowercased(context.prefix).replacingOccurrences(of: "’", with: "'")
         let history = context.history
         let pair = history.count >= 2 ? history.suffix(2).joined(separator: " ") + " " : nil
         let last = history.last.map { $0 + " " }

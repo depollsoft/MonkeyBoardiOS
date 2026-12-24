@@ -20,6 +20,7 @@ final class DictationPanel: UIView {
 
     private(set) var mode: DictationCleanupMode
     private(set) var preset: PromptContextPreset = .auto
+    private(set) var language: KeyboardLanguage
     private var previewRegister: PromptRegister = .text
     private var isEditingSelection = false
     private var showingPresetPicker = false
@@ -61,8 +62,9 @@ final class DictationPanel: UIView {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let primaryButton = UIButton(type: .system)
 
-    init(mode: DictationCleanupMode, hasProAccess: Bool = true) {
+    init(mode: DictationCleanupMode, hasProAccess: Bool = true, language: KeyboardLanguage = .english) {
         self.mode = hasProAccess ? mode : .verbatim
+        self.language = language
         super.init(frame: .zero)
         accessibilityIdentifier = "dictation.panel"
         accessibilityViewIsModal = true
@@ -449,10 +451,11 @@ final class DictationPanel: UIView {
     }
 
     private func listeningStatusText() -> String {
+        let suffix = language == .english ? "" : " · \(language.nativeName)"
         if mode == .prompt {
-            return isEditingSelection ? "Editing selection" : "Listening for prompt"
+            return (isEditingSelection ? "Editing selection" : "Listening for prompt") + suffix
         }
-        return "Listening on device"
+        return "Listening on device" + suffix
     }
 
     private func refreshModeDependentCopy() {

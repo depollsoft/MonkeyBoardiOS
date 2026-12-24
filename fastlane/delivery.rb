@@ -116,7 +116,8 @@ module Delivery
   end
 
   def self.manual_export_plist(profiles, match_type: 'appstore')
-    method = EXPORT_OPTIONS_METHODS.fetch(self.match_type(match_type))
+    resolved_type = self.match_type(match_type)
+    method = EXPORT_OPTIONS_METHODS.fetch(resolved_type)
     IDENTIFIERS.each_key do |identifier|
       raise "Match returned no profile for #{identifier}" if profiles[identifier].to_s.empty?
     end
@@ -124,6 +125,12 @@ module Delivery
     profile_entries = IDENTIFIERS.keys.map do |identifier|
       "        <key>#{CGI.escapeHTML(identifier)}</key>\n        <string>#{CGI.escapeHTML(profiles.fetch(identifier))}</string>"
     end.join("\n")
+
+    embed_odr = if resolved_type == 'adhoc'
+                  "\n    <key>embedOnDemandResourcesAssetPacksInBundle</key>\n    <true/>"
+                else
+                  ''
+                end
 
     <<~PLIST
       <?xml version="1.0" encoding="UTF-8"?>
@@ -139,7 +146,7 @@ module Delivery
           <key>teamID</key>
           <string>#{CGI.escapeHTML(TEAM_ID)}</string>
           <key>manageAppVersionAndBuildNumber</key>
-          <false/>
+          <false/>#{embed_odr}
           <key>provisioningProfiles</key>
           <dict>
       #{profile_entries}

@@ -90,6 +90,7 @@ expect_error('simulate manual export failure') do
     manual_plist_path = export_args[export_args.index('-exportOptionsPlist') + 1]
     contents = File.read(manual_plist_path)
     assert(contents.include?('<string>release-testing</string>'), 'Manual adhoc plist missing release-testing method')
+    assert(contents.include?('<key>embedOnDemandResourcesAssetPacksInBundle</key>'), 'Manual adhoc plist missing ODR embedding key')
     assert(contents.include?(adhoc_profiles[Delivery::APP]), 'Manual plist missing host profile')
     assert(contents.include?(adhoc_profiles[Delivery::KEYBOARD]), 'Manual plist missing keyboard profile')
     if RUBY_PLATFORM.include?('darwin')
@@ -398,6 +399,13 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
     words = File.read(File.join(Delivery::ROOT, 'Keyboard/English.txt'))
     File.write(File.join(app, 'English.txt'), words)
     File.write(File.join(ext, 'English.txt'), words)
+    %w[es fr de pt it ru ar tr id vi nl pl fa uk sv he el cs ro].each do |lang|
+      pack_dir = File.join(archive, "Products/OnDemandResources/xyz.depollsoft.monkeykeyboard.lang-#{lang}.assetpack")
+      FileUtils.mkdir_p(pack_dir)
+      %W[Words_#{lang}.txt ContextModel_#{lang}.bin Predictor_#{lang}.bin SwipeModel_#{lang}.bin Emoji_#{lang}.txt].each do |res|
+        File.write(File.join(pack_dir, res), 'ok')
+      end
+    end
     privacy = File.read(File.join(Delivery::ROOT, 'Keyboard/PrivacyInfo.xcprivacy'))
     File.write(File.join(app, 'PrivacyInfo.xcprivacy'), privacy)
     File.write(File.join(ext, 'PrivacyInfo.xcprivacy'), privacy)
@@ -427,6 +435,14 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
           "CFBundleVersion": "100",
           "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
       }, fmt=plistlib.FMT_BINARY))
+      odr_tags = {
+          f"lang-{lang}": {"NSAssetPacks": [f"xyz.depollsoft.monkeykeyboard.lang-{lang}.assetpack"]}
+          for lang in ["es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id",
+                       "vi", "nl", "pl", "fa", "uk", "sv", "he", "el", "cs", "ro"]
+      }
+      (app / "OnDemandResources.plist").write_bytes(plistlib.dumps({
+          "NSBundleResourceRequestTags": odr_tags
+      }, fmt=plistlib.FMT_XML))
       (dsym / "Info.plist").write_bytes(plistlib.dumps({
           "CFBundleIdentifier": "com.apple.xcode.dsym.xyz.depollsoft.monkeykeyboard",
           "CFBundleVersion": "100",
@@ -442,6 +458,32 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
     verify_out, verify_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
     assert(verify_status.success?, "verify-archive.py failed after stamping #{app_name}: #{verify_out}")
     assert(verify_out.include?('(179765999)'), "verify-archive.py did not see stamped build number: #{verify_out}")
+
+    # Verify dangling/wrong NSAssetPacks references are rejected even when all files exist in other packs.
+    break_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      odr_plist = Path(sys.argv[1]) / f"Products/Applications/{sys.argv[2]}.app/OnDemandResources.plist"
+      data = plistlib.loads(odr_plist.read_bytes())
+      original = data["NSBundleResourceRequestTags"]["lang-es"]["NSAssetPacks"]
+      data["NSBundleResourceRequestTags"]["lang-es"]["NSAssetPacks"] = ["xyz.depollsoft.monkeykeyboard.missing.assetpack"]
+      odr_plist.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_XML))
+    PY
+    restore_script = <<~PY
+      import plistlib, sys
+      from pathlib import Path
+      odr_plist = Path(sys.argv[1]) / f"Products/Applications/{sys.argv[2]}.app/OnDemandResources.plist"
+      data = plistlib.loads(odr_plist.read_bytes())
+      data["NSBundleResourceRequestTags"]["lang-es"]["NSAssetPacks"] = ["xyz.depollsoft.monkeykeyboard.lang-es.assetpack"]
+      odr_plist.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_XML))
+    PY
+    _, break_status = Open3.capture2e('python3', '-c', break_script, archive, app_name)
+    assert(break_status.success?, 'Failed to mutate ODR manifest for broken-reference test')
+    broken_out, broken_status = Open3.capture2e('python3', File.join(Delivery::ROOT, 'Scripts/verify-archive.py'), archive)
+    assert(!broken_status.success?, 'verify-archive.py must reject dangling NSAssetPacks references')
+    assert(broken_out.include?('missing asset pack'), "Unexpected error for dangling pack ref: #{broken_out}")
+    _, restore_status = Open3.capture2e('python3', '-c', restore_script, archive, app_name)
+    assert(restore_status.success?, 'Failed to restore ODR manifest')
 
     check_script = <<~PY
       import plistlib, sys

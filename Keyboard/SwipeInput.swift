@@ -61,18 +61,22 @@ struct SwipeInsertion {
     var text: String { leading + choices[index] }
 
     init?(words: [String], before: String?, after: String?, shift: TypingState.Shift, selected: Bool,
-          joinsWords: Bool = false) {
+          joinsWords: Bool = false, language: KeyboardLanguage = .english) {
         guard !words.isEmpty else { return nil }
         let previous = before ?? ""
-        let needsSpace = previous.last.map { $0.isLetter || $0.isNumber || ".,?!;:…)]".contains($0) } ?? false
+        let needsSpace = previous.last.map { $0.isLetter || $0.isNumber || ".,?!;:…)]،؛؟".contains($0) } ?? false
         leading = !selected && !joinsWords && needsSpace ? " " : ""
         prior = String(previous.suffix(20))
         following = String((after ?? "").prefix(20))
         choices = words.map { word in
+            guard language.hasCase else { return word }
             switch shift {
-            case .locked: word.uppercased()
-            case .once: word.dropFirst().contains(where: \.isUppercase) ? word : word.prefix(1).uppercased() + word.dropFirst()
-            case .off: word
+            case .locked:
+                return language.uppercased(word)
+            case .once:
+                return word.dropFirst().contains(where: \.isUppercase) ? word : language.capitalizedFirst(word)
+            case .off:
+                return word
             }
         }
     }
