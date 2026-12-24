@@ -919,6 +919,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard !isHidden, isUserInteractionEnabled, alpha >= 0.01, self.point(inside: point, with: event) else {
             return nil
         }
+        // A layer change waits for the next layout pass, so other keys lifting at that moment still
+        // count. A touch landing before that pass needs the new keys, or the pass removes its key.
+        if let lastLayout, lastLayout.layer != gridState.layer { layoutIfNeeded() }
         let direct = super.hitTest(point, with: event)
         guard gridVisible else { return direct }
         if let direct, direct !== self, !(direct is KeyButton) {
@@ -2473,9 +2476,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if state.layer != previous.layer {
             clearTapTrace()
             setNeedsLayout()
-            // Show the new keys now. A fast tap can land before the next layout pass, on a key
-            // that pass would remove along with the tap.
-            layoutIfNeeded()
         } else if state.shift != previous.shift {
             refreshKeys()
         }
@@ -2621,10 +2621,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             state.recordSymbol()
         }
         sync(cursorMoved: true)
-        if state.layer != layer {
-            setNeedsLayout()
-            layoutIfNeeded()
-        }
+        if state.layer != layer { setNeedsLayout() }
         if delimiter == " " {
             autoSpaceContext = inserted
             state.recordSpace(at: ProcessInfo.processInfo.systemUptime)

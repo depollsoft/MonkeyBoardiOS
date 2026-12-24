@@ -7918,6 +7918,7 @@ final class SwipeEditingTests: XCTestCase {
     }
 
     private func swipe(_ word: String, in keyboard: KeyboardView) throws {
+        keyboard.layoutIfNeeded()
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
         var points = [CGPoint]()
         for letter in word {
@@ -8191,12 +8192,13 @@ final class SwipeEditingTests: XCTestCase {
     func testSymbolsLayerStaysUntilASymbolIsTyped() throws {
         let host = MockKeyboardHost()
         let keyboard = makeSwipeKeyboard(host)
+        // A touch that lands before the next layout pass has to find the new keys.
         func showsLetters() -> Bool {
-            keyboard.subviews.contains { ($0 as? KeyButton)?.key == .text("q") }
+            _ = keyboard.hitTest(CGPoint(x: keyboard.bounds.midX, y: keyboard.bounds.midY), with: nil)
+            return keyboard.subviews.contains { ($0 as? KeyButton)?.key == .text("q") }
         }
         host.beforeCursor = "Room"
         keyboard.sync(cursorMoved: true)
-        // The new keys are up as soon as the layer key lifts, so an immediate tap can't be lost.
         let symbols = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .symbols })
         symbols.onPress?(.symbols, nil)
         XCTAssertFalse(showsLetters())
@@ -8215,12 +8217,60 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Now I- ")
         XCTAssertTrue(showsLetters())
 
-        // Space can correct a word and leave the symbols at once. The letters are up right away.
+        // Space can correct a word and leave the symbols at once.
         host.beforeCursor = "Now i"
         keyboard.sync(cursorMoved: true)
         try press(.symbols, .text("4"), .backspace, .space, in: keyboard)
         XCTAssertEqual(host.beforeCursor, "Now I ")
         XCTAssertTrue(showsLetters())
+    }
+
+    func testKeysLiftedWithALayerChangeStillCount() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        func liftTogether(_ keys: Key...) throws {
+            keyboard.layoutIfNeeded()
+            let touches = try keys.map { key in
+                let button = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+                let touch = StubTouch(view: keyboard, point: CGPoint(x: button.frame.midX, y: button.frame.midY))
+                return (button, touch)
+            }
+            for (button, touch) in touches { button.touchesBegan([touch], with: nil) }
+            for (button, touch) in touches { button.touchesEnded([touch], with: nil) }
+        }
+        host.beforeCursor = "Hello"
+        keyboard.sync(cursorMoved: true)
+        try liftTogether(.symbols, .space)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+
+        // Space brings the letters back here, first plainly and then along with a correction.
+        try press(.text("4"), in: keyboard)
+        try liftTogether(.space, .text("2"))
+        XCTAssertEqual(host.beforeCursor, "Hello 4 2")
+        host.beforeCursor = "Now i"
+        keyboard.sync(cursorMoved: true)
+        try press(.symbols, .text("4"), .backspace, in: keyboard)
+        try liftTogether(.space, .text("2"))
+        XCTAssertEqual(host.beforeCursor, "Now I 2")
+    }
+
+    func testATouchRightAfterALayerChangeInEmojiSearchFindsTheNewKeys() throws {
+        let keyboard = makeSwipeKeyboard(MockKeyboardHost())
+        let open = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(open.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        let field = try XCTUnwrap(panel.subviews.first { $0.accessibilityIdentifier == "emoji.search" } as? UIButton)
+        field.sendActions(for: .touchUpInside)
+        keyboard.layoutIfNeeded()
+        let q = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("q") })
+        let point = CGPoint(x: q.frame.midX, y: q.frame.midY)
+        for (key, letters) in [(Key.symbols, false), (.text("'"), true)] {
+            let button = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+            button.onPress?(key, nil)
+            let hit = try XCTUnwrap(keyboard.hitTest(point, with: nil) as? KeyButton)
+            XCTAssertEqual(hit.key.isLetter, letters, "\(hit.key)")
+            XCTAssertTrue(hit.superview === keyboard)
+        }
     }
 
     func testLeavingTheLettersEndsShiftAndCapsLock() throws {
