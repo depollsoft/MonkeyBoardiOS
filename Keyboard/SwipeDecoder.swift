@@ -81,23 +81,22 @@ struct SwipeLexicon: Sendable {
                     withExtension: "txt",
                     in: Bundle(for: SwipeResources.self)
                 )
-                let lexicon: SwipeLexicon
                 if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
-                    lexicon = SwipeLexicon(
+                    let lexicon = SwipeLexicon(
                         utf8Data: data,
                         language: language,
                         predictor: EnglishPredictor.load(for: language),
                         swipeModel: SwipeModel.load(for: language)
                     )
-                } else {
-                    if language == .english { assertionFailure("Missing swipe vocabulary") }
-                    lexicon = SwipeLexicon("", language: language)
+                    loaded = lexicon
+                    loadedLanguage = language
+                    activeLanguage = language
+                    restoreToken = nil
+                    return lexicon
                 }
-                loaded = lexicon
-                loadedLanguage = language
-                activeLanguage = language
-                restoreToken = nil
-                return lexicon
+                if language == .english { assertionFailure("Missing swipe vocabulary") }
+                // Do not cache an empty fallback while an on-demand language pack is not yet ready.
+                return SwipeLexicon("", language: language)
             }
         }
 

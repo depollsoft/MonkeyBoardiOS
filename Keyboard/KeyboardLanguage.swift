@@ -260,14 +260,83 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         return bundle
     }
 
-    /// Locates a bundled or On-Demand Resource file in the caller's bundle or the containing host app bundle.
+    private final class EmbeddedODRCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var indices: [URL: [String: URL]] = [:]
+
+        func fileURL(named filename: String, in bundle: Bundle) -> URL? {
+            let root = bundle.bundleURL.standardizedFileURL
+            let map: [String: URL] = lock.withLock {
+                if let existing = indices[root] { return existing }
+                let built = Self.scan(bundleURL: root)
+                indices[root] = built
+                return built
+            }
+            return map[filename]
+        }
+
+        func clear() {
+            lock.withLock { indices.removeAll() }
+        }
+
+        private static func scan(bundleURL: URL) -> [String: URL] {
+            let fm = FileManager.default
+            var roots = [URL]()
+            let odrDir = bundleURL.appendingPathComponent("OnDemandResources", isDirectory: true)
+            if fm.fileExists(atPath: odrDir.path) {
+                roots.append(odrDir)
+            }
+            if let topItems = try? fm.contentsOfDirectory(
+                at: bundleURL,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                roots.append(contentsOf: topItems.filter { $0.pathExtension == "assetpack" })
+            }
+            guard !roots.isEmpty else { return [:] }
+            var map = [String: URL]()
+            for root in roots {
+                guard let enumerator = fm.enumerator(
+                    at: root,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+                for case let item as URL in enumerator {
+                    let name = item.lastPathComponent
+                    guard !name.hasSuffix(".plist") else { continue }
+                    if (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                        map[name] = item
+                    }
+                }
+            }
+            return map
+        }
+    }
+
+    private static let embeddedODRCache = EmbeddedODRCache()
+
+    static func clearEmbeddedODRCache() {
+        embeddedODRCache.clear()
+    }
+
+    /// Locates a bundled or On-Demand Resource file in the caller's bundle or the containing host app bundle,
+    /// including embedded `.assetpack` directories placed under `OnDemandResources/` in AdHoc and local builds.
     static func resourceURL(forResource name: String, withExtension ext: String, in bundle: Bundle) -> URL? {
+        let filename = ext.isEmpty ? name : "\(name).\(ext)"
         if let direct = bundle.url(forResource: name, withExtension: ext) {
             return direct
         }
+        if let embedded = embeddedODRCache.fileURL(named: filename, in: bundle) {
+            return embedded
+        }
         let host = hostAppBundle(from: bundle)
-        if host !== bundle, let fromHost = host.url(forResource: name, withExtension: ext) {
-            return fromHost
+        if host !== bundle {
+            if let fromHost = host.url(forResource: name, withExtension: ext) {
+                return fromHost
+            }
+            if let hostEmbedded = embeddedODRCache.fileURL(named: filename, in: host) {
+                return hostEmbedded
+            }
         }
         return nil
     }

@@ -281,18 +281,16 @@ struct ContextLanguageModel: Sendable {
                     withExtension: "bin",
                     in: Bundle(for: ContextModelResources.self)
                 )
-                let model: ContextLanguageModel
                 if let url, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
                    let parsed = ContextLanguageModel(data: data) {
-                    model = parsed
-                } else {
-                    if language == .english { assertionFailure("Missing or unreadable ContextModel.bin") }
-                    model = ContextLanguageModel()
+                    loaded = parsed
+                    loadedLanguage = language
+                    activeLanguage = language
+                    return parsed
                 }
-                loaded = model
-                loadedLanguage = language
-                activeLanguage = language
-                return model
+                if language == .english { assertionFailure("Missing or unreadable ContextModel.bin") }
+                // Do not cache an empty fallback while an on-demand language pack is not yet ready.
+                return ContextLanguageModel()
             }
         }
 

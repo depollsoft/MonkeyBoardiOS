@@ -516,4 +516,211 @@ final class MultilingualKeyboardTests: XCTestCase {
             XCTFail("Expected .failed state when network is disallowed and pack is not cached")
         }
     }
+
+    @MainActor
+    func testEmbeddedODRAssetPackLookupFromHostAndExtensionBundles() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("EmbeddedODRTest-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? fm.removeItem(at: root)
+            KeyboardLanguage.clearEmbeddedODRCache()
+        }
+
+        let appURL = root.appendingPathComponent("MonkeyBoard.app", isDirectory: true)
+        let extURL = appURL.appendingPathComponent("PlugIns/KeyboardExtension.appex", isDirectory: true)
+        let packURL = appURL.appendingPathComponent("OnDemandResources/xyz.depollsoft.monkeykeyboard.lang-es-1234.assetpack", isDirectory: true)
+        try fm.createDirectory(at: extURL, withIntermediateDirectories: true)
+        try fm.createDirectory(at: packURL, withIntermediateDirectories: true)
+
+        let minimalPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>xyz.depollsoft.test</string>
+            <key>CFBundleExecutable</key><string>Test</string>
+        </dict></plist>
+        """
+        try minimalPlist.write(to: appURL.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
+        try minimalPlist.write(to: extURL.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
+
+        let wordsURL = packURL.appendingPathComponent("Words_es.txt")
+        try "hola\ngracias\n".write(to: wordsURL, atomically: true, encoding: .utf8)
+        let swipeModelURL = packURL.appendingPathComponent("SwipeModel_es.bin")
+        try Data([0x4D, 0x4B, 0x53, 0x32]).write(to: swipeModelURL)
+
+        let appBundle = try XCTUnwrap(Bundle(url: appURL))
+        let extBundle = try XCTUnwrap(Bundle(url: extURL))
+
+        KeyboardLanguage.clearEmbeddedODRCache()
+        XCTAssertEqual(
+            KeyboardLanguage.resourceURL(forResource: "Words_es", withExtension: "txt", in: appBundle)?.standardizedFileURL,
+            wordsURL.standardizedFileURL
+        )
+        XCTAssertEqual(
+            KeyboardLanguage.resourceURL(forResource: "Words_es", withExtension: "txt", in: extBundle)?.standardizedFileURL,
+            wordsURL.standardizedFileURL
+        )
+        XCTAssertEqual(
+            KeyboardLanguage.resourceURL(forResource: "SwipeModel_es", withExtension: "bin", in: extBundle)?.standardizedFileURL,
+            swipeModelURL.standardizedFileURL
+        )
+
+        let manager = LanguagePackManager(bundle: appBundle)
+        XCTAssertEqual(manager.state(for: .spanish), .installed)
+        XCTAssertEqual(manager.state(for: .french), .notDownloaded)
+
+        // Locale-aware swipe formatting: Turkish dotted İ and Arabic no-case + question mark spacing.
+        let turkish = try XCTUnwrap(SwipeInsertion(
+            words: ["istanbul"], before: nil, after: nil, shift: .once, selected: false, language: .turkish
+        ))
+        XCTAssertEqual(turkish.text, "İstanbul")
+        let turkishLocked = try XCTUnwrap(SwipeInsertion(
+            words: ["istanbul"], before: nil, after: nil, shift: .locked, selected: false, language: .turkish
+        ))
+        XCTAssertEqual(turkishLocked.text, "İSTANBUL")
+        let arabic = try XCTUnwrap(SwipeInsertion(
+            words: ["مرحبا"], before: "كيف؟", after: nil, shift: .once, selected: false, language: .arabic
+        ))
+        XCTAssertEqual(arabic.text, " مرحبا")
+    }
+
+    @MainActor
+    func testKeyboardViewCommitSwipeAcrossMultilingualScripts() throws {
+        final class SwipeHost: KeyboardHost {
+            var text = ""
+            var switchCount = 0
+            var beforeCursor: String? { text }
+            var afterCursor: String? { nil }
+            var hasSelection: Bool { false }
+            var capitalization: UITextAutocapitalizationType { .none }
+            var smartPeriod: Bool { true }
+            var allowsCorrection: Bool { true }
+            var returnType: UIReturnKeyType { .default }
+            var isPreview: Bool { true }
+            var hasFullAccess: Bool { true }
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {
+                switch edit {
+                case .insert(let s): text += s
+                case .delete: if !text.isEmpty { text.removeLast() }
+                case .replaceSpaceWithPeriod:
+                    if !text.isEmpty { text.removeLast() }
+                    text += ". "
+                }
+            }
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+            func switchToNextKeyboard() { switchCount += 1 }
+        }
+
+        let host = SwipeHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+
+        let samples: [(KeyboardLanguage, String, String)] = [
+            (.spanish, "gracias", "gracias"),
+            (.french, "bonjour", "bonjour"),
+            (.german, "danke", "danke"),
+            (.russian, "привет", "привет"),
+            (.arabic, "مرحبا", "مرحبا"),
+            (.persian, "سلام", "سلام"),
+            (.hebrew, "שלום", "שלום"),
+            (.greek, "καλημερα", "καλημέρα"),
+            (.vietnamese, "khong", "không"),
+            (.turkish, "merhaba", "merhaba")
+        ]
+
+        for (lang, keyPath, expected) in samples {
+            host.text = ""
+            keyboard.setActiveLanguage(lang)
+            keyboard.layoutIfNeeded()
+            let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+            let letterButtons = buttons.filter { !$0.isHidden && $0.key.isLetter(in: lang) }
+            XCTAssertFalse(letterButtons.isEmpty, "\(lang) should render letter keys")
+            for button in letterButtons {
+                XCTAssertNotNil(button.onStroke, "\(lang) letter key \(button.key) must wire swipe tracking")
+            }
+
+            var centers = [Character: CGPoint]()
+            for button in letterButtons {
+                if case .text(let label) = button.key, let ch = lang.lowercased(label).first {
+                    centers[ch] = CGPoint(x: button.frame.midX, y: button.frame.midY)
+                }
+            }
+            let waypoints: [CGPoint] = keyPath.compactMap { centers[$0] }
+            XCTAssertEqual(waypoints.count, keyPath.count, "\(lang) missing keys for \(keyPath)")
+            var points = [CGPoint]()
+            for idx in 0..<(waypoints.count - 1) {
+                let a = waypoints[idx], b = waypoints[idx + 1]
+                for step in 0..<8 {
+                    let t = CGFloat(step) / 8.0
+                    points.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                }
+            }
+            if let last = waypoints.last { points.append(last) }
+
+            XCTAssertTrue(keyboard.commitSwipe(points), "\(lang) commitSwipe should succeed for \(keyPath)")
+            XCTAssertEqual(
+                lang.alphabet.fold(lang.lowercased(host.text)),
+                lang.alphabet.fold(lang.lowercased(expected)),
+                "\(lang) swipe inserted '\(host.text)' instead of '\(expected)'"
+            )
+        }
+        keyboard.setActiveLanguage(.english)
+    }
+
+    @MainActor
+    func testGlobeLongPressOpensLanguagePickerAndSpaceHoldFollowsGlobeVisibility() throws {
+        final class GlobeHost: KeyboardHost {
+            var switchCount = 0
+            var beforeCursor: String? { nil }
+            var afterCursor: String? { nil }
+            var hasSelection: Bool { false }
+            var capitalization: UITextAutocapitalizationType { .none }
+            var smartPeriod: Bool { true }
+            var allowsCorrection: Bool { true }
+            var returnType: UIReturnKeyType { .default }
+            var isPreview: Bool { false }
+            var hasFullAccess: Bool { true }
+            func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+            func dismissKeyboard() {}
+            func apply(_ edit: TypingState.Edit) {}
+            func moveCursor(by offset: Int) {}
+            func configureGlobe(_ button: UIControl) {}
+            func switchToNextKeyboard() { switchCount += 1 }
+        }
+
+        let host = GlobeHost()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.showsGlobe = true
+        keyboard.layoutIfNeeded()
+
+        let globeButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let globe = try XCTUnwrap(globeButtons.first { $0.key == .globe })
+        let space = try XCTUnwrap(globeButtons.first { $0.key == .space })
+        XCTAssertTrue(globe.globeHold?.isEnabled == true)
+        XCTAssertNotNil(globe.onGlobeHold)
+        XCTAssertEqual(globe.accessibilityHint, "Hold to switch language")
+        XCTAssertNil(space.onSpaceHold, "When inline globe is visible, language picker lives on globe hold instead of Space")
+
+        // Triggering globe hold presents LanguageSwitcherPanel with next-keyboard button wired.
+        globe.onGlobeHold?()
+        let picker = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? LanguageSwitcherPanel }.first)
+        XCTAssertNotNil(picker.onSwitchKeyboard)
+        picker.onSwitchKeyboard?()
+        XCTAssertEqual(host.switchCount, 1)
+
+        // When iOS hides the inline globe key (notched iPhone in other apps), Space hold stays available as fallback.
+        keyboard.showsGlobe = false
+        keyboard.layoutIfNeeded()
+        let compactButtons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        XCTAssertNil(compactButtons.first { $0.key == .globe })
+        let compactSpace = try XCTUnwrap(compactButtons.first { $0.key == .space })
+        XCTAssertNotNil(compactSpace.onSpaceHold)
+    }
 }

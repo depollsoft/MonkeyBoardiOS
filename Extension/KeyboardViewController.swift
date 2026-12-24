@@ -429,6 +429,14 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     let isPreview = false
 
     func configureGlobe(_ button: UIControl) {
-        button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+        button.addTarget(self, action: #selector(switchToNextInputMode), for: .touchUpInside)
+    }
+
+    @objc private func switchToNextInputMode() {
+        advanceToNextInputMode()
+    }
+
+    func switchToNextKeyboard() {
+        advanceToNextInputMode()
     }
 }

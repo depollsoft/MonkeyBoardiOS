@@ -55,7 +55,11 @@ final class LanguagePackManager {
     }
 
     private static func hasLocalResource(for language: KeyboardLanguage, in bundle: Bundle) -> Bool {
-        bundle.url(forResource: language.vocabularyResource, withExtension: "txt") != nil
+        KeyboardLanguage.resourceURL(
+            forResource: language.vocabularyResource,
+            withExtension: "txt",
+            in: bundle
+        ) != nil
     }
 
     func state(for language: KeyboardLanguage) -> PackState {

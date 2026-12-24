@@ -29,6 +29,7 @@ protocol KeyboardHost: AnyObject {
     func apply(_ edit: TypingState.Edit)
     func moveCursor(by offset: Int)
     func configureGlobe(_ button: UIControl)
+    func switchToNextKeyboard()
 }
 
 extension KeyboardHost {
@@ -44,6 +45,7 @@ extension KeyboardHost {
     func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {}
     func refreshProAccess() {}
     func openURL(_ url: URL) -> Bool { false }
+    func switchToNextKeyboard() {}
 }
 
 final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
@@ -699,7 +701,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.holdMilliseconds = preferences.hold.milliseconds
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
-                if placement.key == .space {
+                if placement.key == .globe {
+                    button.onGlobeHold = { [weak self] in self?.showLanguagePicker() }
+                } else {
+                    button.onGlobeHold = nil
+                }
+                if placement.key == .space, !layout.showsGlobe {
                     button.onSpaceHold = { [weak self] in self?.showLanguagePicker() }
                 } else {
                     button.onSpaceHold = nil
@@ -840,16 +847,27 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     @objc private func languagePackStateDidChange(_ notification: Notification) {
         guard let language = notification.object as? KeyboardLanguage,
-              language == preferences.activeLanguage,
-              LanguagePackManager.shared.state(for: language).isReady else { return }
-        warmupTask?.cancel()
-        warmupTask = nil
-        SwipeLexicon.clearCache()
-        ContextLanguageModel.clearCache()
-        EmojiCatalog.clearCache()
-        SwipeLexicon.setActiveLanguage(language)
-        scheduleLanguageModelWarmup()
-        sync(cursorMoved: false)
+              language == preferences.activeLanguage else { return }
+        let packState = LanguagePackManager.shared.state(for: language)
+        switch packState {
+        case .bundled, .installed:
+            suggestions.clearHint()
+            warmupTask?.cancel()
+            warmupTask = nil
+            SwipeLexicon.clearCache()
+            ContextLanguageModel.clearCache()
+            EmojiCatalog.clearCache()
+            SwipeLexicon.setActiveLanguage(language)
+            scheduleLanguageModelWarmup()
+            sync(cursorMoved: false)
+        case .downloading(let progress):
+            let pct = Int((min(1, max(0, progress)) * 100).rounded())
+            suggestions.showHint("Downloading \(language.nativeName) \(pct)%", duration: .seconds(4))
+        case .failed(let message):
+            suggestions.showHint(message, duration: .seconds(5))
+        case .notDownloaded:
+            break
+        }
     }
 
     private func rebuildHitTestGrid() {
@@ -2187,12 +2205,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return word
         }
         var effective = state
-        if let lastChar = before?.last, ".!?…".contains(lastChar) {
+        if let lastChar = before?.last, ".!?…؟".contains(lastChar) {
             effective.updateCapitalization(before: (before ?? "") + " ", style: capitalization(in: host))
         }
         guard let result = SwipeInsertion(words: words, before: before, after: after,
                                           shift: effective.shift, selected: host.hasSelection,
-                                          joinsWords: state.field.isAddress) else { return false }
+                                          joinsWords: state.field.isAddress,
+                                          language: activeLanguage) else { return false }
         lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
         tapsSinceLastSwipe = 0
         swipeInsertion = nil
@@ -2610,7 +2629,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         scheduleLanguageModelWarmup()
     }
 
-    func showLanguagePicker() {
+    func showLanguagePicker(withFeedback: Bool = false) {
+        if withFeedback { keyFeedback() }
         dismissPanel()
         let picker = LanguageSwitcherPanel(
             activeLanguage: preferences.activeLanguage,
@@ -2621,6 +2641,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.keyFeedback()
             self.dismissPanel()
             self.setActiveLanguage(lang)
+        }
+        if showsGlobe || host?.isPreview == true {
+            picker.onSwitchKeyboard = { [weak self] in
+                guard let self else { return }
+                self.keyFeedback()
+                self.dismissPanel()
+                self.host?.switchToNextKeyboard()
+            }
         }
         picker.onClose = { [weak self] in
             self?.dismissPanel()

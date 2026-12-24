@@ -872,7 +872,7 @@ final class KeyboardSettings: UIView {
     private func addLanguagePicker(_ column: UIStackView) {
         let header = label("Languages")
         let detail = UILabel()
-        detail.text = "Tap a language to switch. Hold Space to switch while typing."
+        detail.text = "Tap a language to switch. Hold the globe key (or Space when iOS hides it) to switch while typing."
         detail.numberOfLines = 0
         detail.font = .preferredFont(forTextStyle: .footnote)
         detail.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
