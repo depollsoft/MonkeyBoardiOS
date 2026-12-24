@@ -90,6 +90,7 @@ final class KeyButton: UIControl {
     private(set) var appearance: KeyboardAppearance
     var theme: KeyboardPreferences.Theme { appearance.style }
     private let cap = UIView()
+    var capBackgroundColor: UIColor? { cap.backgroundColor }
     private(set) var capEffectView: UIVisualEffectView?
     private var capTintView: UIView?
     private var capHighlightView: UIView?
@@ -555,7 +556,11 @@ final class KeyButton: UIControl {
     }
 
     func applyTheme(_ theme: KeyboardPreferences.Theme) {
-        applyAppearance(KeyboardAppearance(style: theme, colorTheme: appearance.colorTheme))
+        applyAppearance(KeyboardAppearance(
+            style: theme,
+            colorTheme: appearance.colorTheme,
+            showsKeyBackgrounds: appearance.showsKeyBackgrounds
+        ))
     }
 
     func applyAppearance(_ appearance: KeyboardAppearance) {
@@ -569,11 +574,22 @@ final class KeyButton: UIControl {
 
     private func updateColor() {
         let adaptive = appearance.usesAdaptiveMaterial
-        let usesAdaptiveCap = adaptive && key != .paste && !inToolbar
-        let usesSolidPressedCap = !usesAdaptiveCap && !inToolbar && key != .paste && isHighlighted && pressPopup == nil
+        let showsCapBackground = appearance.showsKeyBackgrounds || isAction
+        let isBorderlessKey = !showsCapBackground && !inToolbar && key != .paste
+        let isBorderlessPressed = isBorderlessKey && isHighlighted && pressPopup == nil
+        let usesAdaptiveCap = adaptive && showsCapBackground && key != .paste && !inToolbar
+        let usesSolidPressedCap = !usesAdaptiveCap && !isBorderlessKey && !inToolbar && key != .paste && isHighlighted && pressPopup == nil
         let palette = appearance.palette
         if let palette {
-            if usesSolidPressedCap {
+            if isBorderlessPressed {
+                title.textColor = palette.borderlessPressedKeyText
+                icon.tintColor = palette.borderlessPressedKeyText
+                hint.textColor = palette.borderlessPressedHintText
+            } else if isBorderlessKey {
+                title.textColor = palette.suggestionText
+                icon.tintColor = palette.suggestionText
+                hint.textColor = palette.panelSecondaryText
+            } else if usesSolidPressedCap {
                 title.textColor = palette.pressedKeyText
                 icon.tintColor = palette.pressedKeyText
                 hint.textColor = palette.pressedHintText
@@ -583,7 +599,7 @@ final class KeyButton: UIControl {
                 hint.textColor = palette.hintText
             }
         } else {
-            if usesSolidPressedCap {
+            if isBorderlessKey || usesSolidPressedCap {
                 title.textColor = .label
                 icon.tintColor = .label
             } else {
@@ -604,6 +620,16 @@ final class KeyButton: UIControl {
             effectAppliedPalette = nil
             if key == .paste || (inToolbar && !isHighlighted) {
                 cap.backgroundColor = .clear
+            } else if isBorderlessKey {
+                if isHighlighted && pressPopup == nil {
+                    cap.backgroundColor = palette?.toolbarHighlight ?? UIColor.label.withAlphaComponent(0.14)
+                } else if key == .space {
+                    let dark = palette?.isDark ?? (traitCollection.userInterfaceStyle == .dark)
+                    cap.backgroundColor = palette?.borderlessSpaceCap
+                        ?? UIColor.label.withAlphaComponent(dark ? 0.13 : 0.08)
+                } else {
+                    cap.backgroundColor = .clear
+                }
             } else if isHighlighted && pressPopup == nil {
                 if let palette {
                     cap.backgroundColor = inToolbar ? palette.toolbarHighlight : palette.keyCapPressed
@@ -629,6 +655,7 @@ final class KeyButton: UIControl {
         } else {
             effectView = UIVisualEffectView(effect: nil)
             effectView.isUserInteractionEnabled = false
+            effectView.frame = cap.bounds
             cap.insertSubview(effectView, at: 0)
             capEffectView = effectView
         }
@@ -638,6 +665,7 @@ final class KeyButton: UIControl {
         } else {
             highlightView = UIView()
             highlightView.isUserInteractionEnabled = false
+            highlightView.frame = cap.bounds
             highlightView.layer.cornerCurve = .continuous
             cap.insertSubview(highlightView, aboveSubview: effectView)
             capHighlightView = highlightView
