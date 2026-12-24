@@ -69,8 +69,8 @@ In an email field, type **@** to complete common domains. To see addresses from 
 ## Swipe typing
 
 1. Start on a letter and immediately slide through the letters in a word. Cross the empty middle on a split display as needed. Either G and either V work. For doubled letters, pass over the key once. The line behind your finger fades as you go, or stays until you lift when Reduce Motion is on.
-2. Lift to insert the best match. Swipe again to start a new word with a space between them. Tap punctuation to attach it directly to the word.
-3. Tap an alternative above the digits to replace the word. Immediately tap Delete to undo the whole swipe. Once you move the cursor or type more, Delete returns to normal.
+2. Lift to insert the best match. Swipe again to start a new word with a space between them. Closing punctuation attaches directly to the word; a letter, digit or opening mark gets a space first. If you tap out a word and then swipe the next one, the tapped word is corrected as if you had pressed Space, so “i” becomes “I”.
+3. Tap an alternative above the digits to replace the word. Immediately tap Delete to remove the swiped word and keep the space before it. If the swipe also corrected the word you had tapped before it, Delete again restores your spelling. Once you move the cursor or type more, Delete returns to normal.
 
 Swipe typing runs locally and is enabled by default. It combines the shape of the path with an [on-device model of finger movement](Keyboard/Words.md#swipe-gesture-model). When the field allows correction, words before and after the cursor help rank the matches. Words with identical paths, such as “to” and “too”, use sentence context first and keep alternatives in the suggestion bar. Type unusual names, code and unlisted words with regular taps.
 
@@ -95,7 +95,7 @@ The keyboard learns from completed words you tap, swipe or accept at the end of 
 - Tap a suggestion to complete a word. The first suggestion in quotes keeps your spelling, and when the keyboard assumed that word was misspelled, adds it to your local dictionary for future autocompletion. Manage saved words from the Dictionary button in the companion app. Typing punctuation after a completed word removes the space the keyboard just added.
 - Tap a key to type its main character. Hold still for 300 milliseconds to see the alternate, then release. Slide away after the preview appears to cancel.
 - Hold **C** for an apostrophe, **V** for a colon, **N** for an exclamation mark and **M** for a question mark. Hold comma for slash and period for an ellipsis.
-- Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Swipe left or right across the toolbar to shift the keyboard one notch into left- or right-handed mode, and swipe back or tap the side controls to return to full width. Double-tap Shift for Caps Lock. Hold Delete to repeat.
+- Tap **?123** for symbols, \`=\\<\` for more, and **ABC** to return. Swipe along a space bar to move the cursor. Swipe left or right across the toolbar to shift the keyboard one notch into left- or right-handed mode, and swipe back or tap the side controls to return to full width. Double-tap Shift for Caps Lock. Tap Shift again or go to **?123** to turn it off. Hold Delete to repeat. Keep holding and it removes whole words.
 - Tap **Paste** to insert plain text. Hold it for [clipboard history](#clipboard-history). The app also lets you copy your practice text.
 - Tap the microphone for on-device dictation. The preview shows what the keyboard heard. Lighter words can still change as you speak. Tap **Insert** to finish.
 

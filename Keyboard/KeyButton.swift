@@ -46,6 +46,7 @@ final class KeyButton: UIControl {
     }
     private var secondaryStrokes = [ObjectIdentifier: SecondaryStroke]()
     var onSettings: (() -> Void)?
+    var onDeleteWord: (() -> Void)?
     var language: KeyboardLanguage = .english
     var spaceTitle: String?
     private var currentShift: TypingState.Shift = .off
@@ -1380,6 +1381,20 @@ final class KeyButton: UIControl {
         }
     }
 
+    // Measured on Apple's keyboard: a character every tenth of a second, then words.
+    private static let deleteRepeatDelay = Duration.milliseconds(500)
+    private static let deleteRepeatInterval = Duration.milliseconds(100)
+    private static let characterRepeats = 20
+
+    private func repeatDelete() async {
+        var repeats = 0
+        while !Task.isCancelled, !cancelled {
+            if repeats < Self.characterRepeats { onPress?(.backspace, nil) } else { onDeleteWord?() }
+            repeats += 1
+            try? await Task.sleep(for: Self.deleteRepeatInterval)
+        }
+    }
+
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         if key == .globe { return true }
         if primaryTouch !== touch {
@@ -1423,24 +1438,16 @@ final class KeyButton: UIControl {
                 // so dragging into letter keys can swipe without deleting text.
                 deferredBackspace = true
                 pending = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(420))
+                    try? await Task.sleep(for: Self.deleteRepeatDelay)
                     guard !Task.isCancelled, let self, !self.swiping, !self.cancelled else { return }
                     self.deferredBackspace = false
-                    self.onPress?(.backspace, nil)
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .milliseconds(80))
-                        guard !Task.isCancelled, !self.cancelled else { return }
-                        self.onPress?(.backspace, nil)
-                    }
+                    await self.repeatDelete()
                 }
             } else {
                 onPress?(key, nil)
                 pending = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(420))
-                    while !Task.isCancelled {
-                        self?.onPress?(.backspace, nil)
-                        try? await Task.sleep(for: .milliseconds(80))
-                    }
+                    try? await Task.sleep(for: Self.deleteRepeatDelay)
+                    await self?.repeatDelete()
                 }
             }
         } else if key == .symbols {

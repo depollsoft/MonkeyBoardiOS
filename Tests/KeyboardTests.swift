@@ -7893,6 +7893,580 @@ final class DictationTests: XCTestCase {
     }
 }
 
+@MainActor
+final class SwipeEditingTests: XCTestCase {
+    private func makeSwipeKeyboard(_ host: any KeyboardHost, autoCorrect: Bool = true,
+                                   learning: PhraseLearning = PhraseLearning()) -> KeyboardView {
+        _ = SwipeLexicon.shared
+        var preferences = KeyboardPreferences()
+        preferences.theme = .adaptive
+        preferences.autoCorrect = autoCorrect
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: .shared,
+                                    phraseLearning: learning, loadPreferences: { preferences })
+        keyboard.applyTheme(.classic)
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        return keyboard
+    }
+
+    private func press(_ keys: Key..., in keyboard: KeyboardView) throws {
+        for key in keys {
+            keyboard.layoutIfNeeded()
+            let button = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+            button.onPress?(key, nil)
+        }
+    }
+
+    private func swipe(_ word: String, in keyboard: KeyboardView) throws {
+        keyboard.layoutIfNeeded()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        var points = [CGPoint]()
+        for letter in word {
+            let frame = try XCTUnwrap(buttons.first { $0.key == .text(String(letter)) }?.frame)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            if let last = points.last {
+                points += [0.25, 0.5, 0.75].map {
+                    CGPoint(x: last.x + (point.x - last.x) * $0, y: last.y + (point.y - last.y) * $0)
+                }
+            }
+            points.append(point)
+        }
+        XCTAssertTrue(keyboard.commitSwipe(points), "Swiping \(word)")
+    }
+
+    /// Types a character from whichever layer has it.
+    private func type(_ character: String, in keyboard: KeyboardView) throws {
+        keyboard.layoutIfNeeded()
+        if !keyboard.subviews.contains(where: { ($0 as? KeyButton)?.key == .text(character) }) {
+            try press(.symbols, in: keyboard)
+        }
+        try press(.text(character), in: keyboard)
+    }
+
+    private final class CursorHost: KeyboardHost {
+        private var before = "", after = ""
+        var marked: String { before + "|" + after }
+        var beforeCursor: String? { before }
+        var afterCursor: String? { after }
+        var hasSelection: Bool { false }
+        var capitalization: UITextAutocapitalizationType { .sentences }
+        var smartPeriod: Bool { true }
+        var allowsCorrection: Bool { true }
+        var returnType: UIReturnKeyType { .default }
+        var isPreview: Bool { true }
+        var hasFullAccess: Bool { true }
+        func set(_ before: String, _ after: String) { (self.before, self.after) = (before, after) }
+        func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+        func dismissKeyboard() {}
+        func configureGlobe(_ button: UIControl) {}
+        func apply(_ edit: TypingState.Edit) {
+            switch edit {
+            case .insert(let text): before += text
+            case .delete: before = String(before.dropLast())
+            case .replaceSpaceWithPeriod: before = before.dropLast() + ". "
+            }
+        }
+        func moveCursor(by offset: Int) {
+            let text = before + after
+            let position = before.count + offset
+            set(String(text.prefix(position)), String(text.dropFirst(position)))
+        }
+    }
+
+    func testSwipeCorrectsTheWordTypedBeforeIt() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        host.beforeCursor = "Now "
+        keyboard.sync(cursorMoved: true)
+        try press(.text("i"), in: keyboard)
+        try swipe("have", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now I have")
+
+        // The same tap between two swipes gets a space on each side.
+        try press(.text("i"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now I have i")
+        try swipe("think", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now I have I think")
+
+        // Other corrections apply too, and Delete can still bring back the typed spelling.
+        host.beforeCursor = "Now "
+        keyboard.sync(cursorMoved: true)
+        try press(.text("t"), .text("e"), .text("h"), in: keyboard)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now the water")
+        try press(.backspace, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now the ")
+        try press(.backspace, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now teh")
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now teh water")
+    }
+
+    func testSwipeLeavesThePreviousWordAloneWhenCorrectionIsOff() throws {
+        let host = MockKeyboardHost()
+        let literal = makeSwipeKeyboard(host, autoCorrect: false)
+        host.beforeCursor = "Now "
+        literal.sync(cursorMoved: true)
+        try press(.text("i"), in: literal)
+        try swipe("have", in: literal)
+        XCTAssertEqual(host.beforeCursor, "Now i have")
+
+        // A field can turn correction off as well.
+        let keyboard = makeSwipeKeyboard(host)
+        host.allowsCorrection = false
+        host.beforeCursor = "Now "
+        keyboard.sync(cursorMoved: true)
+        try press(.text("i"), in: keyboard)
+        try swipe("have", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now i have")
+
+        // A stroke that decodes to nothing must not change the text.
+        host.allowsCorrection = true
+        host.beforeCursor = "Now i"
+        keyboard.sync(cursorMoved: true)
+        XCTAssertFalse(keyboard.commitSwipe([]))
+        XCTAssertEqual(host.beforeCursor, "Now i")
+    }
+
+    func testDeletingASwipedWordKeepsTheSpaceBeforeIt() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        try swipe("hello", in: keyboard)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello water")
+        try press(.backspace, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+
+        // The next swipe reuses the space, and so does a tapped letter.
+        try swipe("think", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello think")
+        try press(.backspace, .text("w"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello w")
+
+        // After the word is gone, Delete goes back to one character at a time.
+        try press(.backspace, in: keyboard)
+        try swipe("water", in: keyboard)
+        try press(.backspace, .backspace, .backspace, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hell")
+
+        // A deleted sentence opener is still a sentence opener.
+        host.beforeCursor = "Hello."
+        keyboard.sync(cursorMoved: true)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello. Water")
+        try press(.backspace, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello. ")
+        try swipe("think", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello. Think")
+    }
+
+    func testShiftAfterASwipeStillStartsANewWord() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        try swipe("hello", in: keyboard)
+        try press(.shift, .text("i"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello I")
+
+        try swipe("think", in: keyboard)
+        try press(.symbols, .letters, .text("w"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello I think w")
+        try press(.backspace, in: keyboard)
+        try swipe("water", in: keyboard)
+        try press(.shift, .backspace, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello I think ")
+    }
+
+    func testSwipingBeforeAWordSpacesBothSides() throws {
+        let host = CursorHost()
+        let keyboard = makeSwipeKeyboard(host)
+        host.set("Hello ", "water")
+        keyboard.sync(cursorMoved: true)
+        try swipe("think", in: keyboard)
+        XCTAssertEqual(host.marked, "Hello think| water")
+        try swipe("have", in: keyboard)
+        XCTAssertEqual(host.marked, "Hello think have| water")
+
+        host.set("", "water")
+        keyboard.sync(cursorMoved: true)
+        try swipe("think", in: keyboard)
+        XCTAssertEqual(host.marked, "Think| water")
+        try press(.backspace, in: keyboard)
+        XCTAssertEqual(host.marked, "| water")
+
+        // Existing space or punctuation is enough.
+        host.set("Hello", " water")
+        keyboard.sync(cursorMoved: true)
+        try swipe("think", in: keyboard)
+        XCTAssertEqual(host.marked, "Hello think| water")
+        host.set("Hello ", ".")
+        keyboard.sync(cursorMoved: true)
+        try swipe("think", in: keyboard)
+        XCTAssertEqual(host.marked, "Hello think|.")
+    }
+
+    func testCharactersAfterASwipeJoinOrStartAWord() throws {
+        for (key, expected) in [(".", "Hello."), ("'", "Hello'"), ("-", "Hello-"), ("/", "Hello/"), (")", "Hello)"),
+                                ("1", "Hello 1"), ("(", "Hello ("), ("$", "Hello $"), ("&", "Hello &"), ("@", "Hello @"),
+                                ("\"", "Hello \"")] {
+            let host = MockKeyboardHost()
+            let keyboard = makeSwipeKeyboard(host)
+            try swipe("hello", in: keyboard)
+            try type(key, in: keyboard)
+            XCTAssertEqual(host.beforeCursor, expected)
+        }
+        // The second quote on a line closes the first.
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        try type("\"", in: keyboard)
+        try press(.letters, in: keyboard)
+        try swipe("hello", in: keyboard)
+        try type("\"", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "\"Hello\"")
+        try press(.letters, in: keyboard)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "\"Hello\" water")
+    }
+
+    func testSwipeSpacingAfterPunctuation() {
+        for text in ["hello", "hello1", "hello.", "hello,", "hello)", "hello]", "hello}", "hello&", "hello\"", "hello'"] {
+            XCTAssertTrue(SwipeInsertion.needsSpace(after: text), text)
+        }
+        for text in ["", "hello ", "hello-", "hello/", "hello(", "hello \"", "hello '", "(\"", "hello$", "hello@", "hello#"] {
+            XCTAssertFalse(SwipeInsertion.needsSpace(after: text), text)
+        }
+    }
+
+    func testPunctuationThatCorrectsTheWordBeforeIt() throws {
+        for (key, corrects) in [("-", true), ("/", true), (")", true), ("\"", true), ("+", true), (";", true),
+                                ("(", false), ("@", false), ("&", false), ("#", false), ("'", false), ("1", false)] {
+            let host = MockKeyboardHost()
+            let keyboard = makeSwipeKeyboard(host)
+            host.beforeCursor = "Now i"
+            keyboard.sync(cursorMoved: true)
+            try type(key, in: keyboard)
+            XCTAssertEqual(host.beforeCursor, (corrects ? "Now I" : "Now i") + key)
+        }
+    }
+
+    func testSpacingAndCorrectionRulesFollowTheLanguage() {
+        // A swipe joins an apostrophe where words use one to join, and spaces off closing marks.
+        for (text, language) in [("l'", KeyboardLanguage.french), ("dell’", .italian), ("İstanbul'", .turkish), ("«", .french),
+                                 ("Er sagt „", .german), ("Hola ¿", .spanish)] {
+            XCTAssertFalse(SwipeInsertion.needsSpace(after: text, in: language), text)
+        }
+        for (text, language) in [("كيف؟", KeyboardLanguage.arabic), ("سلام،", .persian), ("«Привет»", .russian),
+                                 ("„Hallo“", .german), ("Πάμε;", .greek)] {
+            XCTAssertTrue(SwipeInsertion.needsSpace(after: text, in: language), text)
+        }
+
+        for (key, before) in [("؟", "كيف"), ("،", "سلام"), ("»", "«Привет"), ("“", "„Hallo"), ("\u{064E}", "كتب"), ("׳", "ג")] {
+            XCTAssertFalse(Key.text(key).startsNewWord(after: before), before + key)
+        }
+        for (key, before) in [("«", "Привет"), ("„", "Hallo"), ("“", "Hello"), ("¿", "Hola"), ("ж", "Привет")] {
+            XCTAssertTrue(Key.text(key).startsNewWord(after: before), before + key)
+        }
+
+        // Hyphens and quotes can sit inside a word outside English.
+        for mark in ["-", "\""] {
+            XCTAssertEqual(Key.text(mark).wordDelimiter(in: .english), mark)
+            XCTAssertNil(Key.text(mark).wordDelimiter(in: .portuguese))
+            XCTAssertNil(Key.text(mark).wordDelimiter(in: .hebrew))
+        }
+        XCTAssertEqual(Key.text("؟").wordDelimiter(in: .arabic), "؟")
+
+        for (text, language) in [("Πάμε; ", KeyboardLanguage.greek), ("Hola. ¿", .spanish), ("¡", .spanish),
+                                 ("«Привет.» ", .russian), ("„Hallo!“ ", .german)] {
+            XCTAssertTrue(TypingState.startsSentence(after: text, in: language), text)
+        }
+        for (text, language) in [("Hi; ", KeyboardLanguage.english), ("Hola ¿", .spanish), ("«Привет» ", .russian)] {
+            XCTAssertFalse(TypingState.startsSentence(after: text, in: language), text)
+        }
+
+        var arabic = TypingState(language: .arabic)
+        arabic.recordSpace(at: 1)
+        guard case .insert(" ") = arabic.press(.space, before: "كيف؟ ", smartPeriod: true, at: 1.2) else {
+            return XCTFail("A question already ends the sentence")
+        }
+    }
+
+    func testSymbolsLayerStaysUntilASymbolIsTyped() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        // A touch that lands before the next layout pass has to find the new keys.
+        func showsLetters() -> Bool {
+            _ = keyboard.hitTest(CGPoint(x: keyboard.bounds.midX, y: keyboard.bounds.midY), with: nil)
+            return keyboard.subviews.contains { ($0 as? KeyButton)?.key == .text("q") }
+        }
+        host.beforeCursor = "Room"
+        keyboard.sync(cursorMoved: true)
+        let symbols = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .symbols })
+        symbols.onPress?(.symbols, nil)
+        XCTAssertFalse(showsLetters())
+        try press(.space, in: keyboard)
+        XCTAssertFalse(showsLetters())
+        try press(.text("4"), .space, in: keyboard)
+        XCTAssertTrue(showsLetters())
+        try press(.symbols, .text("'"), in: keyboard)
+        XCTAssertTrue(showsLetters())
+        XCTAssertEqual(host.beforeCursor, "Room 4 '")
+
+        // A mark that corrects the word before it counts as typed.
+        host.beforeCursor = "Now i"
+        keyboard.sync(cursorMoved: true)
+        try press(.symbols, .text("-"), .space, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now I- ")
+        XCTAssertTrue(showsLetters())
+
+        // Space can correct a word and leave the symbols at once.
+        host.beforeCursor = "Now i"
+        keyboard.sync(cursorMoved: true)
+        try press(.symbols, .text("4"), .backspace, .space, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now I ")
+        XCTAssertTrue(showsLetters())
+    }
+
+    func testKeysLiftedWithALayerChangeStillCount() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        func liftTogether(_ keys: Key...) throws {
+            keyboard.layoutIfNeeded()
+            let touches = try keys.map { key in
+                let button = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+                let touch = StubTouch(view: keyboard, point: CGPoint(x: button.frame.midX, y: button.frame.midY))
+                return (button, touch)
+            }
+            for (button, touch) in touches { button.touchesBegan([touch], with: nil) }
+            for (button, touch) in touches { button.touchesEnded([touch], with: nil) }
+        }
+        host.beforeCursor = "Hello"
+        keyboard.sync(cursorMoved: true)
+        try liftTogether(.symbols, .space)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+
+        // Space brings the letters back here, first plainly and then along with a correction.
+        try press(.text("4"), in: keyboard)
+        try liftTogether(.space, .text("2"))
+        XCTAssertEqual(host.beforeCursor, "Hello 4 2")
+        host.beforeCursor = "Now i"
+        keyboard.sync(cursorMoved: true)
+        try press(.symbols, .text("4"), .backspace, in: keyboard)
+        try liftTogether(.space, .text("2"))
+        XCTAssertEqual(host.beforeCursor, "Now I 2")
+    }
+
+    func testATouchRightAfterALayerChangeAndASettingsChangeFindsTheNewKeys() throws {
+        var preferences = KeyboardPreferences()
+        preferences.theme = .classic
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: .shared,
+                                    loadPreferences: { preferences })
+        let host = MockKeyboardHost()
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let q = try XCTUnwrap(buttons.first { $0.key == .text("q") })
+        let symbols = try XCTUnwrap(buttons.first { $0.key == .symbols })
+        let point = CGPoint(x: q.frame.midX, y: q.frame.midY)
+        preferences.theme = .adaptive
+        keyboard.reloadPreferences()
+        symbols.onPress?(.symbols, nil)
+        let hit = try XCTUnwrap(keyboard.hitTest(point, with: nil) as? KeyButton)
+        XCTAssertFalse(hit.key.isLetter, "\(hit.key)")
+        XCTAssertTrue(hit.superview === keyboard)
+    }
+
+    func testATouchRightAfterALayerChangeInEmojiSearchFindsTheNewKeys() throws {
+        let keyboard = makeSwipeKeyboard(MockKeyboardHost())
+        let open = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(open.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        let field = try XCTUnwrap(panel.subviews.first { $0.accessibilityIdentifier == "emoji.search" } as? UIButton)
+        field.sendActions(for: .touchUpInside)
+        keyboard.layoutIfNeeded()
+        let q = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("q") })
+        let point = CGPoint(x: q.frame.midX, y: q.frame.midY)
+        for (key, letters) in [(Key.symbols, false), (.text("'"), true)] {
+            let button = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key })
+            button.onPress?(key, nil)
+            let hit = try XCTUnwrap(keyboard.hitTest(point, with: nil) as? KeyButton)
+            XCTAssertEqual(hit.key.isLetter, letters, "\(hit.key)")
+            XCTAssertTrue(hit.superview === keyboard)
+        }
+    }
+
+    func testLeavingTheLettersEndsShiftAndCapsLock() throws {
+        let lock: [Key] = [.shift, .shift, .text("w")]
+        let cases: [(before: String, keys: [Key], expected: String)] = [
+            ("Hello ", lock + [.symbols, .letters], "Hello Wxy"),
+            ("Hello ", lock + [.symbols, .text("1"), .letters], "Hello W1xy"),
+            ("Hello ", lock + [.symbols, .more, .letters], "Hello Wxy"),
+            // Space, Return and an apostrophe bring the letters back on their own.
+            ("Hello ", lock + [.symbols, .text("1"), .space], "Hello W1 xy"),
+            ("Hello ", lock + [.symbols, .text("1"), .enter], "Hello W1\nXy"),
+            ("Hello ", lock + [.symbols, .text("'")], "Hello W'xy"),
+            // Shift starts over afterwards.
+            ("Hello ", lock + [.symbols, .text("1"), .letters, .shift], "Hello W1Xy"),
+            ("Hello ", lock + [.symbols, .text("1"), .letters, .shift, .shift], "Hello W1XY"),
+            ("Hello ", [.shift, .symbols, .letters], "Hello xy"),
+            // A new sentence still gets its capital, and Caps Lock outlasts everything else.
+            ("Hello. ", [.symbols, .letters], "Hello. Xy"),
+            ("Hello ", lock + [.space], "Hello W XY"),
+            ("Hello ", lock + [.backspace], "Hello XY")
+        ]
+        for (before, keys, expected) in cases {
+            let host = MockKeyboardHost()
+            let keyboard = makeSwipeKeyboard(host, autoCorrect: false)
+            host.beforeCursor = before
+            keyboard.sync(cursorMoved: true)
+            for key in keys + [.text("x"), .text("y")] { try press(key, in: keyboard) }
+            XCTAssertEqual(host.beforeCursor, expected, "\(keys)")
+        }
+    }
+
+    func testDoubleSpaceAfterASymbolEndsTheSentence() throws {
+        for mark in [")", "$", "\""] {
+            let host = MockKeyboardHost()
+            let keyboard = makeSwipeKeyboard(host)
+            host.beforeCursor = "Hello"
+            keyboard.sync(cursorMoved: true)
+            try type(mark, in: keyboard)
+            try press(.space, .space, in: keyboard)
+            XCTAssertEqual(host.beforeCursor, "Hello\(mark). ")
+        }
+    }
+
+    func testDeletingAWordAtATimeStopsAtLineBreaks() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeSwipeKeyboard(host)
+        host.beforeCursor = "One a\ntwo three  "
+        keyboard.sync(cursorMoved: true)
+        let delete = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .backspace })
+        for expected in ["One a\ntwo ", "One a\n", "One a", "One ", "", ""] {
+            delete.onDeleteWord?()
+            XCTAssertEqual(host.beforeCursor, expected)
+        }
+
+        // Another finger can swipe a word during the hold. It counts as the word to delete.
+        host.beforeCursor = "One two"
+        keyboard.sync(cursorMoved: true)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "One two water")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two ")
+
+        // It can also finish a word that gets corrected. The corrected word goes, and nothing before it.
+        host.beforeCursor = "One two im"
+        keyboard.sync(cursorMoved: true)
+        try press(.space, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "One two I'm ")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two ")
+
+        // The same goes for a correction that comes back when a swiped word is deleted.
+        host.beforeCursor = "One two im"
+        keyboard.sync(cursorMoved: true)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "One two I'm water")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two I'm ")
+        delete.onDeleteWord?()
+        XCTAssertEqual(host.beforeCursor, "One two ")
+    }
+
+    @MainActor
+    func testHoldingDeleteSpeedsUpToWordsAndStopsOnRelease() async throws {
+        let keyboard = makeSwipeKeyboard(MockKeyboardHost())
+        let delete = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .backspace })
+        let clock = ContinuousClock()
+        var deletes = [(isWord: Bool, at: ContinuousClock.Instant)]()
+        delete.onPress = { key, _ in
+            XCTAssertEqual(key, .backspace)
+            deletes.append((false, clock.now))
+        }
+        delete.onDeleteWord = { deletes.append((true, clock.now)) }
+        let touch = StubTouch(view: keyboard, point: CGPoint(x: delete.frame.midX, y: delete.frame.midY))
+
+        // Letting go before the first repeat deletes once.
+        XCTAssertTrue(delete.beginTracking(touch, with: nil))
+        XCTAssertEqual(deletes.count, 1)
+        delete.endTracking(touch, with: nil)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(deletes.count, 1)
+
+        // The touch deletes a character, then 20 repeats do, then whole words go.
+        // Only minimum times are checked, so a slow machine can't fail this.
+        deletes.removeAll()
+        let start = clock.now
+        XCTAssertTrue(delete.beginTracking(touch, with: nil))
+        while deletes.count < 23, clock.now - start < .seconds(30) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        delete.endTracking(touch, with: nil)
+        let count = deletes.count
+        XCTAssertGreaterThanOrEqual(count, 23)
+        XCTAssertEqual(deletes.prefix(23).map(\.isWord), Array(repeating: false, count: 21) + [true, true])
+        guard count >= 23 else { return }
+        XCTAssertGreaterThanOrEqual(deletes[1].at - start, .milliseconds(500))
+        for index in 2..<23 {
+            XCTAssertGreaterThanOrEqual(deletes[index].at - deletes[index - 1].at, .milliseconds(95))
+        }
+
+        // Nothing more goes after the finger lifts.
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(deletes.count, count)
+    }
+
+    func testSentenceStarts() {
+        for text in ["", "Hi. ", "Hi! ", "Hi?? ", "Hi.\" ", "Hi.' ", "Hi\n", "Hi. (", "Hi. \"", "(", "\"", "Hi\n1. ", "Now Mr. "] {
+            XCTAssertTrue(TypingState.startsSentence(after: text), text)
+        }
+        for text in ["Hi", "Hi ", "Hi.", "Hi.. ", "Hi... ", "Hi… ", "Hi.) ", "Hi.] ", "Hi. [", "Hi. - ", "Hi (", "Hi \"", "Hi: ",
+                     "1) ", "at 9 a.m. ", "bread etc. ", "(e.g. ", "us vs. "] {
+            XCTAssertFalse(TypingState.startsSentence(after: text), text)
+        }
+    }
+
+    func testDoubleSpaceWindowAndPrecedingCharacter() {
+        func edit(_ before: String, gap: TimeInterval) -> TypingState.Edit? {
+            var state = TypingState()
+            _ = state.press(.space, before: String(before.dropLast()), smartPeriod: true, at: 1)
+            return state.press(.space, before: before, smartPeriod: true, at: 1 + gap)
+        }
+        XCTAssertEqual(edit("Hi ", gap: 1.1), .replaceSpaceWithPeriod)
+        XCTAssertEqual(edit("Hi ", gap: 1.5), .insert(" "))
+        for text in ["Hi) ", "Hi\" ", "50% ", "$5 "] { XCTAssertEqual(edit(text, gap: 0.2), .replaceSpaceWithPeriod, text) }
+        for text in ["Hi. ", "Hi, ", "Hi- ", "Hi: ", "Hi  "] { XCTAssertEqual(edit(text, gap: 0.2), .insert(" "), text) }
+    }
+
+    func testSwipesCapitalizeEachWordInNameFields() throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .words
+        let keyboard = makeSwipeKeyboard(host)
+        try swipe("hello", in: keyboard)
+        try swipe("water", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello Water")
+        try press(.text("w"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Hello Water W")
+    }
+
+    func testCorrectingBeforeASwipeLearnsTheCorrectedPhrase() throws {
+        let host = MockKeyboardHost()
+        let learning = PhraseLearning()
+        let keyboard = makeSwipeKeyboard(host, learning: learning)
+        for _ in 0..<2 {
+            host.beforeCursor = ""
+            keyboard.startEditing()
+            try swipe("have", in: keyboard)
+            try press(.text("t"), .text("e"), .text("h"), in: keyboard)
+            try swipe("water", in: keyboard)
+            try press(.space, in: keyboard)
+            XCTAssertEqual(host.beforeCursor, "Have the water ")
+        }
+        let context = try XCTUnwrap(WordContext(before: "have ", after: "", selected: false, shift: .off))
+        XCTAssertEqual(learning.suggestions(for: context), ["the", "the water"])
+    }
+}
+
 final class ContextualPredictionTests: XCTestCase {
     private func geometry(_ width: CGFloat) -> [(String, CGRect)] {
         let size = CGSize(width: width, height: KeyboardLayout.preferredHeight(width: width, compactHeight: false))
@@ -9830,7 +10404,7 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertTrue(panel.insertSwipe(["dog"]), "A decoded swipe at the limit must not fall back to a tap")
         XCTAssertEqual(field.accessibilityValue, prefix + " cat")
         panel.press(.backspace)
-        XCTAssertEqual(field.accessibilityValue, prefix)
+        XCTAssertEqual(field.accessibilityValue, prefix + " ", "Delete keeps the space, as in the message")
 
         // A swipe that only partly fits must undo exactly what was inserted.
         let clear = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Clear search" } as? UIButton)
@@ -9840,6 +10414,8 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertEqual(field.accessibilityValue, prefix + " cat")
         panel.press(.text("s"))
         XCTAssertEqual(field.accessibilityValue, prefix + " cat")
+        panel.press(.backspace)
+        XCTAssertEqual(field.accessibilityValue, prefix + " ")
         panel.press(.backspace)
         XCTAssertEqual(field.accessibilityValue, prefix)
     }

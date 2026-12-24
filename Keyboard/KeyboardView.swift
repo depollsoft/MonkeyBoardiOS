@@ -96,7 +96,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let following: String
     }
     private var dictationInsertion: DictationInsertion?
-    private var correction: (original: String, replacement: String, context: String, following: String)?
+    private var correction: WordCorrection?
     private let dictation: DictationController
     private var dictationDocumentID: UUID?
     private var lastSyncedDocumentID: UUID?
@@ -700,6 +700,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.holdMilliseconds = preferences.hold.milliseconds
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
+                button.onDeleteWord = { [weak self] in self?.deleteWord() }
                 if placement.key == .voice {
                     button.onPromptDictation = hasProAccess ? { [weak self] in self?.startDictation(mode: .prompt) } : nil
                 }
@@ -918,6 +919,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard !isHidden, isUserInteractionEnabled, alpha >= 0.01, self.point(inside: point, with: event) else {
             return nil
         }
+        // A layer change waits for the next layout pass, so other keys lifting at that moment still
+        // count. A touch landing before that pass needs the new keys, or the pass removes its key.
+        if lastLayout?.layer != gridState.layer { layoutIfNeeded() }
         let direct = super.hitTest(point, with: event)
         guard gridVisible else { return direct }
         if let direct, direct !== self, !(direct is KeyButton) {
@@ -2179,8 +2183,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             refreshKeys()
             return true
         }
-        let before = host.beforeCursor
         let after = host.afterCursor
+        // The space a swipe adds finishes the word typed before it, just like tapping Space.
+        let addsSpace = !host.hasSelection && !state.field.isAddress
+            && SwipeInsertion.needsSpace(after: host.beforeCursor, in: activeLanguage)
+        let fix = addsSpace && canAutoCorrect && currentSwipe == nil ? pendingCorrection(in: host) : nil
+        let before = fix.map { String((host.beforeCursor ?? "").dropLast($0.original.count)) + $0.replacement }
+            ?? host.beforeCursor
         let surrounding = host.allowsCorrection
             ? SurroundingContext.extract(before: before, after: after, language: activeLanguage)
             : nil
@@ -2197,19 +2206,28 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return word
         }
         var effective = state
-        if let lastChar = before?.last, ".!?…؟".contains(lastChar) || (activeLanguage == .greek && lastChar == ";") {
+        if addsSpace {
             effective.updateCapitalization(before: (before ?? "") + " ", style: capitalization(in: host))
         }
-        guard let result = SwipeInsertion(words: words, before: before, after: after,
+        guard var result = SwipeInsertion(words: words, before: before, after: after,
                                           shift: effective.shift, selected: host.hasSelection,
                                           joinsWords: state.field.isAddress,
                                           language: activeLanguage) else { return false }
+        let spaced = String(((before ?? "") + " ").suffix(20))
+        result.correction = fix.map {
+            WordCorrection(original: $0.original, replacement: $0.replacement + " ", context: spaced,
+                           following: String((after ?? "").prefix(20)))
+        }
         lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
         tapsSinceLastSwipe = 0
         swipeInsertion = nil
         correction = nil
         keepSpellingContext = nil
-        replaceTypedText(0, with: result.text, in: host)
+        replaceTypedText(fix?.original.count ?? 0, with: (fix?.replacement ?? "") + result.text, in: host)
+        if result.addsSpaceAfter {
+            host.apply(.insert(" "))
+            host.moveCursor(by: -1)
+        }
         sync(cursorMoved: true)
         showAlternatives(result)
         return true
@@ -2384,21 +2402,23 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             sync(cursorMoved: true)
             return
         }
-        if let delimiter = key.wordDelimiter, preferences.autoCorrect, !skipCorrection,
+        let activeLanguage = preferences.activeLanguage
+        if let delimiter = key.wordDelimiter(in: activeLanguage), preferences.autoCorrect, !skipCorrection,
            currentSwipe == nil, host.allowsCorrection,
            correctWord(before: delimiter, key: key, in: host) { return }
         let swipe = currentSwipe
-        swipeInsertion = nil
+        // Shift and layer keys leave the text alone, so the word stays ready for its next edit.
+        if !isLayerSwitch && key != .shift { swipeInsertion = nil }
         if let swipe, key == .backspace {
-            // Undo only the exact text introduced by the most recent stroke.
-            replaceTypedText(swipe.text.count, with: "", in: host)
+            replaceTypedText(swipe.word.count, with: "", in: host)
             sync(cursorMoved: true)
+            correction = swipe.correction
             return
         }
-        let activeLanguage = preferences.activeLanguage
-        if swipe != nil && key.isLetter(in: activeLanguage) && !state.field.isAddress {
+        if swipe != nil && key.startsNewWord(after: host.beforeCursor) && !state.field.isAddress {
             replaceTypedText(0, with: " ", in: host)
             clearTapTrace()
+            state.updateCapitalization(before: host.beforeCursor, style: capitalization(in: host))
         }
         let previous = state
         let before = host.beforeCursor
@@ -2448,14 +2468,37 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             recordTap(key: key, edit: edit, at: point)
             state.updateCapitalization(before: updatedBefore, style: capitalization(in: host))
+        } else if isLayerSwitch {
+            // The letters come back with only the capital the text calls for.
+            state.updateCapitalization(before: before, style: capitalization(in: host))
         }
-        refreshSuggestions()
+        if currentSwipe == nil { refreshSuggestions() }
         if state.layer != previous.layer {
             clearTapTrace()
             setNeedsLayout()
         } else if state.shift != previous.shift {
             refreshKeys()
         }
+    }
+
+    /// A long hold on Delete removes the rest of a word at a time.
+    private func deleteWord() {
+        // One press already removes a selection or a word another finger just swiped.
+        guard emojiSearch == nil, let host, !host.hasSelection, currentSwipe == nil else {
+            press(.backspace)
+            return
+        }
+        let before = host.beforeCursor ?? ""
+        // A line break is its own step, so one repeat never reaches into the line above.
+        let gap = before.reversed().prefix { $0.isWhitespace && !$0.isNewline }.count
+        let word = before.dropLast(gap).reversed().prefix { !$0.isWhitespace }.count
+        // A corrected word goes whole. Bringing back its typed spelling here would change the
+        // text these counts describe, and the rest of the deletes would run into earlier words.
+        correction = nil
+        press(.backspace)
+        guard gap + word > 1 else { return }
+        replaceTypedText(gap + word - 1, with: "", in: host)
+        sync(cursorMoved: true)
     }
 
     private func canLearn(in host: KeyboardHost) -> Bool {
@@ -2534,9 +2577,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
-    private func correctWord(before delimiter: String, key: Key, in host: KeyboardHost) -> Bool {
+    /// The change that finishing the word before the cursor would make.
+    private func pendingCorrection(in host: KeyboardHost) -> (original: String, replacement: String)? {
         guard !host.hasSelection, let before = host.beforeCursor,
-              let last = before.last, last.isLetter || last.isNumber else { return false }
+              let last = before.last, last.isLetter || last.isNumber else { return nil }
         let after = host.afterCursor ?? ""
         let spelling = suggestions.completions
         let original: String
@@ -2550,10 +2594,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             replacement = pair.replacement
         } else if after.isEmpty, let pair = spelling.accidentalPeriod(in: before) {
             (original, replacement) = pair
-        } else { return false }
+        } else { return nil }
 
         // Recheck the edit location after the spell checker returns.
-        guard !host.hasSelection, host.beforeCursor == before, (host.afterCursor ?? "") == after else { return false }
+        guard !host.hasSelection, host.beforeCursor == before, (host.afterCursor ?? "") == after else { return nil }
+        return (original, replacement)
+    }
+
+    private func correctWord(before delimiter: String, key: Key, in host: KeyboardHost) -> Bool {
+        guard let (original, replacement) = pendingCorrection(in: host) else { return false }
+        let before = host.beforeCursor ?? ""
+        let after = host.afterCursor ?? ""
         let leading = String(before.dropLast(original.count).suffix(20))
         typedRun = nil
         let inserted = replacement + delimiter
@@ -2563,16 +2614,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else {
             replaceTypedText(original.count, with: inserted, in: host)
         }
-        if state.layer != .letters && !state.field.keepsLayer && (key == .space || key == .enter) {
-            state.returnToLetters()
-            setNeedsLayout()
+        let layer = state.layer
+        if key == .space || key == .enter {
+            state.finishWord()
+        } else {
+            state.recordSymbol()
         }
         sync(cursorMoved: true)
+        if state.layer != layer { setNeedsLayout() }
         if delimiter == " " {
             autoSpaceContext = inserted
             state.recordSpace(at: ProcessInfo.processInfo.systemUptime)
         }
-        correction = (original, inserted, leading + inserted, String(after.prefix(20)))
+        correction = WordCorrection(original: original, replacement: inserted, context: leading + inserted,
+                                    following: String(after.prefix(20)))
         return true
     }
 

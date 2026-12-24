@@ -55,13 +55,29 @@ enum Key: Equatable, Hashable {
     ])
     static let domainEndings = [".edu", ".org", ".com", ".net"]
 
-    var wordDelimiter: String? {
+    func wordDelimiter(in language: KeyboardLanguage) -> String? {
         switch self {
         case .space: " "
         case .enter: "\n"
-        case let .text(value) where [".", ",", "!", "?", ":", ";", "…", "،", "؛", "؟"].contains(value): value
+        case let .text(value) where [".", ",", "!", "?", ":", ";", "…", "/", ")", "}", "+", "=", "،", "؛", "؟"].contains(value): value
+        // Elsewhere these can sit inside a word, as in "fazê-lo" or a Hebrew acronym.
+        case let .text(value) where language == .english && ["-", "\""].contains(value): value
         default: nil
         }
+    }
+
+    /// Whether tapping this right after a swiped word needs a space first. Closing marks and
+    /// joiners attach to the word. Letters, digits and other symbols start a new one.
+    func startsNewWord(after before: String?) -> Bool {
+        guard case let .text(value) = self, let first = value.first else { return false }
+        let line = (before ?? "").reversed().prefix { !$0.isNewline }
+        // The second quote on a line closes the first.
+        if first == "\"" { return line.count { $0 == first }.isMultiple(of: 2) }
+        // German and its neighbors close „ with the mark that opens a quote in English.
+        if first == "“" { return !line.contains("„") }
+        // Vowel marks belong to the letter before them.
+        if first.unicodeScalars.first?.properties.generalCategory == .nonspacingMark { return false }
+        return !".,?!:;…'’-/)]}”»،؛؟׳״".contains(first)
     }
 
     var isLetter: Bool {

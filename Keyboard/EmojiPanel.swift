@@ -443,7 +443,8 @@ private struct EmojiQuery {
         // A decoded swipe at the limit is handled. Don't fall back to a tap
         // or replace the undo length of the last successful swipe.
         guard inserted > 0 else { return true }
-        swipeLength = inserted
+        // Delete removes the word and keeps the space before it, as in the message.
+        swipeLength = inserted - (swipe.addsSpace ? 1 : 0)
         state.movedCursor()
         state.updateCapitalization(before: before, style: .none)
         return true

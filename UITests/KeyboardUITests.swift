@@ -466,9 +466,16 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.swipe(from: "h", to: "i")
         kb.assertEditor("Too hi")
         kb.tapKey("delete")
-        kb.assertEditor("Too")
+        kb.assertEditor("Too ")
+        kb.tapKey("delete")
         kb.holdKey("n", duration: 0.5)
         kb.assertEditor("Too!")
+
+        // Swiping finishes the word tapped before it.
+        app.buttons["Clear"].tap()
+        kb.typeKeys(["n", "o", "w", "space", "i"])
+        kb.swipe(from: "h", to: "i")
+        kb.assertEditor("Now I hi")
     }
 
     func testSwipeStartingBetweenKeys() {
@@ -504,7 +511,7 @@ final class KeyboardCoreUITests: XCTestCase {
 
         // 7. Tapping the Delete breathing gap still deletes (deferred backspace preserves tap forgiveness).
         kb.tapKey("delete", offset: CGVector(dx: 0.06, dy: 0.5))
-        kb.assertEditor("My")
+        kb.assertEditor("My ")
     }
 
     func testConsecutiveBackToBackSwipes() {
