@@ -121,6 +121,44 @@ Each scene checks the text the keyboard produced before saving, so a changed cor
 
 Shots of Pro features say so in the image, because [App Review 2.3.2](https://developer.apple.com/app-store/review/guidelines/#accurate-metadata) asks screenshots to show what needs a purchase. Keep that label if you add more. Sizes follow Apple's [screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/), and `Scripts/check-store-screenshots.py` checks them here and in CI.
 
+## App previews and portrait promo
+
+Each movie runs for 28.8 seconds. The [iPhone preview](app-previews/en-US/iphone_67_1.mov) (886 × 1920) and [iPad preview](app-previews/en-US/ipad_pro_3gen_129_1.mov) (1200 × 1600) show the practice app full screen. Use the [branded portrait promo](../store/demo-videos/ads/monkeyboard-ios-ads.mp4) (1080 × 1920) for marketing only. All three have a silent stereo track and captions. Recording and rendering leave App Store Connect untouched.
+
+Run these from the repository root on a Mac with Xcode, the same iPhone and iPad runtimes as the screenshots, Python 3 with Pillow, and FFmpeg with libx264 and ffprobe.
+
+```bash
+Scripts/store-previews.sh                      # Record and render both devices
+Scripts/store-previews.sh --device iphone      # Refresh the iPhone preview and promo
+Scripts/store-previews.sh --render-only        # Reuse matching recordings after editing captions
+Scripts/store-previews.sh --check              # Check the finished movies with FFmpeg
+```
+
+Edit gestures and expected text in [StoreScreenshots.swift](../UITests/StoreScreenshots.swift). The recorder waits for the keyboard, starts each take on a temporary simulator and waits for the first frame before sending touches. The test uses a private clipboard. As with the screenshots, the simulator supplies a sample transcript and MonkeyBoard runs Clean and Insert. The iPad shows pinch and spread where the iPhone shows one-handed mode.
+
+Edit captions and timing in [render-store-previews.py](../Scripts/render-store-previews.py). The editor fits each take to its frame budget and cuts across three themes as one sentence is typed. Recapture after UI changes. Keep raw takes under ignored `build/store-preview/raw/` and commit the finished movies. Check [Apple’s preview specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/app-preview-specifications/) before changing formats.
+
+The delivery checks verify the file set. Where FFmpeg is installed they also verify dimensions, duration, video and audio formats, and motion in the keyboard area of every cut. Watch each export at phone size before upload. Check the symbol holds, swipe trail, correction and undo, layout change, corrected day, and Pro labels. The four-second poster frame shows the complete banana stand question.
+
+## Sync App Previews
+
+`prepare-release --sync` and production `--ship` run the `sync_previews` lane when previews are in scope. It runs after selecting or verifying the build and before adding the version for review. Merges and internal betas leave the listing alone. [Apple locks preview edits at Ready for Review](https://developer.apple.com/help/app-store-connect/reference/app-information/app-and-submission-statuses/).
+
+Use Ruby 3.3, the bundled Fastlane and FFmpeg. Set `APP_STORE_CONNECT_API_KEY_ID` and `APP_STORE_CONNECT_API_ISSUER_ID` for the selected Apple team, plus either `APP_STORE_CONNECT_API_KEY_PATH` pointing to a local .p8 file outside the checkout or `APP_STORE_CONNECT_API_KEY_CONTENT` in a secure environment. Keep key material out of shell history and Git.
+
+To run the lane directly, set `version` and `build` to the values on the intended iOS draft.
+
+```bash
+# Compare both movies without changing Apple
+bundle exec fastlane ios sync_previews version:"$version" build:"$build"
+# Upload and verify the two en-US previews
+bundle exec fastlane ios sync_previews version:"$version" build:"$build" apply:true
+```
+
+The lane checks the two MOVs and the selected build. It waits for Apple to finish processing both the video and its poster. It skips completed uploads only when both the bytes and poster match. A different poster stops the sync for reconciliation. To replace a movie, it requires the prior file and checksum in Git history and the expected poster. It verifies the new upload before removing the old one. Use a full checkout for replacements.
+
+If the lane reports a conflict, failed upload or timeout, inspect the affected slot in App Store Connect and run the comparison again. Preserve existing work and reconcile unknown or duplicate videos before retrying. The lane never changes the selected build, submits a review, or uploads the branded ad.
+
 ## Local checks
 
 Use Ruby 3.3 and run `bundle install`, then `bundle exec fastlane lanes`. Run `ruby Scripts/test-delivery.rb` and `python3 -m unittest Scripts/test-fetch-pr-commits.py` to check the signing, Firebase and release-notes configuration without any credentials. Run `Scripts/ci.sh` for the simulator and archive checks. Set `SIMULATOR_UDID` to choose a specific simulator. The CI script prints the path of its test results and keeps the archive alongside them.

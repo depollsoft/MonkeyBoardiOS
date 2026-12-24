@@ -3035,6 +3035,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 self.host?.applyKeyboardSize(newValue)
             }
             if old.theme != newValue.theme
+                || old.keyBackgrounds != newValue.keyBackgrounds
                 || old.lightThemeID != newValue.lightThemeID
                 || old.darkThemeID != newValue.darkThemeID {
                 self.applyTheme()
@@ -3546,7 +3547,11 @@ private final class ToolbarActionButton: UIControl {
     }
 
     func applyTheme(_ theme: KeyboardPreferences.Theme) {
-        applyAppearance(KeyboardAppearance(style: theme, colorTheme: appearance.colorTheme))
+        applyAppearance(KeyboardAppearance(
+            style: theme,
+            colorTheme: appearance.colorTheme,
+            showsKeyBackgrounds: appearance.showsKeyBackgrounds
+        ))
     }
 
     func applyAppearance(_ appearance: KeyboardAppearance) {

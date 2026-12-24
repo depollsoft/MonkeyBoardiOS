@@ -67,6 +67,7 @@ struct KeyboardPreferences: Equatable, Codable {
     var height: Height
     var tools: ToolPlacement
     var theme: Theme
+    var keyBackgrounds: Bool
     var lightThemeID: String?
     var darkThemeID: String?
     var oneHanded: OneHanded
@@ -133,6 +134,7 @@ struct KeyboardPreferences: Equatable, Codable {
         height = Height(rawValue: defaults.string(forKey: "keyboardHeight") ?? "") ?? .standard
         tools = ToolPlacement(rawValue: defaults.string(forKey: "toolPlacement") ?? "") ?? .toolbar
         theme = Theme(rawValue: defaults.string(forKey: "keyboardTheme") ?? "") ?? .adaptive
+        keyBackgrounds = enabled("keyBackgrounds")
         lightThemeID = Self.normalizeThemeID(defaults.string(forKey: "lightColorTheme"))
         darkThemeID = Self.normalizeThemeID(defaults.string(forKey: "darkColorTheme"))
         oneHanded = OneHanded(rawValue: defaults.string(forKey: "oneHandedMode") ?? "") ?? .off
@@ -164,6 +166,7 @@ struct KeyboardPreferences: Equatable, Codable {
         height = try container.decodeIfPresent(Height.self, forKey: .height) ?? .standard
         tools = try container.decodeIfPresent(ToolPlacement.self, forKey: .tools) ?? .toolbar
         theme = try container.decodeIfPresent(Theme.self, forKey: .theme) ?? .adaptive
+        keyBackgrounds = try container.decodeIfPresent(Bool.self, forKey: .keyBackgrounds) ?? true
         lightThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .lightThemeID))
         darkThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .darkThemeID))
         oneHanded = try container.decodeIfPresent(OneHanded.self, forKey: .oneHanded) ?? .off
@@ -191,6 +194,7 @@ struct KeyboardPreferences: Equatable, Codable {
         defaults.set(height.rawValue, forKey: "keyboardHeight")
         defaults.set(tools.rawValue, forKey: "toolPlacement")
         defaults.set(theme.rawValue, forKey: "keyboardTheme")
+        defaults.set(keyBackgrounds, forKey: "keyBackgrounds")
         if let lightThemeID {
             defaults.set(lightThemeID, forKey: "lightColorTheme")
         } else {
@@ -258,6 +262,7 @@ struct KeyboardPreferences: Equatable, Codable {
         if let v = stringArg("keyboardHeight").flatMap(Height.init(rawValue:)) { height = v }
         if let v = stringArg("toolPlacement").flatMap(ToolPlacement.init(rawValue:)) { tools = v }
         if let v = stringArg("keyboardTheme").flatMap(Theme.init(rawValue:)) { theme = v }
+        if let v = boolArg("keyBackgrounds") { keyBackgrounds = v }
         if args["lightColorTheme"] != nil { lightThemeID = Self.normalizeThemeID(stringArg("lightColorTheme")) }
         if args["darkColorTheme"] != nil { darkThemeID = Self.normalizeThemeID(stringArg("darkColorTheme")) }
         if let v = stringArg("oneHandedMode").flatMap(OneHanded.init(rawValue:)) { oneHanded = v }
@@ -415,7 +420,10 @@ final class KeyboardSettings: UIView {
         self.themeStore = themeStore
         self.overrideStore = overrideStore
         self.preview = preview
-        self.appearance = appearance ?? KeyboardAppearance(style: preferences.theme)
+        self.appearance = appearance ?? KeyboardAppearance(
+            style: preferences.theme,
+            showsKeyBackgrounds: preferences.keyBackgrounds
+        )
         self.hasProAccess = hasProAccess
         self.tabs = UISegmentedControl(
             items: hasProAccess ? ["Layout", "Typing", "Feedback", "Themes"] : ["Layout", "Typing", "Feedback"]
@@ -657,13 +665,14 @@ final class KeyboardSettings: UIView {
         themesContainer.isHidden = !isThemesTab
         switch tabs.selectedSegmentIndex {
         case 0:
-            select(first, "Keyboard height", KeyboardPreferences.Height.allCases, \.height)
-            select(first, "Tool placement", ToolPlacement.allCases, \.tools)
+            inlineSelect(first, "Height", accessibilityLabel: "Keyboard height", KeyboardPreferences.Height.allCases, \.height)
+            inlineSelect(first, "Tools", accessibilityLabel: "Tool placement", ToolPlacement.allCases, \.tools)
             inlineSelect(first, "One-handed", KeyboardPreferences.OneHanded.allCases, \.oneHanded)
+            toggle(first, "Split on wide screens", \.split)
             toggle(second, "Number row", \.numbers)
             toggle(second, "Symbol hints", \.hints)
-            toggle(second, "Split on wide screens", \.split)
             inlineSelect(second, "Theme", KeyboardPreferences.Theme.allCases, \.theme)
+            toggle(second, "Key backgrounds", \.keyBackgrounds)
         case 1:
             toggle(first, "Auto-Correction", \.autoCorrect)
             toggle(first, "Auto-Capitalization", \.autoCapitalize)
@@ -1032,11 +1041,12 @@ final class KeyboardSettings: UIView {
     }
 
     private func inlineSelect<Option: RawRepresentable & Equatable>(
-        _ column: UIStackView, _ name: String, _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
+        _ column: UIStackView, _ name: String, accessibilityLabel: String? = nil,
+        _ options: [Option], _ path: WritableKeyPath<KeyboardPreferences, Option>
     ) where Option.RawValue == String {
         let title = label(name)
         title.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let control = makeSegmentedControl(name, options, path)
+        let control = makeSegmentedControl(accessibilityLabel ?? name, options, path)
         control.setContentHuggingPriority(UILayoutPriority(749), for: .horizontal)
         control.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = UIStackView(arrangedSubviews: [title, control])

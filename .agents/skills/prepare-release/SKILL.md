@@ -79,8 +79,8 @@ different, hold the affected changes and explain the difference. Keep the select
   Apple's actual products. Check trial eligibility, prices, restore instructions and IDs.
   The StoreKit fixture only changes local tests. See `Scripts/test-store-listing.py` for limits.
 - Refresh media when the UI, offer, claim or scene changed, or when requested. Follow
-  [Capture and review](references/media.md). **Commit the final PNGs** with the copy when
-  preparing a PR. Raw captures, result bundles and scratch exports belong in ignored `build/`.
+  [Capture and review](references/media.md). **Commit the final PNGs and changed preview movies** with
+  the copy when preparing a PR. Raw captures, result bundles and scratch exports belong in ignored `build/`.
 - Run `Scripts/ci.sh --delivery` on the complete checkout, including after a partial refresh.
   For version or binary changes verify the unsigned archive with `Scripts/ci.sh --archive`
   and run relevant tests. Confirm CI for the candidate. Follow the hardware checklist in
@@ -122,7 +122,9 @@ report the dependency and leave delivery pending.
 
 **Apple draft and submission.** For `--sync` or production shipping, follow
 [App Store Connect](references/app-store-connect.md). Use the requested version and build,
-preserving an existing selection on a listing-only refresh. Verify the complete draft before
+preserving an existing selection on a listing-only refresh. When media is in scope, run the
+[App Preview sync](references/app-store-connect.md#sync-app-previews) after confirming the selected
+build and before Add for Review. Verify the complete draft before
 any authorized submission. Never dispatch a second upload or submission on an ambiguous result.
 Read back the actual state first.
 

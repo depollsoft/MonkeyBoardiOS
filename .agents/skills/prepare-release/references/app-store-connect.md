@@ -33,6 +33,7 @@ the blocked remote operation. GitHub Actions secrets are for the workflows that 
 | iOS version and localization | Copyright from `fastlane/metadata/copyright.txt`, description, keywords, promotional text, marketing URL and support URL from the locale folder. Send What's New for updates. |
 | App Review information | `fastlane/metadata/review_information/notes.txt`. Verify whether sign-in is required and that an authorized private contact is set. |
 | Product page screenshots | Use the [device table](media.md) and the version localization's screenshot sets. Preserve numeric order within each display type. |
+| App previews | [Sync the two US movies](#sync-app-previews) with the preview-only Fastlane lane. |
 | Pro products | Match both `apple_id.txt` and `product_id.txt` in each plan folder. Sync display name, description, review notes and the selected plan's review screenshot to the matching record. |
 
 With the API, use the appropriate app info localization, App Store version localization,
@@ -52,6 +53,27 @@ A Ready for Review item can be locked for edits. If Apple requires detaching it,
 the draft is unsubmitted and the exact item is authorized for this change. Remove only that
 item's association. Restore that version to the same draft even if the edit fails. Verify the
 original membership and selected build. Never delete a product or cancel a submission as a shortcut.
+
+## Sync App Previews
+
+During `--sync` (including `--media-only --sync`) and production `--ship`, run the following
+from the verified release checkout **after** checking the selected build and **before**
+Add for Review. Skip this step for dry runs, local prep, beta delivery, `--copy-only`,
+`--skip-media` and requests that exclude previews. Check the [captures](media.md#app-previews)
+against the selected build first. Use its actual iOS marketing version and build number.
+
+```bash
+bundle exec fastlane ios sync_previews version:"$version" build:"$build" apply:true
+```
+
+Use [the configured Apple credentials](../../../../fastlane/Delivery.md#sync-app-previews).
+For a local key under `~/.private_keys/`, verify its ID and team issuer in App Store Connect
+and set the IDs and path for the command only. Use Ruby 3.3 and the repository bundle.
+The lane compares both slots before writing, verifies delivery and preserves unknown media.
+Omit `apply:true` for a read-only comparison. Apple locks videos at Ready for Review. For a
+locked, unsubmitted draft that needs changes, follow the association rules above. Never withdraw
+a submitted version. If verification fails or a write times out, read the current state before
+retrying and hold submission until the two previews are verified. Report the results for each slot.
 
 ## Build and review
 

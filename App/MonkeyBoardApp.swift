@@ -26,7 +26,7 @@ private enum UITestSupport {
     static func resetPersistedState() -> KeyboardPreferences {
         let defaults = UserDefaults.standard
         for key in [
-            "keyboardHeight", "toolPlacement", "keyboardTheme", "lightColorTheme", "darkColorTheme", "oneHandedMode",
+            "keyboardHeight", "toolPlacement", "keyboardTheme", "keyBackgrounds", "lightColorTheme", "darkColorTheme", "oneHandedMode",
             "activeLanguage", "enabledLanguages",
             "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
             "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",

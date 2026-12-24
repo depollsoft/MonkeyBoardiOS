@@ -42,6 +42,14 @@ store scale and full size. Check the first three images tell a coherent story, p
 land on the right controls, captions and keys remain legible, and paid tools say
 “With MonkeyBoard Pro”. Check that the claims still hold in the installed keyboard.
 
+## App previews
+
+Check the iPhone and iPad cuts under `fastlane/app-previews/en-US` with
+`Scripts/store-previews.sh --check`. After a scene or UI change, follow the
+[recording instructions](../../../../fastlane/Delivery.md#app-previews-and-portrait-promo).
+Check the gestures on each device, the cleanup result, the Pro labels and the four-second
+poster frame. The branded MP4 under `store/demo-videos/ads` is for marketing only.
+
 ## Pro review screenshots
 
 Use this path when the purchase screen or offer changes. Choose a disposable 6.9-inch iPhone

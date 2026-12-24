@@ -66,43 +66,11 @@ trap cleanup EXIT
 light_themes="theme.light.iterm2-iterm2-solarized-light,theme.light.iterm2-catppuccin-latte"
 dark_themes="theme.dark.iterm2-dracula,theme.dark.iterm2-gruvbox-dark,theme.dark.iterm2-nord"
 
-create_simulator() {
-  local type
-  case "$1" in
-    iphone) type="iPhone-18-Pro-Max" ;;
-    medium) type="iPhone-18-Pro" ;;
-    ipad) type="iPad-Pro-13-inch-M5-12GB" ;;
-    duo) type="iPhone-Duo" ;;
-  esac
-  # The newest runtime that can run this device.
-  xcrun simctl list runtimes -j | python3 -c '
-import json, sys
-wanted = "com.apple.CoreSimulator.SimDeviceType." + sys.argv[1]
-found = [
-    (tuple(map(int, r["version"].split("."))), r["identifier"])
-    for r in json.load(sys.stdin)["runtimes"]
-    if r["isAvailable"] and any(d["identifier"] == wanted for d in r.get("supportedDeviceTypes", []))
-]
-if not found:
-    sys.exit(f"No simulator runtime supports {sys.argv[1]}. Add one in Xcode > Settings > Components.")
-print(wanted, max(found)[1])
-' "$type" >"$work/type"
-  # shellcheck disable=SC2046
-  xcrun simctl create "MonkeyBoard Store $1" $(cat "$work/type")
-}
+source Scripts/store-simulator.sh
 
-# prepare <udid> <light|dark>
 prepare() {
-  local udid="$1" appearance="$2"
-  if [[ "$(xcrun simctl ui "$udid" appearance)" != "$appearance" ]]; then
-    # iOS 27 simulators keep showing the old appearance until they restart.
-    xcrun simctl ui "$udid" appearance "$appearance"
-    xcrun simctl shutdown "$udid"
-    xcrun simctl boot "$udid"
-    xcrun simctl bootstatus "$udid" >/dev/null
-  fi
-  xcrun simctl status_bar "$udid" override --time 9:41 --batteryState discharging --batteryLevel 100 \
-    --wifiBars 3 --cellularBars 4 --cellularMode active
+  local udid="$1"
+  prepare_display "$@"
   # With Reduce Motion on, the keyboard keeps the whole swipe trail on screen until the finger lifts.
   xcrun simctl spawn "$udid" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
 }
@@ -124,7 +92,7 @@ capture() {
         -project MonkeyBoard.xcodeproj -scheme KeyboardUITests -derivedDataPath "$build/DerivedData" \
         -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
         -collect-test-diagnostics never -resultBundlePath "$work/$device-$appearance-$RANDOM.xcresult" \
-        -only-testing:KeyboardUITests/StoreScreenshots >"$log" 2>&1; then
+        -only-testing:KeyboardUITests/StoreScreenshots/testCapture >"$log" 2>&1; then
       echo "  $device: captured ${scenes//,/, }"
       return
     fi

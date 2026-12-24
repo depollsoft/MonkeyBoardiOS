@@ -124,11 +124,12 @@ run_delivery_checks() {
   ruby -c fastlane/delivery.rb
   ruby -c fastlane/release_notes.rb
   ruby Scripts/test-delivery.rb
+  ruby Scripts/test-store-previews.rb
   python3 -m unittest Scripts/test-fetch-pr-commits.py
   python3 -m unittest Scripts/test-find-merge-queue-run.py
   python3 -m unittest Scripts/test-report-xcresult.py
   python3 -m unittest Scripts/test-archive-entitlements.py
-  python3 -m unittest Scripts/test-check-store-screenshots.py Scripts/test-store-listing.py
+  python3 -m unittest Scripts/test-check-store-screenshots.py Scripts/test-store-listing.py Scripts/test-store-previews.py
   python3 Scripts/check-store-screenshots.py fastlane/screenshots/en-US
   plutil -lint \
     App/Info.plist \

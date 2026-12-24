@@ -1203,7 +1203,7 @@ final class KeyboardTests: XCTestCase {
 
                 // Verify every control on the Layout tab fits inside the scroll viewport.
                 let switches = findViews(of: UISwitch.self, in: scroll)
-                XCTAssertEqual(switches.count, 3)
+                XCTAssertEqual(switches.count, 4)
                 for control in (segmentedControls as [UIControl]) + (switches as [UIControl]) {
                     let frame = control.convert(control.bounds, to: scroll)
                     XCTAssertTrue(
@@ -13919,5 +13919,214 @@ final class FieldLayoutTests: XCTestCase {
         let keyboard = makeKeyboard(host, contacts: [.init(name: "Nora", email: "nora@acme.example")])
         XCTAssertNil(keyboard.emailContactsTask)
         XCTAssertEqual(try titles(in: keyboard), [])
+    }
+
+    func testKeyBackgroundsPreferenceDefaultsPersistsOverridesAndDecodesLegacyJSON() throws {
+        let suite = "KeyBackgroundsPrefs.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var prefs = KeyboardPreferences(defaults: defaults)
+        XCTAssertTrue(prefs.keyBackgrounds)
+
+        prefs.keyBackgrounds = false
+        prefs.save(to: defaults)
+        XCTAssertFalse(KeyboardPreferences(defaults: defaults).keyBackgrounds)
+
+        let overriddenOn = KeyboardPreferences.load(defaults: defaults, arguments: ["keyBackgrounds": "YES"])
+        XCTAssertTrue(overriddenOn.keyBackgrounds)
+
+        prefs.keyBackgrounds = true
+        prefs.save(to: defaults)
+        let overriddenOff = KeyboardPreferences.load(defaults: defaults, arguments: ["keyBackgrounds": "NO"])
+        XCTAssertFalse(overriddenOff.keyBackgrounds)
+
+        let legacyJSON = Data("{\"height\":\"Standard\",\"tools\":\"Toolbar\",\"theme\":\"Adaptive\"}".utf8)
+        let decoded = try JSONDecoder().decode(KeyboardPreferences.self, from: legacyJSON)
+        XCTAssertTrue(decoded.keyBackgrounds)
+    }
+
+    @MainActor
+    func testBorderlessKeysHideCapBackgroundsAndPreserveActionAndSpaceIndicators() throws {
+        for style in KeyboardPreferences.Theme.allCases {
+            let borderless = KeyboardAppearance(style: style, colorTheme: nil, showsKeyBackgrounds: false)
+
+            let letter = KeyButton(key: .text("a"), inToolbar: false, appearance: borderless)
+            letter.frame = CGRect(x: 0, y: 0, width: 40, height: 48)
+            letter.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+            letter.showsPressPopup = false
+            letter.layoutIfNeeded()
+            XCTAssertNil(letter.capEffectView)
+            XCTAssertEqual(letter.capBackgroundColor, .clear)
+
+            // Pressing a borderless key without popup shows a subtle highlight, then clears on release.
+            letter.isHighlighted = true
+            XCTAssertNotNil(letter.capBackgroundColor)
+            XCTAssertNotEqual(letter.capBackgroundColor, .clear)
+            letter.isHighlighted = false
+            XCTAssertEqual(letter.capBackgroundColor, .clear)
+
+            let shift = KeyButton(key: .shift, inToolbar: false, appearance: borderless)
+            shift.frame = CGRect(x: 0, y: 0, width: 52, height: 48)
+            shift.configure(shift: .once, layer: .letters, returnType: .default, showHints: false)
+            shift.layoutIfNeeded()
+            XCTAssertNil(shift.capEffectView)
+            XCTAssertEqual(shift.capBackgroundColor, .clear)
+
+            let plainReturn = KeyButton(key: .enter, inToolbar: false, appearance: borderless)
+            plainReturn.frame = CGRect(x: 0, y: 0, width: 64, height: 48)
+            plainReturn.configure(shift: .off, layer: .letters, returnType: .default, showHints: false)
+            plainReturn.layoutIfNeeded()
+            XCTAssertNil(plainReturn.capEffectView)
+            XCTAssertEqual(plainReturn.capBackgroundColor, .clear)
+
+            let sendAction = KeyButton(key: .enter, inToolbar: false, appearance: borderless)
+            sendAction.frame = CGRect(x: 0, y: 0, width: 64, height: 48)
+            sendAction.configure(shift: .off, layer: .letters, returnType: .send, showHints: false)
+            sendAction.layoutIfNeeded()
+            if borderless.usesAdaptiveMaterial {
+                XCTAssertNotNil(sendAction.capEffectView)
+            } else {
+                XCTAssertEqual(sendAction.capBackgroundColor, .systemBlue)
+            }
+
+            let space = KeyButton(key: .space, inToolbar: false, appearance: borderless)
+            space.frame = CGRect(x: 0, y: 0, width: 160, height: 48)
+            space.configure(shift: .off, layer: .letters, returnType: .default, showHints: false)
+            space.layoutIfNeeded()
+            XCTAssertNil(space.capEffectView)
+            XCTAssertNotNil(space.capBackgroundColor)
+            XCTAssertNotEqual(space.capBackgroundColor, .clear)
+
+            // Re-enabling key backgrounds restores normal cap styling.
+            let bordered = KeyboardAppearance(style: style, colorTheme: nil, showsKeyBackgrounds: true)
+            letter.applyAppearance(bordered)
+            letter.layoutIfNeeded()
+            if bordered.usesAdaptiveMaterial {
+                XCTAssertNotNil(letter.capEffectView)
+            } else {
+                XCTAssertNotEqual(letter.capBackgroundColor, .clear)
+            }
+        }
+    }
+
+    @MainActor
+    func testBorderlessThemedKeysUseTrayLegibleInkAndSyncFromSettings() throws {
+        // Dark theme over a light system backdrop still keeps high contrast when borderless.
+        let mismatched = KeyboardAppearance(
+            style: .classic,
+            colorTheme: ColorThemes.dracula,
+            showsKeyBackgrounds: false,
+            systemBackdropIsDark: false
+        )
+        let palette = try XCTUnwrap(mismatched.palette)
+        XCTAssertGreaterThanOrEqual(
+            palette.suggestionTextRGB.contrastRatio(with: KeyboardPalette.lightSystemBackdropRGB),
+            4.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            palette.panelSecondaryTextRGB.contrastRatio(with: KeyboardPalette.lightSystemBackdropRGB),
+            4.5
+        )
+
+        let themedLetter = KeyButton(key: .text("q"), inToolbar: false, appearance: mismatched)
+        themedLetter.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        themedLetter.showsPressPopup = false
+        XCTAssertEqual(themedLetter.capBackgroundColor, .clear)
+
+        // Borderless pressed ink keeps >= 4.5:1 contrast over the highlight composited onto the tray
+        // across all built-in themes (including GitHub Light Default on the light system backdrop).
+        func labelWithText(_ expected: String, in view: UIView) -> UILabel? {
+            for subview in view.subviews {
+                if let label = subview as? UILabel, label.text == expected { return label }
+                if let found = labelWithText(expected, in: subview) { return found }
+            }
+            return nil
+        }
+
+        for theme in ColorThemes.all {
+            for backdropIsDark in [nil, false, true] as [Bool?] {
+                let candidate = KeyboardPalette(theme: theme, systemBackdropIsDark: backdropIsDark)
+                let tray: RGBColor
+                if let backdropIsDark {
+                    tray = backdropIsDark ? KeyboardPalette.darkSystemBackdropRGB : KeyboardPalette.lightSystemBackdropRGB
+                } else {
+                    tray = candidate.canvasRGB
+                }
+                let pressedSurface = candidate.toolbarHighlightRGB.composited(over: tray)
+                XCTAssertGreaterThanOrEqual(
+                    candidate.borderlessPressedKeyTextRGB.composited(over: pressedSurface).contrastRatio(with: pressedSurface),
+                    4.5,
+                    "\(theme.id) (backdropIsDark=\(String(describing: backdropIsDark))) pressed key ink contrast"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    candidate.borderlessPressedHintTextRGB.composited(over: pressedSurface).contrastRatio(with: pressedSurface),
+                    4.5,
+                    "\(theme.id) (backdropIsDark=\(String(describing: backdropIsDark))) pressed hint ink contrast"
+                )
+            }
+        }
+
+        let githubLightBorderless = KeyboardAppearance(
+            style: .classic,
+            colorTheme: ColorThemes.githubLightDefault,
+            showsKeyBackgrounds: false,
+            systemBackdropIsDark: false
+        )
+        let githubPalette = try XCTUnwrap(githubLightBorderless.palette)
+        let githubLetter = KeyButton(key: .text("q"), inToolbar: false, appearance: githubLightBorderless)
+        githubLetter.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        githubLetter.showsPressPopup = false
+        let qTitle = try XCTUnwrap(labelWithText("q", in: githubLetter))
+        let qHintText = try XCTUnwrap(Key.text("q").alternate)
+        let qHint = try XCTUnwrap(labelWithText(qHintText, in: githubLetter))
+        XCTAssertEqual(qTitle.textColor, githubPalette.suggestionText)
+        XCTAssertEqual(qHint.textColor, githubPalette.panelSecondaryText)
+
+        githubLetter.isHighlighted = true
+        XCTAssertEqual(githubLetter.capBackgroundColor, githubPalette.toolbarHighlight)
+        XCTAssertEqual(qTitle.textColor, githubPalette.borderlessPressedKeyText)
+        XCTAssertEqual(qHint.textColor, githubPalette.borderlessPressedHintText)
+
+        githubLetter.isHighlighted = false
+        XCTAssertEqual(githubLetter.capBackgroundColor, .clear)
+        XCTAssertEqual(qTitle.textColor, githubPalette.suggestionText)
+        XCTAssertEqual(qHint.textColor, githubPalette.panelSecondaryText)
+
+        let themedSpace = KeyButton(key: .space, inToolbar: false, appearance: mismatched)
+        themedSpace.configure(shift: .off, layer: .letters, returnType: .default, showHints: false)
+        XCTAssertEqual(themedSpace.capBackgroundColor, palette.borderlessSpaceCap)
+
+        // Toggling Key backgrounds inside KeyboardSettings immediately updates KeyboardView.
+        let host = MockKeyboardHost()
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+            userDictionary: .shared,
+            loadPreferences: { KeyboardPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!) }
+        )
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        XCTAssertTrue(keyboard.currentAppearance.showsKeyBackgrounds)
+
+        keyboard.showSettings()
+        let settings = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyboardSettings }.first)
+        func findSwitch(named label: String, in view: UIView) -> UISwitch? {
+            if let control = view as? UISwitch, control.accessibilityLabel == label { return control }
+            for subview in view.subviews {
+                if let match = findSwitch(named: label, in: subview) { return match }
+            }
+            return nil
+        }
+        let toggle = try XCTUnwrap(findSwitch(named: "Key backgrounds", in: settings))
+        XCTAssertTrue(toggle.isOn)
+
+        toggle.isOn = false
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertFalse(keyboard.preferences.keyBackgrounds)
+        XCTAssertFalse(keyboard.currentAppearance.showsKeyBackgrounds)
+        let letterKey = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("a") })
+        XCTAssertNil(letterKey.capEffectView)
+        XCTAssertEqual(letterKey.capBackgroundColor, .clear)
     }
 }
