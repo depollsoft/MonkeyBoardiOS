@@ -14031,7 +14031,67 @@ final class FieldLayoutTests: XCTestCase {
 
         let themedLetter = KeyButton(key: .text("q"), inToolbar: false, appearance: mismatched)
         themedLetter.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        themedLetter.showsPressPopup = false
         XCTAssertEqual(themedLetter.capBackgroundColor, .clear)
+
+        // Borderless pressed ink keeps >= 4.5:1 contrast over the highlight composited onto the tray
+        // across all built-in themes (including GitHub Light Default on the light system backdrop).
+        func labelWithText(_ expected: String, in view: UIView) -> UILabel? {
+            for subview in view.subviews {
+                if let label = subview as? UILabel, label.text == expected { return label }
+                if let found = labelWithText(expected, in: subview) { return found }
+            }
+            return nil
+        }
+
+        for theme in ColorThemes.all {
+            for backdropIsDark in [nil, false, true] as [Bool?] {
+                let candidate = KeyboardPalette(theme: theme, systemBackdropIsDark: backdropIsDark)
+                let tray: RGBColor
+                if let backdropIsDark {
+                    tray = backdropIsDark ? KeyboardPalette.darkSystemBackdropRGB : KeyboardPalette.lightSystemBackdropRGB
+                } else {
+                    tray = candidate.canvasRGB
+                }
+                let pressedSurface = candidate.toolbarHighlightRGB.composited(over: tray)
+                XCTAssertGreaterThanOrEqual(
+                    candidate.borderlessPressedKeyTextRGB.composited(over: pressedSurface).contrastRatio(with: pressedSurface),
+                    4.5,
+                    "\(theme.id) (backdropIsDark=\(String(describing: backdropIsDark))) pressed key ink contrast"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    candidate.borderlessPressedHintTextRGB.composited(over: pressedSurface).contrastRatio(with: pressedSurface),
+                    4.5,
+                    "\(theme.id) (backdropIsDark=\(String(describing: backdropIsDark))) pressed hint ink contrast"
+                )
+            }
+        }
+
+        let githubLightBorderless = KeyboardAppearance(
+            style: .classic,
+            colorTheme: ColorThemes.githubLightDefault,
+            showsKeyBackgrounds: false,
+            systemBackdropIsDark: false
+        )
+        let githubPalette = try XCTUnwrap(githubLightBorderless.palette)
+        let githubLetter = KeyButton(key: .text("q"), inToolbar: false, appearance: githubLightBorderless)
+        githubLetter.configure(shift: .off, layer: .letters, returnType: .default, showHints: true)
+        githubLetter.showsPressPopup = false
+        let qTitle = try XCTUnwrap(labelWithText("q", in: githubLetter))
+        let qHintText = try XCTUnwrap(Key.text("q").alternate)
+        let qHint = try XCTUnwrap(labelWithText(qHintText, in: githubLetter))
+        XCTAssertEqual(qTitle.textColor, githubPalette.suggestionText)
+        XCTAssertEqual(qHint.textColor, githubPalette.panelSecondaryText)
+
+        githubLetter.isHighlighted = true
+        XCTAssertEqual(githubLetter.capBackgroundColor, githubPalette.toolbarHighlight)
+        XCTAssertEqual(qTitle.textColor, githubPalette.borderlessPressedKeyText)
+        XCTAssertEqual(qHint.textColor, githubPalette.borderlessPressedHintText)
+
+        githubLetter.isHighlighted = false
+        XCTAssertEqual(githubLetter.capBackgroundColor, .clear)
+        XCTAssertEqual(qTitle.textColor, githubPalette.suggestionText)
+        XCTAssertEqual(qHint.textColor, githubPalette.panelSecondaryText)
 
         let themedSpace = KeyButton(key: .space, inToolbar: false, appearance: mismatched)
         themedSpace.configure(shift: .off, layer: .letters, returnType: .default, showHints: false)

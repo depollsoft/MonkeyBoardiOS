@@ -341,6 +341,8 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     let panelPillTextRGB: RGBColor
     let panelPillSecondaryTextRGB: RGBColor
     let borderlessSpaceCapRGB: RGBColor
+    let borderlessPressedKeyTextRGB: RGBColor
+    let borderlessPressedHintTextRGB: RGBColor
     let pasteBackgroundRGB: RGBColor
     let errorDotRGB: RGBColor
 
@@ -465,6 +467,9 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         }
 
         let swipeTraySurface = systemSurface ?? canvas
+        let borderlessPressedSurface = toolbarHighlight.composited(over: swipeTraySurface)
+        let borderlessPressedKeyText = suggestionText.legible(on: borderlessPressedSurface, minimumContrast: 4.5)
+        let borderlessPressedHintText = panelSecondaryText.legible(on: borderlessPressedSurface, minimumContrast: 4.5)
         if swipeTrail.composited(over: keyCap).contrastRatio(with: keyCap) < 3.0 {
             let keyCapAdjusted = swipeTrail.legible(on: keyCap, minimumContrast: 3.0)
             if keyCapAdjusted.composited(over: swipeTraySurface).contrastRatio(with: swipeTraySurface) >= 3.0 {
@@ -557,6 +562,8 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
         self.panelPillTextRGB = panelPillText
         self.panelPillSecondaryTextRGB = panelPillSecondaryText
         self.borderlessSpaceCapRGB = borderlessSpaceCap
+        self.borderlessPressedKeyTextRGB = borderlessPressedKeyText
+        self.borderlessPressedHintTextRGB = borderlessPressedHintText
         self.pasteBackgroundRGB = keyCap
         self.errorDotRGB = errorDot
     }
@@ -602,6 +609,8 @@ struct KeyboardPalette: Equatable, Hashable, Sendable {
     var panelPillText: UIColor { panelPillTextRGB.uiColor }
     var panelPillSecondaryText: UIColor { panelPillSecondaryTextRGB.uiColor }
     var borderlessSpaceCap: UIColor { borderlessSpaceCapRGB.uiColor }
+    var borderlessPressedKeyText: UIColor { borderlessPressedKeyTextRGB.uiColor }
+    var borderlessPressedHintText: UIColor { borderlessPressedHintTextRGB.uiColor }
     var pasteBackground: UIColor { pasteBackgroundRGB.uiColor }
     var errorDot: UIColor { errorDotRGB.uiColor }
 

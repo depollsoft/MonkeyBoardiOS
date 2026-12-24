@@ -1191,7 +1191,7 @@ private struct MiniKeyboardArtwork: View {
 
     private var canvasColor: Color {
         if let palette {
-            return Color(uiColor: style == .adaptive ? palette.adaptiveCanvas : palette.canvas)
+            return Color(uiColor: style == .adaptive && showsKeyBackgrounds ? palette.adaptiveCanvas : palette.canvas)
         }
         return darkFallback
             ? Color(red: 0.16, green: 0.16, blue: 0.16)

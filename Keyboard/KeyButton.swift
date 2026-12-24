@@ -576,11 +576,16 @@ final class KeyButton: UIControl {
         let adaptive = appearance.usesAdaptiveMaterial
         let showsCapBackground = appearance.showsKeyBackgrounds || isAction
         let isBorderlessKey = !showsCapBackground && !inToolbar && key != .paste
+        let isBorderlessPressed = isBorderlessKey && isHighlighted && pressPopup == nil
         let usesAdaptiveCap = adaptive && showsCapBackground && key != .paste && !inToolbar
         let usesSolidPressedCap = !usesAdaptiveCap && !isBorderlessKey && !inToolbar && key != .paste && isHighlighted && pressPopup == nil
         let palette = appearance.palette
         if let palette {
-            if isBorderlessKey {
+            if isBorderlessPressed {
+                title.textColor = palette.borderlessPressedKeyText
+                icon.tintColor = palette.borderlessPressedKeyText
+                hint.textColor = palette.borderlessPressedHintText
+            } else if isBorderlessKey {
                 title.textColor = palette.suggestionText
                 icon.tintColor = palette.suggestionText
                 hint.textColor = palette.panelSecondaryText
