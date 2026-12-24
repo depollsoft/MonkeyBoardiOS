@@ -50,6 +50,14 @@ struct TouchActivity {
     }
 }
 
+/// A correction the next Delete can take back while the cursor stays right after it.
+struct WordCorrection {
+    let original: String
+    let replacement: String
+    let context: String
+    let following: String
+}
+
 /// A swipe inserts one word. Alternatives and whole-word delete are valid only
 /// while that insertion is still immediately before the unchanged cursor.
 struct SwipeInsertion {
@@ -58,16 +66,31 @@ struct SwipeInsertion {
     private let prior: String
     private let following: String
     private(set) var index = 0
-    var text: String { leading + choices[index] }
+    /// What Delete removes. The space before the word stays, as it does on the system keyboard.
+    var word: String { choices[index] }
+    var text: String { leading + word }
+    var addsSpace: Bool { !leading.isEmpty }
+    /// The word went in right before another one. The cursor stays between the word and this space.
+    let addsSpaceAfter: Bool
+    /// Once the word is deleted, another Delete can still take back a correction the swipe made.
+    var correction: WordCorrection?
+
+    static func needsSpace(after text: String?) -> Bool {
+        guard let text, let last = text.last else { return false }
+        if last.isLetter || last.isNumber || ".,?!;:…)]}&”".contains(last) { return true }
+        // A quote mark closes when it follows a word and opens after a space.
+        guard "\"'’".contains(last), let previous = text.dropLast().last else { return false }
+        return !previous.isWhitespace && !"([{".contains(previous)
+    }
 
     init?(words: [String], before: String?, after: String?, shift: TypingState.Shift, selected: Bool,
           joinsWords: Bool = false) {
         guard !words.isEmpty else { return nil }
         let previous = before ?? ""
-        let needsSpace = previous.last.map { $0.isLetter || $0.isNumber || ".,?!;:…)]".contains($0) } ?? false
-        leading = !selected && !joinsWords && needsSpace ? " " : ""
+        leading = !selected && !joinsWords && Self.needsSpace(after: previous) ? " " : ""
+        addsSpaceAfter = !selected && !joinsWords && after?.first.map { $0.isLetter || $0.isNumber } == true
         prior = String(previous.suffix(20))
-        following = String((after ?? "").prefix(20))
+        following = String(((addsSpaceAfter ? " " : "") + (after ?? "")).prefix(20))
         choices = words.map { word in
             switch shift {
             case .locked: word.uppercased()

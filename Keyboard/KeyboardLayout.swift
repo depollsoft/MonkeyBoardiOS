@@ -45,9 +45,21 @@ enum Key: Equatable, Hashable {
         switch self {
         case .space: " "
         case .enter: "\n"
-        case let .text(value) where [".", ",", "!", "?", ":", ";", "…"].contains(value): value
+        case let .text(value) where [".", ",", "!", "?", ":", ";", "…", "-", "/", ")", "}", "\"", "+", "="].contains(value): value
         default: nil
         }
+    }
+
+    /// Whether tapping this right after a swiped word needs a space first. Closing marks and
+    /// joiners attach to the word. Letters, digits and other symbols start a new one.
+    func startsNewWord(after before: String?) -> Bool {
+        guard case let .text(value) = self, let first = value.first else { return false }
+        if first == "\"" {
+            // The second quote on a line closes the first.
+            let line = (before ?? "").reversed().prefix { !$0.isNewline }
+            return line.count { $0 == "\"" }.isMultiple(of: 2)
+        }
+        return !".,?!:;…'’-/)]}”".contains(first)
     }
 
     var isLetter: Bool {
