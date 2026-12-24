@@ -455,14 +455,24 @@ struct SwipeLexicon: Sendable {
                 }
                 guard dedupKeys.count >= 2, dedupKeys.count <= Int(UInt8.max),
                       let start = dedupKeys.first, let end = dedupKeys.last else { return }
-                // Keep the slope gentle across everyday words so geometry decides between common
-                // neighbors ("the"/"there", "is"/"its", "people"/"purple"), with a steeper tail
-                // so rare subtitle tokens ("ita", "yiu", "thr") don't beat everyday words.
-                var prior = 0.08 * log(Double(rank + 180) / 180.0)
-                let tailStart = dedupKeys.count <= 3 ? 4_500 : 6_000
-                if rank >= tailStart {
-                    let tail = log(Double(rank) / Double(tailStart))
-                    prior += (dedupKeys.count <= 3 ? 0.42 : 0.18) * tail
+                var prior: Double
+                if isEnglish {
+                    prior = 0.08 * log(Double(rank + 180) / 180.0)
+                    let tailStart = dedupKeys.count <= 3 ? 4_500 : 6_000
+                    if rank >= tailStart {
+                        let tail = log(Double(rank) / Double(tailStart))
+                        prior += (dedupKeys.count <= 3 ? 0.42 : 0.18) * tail
+                    }
+                } else {
+                    // Non-English vocabularies include many rare inflected forms; a steeper
+                    // frequency prior and earlier tail ramp keep common words ahead of obscure
+                    // neighbors when fast swipes cut sharp corners.
+                    prior = 0.13 * log(Double(rank + 150) / 150.0)
+                    let tailStart = dedupKeys.count <= 3 ? 2_500 : 3_000
+                    if rank >= tailStart {
+                        let tail = log(Double(rank) / Double(tailStart))
+                        prior += (dedupKeys.count <= 3 ? 0.52 : 0.32) * tail
+                    }
                 }
                 let keyOffset = UInt32(keyBytes.count)
                 keyBytes.append(contentsOf: dedupKeys)
@@ -1256,6 +1266,7 @@ struct SwipeDecoder: Sendable {
         var score: Double
         let geometry: Double
         let error: Double
+        let lastKeyOverride: UInt8?
     }
 
     func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared,
@@ -1278,10 +1289,12 @@ struct SwipeDecoder: Sendable {
             if dispSq > maxDisplacementSq { maxDisplacementSq = dispSq }
         }
         guard trace.count > 1, length > 0.30 else { return [] }
+        let isEnglish = lexicon.language == .english
+        let isSplit = gapEnd > gapStart
         // Reject same-key back-and-forth jitter regardless of cumulative length;
-        // real start==end words (e.g. "pop", "dad", "did") travel away to a neighbor key.
+        // real start==end words (e.g. "pop", "dad", "did", Persian "کمک") travel away to a neighbor key.
         let sameKey = closestKey(origin) == closestKey(end)
-        if sameKey && maxDisplacementSq < 0.52 { return [] }
+        if sameKey && maxDisplacementSq < (isEnglish ? 0.52 : 0.42) { return [] }
         if !sameKey && maxDisplacementSq < 0.11 { return [] }
 
         let starts = nearby(origin)
@@ -1333,16 +1346,17 @@ struct SwipeDecoder: Sendable {
         // A longer lift-off flick can put the last key beyond both
         // endpoint searches. Admit at most one more bucket per start.
         if let likely = gesture?.likelyEnd, likely < alphaCount, !ends.contains(likely) { ends.append(likely) }
-        let poolLimit = (useContext || gesture != nil) ? 14 : 3
+        let poolLimit = (useContext || gesture != nil) ? (isEnglish ? 14 : 22) : 3
         let margin: Double
         if gesture != nil {
-            margin = 2
+            margin = isEnglish ? 2.0 : 3.2
         } else if let context, useContext {
             let bounds = contextModel.swipeCostBounds(in: context)
             margin = bounds.maxBonus + bounds.maxPenalty + 0.01
         } else {
             margin = 0
         }
+        let roughScale = isEnglish ? 0.14 : (isSplit ? 0.22 : 0.28)
         var best = [Candidate]()
         best.reserveCapacity(poolLimit + 1)
         var ideal = [Point]()
@@ -1355,9 +1369,10 @@ struct SwipeDecoder: Sendable {
         let lexiconEntries = lexicon.entries
         let lexiconKeyBytes = lexicon.keyBytes
 
-        func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String) {
-            let rough = 0.14 * (gesture?.roughCost(count: keyCount, keyAt: keyAt) ?? 0)
-            var bestScore = 3.05
+        func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String,
+                            endOverrideCode: Int? = nil) {
+            let rough = roughScale * (gesture?.roughCost(count: keyCount, keyAt: keyAt) ?? 0)
+            var bestScore = isEnglish ? 3.05 : 3.45
             if best.count == poolLimit { bestScore = min(bestScore, best[poolLimit - 1].score - rough) }
             if best.count >= 3 {
                 bestScore = min(bestScore, best[2].score + margin - rough)
@@ -1371,7 +1386,8 @@ struct SwipeDecoder: Sendable {
                 var bit = 1
                 var distance = 0.0, miss = 0.0
                 for keyIdx in 0..<keyCount {
-                    let code = Int(keyAt(keyIdx))
+                    let rawCode = Int(keyAt(keyIdx))
+                    let code = (keyIdx == keyCount - 1 ? (endOverrideCode ?? rawCode) : rawCode)
                     guard code < centers.count else { break }
                     let locations = centers[code]
                     guard !locations.isEmpty else { break }
@@ -1439,7 +1455,8 @@ struct SwipeDecoder: Sendable {
             if matches {
                 let candidateWord = word()
                 let candidate = Candidate(word: candidateWord, score: bestScore + rough,
-                                          geometry: bestScore, error: bestScore - prior)
+                                          geometry: bestScore, error: bestScore - prior,
+                                          lastKeyOverride: endOverrideCode.map(UInt8.init))
                 let lowerCandidate = lexicon.language.lowercased(candidateWord)
                 if let existing = best.firstIndex(where: { lexicon.language.lowercased($0.word) == lowerCandidate }) {
                     if candidate.score < best[existing].score {
@@ -1478,31 +1495,68 @@ struct SwipeDecoder: Sendable {
                 }
             }
         }
+        // Hebrew final-letter fallback: if a user ends a swipe on a regular letter (מ, נ, כ, פ, צ)
+        // where almost no Hebrew words end, also score words ending in its final form (ם, ן, ך, ף, ץ)
+        // with a soft penalty so swiping "שלום" toward מ still rescues the intended word.
+        if lexicon.language == .hebrew {
+            let pairs: [(Character, Character)] = [("מ", "ם"), ("נ", "ן"), ("כ", "ך"), ("פ", "ף"), ("צ", "ץ")]
+            for (regChar, finChar) in pairs {
+                guard let regIdx = alphabet.keyIndex(for: regChar),
+                      let finIdx = alphabet.keyIndex(for: finChar),
+                      ends.contains(regIdx), !ends.contains(finIdx) else { continue }
+                for start in starts where start < alphaCount {
+                    let bucketIndex = start * alphaCount + finIdx
+                    let baseStart = lexicon.bucketOffsets[bucketIndex]
+                    let baseEnd = lexicon.bucketOffsets[bucketIndex + 1]
+                    for idx in baseStart..<baseEnd {
+                        let entry = lexiconEntries[idx]
+                        let keyStart = Int(entry.keyOffset)
+                        scoreCandidate(
+                            prior: Double(entry.prior) + 0.50,
+                            keyCount: Int(entry.keyCount),
+                            keyAt: { offset in
+                                let code = lexiconKeyBytes[keyStart + offset]
+                                return offset == Int(entry.keyCount) - 1 ? UInt8(regIdx) : code
+                            },
+                            word: { lexicon.word(atOffset: entry.wordOffset, length: entry.wordLength) },
+                            endOverrideCode: regIdx
+                        )
+                    }
+                }
+            }
+        }
         // Apply the same cutoff to early entries as to later ones.
         if gesture != nil, best.count > 3 {
             let cutoff = best[2].score + margin
             best.removeAll { $0.score > cutoff }
         }
-        return rerank(best, gesture: gesture, lexicon: lexicon,
+        return rerank(best, gesture: gesture, lexicon: lexicon, isSplit: isSplit,
                       context: useContext ? context : nil, contextModel: contextModel)
     }
 
     private func rerank(_ pool: [Candidate], gesture: SwipeModel.Prediction?, lexicon: SwipeLexicon,
-                        context: SurroundingContext?, contextModel: ContextLanguageModel) -> [String] {
+                        isSplit: Bool, context: SurroundingContext?, contextModel: ContextLanguageModel) -> [String] {
         guard pool.count > 1 else { return pool.map(\.word) }
+        let isEnglish = lexicon.language == .english
         // A deliberate stroke through the key centers is stronger evidence
         // than inferred turns. Fade in the learned scores as the best fit
         // gets worse. Exclude word frequency when measuring that fit.
         let close = 0.10
         let weight = gesture == nil ? 0 : min(1, pool.reduce(close) { min($0, $1.error) } / close)
+        let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 1.5 : 2.4)
+        let gestureWeight = isEnglish ? 0.14 : (isSplit ? 0.28 : 0.36)
         var ranked = pool
         for i in ranked.indices {
             let item = pool[i]
             let contextCost = context.map { contextModel.swipeCostAdjustment(for: item.word, in: $0) } ?? 0
-            var score = item.geometry + (gesture == nil ? 1 : 1.5) * contextCost
+            var score = item.geometry + contextWeight * contextCost
             if let gesture {
                 score -= 0.5 * max(0, 1 - item.error / close)
-                score += 0.14 * weight * gesture.cost(for: item.word, alphabet: lexicon.alphabet)
+                score += gestureWeight * weight * gesture.cost(
+                    for: item.word,
+                    alphabet: lexicon.alphabet,
+                    lastKeyOverride: item.lastKeyOverride
+                )
             }
             ranked[i].score = score
         }
@@ -1513,8 +1567,10 @@ struct SwipeDecoder: Sendable {
         ranked.sort(by: order)
 
         // Only run the word predictor when it could change the winner.
-        // Leave two-sided edits to the phrase model.
-        let scale = 0.08 * weight
+        // Leave two-sided edits to the phrase model. For non-English languages, keep
+        // a floor on the predictor weight so clean same-path diacritic/tonal ties still
+        // get contextual disambiguation.
+        let scale = isEnglish ? (0.08 * weight) : max(0.16, 0.20 * weight)
         if ranked[1].score - ranked[0].score < 9 * scale,
            let context, !context.afterClauseBreak, context.next1 == nil,
            context.previous1 != nil || context.atSentenceStart, let predictor = lexicon.predictor {

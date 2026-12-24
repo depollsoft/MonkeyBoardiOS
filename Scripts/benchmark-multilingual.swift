@@ -16,6 +16,11 @@ struct MultilingualBenchmark {
         mutating func uniform(_ lo: Double, _ hi: Double) -> Double {
             lo + (hi - lo) * Double(next() & 0xFFFFFF) / Double(0x1000000)
         }
+        mutating func gaussian() -> Double {
+            let u1 = max(1e-9, uniform(0, 1))
+            let u2 = uniform(0, 1)
+            return sqrt(-2.0 * log(u1)) * cos(2.0 * .pi * u2)
+        }
     }
 
     static func buildKeyboard(language: KeyboardLanguage, split: Bool) -> (keys: [(String, CGRect)], map: KeyboardKeyMap) {
@@ -58,42 +63,73 @@ struct MultilingualBenchmark {
         let seq = alphabet.swipeKeys(for: word)
         guard seq.count >= 2 else { return nil }
         var byIdx = [Int: [CGPoint]]()
+        var pitch: CGFloat = 40, rowH: CGFloat = 50
         for (label, frame) in keys {
+            pitch = frame.width; rowH = frame.height
             if let first = label.first, let idx = alphabet.keyIndex(for: first) {
                 byIdx[idx, default: []].append(CGPoint(x: frame.midX, y: frame.midY))
             }
         }
         var rng = RNG(seed: seed)
-        var anchors = [CGPoint]()
+        let aimSigma = noisy ? rng.uniform(0.18, 0.36) : 0.0
+        let globalDrift = noisy ? rng.uniform(0.05, 0.18) : 0.0
+        let gx = noisy ? rng.gaussian() * globalDrift * Double(pitch) : 0.0
+        let gy = noisy ? rng.gaussian() * globalDrift * Double(rowH) : 0.0
+
+        var rawAnchors = [CGPoint]()
         for code in seq {
             guard let locs = byIdx[Int(code)], !locs.isEmpty else { return nil }
-            let chosen = locs.count > 1 ? locs[rng.index(locs.count)] : locs[0]
+            var chosen = locs.count > 1 ? locs[rng.index(locs.count)] : locs[0]
             if noisy {
-                let dx = CGFloat(rng.uniform(-10.0, 10.0))
-                let dy = CGFloat(rng.uniform(-11.0, 11.0))
-                anchors.append(CGPoint(x: chosen.x + dx, y: chosen.y + dy))
-            } else {
-                anchors.append(chosen)
+                let s = (rawAnchors.isEmpty || rawAnchors.count == seq.count - 1) ? aimSigma * 0.85 : aimSigma * 1.15
+                chosen.x += CGFloat(gx + rng.gaussian() * s * Double(pitch))
+                chosen.y += CGFloat(gy + rng.gaussian() * s * Double(rowH))
+            }
+            rawAnchors.append(chosen)
+        }
+        var anchors = rawAnchors
+        if noisy && anchors.count >= 3 {
+            let cornerCut = rng.uniform(0.12, 0.34)
+            let overshoot = rng.uniform(0.08, 0.24)
+            for i in 1..<(anchors.count - 1) {
+                let prev = rawAnchors[i - 1], cur = rawAnchors[i], next = rawAnchors[i + 1]
+                let v1 = CGPoint(x: cur.x - prev.x, y: cur.y - prev.y)
+                let v2 = CGPoint(x: next.x - cur.x, y: next.y - cur.y)
+                let l1 = max(1, hypot(v1.x, v1.y)), l2 = max(1, hypot(v2.x, v2.y))
+                let cosA = (v1.x * v2.x + v1.y * v2.y) / (l1 * l2)
+                if rng.uniform(0, 1) < 0.30 && cosA < -0.15 {
+                    let ov = CGFloat(rng.uniform(0.05, overshoot)) * pitch
+                    anchors[i].x += (v1.x / l1) * ov
+                    anchors[i].y += (v1.y / l1) * ov
+                } else {
+                    let mid = CGPoint(x: (prev.x + next.x) * 0.5, y: (prev.y + next.y) * 0.5)
+                    let dx = mid.x - cur.x, dy = mid.y - cur.y
+                    let dist = max(1, hypot(dx, dy))
+                    let t = min(CGFloat(rng.uniform(0.08, cornerCut)), pitch * 0.65 / dist)
+                    anchors[i].x += dx * t
+                    anchors[i].y += dy * t
+                }
             }
         }
-        // Corner cutting on noisy strokes (capped to ~0.55 key pitch so cross-gap anchors stay realistic)
-        if noisy && anchors.count >= 3 {
-            let maxShift: CGFloat = 22.0
-            for i in 1..<(anchors.count - 1) {
-                let dx = (anchors[i - 1].x + anchors[i + 1].x) * 0.5 - anchors[i].x
-                let dy = (anchors[i - 1].y + anchors[i + 1].y) * 0.5 - anchors[i].y
-                let dist = hypot(dx, dy)
-                guard dist > 1 else { continue }
-                let t = min(CGFloat(rng.uniform(0.12, 0.28)), maxShift / dist)
-                anchors[i] = CGPoint(x: anchors[i].x + dx * t, y: anchors[i].y + dy * t)
-            }
+        if noisy && rng.uniform(0, 1) < 0.22, let last = anchors.last {
+            anchors.append(CGPoint(
+                x: last.x + CGFloat(rng.gaussian() * 0.35) * pitch,
+                y: last.y + CGFloat(rng.gaussian() * 0.35) * rowH
+            ))
         }
         var path = [CGPoint]()
-        for i in 0..<(anchors.count - 1) {
-            let a = anchors[i], b = anchors[i + 1]
-            for s in 0..<6 {
-                let t = CGFloat(s) / 6.0
-                path.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        let n = anchors.count
+        for seg in 0..<(n - 1) {
+            let p0 = anchors[max(0, seg - 1)], p1 = anchors[seg], p2 = anchors[seg + 1], p3 = anchors[min(n - 1, seg + 2)]
+            let distKeys = Double(hypot((p2.x - p1.x) / pitch, (p2.y - p1.y) / rowH))
+            let steps = noisy ? max(4, Int(round(3.5 + 3.2 * pow(max(0.2, distKeys), 0.58)))) : 6
+            for s in 0..<steps {
+                let u = Double(s) / Double(steps)
+                let t = noisy ? CGFloat(u * u * (3 - 2 * u)) : CGFloat(u)
+                let t2 = t * t, t3 = t2 * t
+                let x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3)
+                let y = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3)
+                path.append(CGPoint(x: x, y: y))
             }
         }
         path.append(anchors.last!)

@@ -259,12 +259,15 @@ final class SwipeModel: Sendable {
         // CTC forward sum for the shortlist. State j covers all alignments
         // emitting j keys. Only a nonblank ending can extend the same key.
         // Adjacent repeats already share one key, as in the lexicon.
-        func cost(for word: String, alphabet: KeyboardAlphabet = KeyboardLanguage.english.alphabet) -> Double {
+        func cost(for word: String, alphabet: KeyboardAlphabet = KeyboardLanguage.english.alphabet,
+                  lastKeyOverride: UInt8? = nil) -> Double {
             let rawKeys = alphabet.swipeKeys(for: word)
             var keys = [Int]()
             keys.reserveCapacity(rawKeys.count)
-            for k in rawKeys where Int(k) < keyCount {
-                keys.append(Int(k) + 1)
+            for (idx, k) in rawKeys.enumerated() {
+                let effective = (idx == rawKeys.count - 1 ? (lastKeyOverride ?? k) : k)
+                guard Int(effective) < keyCount else { continue }
+                keys.append(Int(effective) + 1)
             }
             guard !keys.isEmpty else { return 0 }
             var state = [Double](repeating: 0, count: keys.count + 1)

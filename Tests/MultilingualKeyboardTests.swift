@@ -693,4 +693,80 @@ final class MultilingualKeyboardTests: XCTestCase {
         let globe = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .globe })
         XCTAssertNil(globe.accessibilityHint)
     }
+
+    @MainActor
+    func testHebrewShalomCornerCutAndFinalLetterFallbackAndPersianBounceSwipe() throws {
+        // Hebrew: realistic corner-cut swipe across ש -> ל -> ו -> ם and fallback ending on regular מ.
+        let heLayout = KeyboardLayout(
+            size: CGSize(width: 390, height: 266), layer: .letters, showsGlobe: false,
+            language: .hebrew, shifted: false, tools: .toolbar, safeInset: 0,
+            splitEnabled: false, numberRow: true
+        )
+        let heKeys: [(String, CGRect)] = heLayout.placements().compactMap { p in
+            guard case .text(let s) = p.key, p.key.isLetter(in: .hebrew) else { return nil }
+            return (s, p.frame)
+        }
+        var heCenters = [Character: CGPoint]()
+        for (label, frame) in heKeys {
+            if let ch = label.first { heCenters[ch] = CGPoint(x: frame.midX, y: frame.midY) }
+        }
+        let heDecoder = SwipeDecoder(keys: heKeys, language: .hebrew)
+        let heLexicon = SwipeLexicon.shared(for: .hebrew)
+        let heContext = ContextLanguageModel.shared(for: .hebrew)
+
+        func trace(_ letters: [Character], cutL: CGFloat = 0) throws -> [CGPoint] {
+            var anchors = try letters.map { try XCTUnwrap(heCenters[$0]) }
+            if cutL > 0, anchors.count == 4 {
+                // Simulate cutting the sharp ל corner slightly inward toward ח/ו.
+                anchors[1].x -= cutL
+                anchors[1].y -= cutL * 0.25
+            }
+            var pts = [CGPoint]()
+            for i in 0..<(anchors.count - 1) {
+                let a = anchors[i], b = anchors[i + 1]
+                for step in 0..<8 {
+                    let u = CGFloat(step) / 8.0
+                    let t = u * u * (3 - 2 * u)
+                    pts.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                }
+            }
+            pts.append(anchors.last!)
+            return pts
+        }
+
+        let viaFinal = heDecoder.candidates(for: try trace(Array("שלום"), cutL: 24), lexicon: heLexicon, contextModel: heContext)
+        XCTAssertEqual(viaFinal.first, "שלום", "Corner-cut Hebrew swipe for שלום should rank first (got \(viaFinal))")
+
+        let viaRegularMem = heDecoder.candidates(for: try trace(Array("שלומ")), lexicon: heLexicon, contextModel: heContext)
+        XCTAssertEqual(viaRegularMem.first, "שלום", "Hebrew swipe ending on regular מ should rescue שלום (got \(viaRegularMem))")
+
+        // Persian bounce word کمک (start == end on adjacent keys ک-م-ک) must not be rejected as tap jitter.
+        let faLayout = KeyboardLayout(
+            size: CGSize(width: 390, height: 266), layer: .letters, showsGlobe: false,
+            language: .persian, shifted: false, tools: .toolbar, safeInset: 0,
+            splitEnabled: false, numberRow: true
+        )
+        let faKeys: [(String, CGRect)] = faLayout.placements().compactMap { p in
+            guard case .text(let s) = p.key, p.key.isLetter(in: .persian) else { return nil }
+            return (s, p.frame)
+        }
+        var faCenters = [Character: CGPoint]()
+        for (label, frame) in faKeys {
+            if let ch = label.first { faCenters[ch] = CGPoint(x: frame.midX, y: frame.midY) }
+        }
+        let faDecoder = SwipeDecoder(keys: faKeys, language: .persian)
+        let faLexicon = SwipeLexicon.shared(for: .persian)
+        let k = try XCTUnwrap(faCenters["ک"])
+        let m = try XCTUnwrap(faCenters["م"])
+        var faPts = [CGPoint]()
+        for (a, b) in [(k, m), (m, k)] {
+            for s in 0..<6 {
+                let t = CGFloat(s) / 6.0
+                faPts.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            }
+        }
+        faPts.append(k)
+        let faRes = faDecoder.candidates(for: faPts, lexicon: faLexicon, contextModel: ContextLanguageModel.shared(for: .persian))
+        XCTAssertTrue(faRes.contains("کمک"), "Persian bounce word کمک should decode cleanly (got \(faRes))")
+    }
 }

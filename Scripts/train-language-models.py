@@ -439,96 +439,224 @@ def train_predictor(lang: str, vocab_path: Path, train_path: Path, output_path: 
 # ---------------------------------------------------------------------------
 
 SWIPE_STEPS = 48
-SWIPE_WIDTH = 48
+SWIPE_WIDTH = 64
 SWIPE_DEPTH = 8
 SWIPE_MAX_KEYS = 24
 
 
-def generate_swipe_strokes(lang: str, vocab_path: Path, centers_list: list[tuple[float, float]], cols: int, swipe_keys_fn):
-    """Synthesize realistic single- and split-keyboard swipe gestures weighted by word frequency
-    while also covering the full vocabulary tail."""
+def _synthesize_human_stroke(
+    pts: np.ndarray,
+    split_mid: float,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, bool] | None:
+    """Synthesize one realistic 60Hz/120Hz human swipe stroke with Catmull-Rom curvature,
+    Fitts's-law velocity/dwell profile (producing realistic sampling density), heavy corner
+    cutting on sharp turns, occasional turn overshoot, thumb drift/scale, and lift-off hooks."""
+    gap = float(rng.choice([0.0, 0.0, 0.0, 0.0, 1.5, 3.0, 4.8]))
+    is_split = gap > 0.0
+    path = pts.copy()
+    if is_split:
+        right = (path[:, 0] > split_mid) | ((np.abs(path[:, 0] - split_mid) < 0.25) & (rng.random() < 0.5))
+        path[right, 0] += gap
+
+    # Global thumb offset and mild one-thumb scale compression around the stroke centroid.
+    centroid = path.mean(axis=0, keepdims=True)
+    scale_x = rng.uniform(0.90, 1.05)
+    scale_y = rng.uniform(0.88, 1.06)
+    path = centroid + (path - centroid) * np.array([[scale_x, scale_y]], dtype=np.float32)
+    path += rng.normal(size=(1, 2)).astype(np.float32) * rng.uniform(0.04, 0.18)
+
+    # Per-waypoint aim jitter (clean deliberate swipes through fast sloppy swipes).
+    sigma = rng.uniform(0.08, 0.38)
+    jitter = rng.normal(size=path.shape).astype(np.float32) * sigma
+    jitter[0] *= 0.85
+    jitter[-1] *= 0.85
+    path = path + jitter
+
+    # Corner cutting or sharp-turn overshoot on interior waypoints.
+    if len(path) >= 3:
+        raw = path.copy()
+        corner_cut = rng.uniform(0.10, 0.42)
+        max_cut_keys = rng.uniform(0.35, 1.05)
+        overshoot_max = rng.uniform(0.08, 0.26)
+        for i in range(1, len(raw) - 1):
+            v1 = raw[i] - raw[i - 1]
+            v2 = raw[i + 1] - raw[i]
+            l1 = float(np.hypot(v1[0], v1[1]))
+            l2 = float(np.hypot(v2[0], v2[1]))
+            cos_a = float(np.dot(v1, v2) / max(1e-5, l1 * l2))
+            if cos_a < -0.15 and rng.random() < 0.28:
+                ov = rng.uniform(0.05, overshoot_max)
+                path[i] = raw[i] + (v1 / max(1e-5, l1)) * ov
+            else:
+                mid = 0.5 * (raw[i - 1] + raw[i + 1])
+                delta = mid - raw[i]
+                dist = float(np.hypot(delta[0], delta[1]))
+                if dist > 0.05:
+                    t = min(rng.uniform(0.08, corner_cut), max_cut_keys / dist)
+                    path[i] = raw[i] + delta * t
+
+    # Occasional leading landing drift or terminal lift-off hook.
+    if rng.random() < 0.24:
+        hook = path[-1] + rng.normal(size=2).astype(np.float32) * rng.uniform(0.18, 0.42)
+        path = np.vstack((path, hook))
+
+    # Simulate 60Hz/120Hz smooth Catmull-Rom trajectory with kinematic velocity/dwell profile.
+    spline_blend = rng.uniform(0.35, 1.0)
+    ease_blend = rng.uniform(0.35, 1.0)
+    speed_exp = rng.uniform(0.48, 0.66)
+    speed_gain = rng.uniform(2.5, 4.0)
+    n = len(path)
+    segments = []
+    for seg in range(n - 1):
+        p0 = path[max(0, seg - 1)]
+        p1 = path[seg]
+        p2 = path[seg + 1]
+        p3 = path[min(n - 1, seg + 2)]
+        dist = float(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+        steps = max(4, int(round(3.0 + speed_gain * (max(0.2, dist) ** speed_exp))))
+        u = np.linspace(0.0, 1.0, steps, endpoint=False, dtype=np.float32)
+        # Blend smoothstep (slowing at start/turns/end) with linear motion.
+        t = ease_blend * (u * u * (3.0 - 2.0 * u)) + (1.0 - ease_blend) * u
+        t = t[:, None]
+        t2 = t * t
+        t3 = t2 * t
+        cr = 0.5 * (
+            (2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+        )
+        lin = p1 + (p2 - p1) * t
+        segments.append(spline_blend * cr + (1.0 - spline_blend) * lin)
+    xy = np.vstack(segments + [path[-1:]]).astype(np.float32)
+
+    if is_split:
+        xy[:, 0] -= np.clip(xy[:, 0] - split_mid, 0.0, gap)
+
+    # Resample uniformly by arc length while preserving fractional sample index for density.
+    d = np.diff(xy, axis=0)
+    arc = np.hypot(d[:, 0], d[:, 1]).cumsum()
+    if len(arc) == 0 or arc[-1] < 0.3:
+        return None
+    arc = np.insert(arc, 0, 0.0)
+    positions = np.linspace(0.0, arc[-1], SWIPE_STEPS)
+    x = np.interp(positions, arc, xy[:, 0])
+    y = np.interp(positions, arc, xy[:, 1])
+    raw_idx = np.arange(len(xy), dtype=np.float64)
+    if is_split:
+        indices = np.arange(SWIPE_STEPS, dtype=np.float32)
+    else:
+        indices = (np.interp(positions, arc, raw_idx) * (SWIPE_STEPS - 1) / max(1, len(xy) - 1)).astype(np.float32)
+    return np.stack([x, y, indices], axis=-1).astype(np.float32), is_split
+
+
+def generate_swipe_strokes(
+    lang: str,
+    vocab_path: Path,
+    train_path: Path | None,
+    centers_list: list[tuple[float, float]],
+    cols: int,
+    swipe_keys_fn,
+):
+    """Synthesize Zipfian corpus-weighted + tail-coverage human-kinematics swipe strokes."""
     rng = np.random.default_rng(191 + sum(ord(c) for c in lang))
     centers_arr = np.array(centers_list, dtype=np.float32)
     split_mid = cols / 2.0
-    entries = vocab_path.read_text(encoding="utf-8").splitlines()
+    entries = [e.strip() for e in vocab_path.read_text(encoding="utf-8").splitlines() if e.strip()]
+
+    # Measure empirical word frequencies from the training corpus when available so everyday
+    # words (like Hebrew שלום/מה/רוצה) dominate the model prior just like real human recordings.
+    corpus_freq: Counter[str] = Counter()
+    if train_path is not None and train_path.exists():
+        with train_path.open("r", encoding="utf-8") as f:
+            for idx, line in enumerate(f):
+                if idx >= 260_000:
+                    break
+                for tok in tokenize_for_predictor(lang, line):
+                    if not tok.startswith("<"):
+                        corpus_freq[tok] += 1
+
+    valid_entries: list[tuple[int, str, list[int]]] = []
+    for rank, entry in enumerate(entries):
+        seq = swipe_keys_fn(entry)
+        if 2 <= len(seq) <= SWIPE_MAX_KEYS:
+            valid_entries.append((rank, entry, seq))
+
+    # Compute per-word repetition budget: compressed Zipfian corpus weighting (~210k strokes)
+    # plus tail vocabulary coverage (~65k strokes) for ~275k total strokes per language.
+    weights = np.zeros(len(valid_entries), dtype=np.float64)
+    for i, (rank, entry, _) in enumerate(valid_entries):
+        low = lower_for(lang, entry)
+        c = corpus_freq.get(low, 0)
+        if c > 0:
+            weights[i] = (c ** 0.58)
+        else:
+            weights[i] = max(0.05, 80.0 / ((rank + 40.0) ** 0.72))
+    weights /= max(1e-12, weights.sum())
+    zipf_counts = np.rint(weights * 210_000).astype(np.int32)
 
     paths = []
     targets = []
-    for rank, entry in enumerate(entries):
-        seq = swipe_keys_fn(entry)
-        if not 2 <= len(seq) <= SWIPE_MAX_KEYS:
-            continue
-        # Higher-frequency words get more varied gesture trajectories; tail still gets 3+ examples.
-        if rank < 1_000:
-            reps = 14
-        elif rank < 5_000:
-            reps = 7
-        elif rank < 15_000:
-            reps = 4
-        else:
-            reps = 2
+    split_flags = []
 
+    for i, (rank, _, seq) in enumerate(valid_entries):
+        # Guarantee broad coverage on the top 15k and light tail coverage beyond 15k.
+        base_cov = 3 if rank < 3_000 else (2 if rank < 15_000 else 1)
+        reps = int(min(320, max(base_cov, zipf_counts[i] + base_cov)))
         pts = centers_arr[seq]
+        target = [k + 1 for k in seq] + [0] * (SWIPE_MAX_KEYS - len(seq))
         for _ in range(reps):
-            gap = float(rng.choice([0.0, 0.0, 0.0, 1.5, 3.0, 5.0]))
-            path = pts.copy()
-            if gap > 0:
-                right = (path[:, 0] > split_mid) | ((np.abs(path[:, 0] - split_mid) < 0.25) & (rng.random() < 0.5))
-                path[right, 0] += gap
-            # Aim jitter (varied per stroke)
-            sigma = rng.uniform(0.06, 0.30)
-            path += rng.normal(size=path.shape).astype(np.float32) * sigma
-            # Corner cutting on interior turns
-            if len(path) >= 3:
-                delta = (path[2:] + path[:-2]) / 2.0 - path[1:-1]
-                norm = np.linalg.norm(delta, axis=1, keepdims=True)
-                factor = np.minimum(rng.uniform(0.10, 0.38), rng.uniform(0.0, 0.65) / np.maximum(0.01, norm))
-                path[1:-1] += delta * factor
-            # Occasional terminal lift-off hook
-            if rng.random() < 0.22:
-                path = np.vstack((path, path[-1] + rng.normal(size=2).astype(np.float32) * 0.32))
-            if gap > 0:
-                segments = [np.linspace(a, b, 7, endpoint=False) for a, b in zip(path, path[1:])]
-                path = np.concatenate(segments + [path[-1:]])
-                path[:, 0] -= np.clip(path[:, 0] - split_mid, 0.0, gap)
-
-            # Resample uniformly by arc length to SWIPE_STEPS points.
-            d = np.diff(path, axis=0)
-            arc = np.hypot(d[:, 0], d[:, 1]).cumsum()
-            if arc[-1] < 0.3:
+            sample = _synthesize_human_stroke(pts, split_mid, rng)
+            if sample is None:
                 continue
-            arc = np.insert(arc, 0, 0.0)
-            positions = np.linspace(0.0, arc[-1], SWIPE_STEPS)
-            x = np.interp(positions, arc, path[:, 0])
-            y = np.interp(positions, arc, path[:, 1])
-            indices = np.arange(SWIPE_STEPS, dtype=np.float32)
-            paths.append(np.stack([x, y, indices], axis=-1).astype(np.float32))
-            targets.append([k + 1 for k in seq] + [0] * (SWIPE_MAX_KEYS - len(seq)))
+            arr, is_split = sample
+            paths.append(arr)
+            targets.append(target)
+            split_flags.append(is_split)
 
-    return torch.from_numpy(np.asarray(paths, dtype=np.float32)), torch.tensor(targets, dtype=torch.long)
+    return (
+        torch.from_numpy(np.asarray(paths, dtype=np.float32)),
+        torch.tensor(targets, dtype=torch.long),
+        torch.tensor(split_flags, dtype=torch.bool),
+    )
 
 
-def train_swipe_model(lang: str, vocab_path: Path, output_path: Path, device: str, epochs: int = 8):
+def train_swipe_model(
+    lang: str,
+    vocab_path: Path,
+    train_path: Path | None,
+    output_path: Path,
+    device: str,
+    epochs: int = 10,
+):
     t0 = time.time()
     ordered, centers_list, cols, swipe_keys_fn = build_alphabet(lang)
     key_count = len(ordered)
     features_dim = key_count + 6
     symbols_dim = key_count + 1
 
-    paths, targets = generate_swipe_strokes(lang, vocab_path, centers_list, cols, swipe_keys_fn)
+    paths, targets, split_flags = generate_swipe_strokes(
+        lang, vocab_path, train_path, centers_list, cols, swipe_keys_fn
+    )
     centers_t = torch.tensor(centers_list, dtype=torch.float32)
     half_cols = cols / 2.0
     pos_scale = torch.tensor([1.0 / half_cols, 0.66], dtype=torch.float32)
     pos_center = torch.tensor([half_cols, 1.5], dtype=torch.float32)
 
-    def make_features(batch: torch.Tensor) -> torch.Tensor:
+    def make_features(batch: torch.Tensor, is_split: torch.Tensor) -> torch.Tensor:
         p = batch[:, :, :2] + torch.randn(len(batch), 1, 2) * 0.065
         dx = p[:, :, 0:1] - centers_t[:, 0]
         dy = p[:, :, 1:2] - centers_t[:, 1]
         proximity = torch.relu(1.0 - 0.65 * (dx * dx + dy * dy))
         d = p[:, 1:] - p[:, :-1]
         delta = torch.cat([d[:, 0:1], d], dim=1)
-        density = torch.zeros(len(batch), SWIPE_STEPS, 1)
+        # Match SwipeModel.predict: log sampling density on continuous strokes, zero on split
+        # strokes and 30% randomly masked so uniform/sparse touches stay accurate too.
+        density = torch.diff(batch[:, :, 2:3], dim=1).clamp(0.15, 6.0).log()
+        keep_density = (~is_split)[:, None, None] & (torch.rand(len(batch), 1, 1) > 0.30)
+        density = density * keep_density.float()
+        density = torch.cat([density[:, 0:1], density], dim=1)
         step = torch.linalg.norm(delta, dim=2, keepdim=True).mean(dim=1, keepdim=True).expand(-1, SWIPE_STEPS, -1)
         position = (p - pos_center) * pos_scale
         return torch.cat([proximity, position, delta * 3.0, density, step * 3.0], dim=2)
@@ -548,16 +676,16 @@ def train_swipe_model(lang: str, vocab_path: Path, output_path: Path, device: st
 
     batch_size = 512
     batches = len(paths) // batch_size
-    optimizer = torch.optim.AdamW(model.parameters(), lr=0.0035)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.003)
     schedule = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, max_lr=0.0035, epochs=epochs, steps_per_epoch=batches, pct_start=0.08
+        optimizer, max_lr=0.003, epochs=epochs, steps_per_epoch=batches, pct_start=0.08
     )
     lengths = (targets > 0).sum(dim=1)
 
     for epoch in range(1, epochs + 1):
         total_loss = 0.0
         for idxs in torch.randperm(len(paths))[: batches * batch_size].split(batch_size):
-            x = make_features(paths[idxs]).transpose(1, 2).contiguous()
+            x = make_features(paths[idxs], split_flags[idxs]).transpose(1, 2).contiguous()
             logits = model(x.to(device)).cpu().transpose(1, 2)
             loss = nn.functional.ctc_loss(
                 logits.log_softmax(2).transpose(0, 1),
@@ -599,7 +727,7 @@ def main():
     parser.add_argument("--device", choices=["cpu", "mps"], default="mps")
     parser.add_argument("--only", choices=["all", "predictor", "swipe"], default="all")
     parser.add_argument("--predictor-epochs", type=int, default=12)
-    parser.add_argument("--swipe-epochs", type=int, default=8)
+    parser.add_argument("--swipe-epochs", type=int, default=10)
     args = parser.parse_args()
 
     repo = Path(__file__).resolve().parents[1]
@@ -617,7 +745,7 @@ def main():
             )
         if args.only in ("all", "swipe"):
             train_swipe_model(
-                lang, vocab_path,
+                lang, vocab_path, train_path,
                 repo / "Keyboard" / f"SwipeModel_{lang}.bin",
                 device=args.device, epochs=args.swipe_epochs,
             )
