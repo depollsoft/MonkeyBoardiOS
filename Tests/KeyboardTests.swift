@@ -7899,6 +7899,7 @@ final class SwipeEditingTests: XCTestCase {
                                    learning: PhraseLearning = PhraseLearning()) -> KeyboardView {
         _ = SwipeLexicon.shared
         var preferences = KeyboardPreferences()
+        preferences.theme = .adaptive
         preferences.autoCorrect = autoCorrect
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: .shared,
                                     phraseLearning: learning, loadPreferences: { preferences })
@@ -8252,6 +8253,26 @@ final class SwipeEditingTests: XCTestCase {
         try press(.symbols, .text("4"), .backspace, in: keyboard)
         try liftTogether(.space, .text("2"))
         XCTAssertEqual(host.beforeCursor, "Now I 2")
+    }
+
+    func testATouchRightAfterALayerChangeAndASettingsChangeFindsTheNewKeys() throws {
+        var preferences = KeyboardPreferences()
+        preferences.theme = .classic
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: .shared,
+                                    loadPreferences: { preferences })
+        let host = MockKeyboardHost()
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        let q = try XCTUnwrap(buttons.first { $0.key == .text("q") })
+        let symbols = try XCTUnwrap(buttons.first { $0.key == .symbols })
+        let point = CGPoint(x: q.frame.midX, y: q.frame.midY)
+        preferences.theme = .adaptive
+        keyboard.reloadPreferences()
+        symbols.onPress?(.symbols, nil)
+        let hit = try XCTUnwrap(keyboard.hitTest(point, with: nil) as? KeyButton)
+        XCTAssertFalse(hit.key.isLetter, "\(hit.key)")
+        XCTAssertTrue(hit.superview === keyboard)
     }
 
     func testATouchRightAfterALayerChangeInEmojiSearchFindsTheNewKeys() throws {

@@ -921,7 +921,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         // A layer change waits for the next layout pass, so other keys lifting at that moment still
         // count. A touch landing before that pass needs the new keys, or the pass removes its key.
-        if let lastLayout, lastLayout.layer != gridState.layer { layoutIfNeeded() }
+        if lastLayout?.layer != gridState.layer { layoutIfNeeded() }
         let direct = super.hitTest(point, with: event)
         guard gridVisible else { return direct }
         if let direct, direct !== self, !(direct is KeyButton) {
