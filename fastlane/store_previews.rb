@@ -164,6 +164,13 @@ class StorePreviews
     previous = existing.first
     item = { type: type, name: filename, bytes: bytes, checksum: Digest::MD5.hexdigest(bytes),
              set: set, previous: previous, id: previous&.fetch('id') }
+    if previous && previous['posterState'] == 'FAILED'
+      raise "Apple failed to generate the #{type} poster. Inspect the preview before syncing."
+    end
+    if previous && previous['posterState'] == 'PROCESSING' && matches_bytes?(previous, item)
+      previous = wait_for_movie(item)
+      item[:previous] = previous
+    end
     item[:action] = if previous.nil?
                       'upload'
                     elsif matches?(previous, item)
@@ -255,7 +262,8 @@ class StorePreviews
     attrs = movie.fetch('attributes')
     state = attrs.dig('videoDeliveryState', 'state') || attrs.dig('assetDeliveryState', 'state')
     attrs.slice('fileName', 'fileSize', 'sourceFileChecksum', 'previewFrameTimeCode')
-         .merge('id' => movie.fetch('id'), 'state' => state)
+         .merge('id' => movie.fetch('id'), 'state' => state,
+                'posterState' => attrs.dig('previewFrameImage', 'state', 'state'))
   end
 
   def previews(set)
@@ -265,7 +273,7 @@ class StorePreviews
   end
 
   def matches?(movie, item)
-    movie['previewFrameTimeCode'] == POSTER && matches_bytes?(movie, item)
+    movie['posterState'] == 'COMPLETE' && movie['previewFrameTimeCode'] == POSTER && matches_bytes?(movie, item)
   end
 
   def matches_bytes?(movie, item)
@@ -277,23 +285,26 @@ class StorePreviews
     60.times do |attempt|
       sleep 10 unless attempt.zero?
       movie = metadata(@api.get("appPreviews/#{id}"))
+      # Apple generates the poster separately, even after the video is complete.
+      raise "Apple failed to generate the poster for preview #{id}" if movie['posterState'] == 'FAILED'
+
       case movie['state']
       when 'COMPLETE'
         raise 'Apple returned different preview bytes' unless matches_bytes?(movie, item)
 
-        return
+        return movie if movie['posterState'] == 'COMPLETE'
       when 'FAILED'
         raise "Apple rejected preview #{id}. Inspect it before retrying."
       end
     end
-    raise "Preview #{id} is still processing. Recheck before retrying."
+    raise "Preview #{id} or its poster is still processing. Recheck before retrying."
   end
 
   # Only replace a finished preview with the expected poster and a recoverable
   # original in Git. Never delete an unknown upload, an in-flight item or a full set.
   def verify_backup!(previous, name)
     relative = File.join(DIRECTORY, name)
-    if previous.values_at('state', 'fileName', 'previewFrameTimeCode') == ['COMPLETE', name, POSTER]
+    if previous.values_at('state', 'posterState', 'fileName', 'previewFrameTimeCode') == ['COMPLETE', 'COMPLETE', name, POSTER]
       history, status = Open3.capture2('git', 'log', '--format=%H', 'HEAD', '--', relative, chdir: Delivery::ROOT)
       if status.success?
         history.lines.each do |sha|

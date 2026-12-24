@@ -19,7 +19,7 @@ end
 class PreviewAPI < StorePreviews::Apple
   attr_reader :writes, :movies
   attr_accessor :state, :build, :fail_processing, :change_build, :bad_checksum, :bad_poster, :processing
-  attr_accessor :edit_phone_poster
+  attr_accessor :edit_phone_poster, :poster_processing, :poster_failure
 
   def initialize
     super(Struct.new(:text, :expiration).new('fixture-token', Time.now + 1200))
@@ -57,6 +57,11 @@ class PreviewAPI < StorePreviews::Apple
       if processing
         self.processing = false
         return record('appPreviews', movie['id'], 'videoDeliveryState' => { 'state' => 'PROCESSING' })
+      end
+      if poster_processing
+        self.poster_processing = false
+        pending = movie['attributes'].merge('previewFrameImage' => { 'state' => { 'state' => 'PROCESSING' } })
+        return record('appPreviews', movie['id'], pending)
       end
       movie
     else
@@ -103,6 +108,7 @@ class PreviewAPI < StorePreviews::Apple
       if edit_phone_poster
         @movies.fetch('IPHONE_67').first.fetch('attributes')['previewFrameTimeCode'] = '00:00:01:00'
       end
+      a['previewFrameImage'] = { 'state' => { 'state' => poster_failure ? 'FAILED' : 'COMPLETE' } }
       a['videoDeliveryState'] = { 'state' => fail_processing ? 'FAILED' : 'COMPLETE' }
       movie
     when %w[DELETE appPreviews]
@@ -153,8 +159,9 @@ check(api.writes.empty?, 'Plan, locked state or wrong build wrote to Apple')
 
 api.build = '42'
 api.processing = true
+api.poster_processing = true
 sync(api)
-check(!api.processing, 'Processing check skipped')
+check(!api.processing && !api.poster_processing, 'Processing check skipped')
 check(api.movies.keys.sort == %w[IPAD_PRO_3GEN_129 IPHONE_67], 'Wrong slots')
 check(api.movies.values.map(&:size) == [1, 1], 'Expected one movie per slot')
 api.writes.clear
@@ -163,6 +170,9 @@ check(api.writes.empty?, 'Unchanged sync wrote to Apple')
 
 # A retry must report an unexpected poster even if the bytes are identical.
 phone = api.movies.fetch('IPHONE_67').first.fetch('attributes')
+phone['previewFrameImage']['state']['state'] = 'FAILED'
+expect_failure('poster') { sync(api) }
+phone['previewFrameImage']['state']['state'] = 'COMPLETE'
 phone['previewFrameTimeCode'] = '00:00:01:00'
 expect_failure('Unrecognized') { sync(api) }
 check(api.writes.empty?, 'A poster conflict triggered a write')
@@ -201,7 +211,7 @@ Dir.mktmpdir do |dir|
   check(api.writes.count { |method, _| method == 'DELETE' } == 2, 'Expected verified replacements')
   check(api.movies.values.map(&:size) == [1, 1], 'Replacement left duplicate previews')
 
-  { fail_processing: 'rejected', bad_checksum: 'different preview bytes', bad_poster: 'readback mismatch',
+  { fail_processing: 'rejected', poster_failure: 'poster', bad_checksum: 'different preview bytes', bad_poster: 'readback mismatch',
     change_build: 'selected' }.each do |flag, error|
     other = PreviewAPI.new
     sync(other, directory: original)
