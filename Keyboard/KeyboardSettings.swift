@@ -118,9 +118,17 @@ struct KeyboardPreferences: Equatable, Codable {
         return result.isEmpty ? [.english] : result
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, preferredLanguages: [String]? = nil) {
         func enabled(_ name: String) -> Bool {
             defaults.object(forKey: name) == nil || defaults.bool(forKey: name)
+        }
+        let systemLanguages: [String]
+        if let preferredLanguages {
+            systemLanguages = preferredLanguages
+        } else if ProcessInfo.processInfo.arguments.contains("-uiTesting") {
+            systemLanguages = ["en-US"]
+        } else {
+            systemLanguages = Locale.preferredLanguages
         }
         height = Height(rawValue: defaults.string(forKey: "keyboardHeight") ?? "") ?? .standard
         tools = ToolPlacement(rawValue: defaults.string(forKey: "toolPlacement") ?? "") ?? .toolbar
@@ -128,11 +136,15 @@ struct KeyboardPreferences: Equatable, Codable {
         lightThemeID = Self.normalizeThemeID(defaults.string(forKey: "lightColorTheme"))
         darkThemeID = Self.normalizeThemeID(defaults.string(forKey: "darkColorTheme"))
         oneHanded = OneHanded(rawValue: defaults.string(forKey: "oneHandedMode") ?? "") ?? .off
-        let resolvedActive = defaults.string(forKey: "activeLanguage").flatMap(KeyboardLanguage.init(rawValue:)) ?? .english
+        let resolvedActive = defaults.string(forKey: "activeLanguage").flatMap(KeyboardLanguage.init(rawValue:))
+            ?? KeyboardLanguage.systemDefault(preferredLanguages: systemLanguages)
         activeLanguage = resolvedActive
         let rawEnabled = (defaults.stringArray(forKey: "enabledLanguages") ?? [])
             .compactMap(KeyboardLanguage.init(rawValue:))
-        enabledLanguages = Self.normalizedEnabledLanguages(rawEnabled.isEmpty ? [resolvedActive] : rawEnabled, active: resolvedActive)
+        let defaultEnabled = rawEnabled.isEmpty
+            ? KeyboardLanguage.systemEnabledLanguages(preferredLanguages: systemLanguages)
+            : rawEnabled
+        enabledLanguages = Self.normalizedEnabledLanguages(defaultEnabled, active: resolvedActive)
         swipe = enabled("swipeTyping")
         smartDictation = enabled("smartDictation")
         autoCorrect = enabled("autoCorrect")

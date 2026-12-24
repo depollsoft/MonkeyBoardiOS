@@ -19,6 +19,39 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
 
     var id: String { rawValue }
 
+    /// Maps a BCP-47 language identifier (for example, "es-MX", "pt_BR", "ar-EG", "in-ID")
+    /// to a supported keyboard language.
+    static func matching(languageIdentifier: String) -> KeyboardLanguage? {
+        let normalized = languageIdentifier
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        guard let code = normalized.split(separator: "-").first else { return nil }
+        if code == "in" { return .indonesian }
+        return KeyboardLanguage(rawValue: String(code))
+    }
+
+    /// Returns the first supported language from the user's preferred iOS languages, falling back to English.
+    static func systemDefault(preferredLanguages: [String] = Locale.preferredLanguages) -> KeyboardLanguage {
+        for identifier in preferredLanguages {
+            if let match = matching(languageIdentifier: identifier) {
+                return match
+            }
+        }
+        return .english
+    }
+
+    /// Returns all supported languages found in the user's preferred iOS languages list, in priority order.
+    static func systemEnabledLanguages(preferredLanguages: [String] = Locale.preferredLanguages) -> [KeyboardLanguage] {
+        var result = [KeyboardLanguage]()
+        for identifier in preferredLanguages {
+            if let match = matching(languageIdentifier: identifier), !result.contains(match) {
+                result.append(match)
+            }
+        }
+        return result.isEmpty ? [.english] : result
+    }
+
     var nativeName: String {
         switch self {
         case .english: "English"

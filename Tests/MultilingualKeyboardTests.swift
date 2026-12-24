@@ -337,4 +337,36 @@ final class MultilingualKeyboardTests: XCTestCase {
         XCTAssertNotNil(picker)
         keyboard.setActiveLanguage(.english)
     }
+
+    func testSystemLanguageDefaultingFromPreferredLanguages() {
+        let suiteName = "MultilingualSystemDefault.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+
+        // Bilingual phone defaults to first supported preferred language and enables all matching ones.
+        let bilingual = KeyboardPreferences(defaults: defaults, preferredLanguages: ["es-MX", "en-US"])
+        XCTAssertEqual(bilingual.activeLanguage, .spanish)
+        XCTAssertEqual(bilingual.enabledLanguages, [.spanish, .english])
+
+        // Underscore region codes and unsupported languages in between are handled cleanly.
+        let mixed = KeyboardPreferences(defaults: defaults, preferredLanguages: ["ja-JP", "pt_BR", "fr-CA"])
+        XCTAssertEqual(mixed.activeLanguage, .portuguese)
+        XCTAssertEqual(mixed.enabledLanguages, [.portuguese, .french])
+
+        // Legacy Indonesian code "in" maps to .indonesian.
+        let legacyID = KeyboardPreferences(defaults: defaults, preferredLanguages: ["in-ID"])
+        XCTAssertEqual(legacyID.activeLanguage, .indonesian)
+        XCTAssertEqual(legacyID.enabledLanguages, [.indonesian])
+
+        // Unsupported preferred languages fall back to English.
+        let fallback = KeyboardPreferences(defaults: defaults, preferredLanguages: ["ja-JP", "ko-KR"])
+        XCTAssertEqual(fallback.activeLanguage, .english)
+        XCTAssertEqual(fallback.enabledLanguages, [.english])
+
+        // Once the user saves an explicit choice, it takes precedence over system preferred languages.
+        var explicit = bilingual
+        explicit.activeLanguage = .german
+        explicit.save(to: defaults)
+        let saved = KeyboardPreferences(defaults: defaults, preferredLanguages: ["es-MX", "en-US"])
+        XCTAssertEqual(saved.activeLanguage, .german)
+    }
 }
