@@ -1,6 +1,8 @@
 """Check the checked-in US storefront and App Review assets."""
 import json
+import shutil
 import struct
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -32,6 +34,19 @@ class StoreListingTests(unittest.TestCase):
         counts = {"iphone_6_3": 8, "iphone_6_9": 8, "ipad_13": 6, "iphone_duo": 8}
         expected = {f"{n:02}_{device}.png" for device, count in counts.items() for n in range(1, count + 1)}
         self.assertEqual({p.name for p in folder.glob("*.png")}, expected)
+
+    def test_preview_files(self):
+        folder = STORE / "app-previews" / "en-US"
+        self.assertEqual({p.name for p in folder.iterdir() if not p.name.startswith(".")},
+                         {"iphone_67_1.mov", "ipad_pro_3gen_129_1.mov"})
+        promo = ROOT / "store/demo-videos/ads/monkeyboard-ios-ads.mp4"
+        for path in [*folder.glob("*.mov"), promo]:
+            with self.subTest(path=path), path.open("rb") as movie:
+                self.assertEqual(movie.read(8)[4:], b"ftyp")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Requires FFmpeg")
+    def test_preview_format_and_keyboard_action(self):
+        subprocess.run([ROOT / "Scripts/store-previews.sh", "--check"], check=True)
 
     def test_review_materials_match_storekit(self):
         config = json.loads((ROOT / "Tests" / "MonkeyBoard.storekit").read_text())
