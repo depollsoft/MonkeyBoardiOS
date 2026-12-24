@@ -208,7 +208,6 @@ class StorePreviews
       active = previews(preview_set(item[:type]))
       saved = active.find { |p| p['id'] == item[:id] }
       next unless active.size == keep.size + 1 && saved && matches?(saved, item) && active - [saved] == keep
-      next unless item[:action] == 'unchanged' || saved['previewFrameTimeCode'] == POSTER
 
       return
     end
@@ -266,6 +265,10 @@ class StorePreviews
   end
 
   def matches?(movie, item)
+    movie['previewFrameTimeCode'] == POSTER && matches_bytes?(movie, item)
+  end
+
+  def matches_bytes?(movie, item)
     movie.values_at('state', 'fileSize', 'sourceFileChecksum') == ['COMPLETE', item[:bytes].bytesize, item[:checksum]]
   end
 
@@ -276,7 +279,7 @@ class StorePreviews
       movie = metadata(@api.get("appPreviews/#{id}"))
       case movie['state']
       when 'COMPLETE'
-        raise 'Apple returned different preview bytes' unless matches?(movie, item)
+        raise 'Apple returned different preview bytes' unless matches_bytes?(movie, item)
 
         return
       when 'FAILED'

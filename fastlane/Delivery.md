@@ -155,7 +155,7 @@ bundle exec fastlane ios sync_previews version:"$version" build:"$build"
 bundle exec fastlane ios sync_previews version:"$version" build:"$build" apply:true
 ```
 
-The lane checks the two MOVs and the selected build. It skips matching completed uploads and sets the poster on new ones. To replace a movie, it requires the prior file and checksum in Git history and the expected poster. It verifies the new upload before removing the old one. Use a full checkout for replacements.
+The lane checks the two MOVs and the selected build. It skips completed uploads only when both the bytes and poster match. A different poster stops the sync for reconciliation. To replace a movie, it requires the prior file and checksum in Git history and the expected poster. It verifies the new upload before removing the old one. Use a full checkout for replacements.
 
 If the lane reports a conflict, failed upload or timeout, inspect the affected slot in App Store Connect and run the comparison again. Preserve existing work and reconcile unknown or duplicate videos before retrying. The lane never changes the selected build, submits a review, or uploads the branded ad.
 

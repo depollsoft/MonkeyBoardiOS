@@ -19,6 +19,7 @@ end
 class PreviewAPI < StorePreviews::Apple
   attr_reader :writes, :movies
   attr_accessor :state, :build, :fail_processing, :change_build, :bad_checksum, :bad_poster, :processing
+  attr_accessor :edit_phone_poster
 
   def initialize
     super(Struct.new(:text, :expiration).new('fixture-token', Time.now + 1200))
@@ -81,7 +82,7 @@ class PreviewAPI < StorePreviews::Apple
       a = attrs.fetch('attributes')
       check(a['fileName'] == StorePreviews::MOVIES.fetch(set), 'Wrong video for slot')
       check(a['previewFrameTimeCode'] == StorePreviews::POSTER, 'Missing poster')
-      id = "movie-#{@writes.size}"
+      id = "movie-#{@parts.size}"
       @parts[id] = ''.b
       size = a.fetch('fileSize')
       a['uploadOperations'] = [[9, size - 9], [0, 9]].map do |offset, length|
@@ -99,6 +100,9 @@ class PreviewAPI < StorePreviews::Apple
       a = movie['attributes']
       a['sourceFileChecksum'] = bad_checksum ? 'wrong' : checksum
       a['previewFrameTimeCode'] = '00:00:00:00' if bad_poster
+      if edit_phone_poster
+        @movies.fetch('IPHONE_67').first.fetch('attributes')['previewFrameTimeCode'] = '00:00:01:00'
+      end
       a['videoDeliveryState'] = { 'state' => fail_processing ? 'FAILED' : 'COMPLETE' }
       movie
     when %w[DELETE appPreviews]
@@ -156,6 +160,21 @@ check(api.movies.values.map(&:size) == [1, 1], 'Expected one movie per slot')
 api.writes.clear
 sync(api)
 check(api.writes.empty?, 'Unchanged sync wrote to Apple')
+
+# A retry must report an unexpected poster even if the bytes are identical.
+phone = api.movies.fetch('IPHONE_67').first.fetch('attributes')
+phone['previewFrameTimeCode'] = '00:00:01:00'
+expect_failure('Unrecognized') { sync(api) }
+check(api.writes.empty?, 'A poster conflict triggered a write')
+
+# A remote edit to the unchanged slot while uploading the other one must also
+# stop the release, without deleting or overwriting the edited preview.
+phone['previewFrameTimeCode'] = StorePreviews::POSTER
+api.movies.fetch('IPAD_PRO_3GEN_129').clear
+api.edit_phone_poster = true
+expect_failure('IPHONE_67 preview readback mismatch') { sync(api) }
+check(phone['previewFrameTimeCode'] == '00:00:01:00', 'Overwrote an edited poster')
+check(api.writes.none? { |method, _| method == 'DELETE' }, 'Deleted an edited preview')
 
 Dir.mktmpdir do |dir|
   # A release checkout may have just regenerated the local movies. Simulate the
