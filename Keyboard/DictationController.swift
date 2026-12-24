@@ -154,6 +154,10 @@ final class DictationController {
         engine.onError = { [weak self] error in self?.fail(error) }
     }
 
+    func setLanguage(_ language: KeyboardLanguage) {
+        engine.setLocale(language.speechLocale)
+    }
+
     func setSmartCleanup(_ enabled: Bool) {
         setMode(enabled ? .smart : .verbatim)
     }

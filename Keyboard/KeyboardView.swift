@@ -281,6 +281,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         self.phraseLearning = phraseLearning
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary, phraseLearning: phraseLearning)
         super.init(frame: frame)
+        state.language = preferences.activeLanguage
+        SwipeLexicon.setActiveLanguage(preferences.activeLanguage)
+        dictation.setLanguage(preferences.activeLanguage)
         isMultipleTouchEnabled = true
         for button in toolbarButtons + oneHandedButtons {
             button.onFeedback = { [weak self] in self?.keyFeedback() }
@@ -454,6 +457,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func applyAppearanceToCurrentPanel(_ appearance: KeyboardAppearance) {
         if let settings = panel as? KeyboardSettings {
             settings.applyAppearance(appearance)
+        } else if let picker = panel as? LanguageSwitcherPanel {
+            picker.applyAppearance(appearance)
         } else if let emoji = panel as? EmojiPanel {
             emoji.applyAppearance(appearance)
         } else if let clipboard = panel as? ClipboardPanel {
@@ -511,6 +516,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             size: bounds.size,
             layer: gridState.layer,
             showsGlobe: showsGlobe,
+            language: preferences.activeLanguage,
+            shifted: gridState.shift != .off,
             tools: preferences.tools,
             safeInset: max(safeAreaInsets.left, safeAreaInsets.right),
             leftSafeInset: safeAreaInsets.left,
@@ -574,6 +581,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             || layout.numberRow != lastLayout?.numberRow
             || layout.layer != lastLayout?.layer || layout.showsGlobe != lastLayout?.showsGlobe
             || layout.emojiSearch != lastLayout?.emojiSearch || layout.field != lastLayout?.field
+            || layout.language != lastLayout?.language
+            || (layout.language.shiftedLetterRows != nil && layout.shifted != lastLayout?.shifted)
         guard rebuild || lastLayout?.size != bounds.size || lastLayout?.bottomPadding != layout.bottomPadding
             || lastLayout?.activeOneHanded != layout.activeOneHanded else { return }
         lastLayout = layout
@@ -592,17 +601,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         resetStrokes()
         clearTapTrace()
         if layout.layer == .letters {
+            let activeLanguage = layout.language
             let letterPlacements: [(String, CGRect)] = placements.compactMap { placement in
                 guard case .text(let label) = placement.key, placement.key.isLetter else { return nil }
                 return (label, placement.frame)
             }
-            decoder = SwipeDecoder(keys: letterPlacements)
-            let pitch = letterPlacements.first?.1.width ?? max(32, bounds.width / 10)
+            decoder = SwipeDecoder(keys: letterPlacements, language: activeLanguage)
+            let pitch = letterPlacements.first?.1.width ?? max(32, bounds.width / CGFloat(activeLanguage.columnCount))
             let rowHeight = letterPlacements.first?.1.height ?? 42
             let mapKeys: [(Character, CGPoint)] = placements.compactMap { placement in
                 guard case .text(let label) = placement.key,
                       placement.key.isLetter || placement.key.isNumber,
-                      let ch = label.lowercased().first else { return nil }
+                      let ch = activeLanguage.lowercased(label).first else { return nil }
                 return (ch, CGPoint(x: placement.frame.midX, y: placement.frame.midY))
             }
             let spaceFrames = placements.filter { $0.key == .space }.map(\.frame)
@@ -686,6 +696,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.holdMilliseconds = preferences.hold.milliseconds
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
+                if placement.key == .space {
+                    button.onSpaceHold = { [weak self] in self?.showLanguagePicker() }
+                } else {
+                    button.onSpaceHold = nil
+                }
                 if placement.key == .voice {
                     button.onPromptDictation = hasProAccess ? { [weak self] in self?.startDictation(mode: .prompt) } : nil
                 }
@@ -796,15 +811,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func scheduleLanguageModelWarmup() {
         guard warmupTask == nil else { return }
+        let targetLanguage = preferences.activeLanguage
+        SwipeLexicon.setActiveLanguage(targetLanguage)
         guard SwipeLexicon.needsWarmup || !ContextLanguageModel.isSharedLoaded else { return }
         let needsModels = preferences.swipe || host?.allowsCorrection != false
         guard needsModels else { return }
         warmupTask = Task.detached(priority: .utility) { [weak self] in
             // Load sequentially off the main thread so launch memory peaks do not overlap.
             guard !Task.isCancelled else { return }
-            SwipeLexicon.warmUp()
+            SwipeLexicon.warmUp(for: targetLanguage)
             guard !Task.isCancelled else { return }
-            _ = ContextLanguageModel.shared
+            _ = ContextLanguageModel.shared(for: targetLanguage)
             await MainActor.run { [weak self] in
                 self?.warmupTask = nil
             }
@@ -1120,15 +1137,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             && preferences.autoCorrect
             && host?.allowsCorrection != false
             && (host == nil || context != nil)
-        let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
+        let activeLanguage = preferences.activeLanguage
+        let prefix = currentSwipe == nil ? activeLanguage.lowercased(context?.prefix ?? "") : ""
         let surrounding = allowLanguageBias
             ? (currentSwipe == nil
                 ? context?.surrounding
-                : SurroundingContext.extract(before: host?.beforeCursor, after: host?.afterCursor))
+                : SurroundingContext.extract(before: host?.beforeCursor, after: host?.afterCursor, language: activeLanguage))
             : nil
         // Keep hit-testing geometric while the language tables load.
         let prediction = allowLanguageBias && SwipeLexicon.isLoaded && ContextLanguageModel.isSharedLoaded
-            ? SwipeLexicon.shared.nextKeyPrediction(for: prefix, in: surrounding)
+            ? SwipeLexicon.shared(for: activeLanguage).nextKeyPrediction(
+                for: prefix, in: surrounding, contextModel: ContextLanguageModel.shared(for: activeLanguage)
+            )
             : nil
         let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
         let isNumberSequence = prefix.last?.isNumber == true
@@ -1510,7 +1530,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let latest = loadPreferences()
         let latestAppearance = resolvedAppearance(for: latest)
         if latest != preferences {
+            let languageChanged = latest.activeLanguage != preferences.activeLanguage
             preferences = latest
+            if languageChanged {
+                applyActiveLanguage(latest.activeLanguage)
+            }
             impact = nil
             applyTheme()
             lastLayout = nil
@@ -2106,8 +2130,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
               last.y >= toolbarBottom - 12,
               isSwipeEligible(points) else { return false }
         let decodePoints = trimmedLeadingOffLetterPrefix(points)
+        let activeLanguage = preferences.activeLanguage
+        let activeLexicon = SwipeLexicon.shared(for: activeLanguage)
+        let activeContextModel = ContextLanguageModel.shared(for: activeLanguage)
+        let activeExtraBuckets = userDictionary.swipeBuckets(for: activeLanguage)
         if let search = emojiSearch {
-            let words = decoder.candidates(for: decodePoints, extraBuckets: userDictionary.swipeBuckets)
+            let words = decoder.candidates(for: decodePoints, lexicon: activeLexicon,
+                                           extraBuckets: activeExtraBuckets,
+                                           contextModel: activeContextModel)
             guard search.insertSwipe(words) else { return false }
             refreshKeys()
             return true
@@ -2115,14 +2145,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let before = host.beforeCursor
         let after = host.afterCursor
         let surrounding = host.allowsCorrection
-            ? SurroundingContext.extract(before: before, after: after)
+            ? SurroundingContext.extract(before: before, after: after, language: activeLanguage)
             : nil
-        let words = decoder.candidates(for: decodePoints, extraBuckets: userDictionary.swipeBuckets,
-                                       context: surrounding).map { word in
+        let words = decoder.candidates(for: decodePoints, lexicon: activeLexicon,
+                                       extraBuckets: activeExtraBuckets,
+                                       context: surrounding,
+                                       contextModel: activeContextModel).map { word in
             if let saved = userDictionary.canonicalWord(for: word) {
                 return saved
             }
-            if preferences.autoCorrect && host.allowsCorrection {
+            if activeLanguage == .english && preferences.autoCorrect && host.allowsCorrection {
                 return suggestions.completions.capitalizedForm(for: word)
             }
             return word
@@ -2192,8 +2224,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     // proposed text and exactly how far back it is safe to replace.
     private func makeWordContext(before: String?, after: String?, in host: KeyboardHost) -> WordContext? {
         guard var context = WordContext(before: before, after: after, selected: host.hasSelection,
-                                        shift: state.shift) else { return nil }
-        if let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
+                                        shift: state.shift, language: preferences.activeLanguage) else { return nil }
+        if context.language == .english, let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
            run.matches(before: before, document: host.documentIdentifier),
            let pair = suggestions.completions.precedingContraction(before: before, current: context),
            run.text.hasSuffix(pair.original) {
@@ -2213,7 +2245,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                   !liveContext.prefix.isEmpty,
                   liveContext.prefix.lowercased().hasPrefix(context.prefix.lowercased()),
                   Self.completionMatchesTypedPrefix(word, typed: liveContext.prefix, extending: context.prefix,
-                                                    tapPoints: activeTapPoints(for: liveContext), keyMap: keyMap) {
+                                                    tapPoints: activeTapPoints(for: liveContext), keyMap: keyMap,
+                                                    language: liveContext.language) {
             // The verified run proves continuity even if the visible window
             // dropped a word on its left as the prefix grew.
             effectiveContext = liveContext
@@ -2231,8 +2264,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     static func completionMatchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil,
-                                             tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> Bool {
-        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous, tapPoints: tapPoints, keyMap: keyMap)
+                                             tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
+                                             language: KeyboardLanguage = .english) -> Bool {
+        Completions.matchesTypedPrefix(completion, typed: typed, extending: previous,
+                                       tapPoints: tapPoints, keyMap: keyMap, language: language)
     }
 
     private func learnIfAssumedMisspelled(_ word: String, context: WordContext) {
@@ -2504,12 +2539,64 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         lastReturnType = host?.returnType ?? .default
         let displayed = gridState
         let returnType: UIReturnKeyType = emojiSearch == nil ? lastReturnType : .search
+        let activeLanguage = preferences.activeLanguage
+        let showsSpaceLanguage = activeLanguage != .english || preferences.enabledLanguages.count > 1
+        let spaceTitle = showsSpaceLanguage ? activeLanguage.nativeName : nil
+        if activeLanguage.shiftedLetterRows != nil, (displayed.shift != .off) != (lastLayout?.shifted == true) {
+            setNeedsLayout()
+        }
         for button in buttons {
             // Pad keys are wider than a fingertip, so the pressed color is enough.
             button.showsPressPopup = preferences.keyPreview && displayed.layer != .pad
             button.configure(shift: displayed.shift, layer: displayed.layer, returnType: returnType, showHints: preferences.hints,
-                             returnsToPad: displayed.field.usesPad)
+                             returnsToPad: displayed.field.usesPad, language: activeLanguage, spaceTitle: spaceTitle)
         }
+    }
+
+    /// Switches the active keyboard language cleanly, evicting the previous language's models
+    /// and warming up the new language off the main thread.
+    func setActiveLanguage(_ language: KeyboardLanguage) {
+        guard preferences.activeLanguage != language else { return }
+        preferences.activeLanguage = language
+        if !preferences.enabledLanguages.contains(language) {
+            preferences.enabledLanguages.append(language)
+        }
+        if persistsPreferences {
+            preferences.save(syncShared: true)
+        }
+        applyActiveLanguage(language)
+        lastLayout = nil
+        setNeedsLayout()
+        sync(cursorMoved: true)
+        UIAccessibility.post(notification: .announcement, argument: language.nativeName)
+    }
+
+    private func applyActiveLanguage(_ language: KeyboardLanguage) {
+        state.language = language
+        warmupTask?.cancel()
+        warmupTask = nil
+        SwipeLexicon.setActiveLanguage(language)
+        dictation.setLanguage(language)
+        scheduleLanguageModelWarmup()
+    }
+
+    func showLanguagePicker() {
+        dismissPanel()
+        let picker = LanguageSwitcherPanel(
+            activeLanguage: preferences.activeLanguage,
+            appearance: currentAppearance
+        )
+        picker.onSelect = { [weak self] lang in
+            guard let self else { return }
+            self.keyFeedback()
+            self.dismissPanel()
+            self.setActiveLanguage(lang)
+        }
+        picker.onClose = { [weak self] in
+            self?.dismissPanel()
+        }
+        presentPanel(picker)
+        UIAccessibility.post(notification: .screenChanged, argument: picker)
     }
 
     private func dismissPanel() {
@@ -2893,6 +2980,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 || old.lightThemeID != newValue.lightThemeID
                 || old.darkThemeID != newValue.darkThemeID {
                 self.applyTheme()
+            }
+            if old.activeLanguage != newValue.activeLanguage {
+                self.applyActiveLanguage(newValue.activeLanguage)
             }
             if old.haptics != newValue.haptics || old.clicks != newValue.clicks {
                 self.impact = nil

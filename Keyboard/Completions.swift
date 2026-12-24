@@ -75,6 +75,7 @@ struct WordContext: Equatable {
     let atEnd: Bool
     let canCorrect: Bool
     let shift: TypingState.Shift
+    let language: KeyboardLanguage
     let history: [String]
     let timeSuggestions: [String]
 
@@ -92,7 +93,8 @@ struct WordContext: Equatable {
     }
     var phraseCorrection: PhraseCorrection?
 
-    init?(before: String?, after: String?, selected: Bool, shift: TypingState.Shift) {
+    init?(before: String?, after: String?, selected: Bool, shift: TypingState.Shift,
+          language: KeyboardLanguage = .english) {
         guard !selected, after?.first.map(Self.tokenCharacter) != true else { return nil }
         let fullBefore = before ?? ""
         let text = fullBefore.suffix(80)
@@ -106,26 +108,28 @@ struct WordContext: Equatable {
         }
         let leading = text.dropLast(fragment.count)
         // Never change a URL, identifier, address or a suffix inside a word.
-        let boundary = leading.reversed().drop(while: { "([{\"“'‘’".contains($0) }).first
+        let boundary = leading.reversed().drop(while: { "([{\"“'‘’«„".contains($0) }).first
         if let last = boundary, !last.isWhitespace { return nil }
         prefix = fragment
-        previous = String(leading.reversed().drop(while: { $0 == " " })
-            .prefix(while: Self.wordCharacter).reversed()).lowercased()
+        previous = language.lowercased(String(leading.reversed().drop(while: { $0 == " " })
+            .prefix(while: Self.wordCharacter).reversed()))
         let beforePrefix = String(fullBefore.dropLast(fragment.count))
-        surrounding = SurroundingContext.extract(before: beforePrefix, after: after)
-        history = EnglishPredictor.history(in: beforePrefix)
-        timeSuggestions = EnglishPredictor.timeSuggestions(in: beforePrefix, history: history)
+        surrounding = SurroundingContext.extract(before: beforePrefix, after: after, language: language)
+        history = EnglishPredictor.history(in: beforePrefix, language: language)
+        timeSuggestions = EnglishPredictor.timeSuggestions(in: beforePrefix, history: history, language: language)
         atEnd = after?.isEmpty != false
         canCorrect = atEnd || after?.first?.isWhitespace == true
         self.shift = shift
+        self.language = language
     }
 
     private static func wordCharacter(_ c: Character) -> Bool { c.isLetter || c == "'" || c == "’" }
     private static func tokenCharacter(_ c: Character) -> Bool { wordCharacter(c) || (c.isASCII && c.isNumber) }
 
     func styled(_ value: String) -> String {
-        if shift == .locked || (prefix.count > 1 && prefix.uppercased() == prefix) {
-            return value.uppercased()
+        guard language.hasCase else { return value }
+        if shift == .locked || (prefix.count > 1 && language.uppercased(prefix) == prefix && prefix != language.lowercased(prefix)) {
+            return language.uppercased(value)
         }
         if let space = value.firstIndex(of: " ") {
             let first = String(value[..<space])
@@ -139,7 +143,7 @@ struct WordContext: Equatable {
             return value
         }
         if prefix.first?.isUppercase == true || (prefix.isEmpty && shift == .once) {
-            return value.prefix(1).uppercased() + value.dropFirst()
+            return language.capitalizedFirst(value)
         }
         return value
     }
@@ -157,11 +161,11 @@ struct WordContext: Equatable {
 @MainActor
 final class Completions {
     let userDictionary: UserDictionary
-    private let phraseLearning: PhraseLearning?
-    private let injectedContextModel: ContextLanguageModel?
+    let phraseLearning: PhraseLearning?
+    let injectedContextModel: ContextLanguageModel?
     var contextModel: ContextLanguageModel { injectedContextModel ?? .shared }
     private var cachedChecker: UITextChecker?
-    private var checker: UITextChecker {
+    var checker: UITextChecker {
         if let cachedChecker { return cachedChecker }
         let created = UITextChecker()
         cachedChecker = created
@@ -236,7 +240,15 @@ final class Completions {
     /// an extended typed prefix during suggestion-bar debounce, including split-part substitutions,
     /// apostrophe normalization, and bottom-row space separators.
     static func matchesTypedPrefix(_ completion: String, typed: String, extending previous: String? = nil,
-                                   tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> Bool {
+                                   tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
+                                   language: KeyboardLanguage = .english) -> Bool {
+        if language != .english {
+            let foldedCompletion = language.alphabet.fold(completion)
+            let foldedTyped = language.alphabet.fold(typed)
+            if foldedCompletion.hasPrefix(foldedTyped) { return true }
+            if let sub = language.substitutions[foldedTyped],
+               language.alphabet.fold(sub) == foldedCompletion { return true }
+        }
         let lowerCompletion = SwipeLexicon.lexicalKey(completion.replacingOccurrences(of: "’", with: "'"))
         let lowerTyped = typed.replacingOccurrences(of: "’", with: "'").lowercased()
         // Only the proposed spelling may supply missing apostrophes. Consume
@@ -414,14 +426,15 @@ final class Completions {
     private nonisolated static func prediction(for context: WordContext, model: ContextLanguageModel)
         -> EnglishPredictor.Prediction? {
         let surrounding = context.surrounding
+        let lexicon = SwipeLexicon.shared(for: context.language)
         guard model.isLoaded, surrounding.next1 == nil, !surrounding.beforeClauseBreak,
-              let predictor = SwipeLexicon.shared.predictor else { return nil }
-        // The phrase model skips non-ASCII names. Earlier words still
-        // provide a useful history to the sentence model after "Zoë".
+              let predictor = lexicon.predictor else { return nil }
+        // The phrase model skips foreign-script names. Earlier words still
+        // provide a useful history to the sentence model.
         if context.history.count <= 1,
            surrounding.previous1 == nil || !context.history.contains(where: predictor.recognizes) {
             guard context.prefix.count >= 3,
-                  SwipeLexicon.shared.commonWords[context.prefix.lowercased()] == nil else { return nil }
+                  lexicon.commonWords[context.language.lowercased(context.prefix)] == nil else { return nil }
             return predictor.unconditioned
         }
         if context.prefix.count < 3, context.history.count <= 2,
@@ -430,7 +443,10 @@ final class Completions {
     }
 
     func correction(for context: WordContext, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
-        correction(for: Request(self, context), tapPoints: tapPoints, keyMap: keyMap)
+        if context.language != .english {
+            return multilingualCorrection(for: context, tapPoints: tapPoints, keyMap: keyMap)
+        }
+        return correction(for: Request(self, context), tapPoints: tapPoints, keyMap: keyMap)
     }
 
     private func correction(for request: Request, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
@@ -2153,7 +2169,11 @@ final class Completions {
 
     func suggestions(for context: WordContext, autoCorrect: Bool,
                      tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> Suggestions {
-        suggestions(for: Request(self, context), autoCorrect: autoCorrect, tapPoints: tapPoints, keyMap: keyMap)
+        if context.language != .english {
+            return multilingualSuggestions(for: context, autoCorrect: autoCorrect,
+                                           tapPoints: tapPoints, keyMap: keyMap)
+        }
+        return suggestions(for: Request(self, context), autoCorrect: autoCorrect, tapPoints: tapPoints, keyMap: keyMap)
     }
 
     /// The mapped model may fault pages back in after a memory warning.
@@ -2162,11 +2182,12 @@ final class Completions {
     fileprivate func suggestionsForDisplay(_ context: WordContext, autoCorrect: Bool,
                                            tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) async -> Suggestions? {
         let injected = injectedContextModel
+        let lang = context.language
         let task = Task.detached(priority: .userInitiated) { () -> EnglishPredictor.Prediction? in
             guard !Task.isCancelled else { return nil }
-            _ = SwipeLexicon.shared
+            _ = SwipeLexicon.shared(for: lang)
             guard !Task.isCancelled else { return nil }
-            let model = injected ?? ContextLanguageModel.shared
+            let model = injected ?? ContextLanguageModel.shared(for: lang)
             guard !Task.isCancelled else { return nil }
             return Self.prediction(for: context, model: model)
         }
@@ -2176,6 +2197,11 @@ final class Completions {
             task.cancel()
         }
         guard !Task.isCancelled else { return nil }
+        if lang != .english {
+            return multilingualSuggestions(for: context, autoCorrect: autoCorrect,
+                                           tapPoints: tapPoints, keyMap: keyMap,
+                                           precomputedPrediction: prediction)
+        }
         let request = Request(self, context)
         request.prediction = prediction
         return suggestions(for: request, autoCorrect: autoCorrect, tapPoints: tapPoints, keyMap: keyMap)

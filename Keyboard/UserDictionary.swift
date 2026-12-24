@@ -349,6 +349,20 @@ final class UserDictionary {
         version &+= 1
     }
 
+    func swipeBuckets(for language: KeyboardLanguage) -> [Int: [SwipeLexicon.Entry]] {
+        if language == .english { return swipeBuckets }
+        let alphabet = language.alphabet
+        let alphaCount = alphabet.count
+        var buckets = [Int: [SwipeLexicon.Entry]]()
+        for word in words {
+            let keys = alphabet.swipeKeys(for: word)
+            guard keys.count >= 2, let start = keys.first, let end = keys.last else { continue }
+            let bucket = Int(start) * alphaCount + Int(end)
+            buckets[bucket, default: []].append(SwipeLexicon.Entry(word: word, keys: keys, prior: 0.25))
+        }
+        return buckets
+    }
+
     private static func swipeEntry(for word: String) -> (bucket: Int, entry: SwipeLexicon.Entry)? {
         var keys = [UInt8]()
         for byte in word.utf8 {

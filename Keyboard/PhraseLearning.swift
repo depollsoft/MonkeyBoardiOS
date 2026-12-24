@@ -171,7 +171,7 @@ final class PhraseLearning {
     }
 
     private static func phrases(in text: String, after offset: Int) -> [(Int, String)] {
-        let delimiters = " .,!?;:…\n"
+        let delimiters = " .,!?;:…،؛؟\n"
         guard offset < text.count, text.dropFirst(offset).contains(where: delimiters.contains) else { return [] }
         var result = [(Int, String)]()
         var words = [String]()
@@ -187,7 +187,7 @@ final class PhraseLearning {
             let word = token.lowercased()
             token = ""
             if (1...24).contains(word.count), word.first?.isLetter == true, word.last?.isLetter == true,
-               word.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }),
+               word.allSatisfy({ $0.isLetter || $0 == "'" }),
                !SwipeLexicon.isExcludedCompletion(word) {
                 words.append(word)
                 if index >= offset {

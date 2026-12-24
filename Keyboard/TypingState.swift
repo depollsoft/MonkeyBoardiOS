@@ -45,6 +45,7 @@ struct TypingState {
 
     private(set) var layer = Layer.letters
     private(set) var field = FieldLayout.standard
+    var language: KeyboardLanguage = .english
     private(set) var shift = Shift.off
     private var lastShift: TimeInterval?
     private var lastSpace: TimeInterval?
@@ -57,6 +58,10 @@ struct TypingState {
     }
 
     mutating func updateCapitalization(before: String?, style: UITextAutocapitalizationType) {
+        guard language.hasCase else {
+            if shift != .locked && !manualShift { shift = .off }
+            return
+        }
         guard shift != .locked, !manualShift else { return }
         switch style {
         case .allCharacters:
@@ -65,8 +70,8 @@ struct TypingState {
             shift = before?.last?.isWhitespace != false ? .once : .off
         case .sentences:
             let line = (before ?? "").reversed().prefix { !$0.isNewline }
-            let end = line.drop(while: { $0.isWhitespace }).drop(while: { "\"'”’)]".contains($0) }).first
-            let nextSentence = line.first?.isWhitespace == true && end.map { ".!?…".contains($0) } == true
+            let end = line.drop(while: { $0.isWhitespace }).drop(while: { "\"'”’)]»".contains($0) }).first
+            let nextSentence = line.first?.isWhitespace == true && end.map { ".!?…؟".contains($0) } == true
             shift = end == nil || nextSentence ? .once : .off
         default:
             shift = .off
@@ -116,7 +121,12 @@ struct TypingState {
             if !field.keepsLayer { layer = .letters }
             return .insert("\n")
         case .text(let value):
-            let inserted = shift == .off || !key.isLetter ? value : value.uppercased()
+            let inserted: String
+            if shift == .off || !key.isLetter || !language.hasCase {
+                inserted = value
+            } else {
+                inserted = language.uppercased(value)
+            }
             if shift == .once { shift = .off }
             return .insert(inserted)
         case .globe, .paste, .voice:

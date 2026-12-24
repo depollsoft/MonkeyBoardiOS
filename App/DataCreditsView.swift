@@ -5,22 +5,27 @@ struct DataCreditsView: View {
     var body: some View {
         List {
             Section("Vocabulary") {
-                note("Adapted from Hermit Dave’s FrequencyWords, based on OpenSubtitles 2018. We filtered fragments, restored contractions and added device vocabulary. The adapted list uses the same license.")
+                note("Adapted from Hermit Dave’s FrequencyWords across all 10 supported languages, based on OpenSubtitles 2018. We filtered fragments, restored contractions and diacritics, added device vocabulary, and preserved German noun capitalization. The adapted lists use the same license.")
                 link("FrequencyWords", "https://github.com/hermitdave/FrequencyWords")
                 link("OpenSubtitles 2018", "https://opus.nlpl.eu/legacy/OpenSubtitles-v2018.php")
                 link("License (CC BY-SA 4.0)", "https://creativecommons.org/licenses/by-sa/4.0/")
             }
             Section("Suggestions and corrections") {
-                note("The models include word and phrase frequencies from Google Books Ngram data. We filtered, combined and rescaled the counts.")
+                note("The models include word and phrase frequencies from Google Books Ngram data (English, Spanish, French, German, Italian, and Russian). We filtered, combined and rescaled the counts.")
                 link("Google Books Ngram Frequency lists", "https://github.com/orgtre/google-books-ngram-frequency")
                 link("Google Books Ngram data", "https://storage.googleapis.com/books/ngrams/books/datasetsv3.html")
                 link("License (CC BY 3.0)", "https://creativecommons.org/licenses/by/3.0/")
                 note("Word pairs also come from SymSpell’s English bigram dictionary, derived from Google Books Ngram data and SCOWL.\nCopyright (c) 2018 Wolf Garbe. MIT License, below.")
                 link("SymSpell", "https://github.com/wolfgarbe/SymSpell")
                 link("SCOWL", "http://wordlist.aspell.net/")
-                note("Conversation frequencies were computed from Topical-Chat.\nCopyright Amazon.com, Inc. or its affiliates.")
+                note("English conversation frequencies were computed from Topical-Chat.\nCopyright Amazon.com, Inc. or its affiliates.")
                 link("Topical-Chat", "https://github.com/alexa/Topical-Chat")
                 link("License (CDLA-Sharing 1.0)", "https://cdla.dev/sharing-1-0/")
+                note("Multilingual phrase and word models were trained on sentence corpora from Tatoeba and Wikimedia Wikipedia.")
+                link("Tatoeba", "https://tatoeba.org/")
+                link("License (CC BY 2.0 FR)", "https://creativecommons.org/licenses/by/2.0/fr/")
+                link("Wikimedia Wikipedia", "https://huggingface.co/datasets/wikimedia/wikipedia")
+                link("License (CC BY-SA 4.0)", "https://creativecommons.org/licenses/by-sa/4.0/")
             }
             Section("Swipe typing") {
                 note("The gesture model was trained on FUTO’s swipe recordings.\nCopyright (c) 2025 FUTO. MIT License, below.")

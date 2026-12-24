@@ -70,6 +70,8 @@ struct KeyboardPreferences: Equatable, Codable {
     var lightThemeID: String?
     var darkThemeID: String?
     var oneHanded: OneHanded
+    var activeLanguage: KeyboardLanguage
+    var enabledLanguages: [KeyboardLanguage]
     var swipe: Bool
     var smartDictation: Bool
     var autoCorrect: Bool
@@ -105,6 +107,17 @@ struct KeyboardPreferences: Equatable, Codable {
         return trimmed
     }
 
+    private static func normalizedEnabledLanguages(_ raw: [KeyboardLanguage], active: KeyboardLanguage) -> [KeyboardLanguage] {
+        var result = [KeyboardLanguage]()
+        for lang in raw where !result.contains(lang) {
+            result.append(lang)
+        }
+        if !result.contains(active) {
+            result.append(active)
+        }
+        return result.isEmpty ? [.english] : result
+    }
+
     init(defaults: UserDefaults = .standard) {
         func enabled(_ name: String) -> Bool {
             defaults.object(forKey: name) == nil || defaults.bool(forKey: name)
@@ -115,6 +128,11 @@ struct KeyboardPreferences: Equatable, Codable {
         lightThemeID = Self.normalizeThemeID(defaults.string(forKey: "lightColorTheme"))
         darkThemeID = Self.normalizeThemeID(defaults.string(forKey: "darkColorTheme"))
         oneHanded = OneHanded(rawValue: defaults.string(forKey: "oneHandedMode") ?? "") ?? .off
+        let resolvedActive = defaults.string(forKey: "activeLanguage").flatMap(KeyboardLanguage.init(rawValue:)) ?? .english
+        activeLanguage = resolvedActive
+        let rawEnabled = (defaults.stringArray(forKey: "enabledLanguages") ?? [])
+            .compactMap(KeyboardLanguage.init(rawValue:))
+        enabledLanguages = Self.normalizedEnabledLanguages(rawEnabled.isEmpty ? [resolvedActive] : rawEnabled, active: resolvedActive)
         swipe = enabled("swipeTyping")
         smartDictation = enabled("smartDictation")
         autoCorrect = enabled("autoCorrect")
@@ -137,6 +155,10 @@ struct KeyboardPreferences: Equatable, Codable {
         lightThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .lightThemeID))
         darkThemeID = Self.normalizeThemeID(try container.decodeIfPresent(String.self, forKey: .darkThemeID))
         oneHanded = try container.decodeIfPresent(OneHanded.self, forKey: .oneHanded) ?? .off
+        let decodedActive = try container.decodeIfPresent(KeyboardLanguage.self, forKey: .activeLanguage) ?? .english
+        activeLanguage = decodedActive
+        let decodedEnabled = try container.decodeIfPresent([KeyboardLanguage].self, forKey: .enabledLanguages) ?? [decodedActive]
+        enabledLanguages = Self.normalizedEnabledLanguages(decodedEnabled, active: decodedActive)
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
         smartDictation = try container.decodeIfPresent(Bool.self, forKey: .smartDictation) ?? true
         autoCorrect = try container.decodeIfPresent(Bool.self, forKey: .autoCorrect) ?? true
@@ -168,6 +190,8 @@ struct KeyboardPreferences: Equatable, Codable {
             defaults.removeObject(forKey: "darkColorTheme")
         }
         defaults.set(oneHanded.rawValue, forKey: "oneHandedMode")
+        defaults.set(activeLanguage.rawValue, forKey: "activeLanguage")
+        defaults.set(enabledLanguages.map(\.rawValue), forKey: "enabledLanguages")
         defaults.set(swipe, forKey: "swipeTyping")
         defaults.set(smartDictation, forKey: "smartDictation")
         defaults.set(autoCorrect, forKey: "autoCorrect")
@@ -225,6 +249,16 @@ struct KeyboardPreferences: Equatable, Codable {
         if args["lightColorTheme"] != nil { lightThemeID = Self.normalizeThemeID(stringArg("lightColorTheme")) }
         if args["darkColorTheme"] != nil { darkThemeID = Self.normalizeThemeID(stringArg("darkColorTheme")) }
         if let v = stringArg("oneHandedMode").flatMap(OneHanded.init(rawValue:)) { oneHanded = v }
+        if let v = stringArg("activeLanguage").flatMap(KeyboardLanguage.init(rawValue:)) {
+            activeLanguage = v
+            enabledLanguages = Self.normalizedEnabledLanguages(enabledLanguages, active: v)
+        }
+        if let rawList = stringArg("enabledLanguages") {
+            let parsed = rawList.split(separator: ",").compactMap { KeyboardLanguage(rawValue: String($0).trimmingCharacters(in: .whitespaces)) }
+            if !parsed.isEmpty {
+                enabledLanguages = Self.normalizedEnabledLanguages(parsed, active: activeLanguage)
+            }
+        }
         if let v = boolArg("swipeTyping") { swipe = v }
         if let v = boolArg("smartDictation") { smartDictation = v }
         if let v = boolArg("autoCorrect") { autoCorrect = v }
@@ -606,6 +640,7 @@ final class KeyboardSettings: UIView {
             toggle(first, "Auto-Correction", \.autoCorrect)
             toggle(first, "Auto-Capitalization", \.autoCapitalize)
             if hasProAccess { toggle(first, "Smart dictation", \.smartDictation) }
+            addLanguagePicker(first)
             toggle(second, "Swipe typing", \.swipe)
             toggle(second, "Double-space period", \.doubleSpace)
             addPhraseLearningControl()
@@ -804,6 +839,73 @@ final class KeyboardSettings: UIView {
         title.textColor = appearance.palette?.suggestionText ?? .label
         themedPrimaryLabels.append(title)
         return title
+    }
+
+    private func addLanguagePicker(_ column: UIStackView) {
+        let header = label("Languages")
+        let detail = UILabel()
+        detail.text = "Tap a language to switch. Hold Space to switch while typing."
+        detail.numberOfLines = 0
+        detail.font = .preferredFont(forTextStyle: .footnote)
+        detail.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
+        themedSecondaryLabels.append(detail)
+
+        let grid = UIStackView()
+        grid.axis = .vertical
+        grid.spacing = 6
+        let all = KeyboardLanguage.allCases
+        for start in stride(from: 0, to: all.count, by: 2) {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.distribution = .fillEqually
+            row.spacing = 6
+            for offset in 0..<2 {
+                let idx = start + offset
+                if idx < all.count {
+                    let lang = all[idx]
+                    let active = preferences.activeLanguage == lang
+                    let button = UIButton(type: .system)
+                    var config = UIButton.Configuration.filled()
+                    config.title = lang.nativeName
+                    config.subtitle = lang.layoutName
+                    config.titleAlignment = .leading
+                    config.cornerStyle = .medium
+                    config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+                    let accent = appearance.palette?.accent ?? .monkeyTeal
+                    config.baseBackgroundColor = active
+                        ? accent
+                        : (appearance.palette?.panelPillFill ?? .secondarySystemFill)
+                    config.baseForegroundColor = active
+                        ? (appearance.palette?.actionText ?? .white)
+                        : (appearance.palette?.suggestionText ?? .label)
+                    button.configuration = config
+                    button.contentHorizontalAlignment = .leading
+                    button.accessibilityIdentifier = "settings.language.\(lang.rawValue)"
+                    button.accessibilityLabel = "\(lang.englishName), \(lang.layoutName)"
+                    button.accessibilityTraits = active ? [.button, .selected] : [.button]
+                    button.addAction(UIAction { [weak self] _ in
+                        guard let self else { return }
+                        self.preferences.activeLanguage = lang
+                        if !self.preferences.enabledLanguages.contains(lang) {
+                            self.preferences.enabledLanguages.append(lang)
+                        }
+                        self.onChange?(self.preferences)
+                        self.showPage()
+                    }, for: .touchUpInside)
+                    row.addArrangedSubview(button)
+                } else {
+                    row.addArrangedSubview(UIView())
+                }
+            }
+            grid.addArrangedSubview(row)
+        }
+
+        let group = UIStackView(arrangedSubviews: [header, detail, grid])
+        group.axis = .vertical
+        group.spacing = 6
+        group.isLayoutMarginsRelativeArrangement = true
+        group.directionalLayoutMargins = .init(top: 6, leading: 0, bottom: 4, trailing: 0)
+        column.addArrangedSubview(group)
     }
 
     private func addPhraseLearningControl() {

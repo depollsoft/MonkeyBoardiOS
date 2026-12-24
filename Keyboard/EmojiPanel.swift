@@ -17,7 +17,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     private let preferences: KeyboardPreferences
     private let recent = RecentEmoji()
-    private let catalog = EmojiCatalog.shared
+    private let catalog: EmojiCatalog
     private let back = UIButton(type: .system)
     private let search = UIButton(type: .system)
     private let clear = UIButton(type: .system)
@@ -41,6 +41,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     init(preferences: KeyboardPreferences) {
         self.preferences = preferences
+        self.catalog = EmojiCatalog.shared(for: preferences.activeLanguage)
         super.init(frame: .zero)
         back.setTitle("ABC", for: .normal)
         back.titleLabel?.font = .preferredFont(forTextStyle: .headline)

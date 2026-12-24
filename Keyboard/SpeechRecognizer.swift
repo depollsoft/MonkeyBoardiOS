@@ -65,9 +65,14 @@ struct SpeechTranscriptUpdate: Equatable, Sendable {
 protocol SpeechCaptureEngine: AnyObject {
     var onUpdate: ((SpeechTranscriptUpdate) -> Void)? { get set }
     var onError: ((SpeechCaptureError) -> Void)? { get set }
+    func setLocale(_ locale: Locale)
     func start(input: SpeechInput) async throws
     func finish() async -> String
     func cancel()
+}
+
+extension SpeechCaptureEngine {
+    func setLocale(_ locale: Locale) {}
 }
 
 enum SpeechInput {
@@ -135,7 +140,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
     var onError: ((SpeechCaptureError) -> Void)?
 
-    private let locale: Locale
+    private var locale: Locale
     private var audioEngine: AVAudioEngine?
     private var isListening = false
     private var keyboardMicrophone: KeyboardMicrophone?
@@ -156,6 +161,14 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
 
     init(locale: Locale = Locale(identifier: "en_US")) {
         self.locale = locale
+    }
+
+    func setLocale(_ locale: Locale) {
+        guard self.locale != locale else { return }
+        self.locale = locale
+        if sfRecognizer != nil {
+            sfRecognizer = nil
+        }
     }
 
     func start(input: SpeechInput) async throws {

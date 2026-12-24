@@ -27,6 +27,7 @@ private enum UITestSupport {
         let defaults = UserDefaults.standard
         for key in [
             "keyboardHeight", "toolPlacement", "keyboardTheme", "lightColorTheme", "darkColorTheme", "oneHandedMode",
+            "activeLanguage", "enabledLanguages",
             "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
             "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",
             "keyHaptics", "keyClicks", "keyPreview", "symbolHold",
@@ -694,7 +695,19 @@ private struct SetupGuide: View {
                     }
                 }
                 contactsSection
+                Section("Languages") {
+                    NavigationLink {
+                        LanguagesSettingsView()
+                    } label: {
+                        LabeledContent("Active Language") {
+                            Text(KeyboardPreferences.load().activeLanguage.nativeName)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("setup.languages")
+                }
                 Section("Typing tips") {
+                    Label("Hold Space to switch among all 10 languages while typing.", systemImage: "globe")
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
@@ -1244,5 +1257,46 @@ private struct KeyFrameProbe: UIViewRepresentable {
 
     func updateUIView(_ uiView: KeyFrameProbeView, context: Context) {
         uiView.provider = { [weak document] in document?.keyFramesSnapshot() ?? "" }
+    }
+}
+
+private struct LanguagesSettingsView: View {
+    @State private var preferences = KeyboardPreferences.load()
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(KeyboardLanguage.allCases) { language in
+                    Button {
+                        preferences.activeLanguage = language
+                        if !preferences.enabledLanguages.contains(language) {
+                            preferences.enabledLanguages.append(language)
+                        }
+                        preferences.save(syncShared: true)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(language.nativeName)
+                                    .foregroundStyle(.primary)
+                                Text("\(language.englishName) · \(language.layoutName)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if preferences.activeLanguage == language {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Color.tealInk)
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("app.language.\(language.rawValue)")
+                }
+            } footer: {
+                Text("Hold Space on the keyboard to switch languages while typing. Changes sync to the installed keyboard when Allow Full Access is on.")
+            }
+        }
+        .navigationTitle("Languages")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
