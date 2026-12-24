@@ -76,8 +76,11 @@ struct SwipeLexicon: Sendable {
         func lexicon(for language: KeyboardLanguage) -> SwipeLexicon {
             lock.withLock {
                 if let loaded, loadedLanguage == language { return loaded }
-                let resource = Bundle(for: SwipeResources.self)
-                    .url(forResource: language.vocabularyResource, withExtension: "txt")
+                let resource = KeyboardLanguage.resourceURL(
+                    forResource: language.vocabularyResource,
+                    withExtension: "txt",
+                    in: Bundle(for: SwipeResources.self)
+                )
                 let lexicon: SwipeLexicon
                 if let resource, let data = try? Data(contentsOf: resource, options: .mappedIfSafe) {
                     lexicon = SwipeLexicon(
@@ -1035,9 +1038,12 @@ struct SwipeDecoder: Sendable {
         topRowY = ys.min() ?? 0
         bottomRowY = ys.max() ?? 0
 
-        // Compute left edge of the letter grid for generalized modelPoint mapping.
+        // Compute left edge of the full column grid for generalized modelPoint mapping.
+        // Layouts whose widest row is inset (e.g. Greek 9/9/7 on a 10-column grid) must
+        // subtract that row inset so continuous strokes align with the trained key centers.
         let minX = keys.map { Double($0.1.minX) }.min() ?? 0
-        modelOriginX = minX
+        let minInset = language.letterRows.map { Double(language.columnCount - $0.count) / 2.0 }.min() ?? 0
+        modelOriginX = minX - minInset * Double(pitch.width)
 
         var mappedCenters = Array(repeating: [Point](), count: alphabet.count)
         for (letter, frame) in keys {

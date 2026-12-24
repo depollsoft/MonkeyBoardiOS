@@ -69,6 +69,12 @@ enum Key: Equatable, Hashable {
         return first != "π"
     }
 
+    func isLetter(in language: KeyboardLanguage) -> Bool {
+        guard case let .text(value) = self, value.count == 1, let first = value.first, first.isLetter else { return false }
+        if first == "π" { return language == .greek }
+        return true
+    }
+
     var isNumber: Bool {
         guard case let .text(value) = self else { return false }
         return value.first?.isASCII == true && value.first?.isNumber == true

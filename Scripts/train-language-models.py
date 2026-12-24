@@ -13,6 +13,7 @@ import math
 import re
 import struct
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -21,7 +22,10 @@ import torch
 from torch import nn
 from torch.nn.utils.fusion import fuse_conv_bn_eval
 
-LANGS = ["es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id"]
+LANGS = [
+    "es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id",
+    "vi", "nl", "pl", "fa", "uk", "sv", "he", "el", "cs", "ro",
+]
 
 # Exact keyboard layouts matching Keyboard/KeyboardLanguage.swift
 LAYOUT_ROWS = {
@@ -34,11 +38,42 @@ LAYOUT_ROWS = {
     "ar": ("ضصثقفغعهخحج", "شسيبلاتنمكط", "ذءرىةوزظد"),
     "tr": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
     "id": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
+    "vi": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
+    "nl": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
+    "pl": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
+    "fa": ("ضصثقفغعهخحج", "شسیبلاتنمکگ", "ظطزرذدپوچ"),
+    "uk": ("йцукенгшщзх", "фівапролджє", "ячсмитьбю"),
+    "sv": ("qwertyuiopå", "asdfghjklöä", "zxcvbnm"),
+    "he": ("קראטוןםפףץ", "שדגכעיחלךת", "זסבהנמצ"),
+    "el": ("ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ"),
+    "cs": ("qwertzuiop", "asdfghjkl", "yxcvbnm"),
+    "ro": ("qwertyuiop", "asdfghjkl", "zxcvbnm"),
 }
 
 SPECIAL = ["<bos>", "<unk>", "<num>", "<comma>"]
 BOS, UNKNOWN, NUMBER, CLAUSE = range(len(SPECIAL))
 ARABIC_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+HEBREW_NIQQUD = re.compile(r"[\u0591-\u05C7]")
+
+
+def clean_text(lang: str, text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
+    if lang == "ar":
+        return ARABIC_DIACRITICS.sub("", text)
+    if lang == "fa":
+        text = ARABIC_DIACRITICS.sub("", text)
+        return (
+            text.replace("\u064A", "\u06CC")
+            .replace("\u0649", "\u06CC")
+            .replace("\u0643", "\u06A9")
+            .replace("\u06C0", "\u0647")
+            .replace("\u200C", " ")
+        )
+    if lang == "he":
+        return HEBREW_NIQQUD.sub("", text)
+    if lang == "ro":
+        return text.replace("ş", "ș").replace("Ş", "Ș").replace("ţ", "ț").replace("Ţ", "Ț")
+    return text
 
 
 def lower_for(lang: str, s: str) -> str:
@@ -50,7 +85,7 @@ def lower_for(lang: str, s: str) -> str:
 def build_alphabet(lang: str):
     """Mirror KeyboardAlphabet in Keyboard/KeyboardLanguage.swift exactly."""
     rows = LAYOUT_ROWS[lang]
-    cols = max(len(r) for r in rows)
+    cols = max(10, max(len(r) for r in rows))
     key_pos = {}
     for r_idx, row in enumerate(rows):
         inset = (cols - len(row)) / 2.0
@@ -58,10 +93,12 @@ def build_alphabet(lang: str):
             if ch.isalpha():
                 key_pos[ch] = (inset + c_idx + 0.5, r_idx + 0.5)
 
-    if lang == "es":
-        ordered = [chr(c) for c in range(97, 123)] + ["ñ"]
-    elif rows[0][0].isascii():
+    if rows[0][0].isascii():
         ordered = [chr(c) for c in range(97, 123)]
+        for row in rows:
+            for ch in row:
+                if ch.isalpha() and ch not in ordered:
+                    ordered.append(ch)
     else:
         ordered = []
         for row in rows:
@@ -69,6 +106,7 @@ def build_alphabet(lang: str):
                 if ch.isalpha() and ch not in ordered:
                     ordered.append(ch)
 
+    assert len(ordered) <= 32, f"{lang}: alphabet size {len(ordered)} > 32"
     char_to_idx = {ch: i for i, ch in enumerate(ordered)}
     centers = [key_pos[ch] for ch in ordered]
 
@@ -133,9 +171,76 @@ def build_alphabet(lang: str):
         add_variants("أإآٱ", "ا")
         add_variants("ؤ", "و")
         add_variants("ئ", "ي")
+    elif lang == "vi":
+        add_variants("áàảãạăắằẳẵặâấầẩẫậ", "a")
+        add_variants("éèẻẽẹêếềểễệ", "e")
+        add_variants("íìỉĩị", "i")
+        add_variants("óòỏõọôốồổỗộơớờởỡợ", "o")
+        add_variants("úùủũụưứừửữự", "u")
+        add_variants("ýỳỷỹỵ", "y")
+        add_variants("đ", "d")
+    elif lang == "nl":
+        add_variants("áàäâ", "a")
+        add_variants("éèëê", "e")
+        add_variants("íìïî", "i")
+        add_variants("óòöô", "o")
+        add_variants("úùüû", "u")
+        add_variants("ç", "c")
+        add_variants("ñ", "n")
+    elif lang == "pl":
+        add_variants("ą", "a")
+        add_variants("ć", "c")
+        add_variants("ę", "e")
+        add_variants("ł", "l")
+        add_variants("ń", "n")
+        add_variants("ó", "o")
+        add_variants("ś", "s")
+        add_variants("źż", "z")
+    elif lang == "fa":
+        add_variants("آأإٱء", "ا")
+        add_variants("ژ", "ز")
+        add_variants("ئىي", "ی")
+        add_variants("ك", "ک")
+        add_variants("ؤ", "و")
+        add_variants("ةۀ", "ه")
+    elif lang == "uk":
+        add_variants("ї", "і")
+        add_variants("ґ", "г")
+    elif lang == "sv":
+        add_variants("áàâ", "a")
+        add_variants("éèêë", "e")
+        add_variants("óòô", "o")
+        add_variants("üúù", "u")
+    elif lang == "el":
+        add_variants("ά", "α")
+        add_variants("έ", "ε")
+        add_variants("ή", "η")
+        add_variants("ίϊΐ", "ι")
+        add_variants("ό", "ο")
+        add_variants("ύϋΰ", "υ")
+        add_variants("ώ", "ω")
+    elif lang == "cs":
+        add_variants("á", "a")
+        add_variants("č", "c")
+        add_variants("ď", "d")
+        add_variants("éě", "e")
+        add_variants("í", "i")
+        add_variants("ň", "n")
+        add_variants("ó", "o")
+        add_variants("ř", "r")
+        add_variants("š", "s")
+        add_variants("ť", "t")
+        add_variants("úů", "u")
+        add_variants("ý", "y")
+        add_variants("ž", "z")
+    elif lang == "ro":
+        add_variants("ăâ", "a")
+        add_variants("î", "i")
+        add_variants("șş", "s")
+        add_variants("țţ", "t")
 
     def swipe_keys(word: str) -> list[int]:
-        w = lower_for(lang, clean_arabic(word) if lang == "ar" else word)
+        w = lower_for(lang, clean_text(lang, word))
         out = []
         for ch in w:
             seq = variant_map.get(ch)
@@ -165,14 +270,16 @@ MAX_VOCAB = 7_500
 
 
 def tokenize_for_predictor(lang: str, line: str) -> list[str]:
-    if lang == "ar":
-        line = clean_arabic(line)
-    # Split clauses on comma/semicolon/colon/dash
+    line = clean_text(lang, line)
+    # Split clauses on comma/semicolon/colon/dash (except Greek where ';' is question mark)
+    clause_chars = ",:،؛—–" if lang == "el" else ",;:،؛—–"
     tokens = []
     for chunk in re.findall(r"[,;:،؛—–]|[0-9]+|[^\s,;:،؛—–.!?؟…\"'«»()\[\]{}]+(?:'[^\s,;:،؛—–.!?؟…\"'«»()\[\]{}]+)?", line):
-        if chunk in ",;:،؛—–":
+        if chunk in clause_chars:
             if tokens and tokens[-1] != "<comma>":
                 tokens.append("<comma>")
+        elif chunk == ";" and lang == "el":
+            continue
         elif chunk.isdigit():
             tokens.append("<num>")
         else:

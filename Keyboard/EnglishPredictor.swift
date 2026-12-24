@@ -7,8 +7,11 @@ private final class EnglishPredictorResource: NSObject {}
 /// the mapped resource. Neither input text nor predictions are cached.
 final class EnglishPredictor: Sendable {
     static func load(for language: KeyboardLanguage = .english) -> EnglishPredictor? {
-        guard let url = Bundle(for: EnglishPredictorResource.self)
-                .url(forResource: language.predictorResource, withExtension: "bin"),
+        guard let url = KeyboardLanguage.resourceURL(
+                forResource: language.predictorResource,
+                withExtension: "bin",
+                in: Bundle(for: EnglishPredictorResource.self)
+              ),
               let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
         return EnglishPredictor(data: data, language: language)
     }

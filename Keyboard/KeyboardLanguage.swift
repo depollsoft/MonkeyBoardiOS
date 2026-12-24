@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 #endif
 
-/// Supported keyboard languages across Latin, Cyrillic, and Arabic scripts.
+/// Supported keyboard languages across Latin, Cyrillic, Arabic/Persian, Hebrew, and Greek scripts.
 /// English remains the default and retains its exact legacy resource names and behavior.
 enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case english = "en"
@@ -16,10 +16,20 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
     case arabic = "ar"
     case turkish = "tr"
     case indonesian = "id"
+    case vietnamese = "vi"
+    case dutch = "nl"
+    case polish = "pl"
+    case persian = "fa"
+    case ukrainian = "uk"
+    case swedish = "sv"
+    case hebrew = "he"
+    case greek = "el"
+    case czech = "cs"
+    case romanian = "ro"
 
     var id: String { rawValue }
 
-    /// Maps a BCP-47 language identifier (for example, "es-MX", "pt_BR", "ar-EG", "in-ID")
+    /// Maps a BCP-47 language identifier (for example, "es-MX", "pt_BR", "ar-EG", "in-ID", "iw-IL")
     /// to a supported keyboard language.
     static func matching(languageIdentifier: String) -> KeyboardLanguage? {
         let normalized = languageIdentifier
@@ -28,6 +38,7 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
             .replacingOccurrences(of: "_", with: "-")
         guard let code = normalized.split(separator: "-").first else { return nil }
         if code == "in" { return .indonesian }
+        if code == "iw" { return .hebrew }
         return KeyboardLanguage(rawValue: String(code))
     }
 
@@ -64,6 +75,16 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         case .arabic: "العربية"
         case .turkish: "Türkçe"
         case .indonesian: "Bahasa Indonesia"
+        case .vietnamese: "Tiếng Việt"
+        case .dutch: "Nederlands"
+        case .polish: "Polski"
+        case .persian: "فارسی"
+        case .ukrainian: "Українська"
+        case .swedish: "Svenska"
+        case .hebrew: "עברית"
+        case .greek: "Ελληνικά"
+        case .czech: "Čeština"
+        case .romanian: "Română"
         }
     }
 
@@ -79,6 +100,16 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         case .arabic: "Arabic"
         case .turkish: "Turkish"
         case .indonesian: "Indonesian"
+        case .vietnamese: "Vietnamese"
+        case .dutch: "Dutch"
+        case .polish: "Polish"
+        case .persian: "Persian"
+        case .ukrainian: "Ukrainian"
+        case .swedish: "Swedish"
+        case .hebrew: "Hebrew"
+        case .greek: "Greek"
+        case .czech: "Czech"
+        case .romanian: "Romanian"
         }
     }
 
@@ -88,12 +119,16 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
 
     var layoutName: String {
         switch self {
-        case .english, .portuguese, .italian, .turkish, .indonesian: "QWERTY"
+        case .english, .portuguese, .italian, .turkish, .indonesian, .vietnamese, .dutch, .polish, .romanian: "QWERTY"
         case .spanish: "QWERTY + Ñ"
+        case .swedish: "QWERTY + ÅÄÖ"
         case .french: "AZERTY"
-        case .german: "QWERTZ"
-        case .russian: "ЙЦУКЕН"
+        case .german, .czech: "QWERTZ"
+        case .russian, .ukrainian: "ЙЦУКЕН"
         case .arabic: "العربية · RTL"
+        case .persian: "فارسی · RTL"
+        case .hebrew: "עברית · RTL"
+        case .greek: "Ελληνικά"
         }
     }
 
@@ -109,6 +144,16 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         case .arabic: "ar_SA"
         case .turkish: "tr_TR"
         case .indonesian: "id_ID"
+        case .vietnamese: "vi_VN"
+        case .dutch: "nl_NL"
+        case .polish: "pl_PL"
+        case .persian: "fa_IR"
+        case .ukrainian: "uk_UA"
+        case .swedish: "sv_SE"
+        case .hebrew: "he_IL"
+        case .greek: "el_GR"
+        case .czech: "cs_CZ"
+        case .romanian: "ro_RO"
         }
     }
 
@@ -124,6 +169,16 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         case .arabic: "ar-SA"
         case .turkish: "tr-TR"
         case .indonesian: "id-ID"
+        case .vietnamese: "vi-VN"
+        case .dutch: "nl-NL"
+        case .polish: "pl-PL"
+        case .persian: "fa-IR"
+        case .ukrainian: "uk-UA"
+        case .swedish: "sv-SE"
+        case .hebrew: "he-IL"
+        case .greek: "el-GR"
+        case .czech: "cs-CZ"
+        case .romanian: "ro-RO"
         }
     }
 
@@ -139,16 +194,36 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         case .arabic: "ar"
         case .turkish: "tr"
         case .indonesian: "id"
+        case .vietnamese: "vi"
+        case .dutch: "nl"
+        case .polish: "pl"
+        case .persian: "fa"
+        case .ukrainian: "uk"
+        case .swedish: "sv"
+        case .hebrew: "he"
+        case .greek: "el"
+        case .czech: "cs"
+        case .romanian: "ro"
         }
     }
 
     var locale: Locale { Locale(identifier: localeIdentifier) }
     var speechLocale: Locale { Locale(identifier: speechLocaleIdentifier) }
-    var isRightToLeft: Bool { self == .arabic }
-    var hasCase: Bool { self != .arabic }
-    var allowsApostropheInWords: Bool { self == .english || self == .french || self == .italian }
+    var isRightToLeft: Bool { self == .arabic || self == .persian || self == .hebrew }
+    var hasCase: Bool { self != .arabic && self != .persian && self != .hebrew }
+    var allowsApostropheInWords: Bool { self == .english || self == .french || self == .italian || self == .ukrainian }
     var preservesCapitalizationInLexicon: Bool { self == .german }
     var usesTurkishCase: Bool { self == .turkish }
+
+    /// Labels for the secondary-layer toggle key on scripts without uppercase/lowercase.
+    var noCaseShiftLabels: (off: String, on: String)? {
+        switch self {
+        case .arabic: ("أإآ", "ا ب")
+        case .persian: ("آژئ", "ا ب")
+        case .hebrew: ("׳״", "א ב")
+        default: nil
+        }
+    }
 
     /// Bundled resource base names. English keeps its original filenames untouched.
     var vocabularyResource: String {
@@ -171,37 +246,89 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         self == .english ? nil : "Emoji_\(rawValue)"
     }
 
+    /// Resolves the containing host `.app` bundle when running inside the `.appex` keyboard extension.
+    /// Apple On-Demand Resources are owned by the host app target rather than app extension targets.
+    static func hostAppBundle(from bundle: Bundle) -> Bundle {
+        if bundle.bundleURL.pathExtension == "appex" {
+            let appURL = bundle.bundleURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            if let hostApp = Bundle(url: appURL) {
+                return hostApp
+            }
+        }
+        return bundle
+    }
+
+    /// Locates a bundled or On-Demand Resource file in the caller's bundle or the containing host app bundle.
+    static func resourceURL(forResource name: String, withExtension ext: String, in bundle: Bundle) -> URL? {
+        if let direct = bundle.url(forResource: name, withExtension: ext) {
+            return direct
+        }
+        let host = hostAppBundle(from: bundle)
+        if host !== bundle, let fromHost = host.url(forResource: name, withExtension: ext) {
+            return fromHost
+        }
+        return nil
+    }
+
     /// Three letter rows for the primary letters layer (excluding the optional number row).
     var letterRows: [String] {
         switch self {
-        case .english, .portuguese, .italian, .turkish, .indonesian:
+        case .english, .portuguese, .italian, .turkish, .indonesian, .vietnamese, .dutch, .polish, .romanian:
             ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
         case .spanish:
             ["qwertyuiop", "asdfghjklñ", "zxcvbnm"]
+        case .swedish:
+            ["qwertyuiopå", "asdfghjklöä", "zxcvbnm"]
         case .french:
             ["azertyuiop", "qsdfghjklm", "wxcvbn'"]
-        case .german:
+        case .german, .czech:
             ["qwertzuiop", "asdfghjkl", "yxcvbnm"]
         case .russian:
             ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю"]
+        case .ukrainian:
+            ["йцукенгшщзх", "фівапролджє", "ячсмитьбю"]
         case .arabic:
             ["ضصثقفغعهخحج", "شسيبلاتنمكط", "ذءرىةوزظد"]
+        case .persian:
+            ["ضصثقفغعهخحج", "شسیبلاتنمکگ", "ظطزرذدپوچ"]
+        case .hebrew:
+            ["קראטוןםפףץ", "שדגכעיחלךת", "זסבהנמצ"]
+        case .greek:
+            ["ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ"]
         }
     }
 
-    /// Optional shifted letter rows for scripts without case (Arabic hamza and harakat).
+    /// Optional shifted letter rows for scripts without case (Arabic/Persian hamza & harakat, Hebrew niqqud & punctuation).
     /// Stored as explicit per-key strings so combining marks never merge into one grapheme cluster.
     var shiftedLetterRows: [[String]]? {
-        guard self == .arabic else { return nil }
-        return [
-            ["\u{064B}", "\u{064C}", "\u{064D}", "\u{064E}", "\u{064F}", "\u{0650}", "\u{0652}", "\u{0651}", "\u{0640}", "«", "»"],
-            ["أ", "إ", "آ", "ؤ", "ئ", "ل", "ا", "ى", "ة", "ك", "ط"],
-            ["ذ", "ء", "ر", "؟", "،", "؛", "و", "ز", "ظ"]
-        ]
+        switch self {
+        case .arabic:
+            [
+                ["\u{064B}", "\u{064C}", "\u{064D}", "\u{064E}", "\u{064F}", "\u{0650}", "\u{0652}", "\u{0651}", "\u{0640}", "«", "»"],
+                ["أ", "إ", "آ", "ؤ", "ئ", "ل", "ا", "ى", "ة", "ك", "ط"],
+                ["ذ", "ء", "ر", "؟", "،", "؛", "و", "ز", "ظ"]
+            ]
+        case .persian:
+            [
+                ["\u{0651}", "\u{064E}", "\u{0650}", "\u{064F}", "\u{064B}", "\u{064D}", "\u{064C}", "\u{0652}", "آ", "أ", "إ"],
+                ["«", "»", "ئ", "ؤ", "ء", "ة", "\u{0640}", "،", "؛", "؟", "ژ"],
+                ["ظ", "ط", "ژ", "ر", "ذ", "د", "پ", "و", "چ"]
+            ]
+        case .hebrew:
+            [
+                ["\u{05B0}", "\u{05B4}", "\u{05B5}", "\u{05B6}", "\u{05B7}", "\u{05B8}", "\u{05B9}", "\u{05BB}", "׳", "״"],
+                ["₪", "–", "—", "„", "“", "”", "«", "»", "\u{05BC}", "\u{05C1}"],
+                ["ז", "ס", "ב", "ה", "נ", "מ", "צ"]
+            ]
+        default:
+            nil
+        }
     }
 
     var columnCount: Int {
-        letterRows.map(\.count).max() ?? 10
+        max(10, letterRows.map(\.count).max() ?? 10)
     }
 
     var splitHalfColumns: Int {
@@ -209,11 +336,11 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
     }
 
     var commaKey: String {
-        self == .arabic ? "،" : ","
+        (self == .arabic || self == .persian) ? "،" : ","
     }
 
     var commaAlternate: String {
-        self == .arabic ? "؛" : "/"
+        (self == .arabic || self == .persian) ? "؛" : "/"
     }
 
     var periodPicker: [[String]] {
@@ -223,20 +350,25 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
                 ["(", ")", "/", "-", "¡", "¿"],
                 ["…", "\"", "'", ",", "?", "!"]
             ]
-        case .french, .russian:
+        case .french, .russian, .ukrainian, .greek:
             [
                 ["«", "»", "/", "-", ":", ";"],
                 ["…", "\"", "'", ",", "?", "!"]
             ]
-        case .german:
+        case .german, .polish, .czech, .romanian:
             [
                 ["„", "“", "/", "-", ":", ";"],
                 ["…", "\"", "'", ",", "?", "!"]
             ]
-        case .arabic:
+        case .arabic, .persian:
             [
                 ["(", ")", "/", "-", ":", "؛"],
                 ["…", "\"", "'", "،", "؟", "!"]
+            ]
+        case .hebrew:
+            [
+                ["(", ")", "/", "-", "׳", "״"],
+                ["…", "\"", "'", ",", "?", "!"]
             ]
         default:
             [
@@ -324,6 +456,97 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
                 "o": ["ö", "ô"],
                 "s": ["ş"],
                 "u": ["ü", "û"]
+            ]
+        case .vietnamese:
+            [
+                "a": ["ă", "â", "á", "à", "ả", "ã", "ạ"],
+                "e": ["ê", "é", "è", "ẻ", "ẽ", "ẹ"],
+                "i": ["í", "ì", "ỉ", "ĩ", "ị"],
+                "o": ["ô", "ơ", "ó", "ò", "ỏ", "õ", "ọ"],
+                "u": ["ư", "ú", "ù", "ủ", "ũ", "ụ"],
+                "y": ["ý", "ỳ", "ỷ", "ỹ", "ỵ"],
+                "d": ["đ"]
+            ]
+        case .dutch:
+            [
+                "e": ["é", "ë", "è", "ê"],
+                "a": ["á", "ä", "à", "â"],
+                "i": ["ï", "í", "î"],
+                "o": ["ó", "ö", "ò", "ô"],
+                "u": ["ü", "ú", "ù", "û"]
+            ]
+        case .polish:
+            [
+                "a": ["ą"],
+                "c": ["ć"],
+                "e": ["ę"],
+                "l": ["ł"],
+                "n": ["ń"],
+                "o": ["ó"],
+                "s": ["ś"],
+                "z": ["ż", "ź"]
+            ]
+        case .persian:
+            [
+                "ا": ["آ", "أ", "إ"],
+                "ز": ["ژ"],
+                "ی": ["ئ", "ي"],
+                "ک": ["ك"],
+                "و": ["ؤ"],
+                "ه": ["ة", "ۀ"]
+            ]
+        case .ukrainian:
+            [
+                "і": ["ї"],
+                "г": ["ґ"]
+            ]
+        case .swedish:
+            [
+                "a": ["á", "à"],
+                "e": ["é", "è", "ê"],
+                "o": ["ó", "ò"],
+                "u": ["ü", "ú"]
+            ]
+        case .hebrew:
+            [
+                "ג": ["ג׳"],
+                "ז": ["ז׳"],
+                "צ": ["צ׳"],
+                "ת": ["ת׳"]
+            ]
+        case .greek:
+            [
+                "α": ["ά"],
+                "ε": ["έ"],
+                "η": ["ή"],
+                "ι": ["ί", "ϊ", "ΐ"],
+                "ο": ["ό"],
+                "υ": ["ύ", "ϋ", "ΰ"],
+                "ω": ["ώ"],
+                "σ": ["ς"]
+            ]
+        case .czech:
+            [
+                "a": ["á"],
+                "c": ["č"],
+                "d": ["ď"],
+                "e": ["é", "ě"],
+                "i": ["í"],
+                "n": ["ň"],
+                "o": ["ó"],
+                "r": ["ř"],
+                "s": ["š"],
+                "t": ["ť"],
+                "u": ["ú", "ů"],
+                "y": ["ý"],
+                "z": ["ž"]
+            ]
+        case .romanian:
+            [
+                "a": ["ă", "â"],
+                "i": ["î"],
+                "s": ["ș"],
+                "t": ["ț"]
             ]
         }
     }
@@ -457,6 +680,64 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
                 "saya": ["tidak", "akan", "sudah"], "tidak": ["ada", "bisa", "tahu"],
                 "di": ["rumah", "sini", "mana"], "untuk": ["itu", "kamu", "kita"]
             ]
+        case .vietnamese:
+            [
+                "xin": ["chào", "lỗi", "cảm"], "cảm": ["ơn", "thấy", "xúc"], "tôi": ["không", "là", "có"],
+                "bạn": ["có", "đang", "là"], "chúng": ["ta", "tôi", "mình"], "không": ["có", "thể", "biết"],
+                "hôm": ["nay", "qua"], "ngày": ["mai", "nay", "hôm"]
+            ]
+        case .dutch:
+            [
+                "ik": ["ben", "heb", "kan"], "wij": ["zijn", "hebben", "kunnen"], "goedemorgen": ["hoe", "alles"],
+                "dank": ["je", "u", "jewel"], "hoe": ["gaat", "is", "laat"], "het": ["is", "was", "kan"],
+                "in": ["de", "het", "een"], "van": ["de", "het", "een"]
+            ]
+        case .polish:
+            [
+                "dzień": ["dobry"], "dobry": ["wieczór", "dzień"], "jak": ["się", "tam", "to"],
+                "nie": ["wiem", "ma", "mogę"], "dziękuję": ["bardzo", "za", "ci"],
+                "to": ["jest", "nie", "było"], "w": ["tym", "domu", "pracy"]
+            ]
+        case .persian:
+            [
+                "سلام": ["خوبی", "چطوری", "دوستان"], "صبح": ["بخیر"], "شب": ["بخیر"],
+                "خیلی": ["ممنون", "خوب", "زیاد"], "من": ["هم", "به", "از"],
+                "در": ["این", "مورد", "حال"], "به": ["شما", "من", "این"]
+            ]
+        case .ukrainian:
+            [
+                "привіт": ["як", "я", "ми"], "як": ["справи", "ти", "ви"], "добрий": ["день", "ранок", "вечір"],
+                "дякую": ["велике", "за", "тобі"], "будь": ["ласка"], "я": ["не", "буду", "хочу"],
+                "не": ["знаю", "можу", "буду"], "в": ["цьому", "тому", "мене"]
+            ]
+        case .swedish:
+            [
+                "god": ["morgon", "kväll", "natt"], "tack": ["så", "för", "skall"], "hur": ["mår", "är", "går"],
+                "jag": ["är", "har", "kan"], "det": ["är", "var", "blir"], "vi": ["är", "har", "kan"],
+                "inte": ["så", "bra", "att"]
+            ]
+        case .hebrew:
+            [
+                "בוקר": ["טוב"], "ערב": ["טוב"], "לילה": ["טוב"], "מה": ["שלומך", "קורה", "אתה"],
+                "תודה": ["רבה", "לך", "לכם"], "אני": ["לא", "רוצה", "יודע"], "לא": ["יודע", "רוצה", "יכול"]
+            ]
+        case .greek:
+            [
+                "καλημέρα": ["τι", "πώς", "σε"], "ευχαριστώ": ["πολύ", "για", "σας"],
+                "τι": ["κάνεις", "γίνεται", "έγινε"], "πώς": ["είσαι", "είστε", "πάει"],
+                "δεν": ["ξέρω", "έχω", "μπορώ"], "θα": ["ήθελα", "είναι", "πάω"]
+            ]
+        case .czech:
+            [
+                "dobrý": ["den", "večer", "ráno"], "jak": ["se", "to", "jsi"], "děkuji": ["moc", "za", "ti"],
+                "já": ["jsem", "se", "ne"], "to": ["je", "není", "bylo"], "se": ["máš", "máte", "stalo"]
+            ]
+        case .romanian:
+            [
+                "bună": ["ziua", "seara", "dimineața"], "ce": ["faci", "mai", "este"],
+                "mulțumesc": ["mult", "frumos", "pentru"], "nu": ["știu", "pot", "am"],
+                "să": ["fie", "fiu", "mergem"], "în": ["acest", "caz", "timp"]
+            ]
         }
     }
 
@@ -551,6 +832,68 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
                 "sdh": "sudah", "blm": "belum", "bgt": "banget", "bkn": "bukan", "sm": "sama",
                 "krn": "karena", "tp": "tapi", "jg": "juga", "sy": "saya", "ak": "aku"
             ]
+        case .vietnamese:
+            [
+                "khong": "không", "duoc": "được", "nguoi": "người", "nhung": "những",
+                "nhieu": "nhiều", "chao": "chào", "tieng": "tiếng", "viet": "Việt",
+                "thich": "thích", "phai": "phải", "biet": "biết", "muon": "muốn", "truoc": "trước",
+                "nuoc": "nước", "giup": "giúp"
+            ]
+        case .dutch:
+            [
+                "ideeen": "ideeën", "cafe": "café", "belgie": "België",
+                "nederland": "Nederland"
+            ]
+        case .polish:
+            [
+                "dziekuje": "dziękuję", "prosze": "proszę", "czesc": "cześć", "dzien": "dzień",
+                "wieczor": "wieczór", "moze": "może", "juz": "już", "sie": "się",
+                "czlowiek": "człowiek", "zycie": "życie", "swiat": "świat", "zrobic": "zrobić",
+                "bedzie": "będzie", "miedzy": "między", "pozniej": "później", "wiecej": "więcej",
+                "kiedys": "kiedyś", "cos": "coś", "ktos": "ktoś", "gdzie": "gdzie", "polska": "Polska"
+            ]
+        case .persian:
+            [
+                "انها": "آنها", "انجا": "آنجا", "ایا": "آیا", "امده": "آمده", "اخر": "آخر",
+                "ارام": "آرام", "ازاد": "آزاد", "اسان": "آسان", "اشنا": "آشنا", "اقا": "آقا",
+                "اب": "آب", "اتش": "آتش", "ادم": "آدم", "ارزو": "آرزو", "اموزش": "آموزش"
+            ]
+        case .ukrainian:
+            [
+                "украина": "Україна", "украинська": "українська", "киив": "Київ",
+                "пять": "п'ять", "мясо": "м'ясо", "сімя": "сім'я", "обєкт": "об'єкт",
+                "зїсти": "з'їсти", "їх": "їх", "її": "її"
+            ]
+        case .swedish:
+            [
+                "sverige": "Sverige", "stockholm": "Stockholm", "cafe": "café", "ide": "idé"
+            ]
+        case .hebrew:
+            [:]
+        case .greek:
+            [
+                "ειναι": "είναι", "ευχαριστω": "ευχαριστώ", "παρακαλω": "παρακαλώ",
+                "καλημερα": "καλημέρα", "καλησπερα": "καλησπέρα", "καληνυχτα": "καληνύχτα",
+                "σημερα": "σήμερα", "αυριο": "αύριο", "σπιτι": "σπίτι", "καλα": "καλά",
+                "οχι": "όχι", "γιατι": "γιατί", "ελλαδα": "Ελλάδα", "ελληνικα": "ελληνικά",
+                "πολυ": "πολύ", "μονο": "μόνο", "τωρα": "τώρα", "εδω": "εδώ", "εκει": "εκεί"
+            ]
+        case .czech:
+            [
+                "dekuji": "děkuji", "prosim": "prosím", "dobry": "dobrý", "vecer": "večer",
+                "rano": "ráno", "zitra": "zítra", "vcera": "včera", "clovek": "člověk",
+                "zivot": "život", "prace": "práce", "dum": "dům", "cas": "čas",
+                "muze": "může", "muzete": "můžete", "kdyz": "když", "protoze": "protože",
+                "jeste": "ještě", "takze": "takže", "vsechno": "všechno", "cesky": "český", "cestina": "čeština"
+            ]
+        case .romanian:
+            [
+                "multumesc": "mulțumesc", "buna": "bună", "dimineata": "dimineața", "maine": "mâine",
+                "romania": "România", "romana": "română", "stiu": "știu", "esti": "ești",
+                "asa": "așa", "putin": "puțin", "toti": "toți", "niste": "niște",
+                "catre": "către", "pentru": "pentru", "fara": "fără", "dupa": "după",
+                "pana": "până", "cand": "când", "inca": "încă", "intotdeauna": "întotdeauna"
+            ]
         }
     }
 
@@ -575,8 +918,24 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
             ["ان": "أن", "او": "أو", "الى": "إلى", "انا": "أنا"]
         case .turkish:
             ["kar": "kâr", "hala": "hâlâ", "oldu": "öldü", "uc": "üç", "gore": "göre"]
-        case .indonesian:
+        case .indonesian, .hebrew, .dutch, .vietnamese:
+            // Vietnamese multi-way tone words are ranked across all foldedSpellings in context
+            // rather than restricted to a single 1-to-1 pair.
             [:]
+        case .polish:
+            ["ze": "że", "sa": "są", "ma": "mą", "byc": "być", "miec": "mieć", "moc": "móc", "paczka": "pączka"]
+        case .persian:
+            ["ان": "آن", "ام": "آم", "از": "آز"]
+        case .ukrainian:
+            ["і": "ї", "іх": "їх", "іі": "її"]
+        case .swedish:
+            ["for": "för", "ar": "är", "pa": "på", "sa": "så", "har": "här"]
+        case .greek:
+            ["πως": "πώς", "που": "πού", "η": "ή", "οτι": "ότι", "απο": "από", "ενα": "ένα"]
+        case .czech:
+            ["ze": "že", "uz": "už", "byt": "být", "mam": "mám", "mas": "máš", "ma": "má", "vas": "váš", "nas": "náš"]
+        case .romanian:
+            ["si": "și", "ca": "că", "sa": "să", "poti": "poți", "ati": "ați"]
         }
     }
 
@@ -647,19 +1006,21 @@ struct KeyboardAlphabet: Sendable {
             for scalar in UInt32(97)...UInt32(122) {
                 orderedKeys.append(Character(UnicodeScalar(scalar)!))
             }
-        } else if language == .spanish {
+        } else if language.letterRows[0].first?.isASCII == true {
+            // Latin layouts keep a=0...z=25 first, followed by any dedicated non-ASCII keys
+            // in row order (e.g. Spanish ñ, Swedish å/ö/ä), matching train-language-models.py.
             for scalar in UInt32(97)...UInt32(122) {
                 orderedKeys.append(Character(UnicodeScalar(scalar)!))
             }
-            orderedKeys.append("ñ")
-        } else if language.letterRows[0].first?.isASCII == true {
-            // Latin layouts (French AZERTY, German QWERTZ, Portuguese, Italian, Turkish, Indonesian)
-            // all keep a=0...z=25 indices while using their language's exact layout coordinates!
-            for scalar in UInt32(97)...UInt32(122) {
-                orderedKeys.append(Character(UnicodeScalar(scalar)!))
+            for rowStr in rows {
+                for ch in rowStr where ch.isLetter {
+                    if !orderedKeys.contains(ch) {
+                        orderedKeys.append(ch)
+                    }
+                }
             }
         } else {
-            // Non-Latin scripts (Russian Cyrillic, Arabic): row-major order on the keyboard.
+            // Non-Latin scripts (Cyrillic, Arabic, Persian, Hebrew, Greek): row-major order on the keyboard.
             for rowStr in rows {
                 for ch in rowStr where ch.isLetter {
                     if !orderedKeys.contains(ch) {
@@ -819,6 +1180,82 @@ struct KeyboardAlphabet: Sendable {
             fold[UInt32("ئ".unicodeScalars.first!.value)] = "ي"
             fold[UInt32("ى".unicodeScalars.first!.value)] = "ي"
             fold[UInt32("ة".unicodeScalars.first!.value)] = "ه"
+        case .vietnamese:
+            mapVariant("áàảãạăắằẳẵặâấầẩẫậ", to: "a")
+            mapVariant("éèẻẽẹêếềểễệ", to: "e")
+            mapVariant("íìỉĩị", to: "i")
+            mapVariant("óòỏõọôốồổỗộơớờởỡợ", to: "o")
+            mapVariant("úùủũụưứừửữự", to: "u")
+            mapVariant("ýỳỷỹỵ", to: "y")
+            mapVariant("đ", to: "d")
+        case .dutch:
+            mapVariant("áàäâ", to: "a")
+            mapVariant("éèëê", to: "e")
+            mapVariant("íìïî", to: "i")
+            mapVariant("óòöô", to: "o")
+            mapVariant("úùüû", to: "u")
+            mapVariant("ç", to: "c")
+            mapVariant("ñ", to: "n")
+        case .polish:
+            mapVariant("ą", to: "a")
+            mapVariant("ć", to: "c")
+            mapVariant("ę", to: "e")
+            mapVariant("ł", to: "l")
+            mapVariant("ń", to: "n")
+            mapVariant("ó", to: "o")
+            mapVariant("ś", to: "s")
+            mapVariant("źż", to: "z")
+        case .persian:
+            mapVariant("آأإٱء", to: "ا")
+            mapVariant("ژ", to: "ز")
+            mapVariant("ئىي", to: "ی")
+            mapVariant("ك", to: "ک")
+            mapVariant("ؤ", to: "و")
+            mapVariant("ةۀ", to: "ه")
+        case .ukrainian:
+            mapVariant("ї", to: "і")
+            mapVariant("ґ", to: "г")
+        case .swedish:
+            mapVariant("áàâ", to: "a")
+            mapVariant("éèêë", to: "e")
+            mapVariant("óòô", to: "o")
+            mapVariant("üúù", to: "u")
+            // Keep å, ä, ö as dedicated keys (26, 27, 28) while also folding for bare-ASCII lookup.
+            fold[UInt32("å".unicodeScalars.first!.value)] = "a"
+            fold[UInt32("Å".unicodeScalars.first!.value)] = "a"
+            fold[UInt32("ä".unicodeScalars.first!.value)] = "a"
+            fold[UInt32("Ä".unicodeScalars.first!.value)] = "a"
+            fold[UInt32("ö".unicodeScalars.first!.value)] = "o"
+            fold[UInt32("Ö".unicodeScalars.first!.value)] = "o"
+        case .hebrew:
+            break
+        case .greek:
+            mapVariant("ά", to: "α")
+            mapVariant("έ", to: "ε")
+            mapVariant("ή", to: "η")
+            mapVariant("ίϊΐ", to: "ι")
+            mapVariant("ό", to: "ο")
+            mapVariant("ύϋΰ", to: "υ")
+            mapVariant("ώ", to: "ω")
+        case .czech:
+            mapVariant("á", to: "a")
+            mapVariant("č", to: "c")
+            mapVariant("ď", to: "d")
+            mapVariant("éě", to: "e")
+            mapVariant("í", to: "i")
+            mapVariant("ň", to: "n")
+            mapVariant("ó", to: "o")
+            mapVariant("ř", to: "r")
+            mapVariant("š", to: "s")
+            mapVariant("ť", to: "t")
+            mapVariant("úů", to: "u")
+            mapVariant("ý", to: "y")
+            mapVariant("ž", to: "z")
+        case .romanian:
+            mapVariant("ăâ", to: "a")
+            mapVariant("î", to: "i")
+            mapVariant("șş", to: "s")
+            mapVariant("țţ", to: "t")
         }
 
         self.asciiMap = ascii
@@ -884,12 +1321,17 @@ struct KeyboardAlphabet: Sendable {
 
     /// Produces a diacritic/hamza-folded lowercase key string for tolerant matching.
     func fold(_ word: String) -> String {
-        let lower = language.lowercased(word)
+        let normalized = language == .vietnamese ? word.precomposedStringWithCanonicalMapping : word
+        let lower = language.lowercased(normalized)
         var out = ""
         out.reserveCapacity(lower.count)
         for scalar in lower.unicodeScalars {
-            // Skip Arabic harakat / tatweel combining marks.
-            if language == .arabic && ((0x064B...0x065F).contains(scalar.value) || scalar.value == 0x0640 || scalar.value == 0x0670) {
+            // Skip Arabic/Persian harakat & tatweel or Hebrew niqqud combining marks.
+            if (language == .arabic || language == .persian)
+                && ((0x064B...0x065F).contains(scalar.value) || scalar.value == 0x0640 || scalar.value == 0x0670) {
+                continue
+            }
+            if language == .hebrew && (0x0591...0x05C7).contains(scalar.value) {
                 continue
             }
             if let folded = asciiFoldMap[scalar.value] {

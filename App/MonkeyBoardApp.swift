@@ -707,7 +707,7 @@ private struct SetupGuide: View {
                     .accessibilityIdentifier("setup.languages")
                 }
                 Section("Typing tips") {
-                    Label("Hold Space to switch among all 10 languages while typing.", systemImage: "globe")
+                    Label("Hold Space to switch among all 20 languages while typing.", systemImage: "globe")
                     Label("Slide across letters and lift to type a word. Tap a suggestion to change it or Delete to undo it.", systemImage: "hand.draw")
                     Label("Tap a quoted word in the suggestion bar to keep a spelling and save it to your dictionary.", systemImage: "text.book.closed")
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
@@ -1262,41 +1262,102 @@ private struct KeyFrameProbe: UIViewRepresentable {
 
 private struct LanguagesSettingsView: View {
     @State private var preferences = KeyboardPreferences.load()
+    private let packs = LanguagePackManager.shared
 
     var body: some View {
         List {
             Section {
                 ForEach(KeyboardLanguage.allCases) { language in
+                    let state = packs.state(for: language)
+                    let active = preferences.activeLanguage == language
                     Button {
                         preferences.activeLanguage = language
                         if !preferences.enabledLanguages.contains(language) {
                             preferences.enabledLanguages.append(language)
                         }
                         preferences.save(syncShared: true)
+                        if !state.isReady {
+                            Task {
+                                await packs.ensureDownloaded(language, allowsNetwork: true)
+                            }
+                        }
                     } label: {
-                        HStack {
+                        HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(language.nativeName)
                                     .foregroundStyle(.primary)
-                                Text("\(language.englishName) · \(language.layoutName)")
+                                Text(subtitle(for: language, state: state))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(isFailure(state) ? Color.orange : Color.secondary)
                             }
                             Spacer()
-                            if preferences.activeLanguage == language {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(Color.tealInk)
-                                    .fontWeight(.semibold)
-                            }
+                            packTrailingBadge(for: language, state: state, active: active)
                         }
                     }
                     .accessibilityIdentifier("app.language.\(language.rawValue)")
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if language != .english && state == .installed && !active {
+                            Button("Remove Pack", role: .destructive) {
+                                packs.releasePack(language)
+                            }
+                        }
+                    }
                 }
             } footer: {
-                Text("Hold Space on the keyboard to switch languages while typing. Changes sync to the installed keyboard when Allow Full Access is on.")
+                Text("English is bundled in the app. Other language packs (~2 MB each) download on demand through Apple's On-Demand Resources when you select them. Hold Space on the keyboard to switch languages while typing.")
             }
         }
         .navigationTitle("Languages")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await packs.refreshAllAvailability()
+        }
+    }
+
+    private func isFailure(_ state: LanguagePackManager.PackState) -> Bool {
+        if case .failed = state { return true }
+        return false
+    }
+
+    private func subtitle(for language: KeyboardLanguage, state: LanguagePackManager.PackState) -> String {
+        let base = "\(language.englishName) · \(language.layoutName)"
+        switch state {
+        case .bundled:
+            return "\(base) · Built-in"
+        case .installed:
+            return "\(base) · Downloaded"
+        case .downloading(let progress):
+            let pct = Int((min(1, max(0, progress)) * 100).rounded())
+            return "\(base) · Downloading \(pct)%"
+        case .notDownloaded:
+            return "\(base) · Tap to download"
+        case .failed(let message):
+            return "\(base) · \(message)"
+        }
+    }
+
+    @ViewBuilder
+    private func packTrailingBadge(
+        for language: KeyboardLanguage,
+        state: LanguagePackManager.PackState,
+        active: Bool
+    ) -> some View {
+        switch state {
+        case .downloading:
+            ProgressView()
+                .controlSize(.small)
+        case .notDownloaded:
+            Image(systemName: "icloud.and.arrow.down")
+                .foregroundStyle(.secondary)
+        case .failed:
+            Image(systemName: "arrow.clockwise.circle")
+                .foregroundStyle(.orange)
+        case .bundled, .installed:
+            if active {
+                Image(systemName: "checkmark")
+                    .foregroundStyle(Color.tealInk)
+                    .fontWeight(.semibold)
+            }
+        }
     }
 }

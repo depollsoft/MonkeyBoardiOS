@@ -1,7 +1,7 @@
 import UIKit
 
 /// Compact keyboard-hosted panel opened by holding Space so the user can switch
-/// among all 10 languages in one tap without leaving the active app.
+/// among all 20 languages in one tap without leaving the active app.
 final class LanguageSwitcherPanel: UIView {
     var onSelect: ((KeyboardLanguage) -> Void)?
     var onClose: (() -> Void)?
@@ -73,6 +73,24 @@ final class LanguageSwitcherPanel: UIView {
 
         buildGrid()
         applyAppearance(appearance)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(packStateDidChange),
+            name: .languagePackStateDidChange,
+            object: nil
+        )
+        Task { @MainActor in
+            await LanguagePackManager.shared.refreshAllAvailability()
+            self.updateButtonStyles()
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func packStateDidChange() {
+        updateButtonStyles()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -132,16 +150,32 @@ final class LanguageSwitcherPanel: UIView {
         let inactiveFill = appearance.palette?.panelPillFill ?? .secondarySystemFill
         let inactiveText = appearance.palette?.suggestionText ?? .label
         let activeText = appearance.palette?.actionText ?? .white
+        let packs = LanguagePackManager.shared
         for (lang, button) in cards {
             let active = lang == activeLanguage
+            let packState = packs.state(for: lang)
             var config = UIButton.Configuration.filled()
             config.title = lang.nativeName
-            config.subtitle = lang.layoutName
+            config.subtitle = packs.statusSubtitle(for: lang)
             config.titleAlignment = .leading
             config.cornerStyle = .medium
             config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10)
             config.baseBackgroundColor = active ? accent : inactiveFill
             config.baseForegroundColor = active ? activeText : inactiveText
+            if !packState.isReady {
+                let symbolName: String
+                switch packState {
+                case .downloading: symbolName = "arrow.down.circle"
+                case .failed: symbolName = "exclamationmark.triangle"
+                default: symbolName = "icloud.and.arrow.down"
+                }
+                config.image = UIImage(
+                    systemName: symbolName,
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+                )
+                config.imagePlacement = .trailing
+                config.imagePadding = 6
+            }
             button.configuration = config
             button.contentHorizontalAlignment = .leading
             button.accessibilityTraits = active ? [.button, .selected] : [.button]

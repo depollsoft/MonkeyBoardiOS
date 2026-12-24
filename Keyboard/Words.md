@@ -274,11 +274,13 @@ Including 2,493 out-of-vocabulary prompts on the main test, first-choice accurac
 
 On the main test with context, median and p95 decode times went from 312 and 1,211 µs to 273 and 742 µs. Timing varies with the workload. Without context, median time increased from 178 to 212 µs on the main test and from 238 to 270 µs on the confusable set.
 
-## Ten-language support
+## Twenty-language support & On-Demand Resources
 
-MonkeyBoard bundles offline vocabularies, n-gram context models, quantized int8 neural word predictors, layout-specific CTC swipe models (`MKS2`), and localized CLDR emoji search overlays for 10 languages across Latin, Cyrillic, and Arabic scripts:
+MonkeyBoard ships English directly in both the app and keyboard extension so offline typing works immediately on install. The 19 additional languages are packaged as Apple **On-Demand Resources** (`lang-<code>`, ~2.2 MB each) owned by the host app target and downloaded on demand when selected. Only one active language's lexicon and models stay loaded in memory at a time; switching languages via **Set Up → Languages**, keyboard Settings, or by holding **Space** evicts the previous language's caches before warming up the next one off the main thread.
 
-- **English (`en`)**: US QWERTY (10/9/7), keeps all original resource filenames (`English.txt`, `ContextModel.bin`, `EnglishPredictor.bin`, `SwipeModel.bin`, `Emoji.txt`).
+Supported languages span five scripts (Latin, Cyrillic, Arabic/Persian, Hebrew, and Greek):
+
+- **English (`en`)**: US QWERTY (10/9/7), bundled directly with all original filenames (`English.txt`, `ContextModel.bin`, `EnglishPredictor.bin`, `SwipeModel.bin`, `Emoji.txt`).
 - **Spanish (`es`)**: QWERTY + Ñ (10/10/7), accent restoration, inverted `¿` and `¡`.
 - **French (`fr`)**: AZERTY (10/10/7 with `'`), accent and elision restoration, guillemets.
 - **German (`de`)**: QWERTZ (10/9/7), umlaut and `ß` restoration, automatic German noun capitalization.
@@ -288,21 +290,31 @@ MonkeyBoard bundles offline vocabularies, n-gram context models, quantized int8 
 - **Arabic (`ar`)**: Arabic RTL (11/11/9, symmetric 6+6 split on Duo), shifted hamza/harakat layer, automatic hamza restoration, Arabic punctuation (`،`, `؛`, `؟`).
 - **Turkish (`tr`)**: QWERTY (10/9/7), dotted/dotless `i`/`İ` and `ı`/`I` locale casing, diacritic restoration.
 - **Indonesian (`id`)**: QWERTY (10/9/7), full vocabulary, phrase, neural, and swipe models.
+- **Vietnamese (`vi`)**: QWERTY (10/9/7), full 6-tone + `ă â ê ô ơ ư đ` contextual restoration and hold pickers.
+- **Dutch (`nl`)**: QWERTY (10/9/7), trema/acute hold pickers and full models.
+- **Polish (`pl`)**: QWERTY (10/9/7), `ą ć ę ł ń ó ś ź ż` restoration and hold pickers.
+- **Persian (`fa`)**: Persian RTL (11/11/9, symmetric 6+6 split on Duo), shifted `آ ژ ئ` / harakat layer, Arabic `ي`/`ك` normalization, alef-madda restoration.
+- **Ukrainian (`uk`)**: Cyrillic ЙЦУКЕН (11/11/9, symmetric 6+6 split on Duo), `ї` and `ґ` holds, internal apostrophe words (`п'ять`, `м'ясо`).
+- **Swedish (`sv`)**: QWERTY + ÅÄÖ (11/11/7, symmetric 6+6 split on Duo), dedicated `å`, `ä`, `ö` keys.
+- **Hebrew (`he`)**: Hebrew RTL (10/10/7, all 22 letters + 5 final sofit letters `ך ם ן ף ץ`), shifted niqqud/geresh/shekel layer.
+- **Greek (`el`)**: Greek (9/9/7 on 10-col grid), tonos restoration, `ς` final sigma, `;` question mark handling.
+- **Czech (`cs`)**: QWERTZ (10/9/7), `á č ď é ě í ň ó ř š ť ú ů ý ž` restoration and hold pickers.
+- **Romanian (`ro`)**: QWERTY (10/9/7), comma-below `ș`/`ț` normalization plus `ă â î` restoration.
 
-Only one active language's lexicon and models stay cached in memory at a time. Switching languages via Settings or by holding Space evicts the previous language's caches before warming up the next one off the main thread. All nine additional language packs total 21 MB on disk.
+On first launch without a saved choice, MonkeyBoard defaults to the first supported language in `Locale.preferredLanguages` (handling legacy codes `in` -> `id` and `iw` -> `he`), falling back to English.
 
 ### Multilingual data sources and rebuild scripts
 
 Each additional language uses open-licensed sources kept outside the repository:
 
 - Vocabularies (`Words_<lang>.txt`, 36,000 entries each): [FrequencyWords 2018](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0) combined with corpus normalization (`Scripts/prepare-languages.py`).
-- Phrase models (`ContextModel_<lang>.bin`, `MKLM` v1, 55k bigrams + 28k trigrams): [Tatoeba](https://tatoeba.org/) training split (CC BY 2.0 FR), [Google Books Ngram Frequency v3](https://github.com/orgtre/google-books-ngram-frequency) (CC BY 3.0) for `es`, `fr`, `de`, `it`, `ru`, and [Wikimedia Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia) (CC BY-SA 4.0) supplements (`Scripts/build-language-context-models.py`).
+- Phrase models (`ContextModel_<lang>.bin`, `MKLM` v1, 55k bigrams + 28k trigrams): [Tatoeba](https://tatoeba.org/) training split (CC BY 2.0 FR), [Google Books Ngram Frequency v3](https://github.com/orgtre/google-books-ngram-frequency) (CC BY 3.0) for `es`, `fr`, `de`, `it`, `ru`, `he`, and [Wikimedia Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia) (CC BY-SA 4.0) supplements (`Scripts/build-language-context-models.py`).
 - Neural word predictors (`Predictor_<lang>.bin`, `MKWP` v2, 7,500 tokens, int8 row-quantized, ~1.14 MB each) and layout-specific CTC swipe models (`SwipeModel_<lang>.bin`, `MKS2`, 8-layer Conv1d, width 48, ~220 KB each): trained on Apple Silicon MPS via `Scripts/train-language-models.py`.
 - Localized emoji search (`Emoji_<lang>.txt`): [Unicode CLDR](https://github.com/unicode-org/cldr-json) annotations (Unicode License v3).
 
-### Held-out test evaluation across all nine new languages
+### Held-out test evaluation across all 19 additional languages
 
-Every language's Tatoeba sentences were hash-split into strictly disjoint `train`, `dev`, and `test` splits before training. Tuning and bug fixes ran only on `dev`. The table below reports final numbers on the held-out `test` split (300 sentences per language) using `Scripts/benchmark-multilingual.sh all <splits> --split test --max-sentences 300`.
+Every language's Tatoeba sentences were hash-split into strictly disjoint `train`, `dev`, and `test` splits before training. Tuning and bug fixes ran only on `dev`. The table below reports final numbers on the held-out `test` split (300 sentences for the first 9 languages, 350 sentences for the next 10) using `Scripts/benchmark-multilingual.sh`.
 
 | Language | Single-slip autocorrect | Diacritic / case restore | Clean words changed | Next-word top-3 (base -> neural) | 1 / 2 / 3-char completions | Swipe cont. (1 / 3) | Swipe split (1 / 3) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -315,5 +327,15 @@ Every language's Tatoeba sentences were hash-split into strictly disjoint `train
 | Arabic (`ar`) | 84.8% (strip 87.6%) | 92.4% (strip 99.8%) | 1.3% (16/1,217) | 17.2% -> 23.7% | 14.2% / 31.4% / 56.7% | 95.6% / 100.0% | 93.8% / 100.0% |
 | Turkish (`tr`) | 92.4% (strip 94.8%) | 98.8% (strip 100.0%) | 0.1% (1/1,127) | 22.6% -> 28.6% | 37.2% / 49.3% / 67.3% | 99.2% / 100.0% | 98.1% / 100.0% |
 | Indonesian (`id`) | 95.8% (strip 97.3%) | n/a | 0.0% (0/1,719) | 23.8% -> 29.0% | 43.2% / 57.5% / 71.8% | 99.7% / 100.0% | 99.0% / 100.0% |
+| Vietnamese (`vi`) | 92.5% (strip 94.1%) | 82.9% (strip 94.0%) | 1.2% (37/3,019) | 33.3% -> 36.0% | 52.0% / 53.1% / 71.2% | 87.2% / 96.9% | 87.0% / 97.2% |
+| Dutch (`nl`) | 95.8% (strip 96.8%) | 75.0% (strip 100.0%) | 0.0% (0/2,380) | 27.1% -> 35.4% | 45.7% / 64.1% / 82.8% | 98.7% / 99.9% | 98.8% / 100.0% |
+| Polish (`pl`) | 94.3% (strip 95.6%) | 97.1% (strip 100.0%) | 0.0% (0/1,564) | 21.0% -> 30.5% | 32.4% / 51.7% / 65.4% | 98.8% / 100.0% | 98.8% / 100.0% |
+| Persian (`fa`) | 90.2% (strip 92.1%) | 88.8% (strip 100.0%) | 0.0% (1/2,457) | 24.6% -> 30.1% | 26.7% / 56.7% / 78.1% | 97.3% / 100.0% | 97.8% / 99.8% |
+| Ukrainian (`uk`) | 93.5% (strip 95.1%) | 100.0% (strip 100.0%) | 0.0% (0/1,340) | 22.7% -> 31.0% | 41.2% / 66.6% / 79.5% | 100.0% / 100.0% | 99.8% / 100.0% |
+| Swedish (`sv`) | 95.3% (strip 96.9%) | 94.9% (strip 98.9%) | 0.1% (1/1,875) | 30.9% -> 36.1% | 39.8% / 61.6% / 77.1% | 99.5% / 100.0% | 99.7% / 100.0% |
+| Hebrew (`he`) | 91.6% (strip 93.5%) | n/a | 0.0% (0/1,570) | 23.6% -> 29.7% | 26.7% / 56.2% / 80.1% | 97.4% / 99.6% | 95.7% / 99.8% |
+| Greek (`el`) | 95.6% (strip 96.4%) | 98.0% (strip 100.0%) | 0.4% (7/1,681) | 27.0% -> 32.0% | 40.7% / 61.9% / 73.4% | 98.4% / 100.0% | 98.1% / 100.0% |
+| Czech (`cs`) | 93.5% (strip 95.7%) | 96.7% (strip 99.6%) | 0.3% (5/1,557) | 20.0% -> 28.4% | 27.0% / 47.3% / 67.5% | 97.5% / 100.0% | 98.6% / 100.0% |
+| Romanian (`ro`) | 94.0% (strip 95.5%) | 94.2% (strip 100.0%) | 0.3% (6/2,017) | 26.8% -> 32.0% | 37.7% / 62.2% / 75.5% | 97.8% / 100.0% | 98.3% / 100.0% |
 
 English benchmarks (`Scripts/benchmark-predictions.sh` and `Scripts/benchmark-swipes.sh`) match `origin/main` with zero regression (858/888 first choice, 96.62%, and 884/888 top three, 99.55% on synthetic swipes; 0/398 known words changed and 279/307 single slips recovered on `Tests/TypingMessages.txt`).

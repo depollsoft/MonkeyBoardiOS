@@ -2,7 +2,7 @@
 
 <img src="Screenshots/Icon-Default.png" alt="MonkeyBoard" width="96">
 
-A native iOS keyboard for two-thumb typing on iPhone Duo, with offline support for 10 languages (English, Spanish, French, German, Portuguese, Italian, Russian, Arabic, Turkish, and Indonesian). Swipe through words or type one letter at a time. Completions appear above the number row. Comma and period have dedicated keys, and every letter carries its long-press symbol (plus accents and script variants). Hold Space to switch languages while typing. Unfold the phone for split keys with center keys duplicated under either thumb. Fold it for a single compact layout.
+A native iOS keyboard for two-thumb typing on iPhone Duo, with full support for 20 languages across Latin, Cyrillic, Arabic/Persian, Hebrew, and Greek scripts (English bundled directly; Spanish, French, German, Portuguese, Italian, Russian, Arabic, Turkish, Indonesian, Vietnamese, Dutch, Polish, Persian, Ukrainian, Swedish, Hebrew, Greek, Czech, and Romanian via Apple On-Demand Resources). Swipe through words or type one letter at a time. Completions appear above the number row. Comma and period have dedicated keys, and every letter carries its long-press symbol (plus accents and script variants). Hold Space to switch languages while typing. Unfold the phone for split keys with center keys duplicated under either thumb. Fold it for a single compact layout.
 
 ![Installed keyboard on iPhone Duo](Screenshots/23-installed-dark.png)
 

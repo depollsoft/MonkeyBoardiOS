@@ -19,9 +19,12 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-LANGS = ["es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id"]
+LANGS = [
+    "es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id",
+    "vi", "nl", "pl", "fa", "uk", "sv", "he", "el", "cs", "ro",
+]
 
-# Valid word regexes per language (preserving diacritics, apostrophes for fr/it, Cyrillic, Arabic).
+# Valid word regexes per language (preserving diacritics, apostrophes for fr/it/uk, Cyrillic, Arabic/Persian, Hebrew, Greek).
 WORD_PATTERNS = {
     "es": re.compile(r"^[a-záéíóúüñ]{2,24}$"),
     "fr": re.compile(r"^[a-zàâäéèêëîïôöùûüÿçœæ']{2,24}$"),
@@ -32,9 +35,19 @@ WORD_PATTERNS = {
     "ar": re.compile(r"^[\u0621-\u063A\u0641-\u064A]{2,24}$"),
     "tr": re.compile(r"^[a-zçğıöşüâîû]{2,26}$"),
     "id": re.compile(r"^[a-z]{2,24}$"),
+    "vi": re.compile(r"^[a-zàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]{2,24}$"),
+    "nl": re.compile(r"^[a-zàáâäèéêëìíîïòóôöùúûüçñ]{2,26}$"),
+    "pl": re.compile(r"^[a-ząćęłńóśźż]{2,26}$"),
+    "fa": re.compile(r"^[\u0621-\u063A\u0641-\u0648\u067E\u0686\u0698\u06A9\u06AF\u06CC]{2,24}$"),
+    "uk": re.compile(r"^[а-щьюяєіїґ']{2,26}$"),
+    "sv": re.compile(r"^[a-zåäöéàü]{2,26}$"),
+    "he": re.compile(r"^[\u05D0-\u05EA]{2,24}$"),
+    "el": re.compile(r"^[α-ωάέήίόύώϊϋΐΰς]{2,26}$"),
+    "cs": re.compile(r"^[a-záčďéěíňóřšťúůýž]{2,26}$"),
+    "ro": re.compile(r"^[a-zăâîșț]{2,26}$"),
 }
 
-# Allowed 1-letter or 2-letter words that shouldn't be dropped as fragments.
+# Allowed everyday words (including valid 1-letter function words and core accented/script forms).
 EXTRA_COMMON = {
     "es": "y o a e u el la lo le un de en es no sí se te me mi tu su ya ha al del los las uno una qué por con sin más muy bien aquí allá día año niño niña mañana también después teléfono música película español España".split(),
     "fr": "à y a l' d' c'est j'ai n'est s'est qu'il qu'elle d'un d'une l'on s'il aujourd'hui peut-être ça déjà très après être été français garçon voilà même bientôt plutôt idée année journée soirée".split(),
@@ -44,7 +57,17 @@ EXTRA_COMMON = {
     "ru": "и в я с к у о а но да не на по за из от до он мы вы ты же бы ли ещё всё её привет спасибо хорошо сейчас пожалуйста время человек жизнь работа город день ночь утро вечер дом друг друзья".split(),
     "ar": "و في من على إلى عن مع لا ما هو هي هم أنا أنت أنتم نحن هذا هذه ذلك تلك كان كانت يكون قال قالت إن أن أو ثم لكن حتى إذا لو لم لن قد هل كيف أين متى لماذا نعم شكراً أهلاً مرحباً جداً أيضاً صباح مساء الخير السلام عليكم".split(),
     "tr": "ve bu bir de da ne ki o şu ben sen biz siz onlar için ama veya ile çok daha en yok var değil evet hayır şimdi bugün yarın teşekkür teşekkürler güzel merhaba günaydın Türkiye Türkçe nasıl nasılsın görüşürüz özür büyük küçük çünkü başka söyle öğrenmek".split(),
-    "id": "di ke di yang dan ini itu aku saya kamu anda dia kita kami mereka tidak bukan ada bisa akan sudah belum untuk dengan dari pada oleh karena tapi tetapi atau juga sangat lebih sekali terima kasih selamat pagi siang sore malam apa siapa kapan dimana bagaimana mengapa".split(),
+    "id": "di ke yang dan ini itu aku saya kamu anda dia kita kami mereka tidak bukan ada bisa akan sudah belum untuk dengan dari pada oleh karena tapi tetapi atau juga sangat lebih sekali terima kasih selamat pagi siang sore malam apa siapa kapan dimana bagaimana mengapa".split(),
+    "vi": "ở ý à tôi không là anh có của đi đã đó sẽ chúng gì một được và cô làm phải rồi bạn em người này rất nhiều về nhà ngày năm nước tiếng Việt Nam xin chào cảm ơn tạm biệt hôm nay mai sáng tối ngủ ăn uống yêu thương".split(),
+    "nl": "u ik je jij hij zij wij jullie ze het de een en of maar niet ook nog wel van in op aan met voor naar uit door over bij om te dat dit die deze wat wie waar wanneer waarom hoe goed morgen avond nacht hallo bedankt alstublieft alsjeblieft sorry Nederland Nederlands één ideeën café".split(),
+    "pl": "w z i a o u nie to się na że do jest co jak ale za po od dla czy tak już bardzo może być mam masz ma mamy mają proszę dziękuję przepraszam cześć dzień dobry wieczór noc dzisiaj jutro wczoraj człowiek życie praca dom czas Polska polski".split(),
+    "fa": "و به از در که با برای این آن من تو او ما شما آنها است هست بود شد می نه بله آره سلام ممنون مرسی خداحافظ صبح بخیر شب خوبی چطوری خیلی زیاد کم خوب بد بزرگ کوچک خانه کار روز سال ایران فارسی آقا خانم".split(),
+    "uk": "і й в у з на до не що це як але за по від для та чи так ні він вона вони ми ви ти я є був була були буде дуже добре привіт дякую будь ласка вибачте добрий день ранок вечір сьогодні завтра вчора п'ять м'ясо сім'я з'їсти об'єкт Україна українська".split(),
+    "sv": "i å ö en ett och att det som på är av för med till den har inte om så men vi jag du han hon de man kan ska vill skulle hade varit mycket bra hej tack förlåt god morgon kväll natt idag imorgon igår Sverige svenska hus dag år tid vän".split(),
+    "he": "לא את אני זה אתה מה הוא על לי של כן לך אבל יש שלי כל בסדר עם היא שלך אנחנו אתם הם טוב בוקר ערב לילה שלום תודה בבקשה סליחה היום מחר אתמול בית זמן יום שנה עבודה חבר חברים ישראל עברית".split(),
+    "el": "ο η το οι τα να δεν είναι θα και μου με για την τον που από στο στη στον στην ένα μια σε ότι πως γιατί πώς πού πότε ναι όχι καλά ευχαριστώ παρακαλώ συγγνώμη καλημέρα καλησπέρα καληνύχτα γεια σήμερα αύριο χθες σπίτι μέρα χρόνος Ελλάδα ελληνικά".split(),
+    "cs": "v z s k i a o u je se na to že co jak ale za po od pro do ne ano tak už jen být mám má máme můžete prosím děkuji promiň ahoj dobrý den ráno večer noc dnes zítra včera člověk život práce dům čas Česko český čeština".split(),
+    "ro": "o a e i și în de la cu pe că nu să ce ca dar mai sau din pentru un una este sunt am ai are avem au fost fie foarte bine salut bună ziua dimineața seara noapte mulțumesc te rog scuze azi mâine ieri casă timp zi an România română".split(),
 }
 
 # Basic profanity/junk exclusion list per language so completions stay clean.
@@ -58,13 +81,62 @@ EXCLUDED = {
     "ar": {"كس", "طيز", "زب", "شرموطة", "منيك"},
     "tr": {"siktir", "amına", "orospu", "piç", "yarrak", "göt", "sik"},
     "id": {"anjing", "bangsat", "kontol", "memek", "ngentot", "bajingan", "brengsek"},
+    "vi": {"địt", "đụ", "lồn", "cặc", "buồi", "đéo", "vãi", "the", "and", "that", "with", "for", "from", "this", "about", "you", "your", "luck", "academic", "academy", "abyssinia", "aaron", "abraham", "beng"},
+    "nl": {"kut", "lul", "kanker", "tering", "tyfus", "hoer", "neuken", "klootzak"},
+    "pl": {"kurwa", "chuj", "pizda", "jebać", "pierdolić", "skurwysyn", "dupa", "gowno", "gówno", "and", "joe", "grace", "the"},
+    "fa": {"کیر", "کس", "کون", "جنده", "کونی", "گاییدن"},
+    "uk": {"блядь", "блять", "сука", "хуй", "пізда", "їбати", "пиздець", "мудак"},
+    "sv": {"fan", "jävla", "fitta", "kuk", "hora", "knulla", "helvete", "skit"},
+    "he": {"זין", "כוס", "זונה", "מניאק", "חרא", "שרמוטה"},
+    "el": {"μαλάκας", "μαλάκα", "γαμώ", "πουτάνα", "μουνί", "πούτσα", "σκατά"},
+    "cs": {"kurva", "píča", "kokot", "čůrák", "mrdat", "hovno", "sráč", "zkurvený", "get", "joy", "sci", "the", "and"},
+    "ro": {"pulă", "pula", "pizdă", "pizda", "muie", "fut", "fute", "căcat", "cacat", "curvă", "the", "and", "ant", "xii", "point", "poirot"},
 }
 
 ARABIC_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+HEBREW_NIQQUD = re.compile(r"[\u0591-\u05C7]")
 
 
 def clean_arabic(text: str) -> str:
     return ARABIC_DIACRITICS.sub("", text)
+
+
+def clean_persian(text: str) -> str:
+    text = ARABIC_DIACRITICS.sub("", text)
+    text = (
+        text.replace("\u064A", "\u06CC")  # Arabic yeh -> Persian yeh
+        .replace("\u0649", "\u06CC")      # Alef maksura -> Persian yeh
+        .replace("\u0643", "\u06A9")      # Arabic kaf -> Persian kaf
+        .replace("\u06C0", "\u0647")      # Heh with yeh above -> heh
+        .replace("\u200C", " ")           # ZWNJ -> word boundary space
+    )
+    return text
+
+
+def clean_hebrew(text: str) -> str:
+    return HEBREW_NIQQUD.sub("", text)
+
+
+def clean_romanian(text: str) -> str:
+    return (
+        text.replace("ş", "ș")
+        .replace("Ş", "Ș")
+        .replace("ţ", "ț")
+        .replace("Ţ", "Ț")
+    )
+
+
+def clean_text(lang: str, text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
+    if lang == "ar":
+        return clean_arabic(text)
+    if lang == "fa":
+        return clean_persian(text)
+    if lang == "he":
+        return clean_hebrew(text)
+    if lang == "ro":
+        return clean_romanian(text)
+    return text
 
 
 def tr_lower(s: str) -> str:
@@ -82,9 +154,7 @@ def extract_tatoeba(path: Path, lang: str) -> list[str]:
             parts = line.rstrip("\n").split("\t")
             if len(parts) < 3:
                 continue
-            text = parts[2].strip()
-            if lang == "ar":
-                text = clean_arabic(text)
+            text = clean_text(lang, parts[2].strip())
             if 8 <= len(text) <= 220:
                 sentences.append(text)
     return sentences
@@ -97,14 +167,12 @@ def extract_wiki_sentences(parquet_path: Path, lang: str, max_sentences: int) ->
 
     table = pq.read_table(parquet_path, columns=["text"])
     sentences = []
-    splitter = re.compile(r"(?<=[.!?؟])\s+|\n+")
+    splitter = re.compile(r"(?<=[.!?؟;])\s+|\n+") if lang == "el" else re.compile(r"(?<=[.!?؟])\s+|\n+")
     for raw in table["text"].to_pylist():
         if not raw:
             continue
         for seg in splitter.split(raw):
-            seg = seg.strip()
-            if lang == "ar":
-                seg = clean_arabic(seg)
+            seg = clean_text(lang, seg.strip())
             if 15 <= len(seg) <= 200 and not seg.startswith(("==", "|", "*", "{", "http")):
                 sentences.append(seg)
                 if len(sentences) >= max_sentences:
@@ -113,16 +181,33 @@ def extract_wiki_sentences(parquet_path: Path, lang: str, max_sentences: int) ->
 
 
 def tokenize(lang: str, text: str) -> list[str]:
+    text = clean_text(lang, text)
     if lang == "ar":
-        return re.findall(r"[\u0621-\u063A\u0641-\u064A]+", clean_arabic(text))
+        return re.findall(r"[\u0621-\u063A\u0641-\u064A]+", text)
+    if lang == "fa":
+        return re.findall(r"[\u0621-\u063A\u0641-\u0648\u067E\u0686\u0698\u06A9\u06AF\u06CC]+", text)
+    if lang == "he":
+        return re.findall(r"[\u05D0-\u05EA]+", text)
+    if lang == "el":
+        return re.findall(r"[Α-Ωα-ωΆΈΉΊΌΎΏΪΫάέήίόύώϊϋΐΰς]+", text)
     if lang == "ru":
         return re.findall(r"[А-Яа-яЁё]+", text)
+    if lang == "uk":
+        return re.findall(r"[А-ЩЬЮЯЄІЇҐа-щьюяєіїґ]+(?:['’][А-ЩЬЮЯЄІЇҐа-щьюяєіїґ]+)?", text)
     if lang in ("fr", "it"):
         return re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿœæŒÆ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿœæŒÆ]+)?", text)
     if lang == "tr":
         return re.findall(r"[A-Za-zÇçĞğİıÖöŞşÜüÂâÎîÛû]+", text)
     if lang == "de":
         return re.findall(r"[A-Za-zÄÖÜäöüß]+", text)
+    if lang == "vi":
+        return re.findall(r"[A-Za-zÀ-ỹĐđ]+", text)
+    if lang == "pl":
+        return re.findall(r"[A-Za-zĄąĆćĘęŁłŃńÓóŚśŹźŻż]+", text)
+    if lang == "cs":
+        return re.findall(r"[A-Za-zÁáČčĎďÉéĚěÍíŇňÓóŘřŠšŤťÚúŮůÝýŽž]+", text)
+    if lang == "ro":
+        return re.findall(r"[A-Za-zĂăÂâÎîȘșȚț]+", text)
     return re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ]+", text)
 
 
@@ -195,6 +280,12 @@ def build_vocabulary(
 
     german_case = build_german_casing(train_sentences) if lang == "de" else {}
 
+    extra_single_letters = {
+        lower_for(lang, clean_text(lang, w))
+        for w in EXTRA_COMMON[lang]
+        if len(clean_text(lang, w)) == 1 and clean_text(lang, w).isalpha()
+    }
+
     words: dict[str, int] = {}
     for line in freq_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         parts = line.rsplit(" ", 1)
@@ -205,10 +296,10 @@ def build_vocabulary(
             count = int(count_str)
         except ValueError:
             continue
-        w = clean_arabic(raw_word) if lang == "ar" else raw_word
+        w = clean_text(lang, raw_word)
         w = w.replace("’", "'").strip("'")
         low = lower_for(lang, w)
-        if not pat.fullmatch(low):
+        if not pat.fullmatch(low) and low not in extra_single_letters:
             continue
         if len(set(low)) < 2 and len(low) > 1:
             continue
@@ -221,24 +312,25 @@ def build_vocabulary(
             continue
         words[low] = max(words.get(low, 0), count)
 
-    # Blend corpus words (especially contractions/elisions/hamza forms absent from FrequencyWords).
+    # Blend corpus words (especially contractions/elisions/hamza forms and conversational Persian absent from subtitles).
     max_freq = max(words.values()) if words else 100_000
     max_corpus = max(corpus_counts.values()) if corpus_counts else 1
-    scale = (max_freq * 0.35) / max(1, max_corpus)
+    blend_ratio = 0.65 if lang == "fa" else 0.35
+    scale = (max_freq * blend_ratio) / max(1, max_corpus)
     for low, c in corpus_counts.items():
-        if low in excluded or not pat.fullmatch(low):
+        if low in excluded or (not pat.fullmatch(low) and low not in extra_single_letters):
             continue
         if len(low) == 2 and c < 5:
             continue
         if c >= 3:
             words[low] = max(words.get(low, 0), int(c * scale))
 
-    # Ensure core everyday words / contractions / proper nouns are present with solid rank.
+    # Ensure core everyday words / contractions / 1-letter function words / proper nouns are present with solid rank.
     for w in EXTRA_COMMON[lang]:
-        low = lower_for(lang, w)
+        low = lower_for(lang, clean_text(lang, w))
         if low in excluded:
             continue
-        if pat.fullmatch(low):
+        if pat.fullmatch(low) or (len(low) == 1 and low.isalpha()):
             words[low] = max(words.get(low, 0), 8_000)
 
     # Sort by frequency and apply canonical display forms (German nouns, proper nouns).
@@ -310,16 +402,29 @@ def main():
             "pt": 80_000,
             "tr": 80_000,
             "de": 120_000,
+            "vi": 65_000,
+            "fa": 55_000,
+            "el": 70_000,
+            "ro": 70_000,
+            "sv": 80_000,
+            "cs": 100_000,
+            "pl": 100_000,
+            "uk": 100_000,
+            "nl": 100_000,
+            "he": 100_000,
         }.get(lang, 0)
         wiki_sents = extract_wiki_sentences(args.raw_dir / "wiki" / f"{lang}_0.parquet", lang, wiki_target)
 
-        # Keep dev/test strictly from conversational Tatoeba (plus wiki only if Tatoeba is tiny).
+        # Keep dev/test strictly from conversational Tatoeba (deterministic hash split).
         t_train, t_dev, t_test = split_sentences(
             tatoeba_sents,
             dev_target=min(2500, max(500, len(tatoeba_sents) // 10)),
             test_target=min(2500, max(500, len(tatoeba_sents) // 10)),
         )
-        all_train = t_train + wiki_sents
+        # Upsample conversational Tatoeba when Wikipedia is larger so everyday phrases
+        # are not drowned out by encyclopedic prose.
+        conv_reps = 3 if lang in ("fa", "vi") else (2 if lang in ("el", "ro", "sv") else 1)
+        all_train = (t_train * conv_reps) + wiki_sents
 
         lang_split = args.splits_dir / lang
         lang_split.mkdir(parents=True, exist_ok=True)

@@ -398,10 +398,11 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
     words = File.read(File.join(Delivery::ROOT, 'Keyboard/English.txt'))
     File.write(File.join(app, 'English.txt'), words)
     File.write(File.join(ext, 'English.txt'), words)
-    %w[es fr de pt it ru ar tr id].each do |lang|
+    %w[es fr de pt it ru ar tr id vi nl pl fa uk sv he el cs ro].each do |lang|
+      pack_dir = File.join(archive, "Products/OnDemandResources/xyz.depollsoft.monkeykeyboard.lang-#{lang}.assetpack")
+      FileUtils.mkdir_p(pack_dir)
       %W[Words_#{lang}.txt ContextModel_#{lang}.bin Predictor_#{lang}.bin SwipeModel_#{lang}.bin Emoji_#{lang}.txt].each do |res|
-        File.write(File.join(app, res), 'ok')
-        File.write(File.join(ext, res), 'ok')
+        File.write(File.join(pack_dir, res), 'ok')
       end
     end
     privacy = File.read(File.join(Delivery::ROOT, 'Keyboard/PrivacyInfo.xcprivacy'))
@@ -433,6 +434,14 @@ Dir.mktmpdir('keyboard-stamp-archive-') do |dir|
           "CFBundleVersion": "100",
           "NSExtension": {"NSExtensionPointIdentifier": "com.apple.keyboard-service"},
       }, fmt=plistlib.FMT_BINARY))
+      odr_tags = {
+          f"lang-{lang}": {"NSAssetPacks": [f"lang-{lang}.assetpack"]}
+          for lang in ["es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id",
+                       "vi", "nl", "pl", "fa", "uk", "sv", "he", "el", "cs", "ro"]
+      }
+      (app / "OnDemandResources.plist").write_bytes(plistlib.dumps({
+          "NSBundleResourceRequestTags": odr_tags
+      }, fmt=plistlib.FMT_XML))
       (dsym / "Info.plist").write_bytes(plistlib.dumps({
           "CFBundleIdentifier": "com.apple.xcode.dsym.xyz.depollsoft.monkeykeyboard",
           "CFBundleVersion": "100",

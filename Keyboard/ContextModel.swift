@@ -71,12 +71,14 @@ struct SurroundingContext: Equatable, Sendable {
         var beforeClauseBreak: Bool
     }
 
-    private static func isSentenceBoundary(_ c: Character) -> Bool {
-        c.isNewline || ".!?…؟".contains(c)
+    private static func isSentenceBoundary(_ c: Character, language: KeyboardLanguage = .english) -> Bool {
+        if language == .greek && c == ";" { return true }
+        return c.isNewline || ".!?…؟".contains(c)
     }
 
-    private static func isClausePunctuation(_ c: Character) -> Bool {
-        ",;:،؛—–".contains(c)
+    private static func isClausePunctuation(_ c: Character, language: KeyboardLanguage = .english) -> Bool {
+        if language == .greek && c == ";" { return false }
+        return ",;:،؛—–".contains(c)
     }
 
     private static func isWordChar(_ c: Character) -> Bool {
@@ -108,24 +110,24 @@ struct SurroundingContext: Equatable, Sendable {
         if i < 0 {
             return LeftParse(previous2: nil, previous1: nil, atSentenceStart: true, afterClauseBreak: false)
         }
-        if isSentenceBoundary(chars[i]) {
+        if isSentenceBoundary(chars[i], language: language) {
             return LeftParse(previous2: nil, previous1: nil, atSentenceStart: true, afterClauseBreak: false)
         }
         // Check for sentence-ending punctuation inside closing quotes/parens (e.g. `Test?" `).
         if "\"'”’)]}»".contains(chars[i]) {
             var j = i
             while j >= 0 && "\"'”’)]}»".contains(chars[j]) { j -= 1 }
-            if j < 0 || isSentenceBoundary(chars[j]) {
+            if j < 0 || isSentenceBoundary(chars[j], language: language) {
                 return LeftParse(previous2: nil, previous1: nil, atSentenceStart: true, afterClauseBreak: false)
             }
             i = j
         }
-        if isClausePunctuation(chars[i]) {
+        if isClausePunctuation(chars[i], language: language) {
             afterClauseBreak = true
-            while i >= 0 && (isClausePunctuation(chars[i]) || chars[i] == " " || chars[i] == "\t" || "\"'”’)]}»".contains(chars[i])) {
+            while i >= 0 && (isClausePunctuation(chars[i], language: language) || chars[i] == " " || chars[i] == "\t" || "\"'”’)]}»".contains(chars[i])) {
                 i -= 1
             }
-            if i < 0 || isSentenceBoundary(chars[i]) {
+            if i < 0 || isSentenceBoundary(chars[i], language: language) {
                 return LeftParse(previous2: nil, previous1: nil, atSentenceStart: true, afterClauseBreak: false)
             }
         }
@@ -141,7 +143,7 @@ struct SurroundingContext: Equatable, Sendable {
             j -= 1
         }
         var w2: String? = nil
-        if j >= 0 && !isSentenceBoundary(chars[j]) && !isClausePunctuation(chars[j]) {
+        if j >= 0 && !isSentenceBoundary(chars[j], language: language) && !isClausePunctuation(chars[j], language: language) {
             if let (word, _) = readWordBackward(chars, from: j, language: language) {
                 w2 = word
             }
@@ -274,8 +276,11 @@ struct ContextLanguageModel: Sendable {
         func model(for language: KeyboardLanguage) -> ContextLanguageModel {
             lock.withLock {
                 if let loaded, loadedLanguage == language { return loaded }
-                let url = Bundle(for: ContextModelResources.self)
-                    .url(forResource: language.contextModelResource, withExtension: "bin")
+                let url = KeyboardLanguage.resourceURL(
+                    forResource: language.contextModelResource,
+                    withExtension: "bin",
+                    in: Bundle(for: ContextModelResources.self)
+                )
                 let model: ContextLanguageModel
                 if let url, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
                    let parsed = ContextLanguageModel(data: data) {

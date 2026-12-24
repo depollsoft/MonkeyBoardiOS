@@ -357,6 +357,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         NotificationCenter.default.addObserver(
             self, selector: #selector(pasteboardDidChange), name: UIPasteboard.removedNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(languagePackStateDidChange(_:)), name: .languagePackStateDidChange, object: nil
+        )
         addSubview(suggestions)
         suggestions.onChoose = { [weak self] context, word, isLiteral in
             self?.choose(context, word: word, isLiteral: isLiteral)
@@ -594,16 +597,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard placement.frame.minY < bottomRowMinY - 4, case .text = placement.key else { return false }
             return true
         }
-        let letterPlacements = placements.filter(\.key.isLetter)
+        let activeLanguage = layout.language
+        let letterPlacements = placements.filter { $0.key.isLetter(in: activeLanguage) }
         letterTop = letterPlacements.map(\.frame.minY).min() ?? toolbarBottom
         keyPitch = standardRowTextPlacements.first?.frame.width ?? max(32, bounds.width / 10)
         keyRowHeight = standardRowTextPlacements.map(\.frame.height).max() ?? 44
         resetStrokes()
         clearTapTrace()
         if layout.layer == .letters {
-            let activeLanguage = layout.language
             let letterPlacements: [(String, CGRect)] = placements.compactMap { placement in
-                guard case .text(let label) = placement.key, placement.key.isLetter else { return nil }
+                guard case .text(let label) = placement.key, placement.key.isLetter(in: activeLanguage) else { return nil }
                 return (label, placement.frame)
             }
             decoder = SwipeDecoder(keys: letterPlacements, language: activeLanguage)
@@ -611,7 +614,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let rowHeight = letterPlacements.first?.1.height ?? 42
             let mapKeys: [(Character, CGPoint)] = placements.compactMap { placement in
                 guard case .text(let label) = placement.key,
-                      placement.key.isLetter || placement.key.isNumber,
+                      placement.key.isLetter(in: activeLanguage) || placement.key.isNumber,
                       let ch = activeLanguage.lowercased(label).first else { return nil }
                 return (ch, CGPoint(x: placement.frame.midX, y: placement.frame.midY))
             }
@@ -664,7 +667,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.canBeginRescueStroke = nil
                 button.shouldStartRescueSwipe = nil
                 if layout.layer == .letters && preferences.swipe {
-                    if placement.key.isLetter || placement.key.isNumber {
+                    if placement.key.isLetter(in: activeLanguage) || placement.key.isNumber {
                         let sourceID = ObjectIdentifier(button)
                         button.onTouchStarted = { [weak self] id in self?.recordStrokeStart(for: id) }
                         button.onStroke = { [weak self] event in self?.trackSwipe(event, source: sourceID) }
@@ -673,7 +676,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                         button.hasEnteredOtherLetterKey = { [weak self] start, point in
                             self?.hasEnteredOtherLetterKey(from: start, to: point) ?? false
                         }
-                        if placement.key.isLetter {
+                        if placement.key.isLetter(in: activeLanguage) {
                             button.shouldPromoteCancelledPreviewSwipe = { [weak self] points in
                                 self?.shouldPromoteCancelledPreviewSwipe(points) ?? false
                             }
@@ -813,6 +816,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard warmupTask == nil else { return }
         let targetLanguage = preferences.activeLanguage
         SwipeLexicon.setActiveLanguage(targetLanguage)
+        if targetLanguage != .english && !LanguagePackManager.shared.state(for: targetLanguage).isReady {
+            let allowsNetwork = host?.isPreview == true || host?.hasFullAccess == true
+            Task { @MainActor in
+                await LanguagePackManager.shared.ensureDownloaded(targetLanguage, allowsNetwork: allowsNetwork)
+            }
+            return
+        }
         guard SwipeLexicon.needsWarmup || !ContextLanguageModel.isSharedLoaded else { return }
         let needsModels = preferences.swipe || host?.allowsCorrection != false
         guard needsModels else { return }
@@ -826,6 +836,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 self?.warmupTask = nil
             }
         }
+    }
+
+    @objc private func languagePackStateDidChange(_ notification: Notification) {
+        guard let language = notification.object as? KeyboardLanguage,
+              language == preferences.activeLanguage,
+              LanguagePackManager.shared.state(for: language).isReady else { return }
+        warmupTask?.cancel()
+        warmupTask = nil
+        SwipeLexicon.clearCache()
+        ContextLanguageModel.clearCache()
+        EmojiCatalog.clearCache()
+        SwipeLexicon.setActiveLanguage(language)
+        scheduleLanguageModelWarmup()
+        sync(cursorMoved: false)
     }
 
     private func rebuildHitTestGrid() {
@@ -1179,8 +1203,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             var adjustment = 0.0
             if let prediction {
                 switch button.key {
-                case .text(let value) where button.key.isLetter:
-                    if let ch = value.lowercased().first {
+                case .text(let value) where button.key.isLetter(in: activeLanguage):
+                    if let ch = activeLanguage.lowercased(value).first {
                         let p = prediction.probability(for: ch)
                         adjustment = -Self.logBonus(p, maxBonus: letterMaxBonus)
                     }
@@ -1793,15 +1817,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func isNearLetterKeys(_ point: CGPoint) -> Bool {
         let reach = max(28, keyPitch * 0.55)
+        let activeLanguage = preferences.activeLanguage
         return buttons.contains { button in
-            guard !button.isHidden, button.key.isLetter else { return false }
+            guard !button.isHidden, button.key.isLetter(in: activeLanguage) else { return false }
             return Self.horizontalDistance(from: point.x, to: button.frame) <= reach
                 && Self.verticalDistance(from: point.y, to: button.frame) <= reach
         }
     }
 
     private func letterKey(containing point: CGPoint) -> String? {
-        for button in buttons where !button.isHidden && button.key.isLetter {
+        let activeLanguage = preferences.activeLanguage
+        for button in buttons where !button.isHidden && button.key.isLetter(in: activeLanguage) {
             if button.frame.contains(point), case .text(let label) = button.key {
                 return label
             }
@@ -2038,9 +2064,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard points.count >= 3, let first = points.first else { return points }
         let pitch = keyMap?.pitch ?? keyPitch
         let closeMargin = pitch * 0.55
+        let activeLanguage = preferences.activeLanguage
         func isNearAnyLetter(_ point: CGPoint) -> Bool {
             buttons.contains { button in
-                guard !button.isHidden, button.key.isLetter else { return false }
+                guard !button.isHidden, button.key.isLetter(in: activeLanguage) else { return false }
                 return Self.horizontalDistance(from: point.x, to: button.frame) <= closeMargin
                     && Self.verticalDistance(from: point.y, to: button.frame) <= closeMargin
             }
@@ -2357,7 +2384,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             sync(cursorMoved: true)
             return
         }
-        if swipe != nil && key.isLetter && !state.field.isAddress {
+        let activeLanguage = preferences.activeLanguage
+        if swipe != nil && key.isLetter(in: activeLanguage) && !state.field.isAddress {
             replaceTypedText(0, with: " ", in: host)
             clearTapTrace()
         }
@@ -2366,11 +2394,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let edit = state.press(key, before: before, smartPeriod: preferences.doubleSpace && host.smartPeriod,
                                at: ProcessInfo.processInfo.systemUptime)
         if let edit {
-            let extendsPrefix = key.isLetter || key.isNumber || key == .text("'") || key == .text("’")
+            let extendsPrefix = key.isLetter(in: activeLanguage) || key.isNumber || key == .text("'") || key == .text("’")
             let continuing = extendsPrefix && !host.hasSelection &&
                 completionRun?.matches(before: before, after: host.afterCursor, document: host.documentIdentifier) == true
             var pendingRun: (text: String, document: UUID?, inserted: String)?
-            if case let .insert(value) = edit, key.isLetter || key == .space,
+            if case let .insert(value) = edit, key.isLetter(in: activeLanguage) || key == .space,
                preferences.autoCorrect, !skipCorrection, host.allowsCorrection, !host.hasSelection,
                host.afterCursor?.isEmpty != false {
                 let document = host.documentIdentifier
@@ -2469,9 +2497,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             clearTapTrace()
             return
         case .insert(let value):
+            let activeLanguage = preferences.activeLanguage
             guard state.layer == .letters, value.count == 1,
-                  let ch = value.lowercased().first,
-                  ch.isASCII && (ch.isLetter || ch.isNumber),
+                  let ch = activeLanguage.lowercased(value).first,
+                  (ch.isLetter || ch.isNumber),
+                  (activeLanguage.alphabet.keyIndex(for: ch) != nil || ch.isASCII),
                   let point else {
                 clearTapTrace()
                 return
@@ -3102,7 +3132,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 isSensitive: host.isSensitiveField
             ),
             conversation: host.conversationContext,
-            explicitPreset: preset ?? promptPreset
+            explicitPreset: preset ?? promptPreset,
+            language: preferences.activeLanguage
         )
     }
 
@@ -3131,7 +3162,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         previewContext: DictationCleanupContext? = nil
     ) -> DictationPanel {
         dismissPanel()
-        let view = DictationPanel(mode: mode, hasProAccess: hasProAccess)
+        let view = DictationPanel(mode: mode, hasProAccess: hasProAccess, language: preferences.activeLanguage)
         if let previewContext {
             promptPreset = previewContext.explicitPreset
             syncPromptPreview(on: view, context: previewContext)

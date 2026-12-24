@@ -5,13 +5,13 @@ struct DataCreditsView: View {
     var body: some View {
         List {
             Section("Vocabulary") {
-                note("Adapted from Hermit Dave’s FrequencyWords across all 10 supported languages, based on OpenSubtitles 2018. We filtered fragments, restored contractions and diacritics, added device vocabulary, and preserved German noun capitalization. The adapted lists use the same license.")
+                note("Adapted from Hermit Dave’s FrequencyWords across all 20 supported languages, based on OpenSubtitles 2018. We filtered fragments, restored contractions and diacritics, added device vocabulary, and preserved German noun capitalization. The adapted lists use the same license. English is bundled with the app; additional languages download via Apple On-Demand Resources.")
                 link("FrequencyWords", "https://github.com/hermitdave/FrequencyWords")
                 link("OpenSubtitles 2018", "https://opus.nlpl.eu/legacy/OpenSubtitles-v2018.php")
                 link("License (CC BY-SA 4.0)", "https://creativecommons.org/licenses/by-sa/4.0/")
             }
             Section("Suggestions and corrections") {
-                note("The models include word and phrase frequencies from Google Books Ngram data (English, Spanish, French, German, Italian, and Russian). We filtered, combined and rescaled the counts.")
+                note("The models include word and phrase frequencies from Google Books Ngram data (English, Spanish, French, German, Italian, Russian, and Hebrew). We filtered, combined and rescaled the counts.")
                 link("Google Books Ngram Frequency lists", "https://github.com/orgtre/google-books-ngram-frequency")
                 link("Google Books Ngram data", "https://storage.googleapis.com/books/ngrams/books/datasetsv3.html")
                 link("License (CC BY 3.0)", "https://creativecommons.org/licenses/by/3.0/")

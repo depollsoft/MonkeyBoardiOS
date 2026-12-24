@@ -16,7 +16,11 @@ final class SwipeModel: Sendable {
     private let parameters: [Float]
 
     static func load(for language: KeyboardLanguage = .english) -> SwipeModel? {
-        guard let url = Bundle(for: SwipeModel.self).url(forResource: language.swipeModelResource, withExtension: "bin"),
+        guard let url = KeyboardLanguage.resourceURL(
+                forResource: language.swipeModelResource,
+                withExtension: "bin",
+                in: Bundle(for: SwipeModel.self)
+              ),
               let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
         return SwipeModel(data: data)
     }

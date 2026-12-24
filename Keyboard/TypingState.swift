@@ -122,7 +122,7 @@ struct TypingState {
             return .insert("\n")
         case .text(let value):
             let inserted: String
-            if shift == .off || !key.isLetter || !language.hasCase {
+            if shift == .off || !key.isLetter(in: language) || !language.hasCase {
                 inserted = value
             } else {
                 inserted = language.uppercased(value)

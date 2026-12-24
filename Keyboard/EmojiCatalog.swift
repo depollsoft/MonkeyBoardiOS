@@ -47,7 +47,11 @@ struct EmojiCatalog: Sendable {
         self.language = language
         var localized = [String: (name: String, keywords: String)]()
         if let overlayName = language.emojiOverlayResource,
-           let overlayURL = Bundle(for: EmojiResources.self).url(forResource: overlayName, withExtension: "txt"),
+           let overlayURL = KeyboardLanguage.resourceURL(
+               forResource: overlayName,
+               withExtension: "txt",
+               in: Bundle(for: EmojiResources.self)
+           ),
            let overlayData = try? Data(contentsOf: overlayURL, options: .mappedIfSafe),
            let overlayText = String(data: overlayData, encoding: .utf8) {
             for row in overlayText.split(separator: "\n") where !row.hasPrefix("#") {

@@ -14,6 +14,7 @@ import csv
 import math
 import re
 import struct
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -24,8 +25,32 @@ LOG_MAX = 0.0
 BOS = "<bos>"
 EOS = "<eos>"
 
-LANGS = ["es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id"]
+LANGS = [
+    "es", "fr", "de", "pt", "it", "ru", "ar", "tr", "id",
+    "vi", "nl", "pl", "fa", "uk", "sv", "he", "el", "cs", "ro",
+]
 ARABIC_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+HEBREW_NIQQUD = re.compile(r"[\u0591-\u05C7]")
+
+
+def clean_text(lang: str, text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
+    if lang == "ar":
+        return ARABIC_DIACRITICS.sub("", text)
+    if lang == "fa":
+        text = ARABIC_DIACRITICS.sub("", text)
+        return (
+            text.replace("\u064A", "\u06CC")
+            .replace("\u0649", "\u06CC")
+            .replace("\u0643", "\u06A9")
+            .replace("\u06C0", "\u0647")
+            .replace("\u200C", " ")
+        )
+    if lang == "he":
+        return HEBREW_NIQQUD.sub("", text)
+    if lang == "ro":
+        return text.replace("ş", "ș").replace("Ş", "Ș").replace("ţ", "ț").replace("Ţ", "Ț")
+    return text
 
 
 def lower_for(lang: str, s: str) -> str:
@@ -35,11 +60,22 @@ def lower_for(lang: str, s: str) -> str:
 
 
 def tokenize(lang: str, text: str) -> list[str]:
+    text = clean_text(lang, text)
     if lang == "ar":
-        text = ARABIC_DIACRITICS.sub("", text)
         return re.findall(r"[\u0621-\u063A\u0641-\u064A]+", text)
+    if lang == "fa":
+        return re.findall(r"[\u0621-\u063A\u0641-\u0648\u067E\u0686\u0698\u06A9\u06AF\u06CC]+", text)
+    if lang == "he":
+        return re.findall(r"[\u05D0-\u05EA]+", text)
+    if lang == "el":
+        return re.findall(r"[Α-Ωα-ωΆΈΉΊΌΎΏΪΫάέήίόύώϊϋΐΰς]+", text)
     if lang == "ru":
         return re.findall(r"[А-Яа-яЁё]+", text)
+    if lang == "uk":
+        return [
+            t.replace("’", "'").strip("'")
+            for t in re.findall(r"[А-ЩЬЮЯЄІЇҐа-щьюяєіїґ]+(?:['’][А-ЩЬЮЯЄІЇҐа-щьюяєіїґ]+)?", text)
+        ]
     if lang in ("fr", "it"):
         return [
             t.replace("’", "'").strip("'")
@@ -49,6 +85,14 @@ def tokenize(lang: str, text: str) -> list[str]:
         return re.findall(r"[A-Za-zÇçĞğİıÖöŞşÜüÂâÎîÛû]+", text)
     if lang == "de":
         return re.findall(r"[A-Za-zÄÖÜäöüß]+", text)
+    if lang == "vi":
+        return re.findall(r"[A-Za-zÀ-ỹĐđ]+", text)
+    if lang == "pl":
+        return re.findall(r"[A-Za-zĄąĆćĘęŁłŃńÓóŚśŹźŻż]+", text)
+    if lang == "cs":
+        return re.findall(r"[A-Za-zÁáČčĎďÉéĚěÍíŇňÓóŘřŠšŤťÚúŮůÝýŽž]+", text)
+    if lang == "ro":
+        return re.findall(r"[A-Za-zĂăÂâÎîȘșȚț]+", text)
     return re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ]+", text)
 
 
@@ -70,7 +114,7 @@ def load_google_ngrams(path: Path, lang: str, n: int, allowed: set[str]):
         for row in reader:
             if len(row) < 2:
                 continue
-            parts = [lower_for(lang, p.strip()) for p in row[0].split()]
+            parts = [lower_for(lang, clean_text(lang, p.strip())) for p in row[0].split()]
             if len(parts) != n:
                 continue
             if not all(p in allowed for p in parts):

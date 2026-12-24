@@ -107,7 +107,9 @@ final class DictationController {
                 isReplacingSelection: replacing
             )
             let formattedRaw = DictationInsertionFormatter.format(
-                RuleBasedDictationCleaner.cleanVerbatim(rawText, sentenceStart: context.isSentenceStart),
+                RuleBasedDictationCleaner.cleanVerbatim(
+                    rawText, sentenceStart: context.isSentenceStart, language: context.language
+                ),
                 context: context,
                 isReplacingSelection: replacing
             )

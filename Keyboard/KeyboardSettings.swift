@@ -514,6 +514,22 @@ final class KeyboardSettings: UIView {
         }
         showPage()
         applyAppearance(self.appearance)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(languagePackStateDidChange),
+            name: .languagePackStateDidChange,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func languagePackStateDidChange() {
+        if tabs.selectedSegmentIndex == 1 {
+            showPage()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -876,10 +892,11 @@ final class KeyboardSettings: UIView {
                 if idx < all.count {
                     let lang = all[idx]
                     let active = preferences.activeLanguage == lang
+                    let packState = LanguagePackManager.shared.state(for: lang)
                     let button = UIButton(type: .system)
                     var config = UIButton.Configuration.filled()
                     config.title = lang.nativeName
-                    config.subtitle = lang.layoutName
+                    config.subtitle = LanguagePackManager.shared.statusSubtitle(for: lang)
                     config.titleAlignment = .leading
                     config.cornerStyle = .medium
                     config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
@@ -890,6 +907,20 @@ final class KeyboardSettings: UIView {
                     config.baseForegroundColor = active
                         ? (appearance.palette?.actionText ?? .white)
                         : (appearance.palette?.suggestionText ?? .label)
+                    if !packState.isReady {
+                        let symbolName: String
+                        switch packState {
+                        case .downloading: symbolName = "arrow.down.circle"
+                        case .failed: symbolName = "exclamationmark.triangle"
+                        default: symbolName = "icloud.and.arrow.down"
+                        }
+                        config.image = UIImage(
+                            systemName: symbolName,
+                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+                        )
+                        config.imagePlacement = .trailing
+                        config.imagePadding = 4
+                    }
                     button.configuration = config
                     button.contentHorizontalAlignment = .leading
                     button.accessibilityIdentifier = "settings.language.\(lang.rawValue)"

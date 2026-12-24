@@ -24,13 +24,21 @@ extension Completions {
                 t.ambiguousDiacriticMargin = 1.65
             case .spanish, .french, .portuguese, .italian:
                 t.ambiguousDiacriticMargin = 1.35
-            case .arabic:
+            case .polish, .czech:
+                t.ambiguousDiacriticMargin = 1.25
+            case .greek:
+                t.ambiguousDiacriticMargin = 1.20
+            case .romanian:
+                t.ambiguousDiacriticMargin = 1.65
+            case .vietnamese:
+                t.ambiguousDiacriticMargin = 2.05
+            case .arabic, .persian:
                 t.ambiguousDiacriticMargin = 1.15
-            case .russian:
+            case .russian, .ukrainian:
                 t.ambiguousDiacriticMargin = 1.55
-            case .turkish:
+            case .turkish, .swedish:
                 t.ambiguousDiacriticMargin = 1.35
-            case .indonesian, .english:
+            case .indonesian, .dutch, .hebrew, .english:
                 break
             }
             return t
@@ -259,8 +267,10 @@ extension Completions {
 
         // 3. Explicit high-confidence substitutions (contractions, elisions, common unaccented forms).
         if let sub = language.substitutions[lower], language.lowercased(sub) != lower || sub != raw {
-            // Only substitute if literal isn't an equally common distinct word.
-            if lexicon.commonWords[lower] == nil || lower != language.lowercased(sub) {
+            let subLower = language.lowercased(sub)
+            let bareRank = lexicon.commonWords[lower]
+            let subRank = lexicon.commonWords[subLower]
+            if bareRank == nil || lower == subLower || (subRank != nil && subRank! * 4 < bareRank!) {
                 return (sub, [sub])
             }
         }
@@ -302,7 +312,7 @@ extension Completions {
                     lower, lexicon: lexicon, model: model,
                     surrounding: context.surrounding, prediction: prediction
                 )
-                let margin = (bareRank != nil && bestRank * 4 < bareRank!)
+                let margin = (bareRank != nil && bareRank! >= 1_500 && bestRank * 4 < bareRank!)
                     ? max(0.85, tuning.ambiguousDiacriticMargin - 0.45)
                     : tuning.ambiguousDiacriticMargin
                 if best.score >= bareScore + margin {
@@ -317,7 +327,11 @@ extension Completions {
     private static let checkerProbes: [KeyboardLanguage: String] = [
         .spanish: "xzqwkjv", .french: "xzqwkjv", .german: "xzqwkjv",
         .portuguese: "xzqwkjv", .italian: "xzqwkjv", .turkish: "xzqwkjv", .indonesian: "xzqwkjv",
-        .russian: "йцкнгшщзх", .arabic: "ضصثقفغعهخ"
+        .vietnamese: "xzqwkjv", .dutch: "xzqwkjv", .polish: "xzqwkjv",
+        .swedish: "xzqwkjv", .czech: "xzqwkjv", .romanian: "xzqwkjv",
+        .russian: "йцкнгшщзх", .ukrainian: "йцкнгшщзх",
+        .arabic: "ضصثقفغعهخ", .persian: "ضصثقفغعهخ",
+        .hebrew: "קראטוןםפץ", .greek: "ςρτθπλξχψ"
     ]
 
     /// Cache whether UITextChecker actually rejects nonsense for each language on this OS.

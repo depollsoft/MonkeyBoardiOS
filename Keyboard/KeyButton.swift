@@ -405,13 +405,13 @@ final class KeyButton: UIControl {
         isAction = false
         switch key {
         case .text(let value):
-            label = key.isLetter && shift != .off && language.hasCase ? language.uppercased(value) : value
+            label = key.isLetter(in: language) && shift != .off && language.hasCase ? language.uppercased(value) : value
             isNumber = value.first?.isNumber == true
         case .space:
             label = spaceTitle ?? "Space"
         case .shift:
-            if !language.hasCase {
-                label = shift == .off ? "أإآ" : "ا ب"
+            if let shiftLabels = language.noCaseShiftLabels {
+                label = shift == .off ? shiftLabels.off : shiftLabels.on
                 symbol = nil
                 accessibilityValue = shift == .off ? "Off" : "On"
             } else {
@@ -521,16 +521,17 @@ final class KeyButton: UIControl {
         let letterSize: CGFloat = min(22, min(height * 0.56, width * 0.63))
         let numberSize: CGFloat = min(16, min(height * 0.58, width * 0.58))
         let symbolSize: CGFloat = min(22, min(height * 0.62, width * 0.66))
+        let isKeyLetter = key.isLetter(in: language)
         let size: CGFloat
         if case .text = key {
             size = onDigitPad ? min(26, height * 0.56)
-                : (key.isLetter ? letterSize : (isNumber ? numberSize : symbolSize))
+                : (isKeyLetter ? letterSize : (isNumber ? numberSize : symbolSize))
         } else if key == .space {
             size = min(13, height * 0.34)
         } else {
             size = 16
         }
-        title.font = .systemFont(ofSize: size, weight: key.isLetter || onDigitPad ? .regular : .medium)
+        title.font = .systemFont(ofSize: size, weight: isKeyLetter || onDigitPad ? .regular : .medium)
         let showsHint = hint.text != nil && !hint.isHidden
         let hintTop: CGFloat = height > 34 ? 1 : 0
         if width < 34 {
@@ -1539,7 +1540,7 @@ final class KeyButton: UIControl {
             // toolbar controls, and touches rescued from outer dead zones.
             let (dx, dy): (CGFloat, CGFloat) = preview != nil ? (-18, -24) : (inToolbar ? (-36, -44) : (-26, -32))
             if !Self.isWithinTrackingBounds(point: point, bounds: bounds, origin: localTouchOrigin, dx: dx, dy: dy) {
-                if preview != nil, key.isLetter, onStroke != nil, !stroke.isEmpty {
+                if preview != nil, key.isLetter(in: language), onStroke != nil, !stroke.isEmpty {
                     // Dismiss the alternate preview immediately (preserving slide-away-to-cancel),
                     // while keeping the stroke alive in case the user is swiping a full word.
                     preview?.removeFromSuperview()
@@ -1801,7 +1802,7 @@ final class KeyButton: UIControl {
         dismissPressPopup(immediate: true)
         guard let container = superview else { return }
         let displayedRows: [[String]]
-        if currentShift != .off && language.hasCase && key.isLetter {
+        if currentShift != .off && language.hasCase && key.isLetter(in: language) {
             displayedRows = rows.map { row in
                 row.map { item in
                     item.first?.isLetter == true ? language.uppercased(item) : item

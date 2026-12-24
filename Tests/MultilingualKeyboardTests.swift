@@ -7,11 +7,11 @@ final class MultilingualKeyboardTests: XCTestCase {
         super.tearDown()
     }
 
-    func testAllTenLanguagesMetadataAndAlphabetInvariants() {
-        XCTAssertEqual(KeyboardLanguage.allCases.count, 10)
+    func testAllTwentyLanguagesMetadataAndAlphabetInvariants() {
+        XCTAssertEqual(KeyboardLanguage.allCases.count, 20)
         for lang in KeyboardLanguage.allCases {
             let alphabet = lang.alphabet
-            XCTAssertGreaterThanOrEqual(alphabet.count, 26, "\(lang) should have at least 26 keys")
+            XCTAssertGreaterThanOrEqual(alphabet.count, 25, "\(lang) should have at least 25 keys")
             XCTAssertLessThanOrEqual(alphabet.count, 32, "\(lang) must fit 32-key bitmask budget")
             XCTAssertEqual(Set(alphabet.keys).count, alphabet.count, "\(lang) keys must be unique")
             XCTAssertEqual(alphabet.coordinates.count, alphabet.count)
@@ -31,12 +31,23 @@ final class MultilingualKeyboardTests: XCTestCase {
         XCTAssertEqual(KeyboardLanguage.english.predictorResource, "EnglishPredictor")
         XCTAssertEqual(KeyboardLanguage.english.swipeModelResource, "SwipeModel")
         XCTAssertTrue(KeyboardLanguage.arabic.isRightToLeft)
+        XCTAssertTrue(KeyboardLanguage.persian.isRightToLeft)
+        XCTAssertTrue(KeyboardLanguage.hebrew.isRightToLeft)
         XCTAssertFalse(KeyboardLanguage.arabic.hasCase)
+        XCTAssertFalse(KeyboardLanguage.persian.hasCase)
+        XCTAssertFalse(KeyboardLanguage.hebrew.hasCase)
+        XCTAssertEqual(KeyboardLanguage.persian.noCaseShiftLabels?.off, "آژئ")
+        XCTAssertEqual(KeyboardLanguage.hebrew.noCaseShiftLabels?.off, "׳״")
         XCTAssertTrue(KeyboardLanguage.german.preservesCapitalizationInLexicon)
         XCTAssertTrue(KeyboardLanguage.turkish.usesTurkishCase)
+        XCTAssertTrue(KeyboardLanguage.ukrainian.allowsApostropheInWords)
+        // Greek π is a letter in Greek, while remaining a symbol on the default .more page.
+        XCTAssertFalse(Key.text("π").isLetter)
+        XCTAssertTrue(Key.text("π").isLetter(in: .greek))
+        XCTAssertFalse(Key.text("π").isLetter(in: .english))
     }
 
-    func testAllTenLayoutsHaveNoOverlapAndSymmetricSplitDuo() {
+    func testAllTwentyLayoutsHaveNoOverlapAndSymmetricSplitDuo() {
         for lang in KeyboardLanguage.allCases {
             for width in [320.0, 390.0, 801.0] {
                 for numberRow in [false, true] {
@@ -75,21 +86,27 @@ final class MultilingualKeyboardTests: XCTestCase {
                 }
             }
         }
-        // Arabic shifted layer renders distinct hamza/harakat keys without overlapping.
-        let arShifted = KeyboardLayout(
-            size: CGSize(width: 801, height: 260),
-            layer: .letters,
-            showsGlobe: true,
-            language: .arabic,
-            shifted: true
-        )
-        let arKeys = Set(arShifted.placements().compactMap { p -> String? in
-            if case let .text(s) = p.key { return s }
-            return nil
-        })
-        XCTAssertTrue(arKeys.contains("أ"))
-        XCTAssertTrue(arKeys.contains("إ"))
-        XCTAssertTrue(arKeys.contains("آ"))
+        // Shifted secondary layers for no-case scripts render distinct keys without overlapping.
+        for (lang, expectedKeys) in [
+            (KeyboardLanguage.arabic, ["أ", "إ", "آ"]),
+            (KeyboardLanguage.persian, ["آ", "ژ", "ئ"]),
+            (KeyboardLanguage.hebrew, ["׳", "״", "₪"])
+        ] {
+            let shifted = KeyboardLayout(
+                size: CGSize(width: 801, height: 260),
+                layer: .letters,
+                showsGlobe: true,
+                language: lang,
+                shifted: true
+            )
+            let keys = Set(shifted.placements().compactMap { p -> String? in
+                if case let .text(s) = p.key { return s }
+                return nil
+            })
+            for expected in expectedKeys {
+                XCTAssertTrue(keys.contains(expected), "\(lang) shifted layer missing \(expected)")
+            }
+        }
     }
 
     func testLongPressHoldPickersCombineSymbolsAndDiacritics() throws {
@@ -137,9 +154,19 @@ final class MultilingualKeyboardTests: XCTestCase {
         arState.language = .arabic
         arState.updateCapitalization(before: "", style: .sentences)
         XCTAssertEqual(arState.shift, .off)
+
+        var heState = TypingState()
+        heState.language = .hebrew
+        heState.updateCapitalization(before: "", style: .sentences)
+        XCTAssertEqual(heState.shift, .off)
+
+        var elState = TypingState()
+        elState.language = .greek
+        _ = elState.press(.shift, before: "", smartPeriod: false, at: 1)
+        XCTAssertEqual(elState.press(.text("π"), before: "", smartPeriod: false, at: 2), .insert("Π"))
     }
 
-    func testAllTenLanguageResourcesLoadCleanly() {
+    func testAllTwentyLanguageResourcesLoadCleanly() {
         for lang in KeyboardLanguage.allCases {
             SwipeLexicon.setActiveLanguage(lang)
             let lexicon = SwipeLexicon.shared(for: lang)
@@ -220,9 +247,41 @@ final class MultilingualKeyboardTests: XCTestCase {
 
         // Indonesian: Typo recovery
         checkFix(.indonesian, before: "", typed: "selmat", expected: "selamat")
+
+        // Vietnamese: Diacritic / tone restoration
+        checkFix(.vietnamese, before: "Tôi ", typed: "khong", expected: "không")
+        checkFix(.vietnamese, before: "Xin ", typed: "chao", expected: "chào")
+
+        // Dutch: Typo recovery
+        checkFix(.dutch, before: "Heel ", typed: "bedaknt", expected: "bedankt")
+
+        // Polish: Diacritic restoration
+        checkFix(.polish, before: "Bardzo ", typed: "dziekuje", expected: "dziękuję")
+
+        // Persian: Alef-madda restoration
+        checkFix(.persian, before: "", typed: "انها", expected: "آنها")
+
+        // Ukrainian: Apostrophe & typo recovery
+        checkFix(.ukrainian, before: "", typed: "пять", expected: "п'ять")
+
+        // Swedish: Typo recovery
+        checkFix(.swedish, before: "", typed: "tackk", expected: "tack")
+
+        // Hebrew: Typo recovery
+        checkFix(.hebrew, before: "", typed: "תדוה", expected: "תודה")
+
+        // Greek: Tonos restoration
+        checkFix(.greek, before: "", typed: "ευχαριστω", expected: "ευχαριστώ")
+        checkFix(.greek, before: "", typed: "καλημερα", expected: "καλημέρα")
+
+        // Czech: Diacritic restoration
+        checkFix(.czech, before: "Moc ", typed: "dekuji", expected: "děkuji")
+
+        // Romanian: Diacritic restoration (comma-below ș/ț)
+        checkFix(.romanian, before: "", typed: "multumesc", expected: "mulțumesc")
     }
 
-    func testSwipeDecodingAcrossAllTenLanguagesContinuousAndSplit() {
+    func testSwipeDecodingAcrossAllTwentyLanguagesContinuousAndSplit() {
         let samples: [(KeyboardLanguage, String)] = [
             (.english, "hello"),
             (.spanish, "gracias"),
@@ -233,7 +292,17 @@ final class MultilingualKeyboardTests: XCTestCase {
             (.russian, "привет"),
             (.arabic, "مرحبا"),
             (.turkish, "merhaba"),
-            (.indonesian, "selamat")
+            (.indonesian, "selamat"),
+            (.vietnamese, "không"),
+            (.dutch, "bedankt"),
+            (.polish, "dziękuję"),
+            (.persian, "سلام"),
+            (.ukrainian, "привіт"),
+            (.swedish, "tack"),
+            (.hebrew, "שלום"),
+            (.greek, "καλημέρα"),
+            (.czech, "děkuji"),
+            (.romanian, "mulțumesc")
         ]
 
         for (lang, target) in samples {
@@ -248,7 +317,7 @@ final class MultilingualKeyboardTests: XCTestCase {
                     language: lang
                 )
                 let letterPlacements: [(String, CGRect)] = layout.placements().compactMap { placement in
-                    guard case let .text(s) = placement.key, placement.key.isLetter else { return nil }
+                    guard case let .text(s) = placement.key, placement.key.isLetter(in: lang) else { return nil }
                     return (s, placement.frame)
                 }
                 let decoder = SwipeDecoder(keys: letterPlacements, language: lang)
@@ -281,7 +350,7 @@ final class MultilingualKeyboardTests: XCTestCase {
         }
     }
 
-    func testLocalizedEmojiSearchAcrossAllTenLanguages() {
+    func testLocalizedEmojiSearchAcrossAllTwentyLanguages() {
         let queries: [(KeyboardLanguage, String)] = [
             (.english, "smile"),
             (.spanish, "sonrisa"),
@@ -292,7 +361,17 @@ final class MultilingualKeyboardTests: XCTestCase {
             (.russian, "улыбка"),
             (.arabic, "ابتسامة"),
             (.turkish, "gülümseme"),
-            (.indonesian, "senyum")
+            (.indonesian, "senyum"),
+            (.vietnamese, "cười"),
+            (.dutch, "glimlach"),
+            (.polish, "uśmiech"),
+            (.persian, "لبخند"),
+            (.ukrainian, "усмішка"),
+            (.swedish, "leende"),
+            (.hebrew, "חיוך"),
+            (.greek, "χαμόγελο"),
+            (.czech, "úsměv"),
+            (.romanian, "zâmbet")
         ]
         for (lang, query) in queries {
             let catalog = EmojiCatalog.shared(for: lang)
@@ -352,10 +431,14 @@ final class MultilingualKeyboardTests: XCTestCase {
         XCTAssertEqual(mixed.activeLanguage, .portuguese)
         XCTAssertEqual(mixed.enabledLanguages, [.portuguese, .french])
 
-        // Legacy Indonesian code "in" maps to .indonesian.
+        // Legacy Indonesian ("in") and Hebrew ("iw") ISO codes map cleanly.
         let legacyID = KeyboardPreferences(defaults: defaults, preferredLanguages: ["in-ID"])
         XCTAssertEqual(legacyID.activeLanguage, .indonesian)
         XCTAssertEqual(legacyID.enabledLanguages, [.indonesian])
+
+        let legacyHE = KeyboardPreferences(defaults: defaults, preferredLanguages: ["iw-IL"])
+        XCTAssertEqual(legacyHE.activeLanguage, .hebrew)
+        XCTAssertEqual(legacyHE.enabledLanguages, [.hebrew])
 
         // Unsupported preferred languages fall back to English.
         let fallback = KeyboardPreferences(defaults: defaults, preferredLanguages: ["ja-JP", "ko-KR"])
@@ -368,5 +451,69 @@ final class MultilingualKeyboardTests: XCTestCase {
         explicit.save(to: defaults)
         let saved = KeyboardPreferences(defaults: defaults, preferredLanguages: ["es-MX", "en-US"])
         XCTAssertEqual(saved.activeLanguage, .german)
+    }
+
+    @MainActor
+    func testMultilingualDictationCleanupAndSpeechLocaleResolution() {
+        // Polish / Swedish lowercase "i" ("and" / "in") must NOT be uppercased to English "I".
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("kot i pies", sentenceStart: true, language: .polish),
+            "Kot i pies"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("i huset", sentenceStart: false, language: .swedish),
+            "i huset"
+        )
+        // Turkish sentence-start "i" capitalizes to dotted "İ".
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("istanbul güzel", sentenceStart: true, language: .turkish),
+            "İstanbul güzel"
+        )
+        // Greek semicolon acts as a question mark / sentence boundary.
+        let greekCtx = DictationCleanupContext(beforeCursor: "Πάμε σινεμά; ", language: .greek)
+        XCTAssertTrue(greekCtx.isSentenceStart)
+        // Hebrew / Arabic / Persian have no case, so mid-sentence insertion never mutates casing.
+        let hebrewCtx = DictationCleanupContext(beforeCursor: "שלום ", language: .hebrew)
+        XCTAssertFalse(hebrewCtx.isSentenceStart)
+        // Speech locale resolver matches same-language variants without silently falling back to English.
+        let mockSupported: Set<Locale> = [Locale(identifier: "en-US"), Locale(identifier: "es-MX"), Locale(identifier: "he-IL"), Locale(identifier: "uk-UA")]
+        XCTAssertEqual(
+            OnDeviceSpeechEngine.resolveSFSpeechLocale(for: Locale(identifier: "es-ES"), supported: mockSupported)?.identifier,
+            "es-MX"
+        )
+        XCTAssertEqual(
+            OnDeviceSpeechEngine.resolveSFSpeechLocale(for: Locale(identifier: "iw-IL"), supported: mockSupported)?.identifier,
+            "he-IL"
+        )
+        XCTAssertNil(
+            OnDeviceSpeechEngine.resolveSFSpeechLocale(for: Locale(identifier: "fa-IR"), supported: mockSupported)
+        )
+    }
+
+    @MainActor
+    func testLanguagePackManagerOnDemandResourcesContract() async {
+        XCTAssertEqual(LanguagePackManager.tag(for: .spanish), "lang-es")
+        XCTAssertEqual(LanguagePackManager.tag(for: .vietnamese), "lang-vi")
+        XCTAssertEqual(LanguagePackManager.tag(for: .hebrew), "lang-he")
+
+        // In the unit test bundle (all packs directly bundled), English is .bundled and others are .installed.
+        let testBundleManager = LanguagePackManager()
+        XCTAssertEqual(testBundleManager.state(for: .english), .bundled)
+        XCTAssertTrue(testBundleManager.state(for: .english).isReady)
+        XCTAssertEqual(testBundleManager.state(for: .spanish), .installed)
+        XCTAssertEqual(testBundleManager.state(for: .romanian), .installed)
+
+        // Against an empty bundle without language files, English stays bundled while others need ODR.
+        let emptyManager = LanguagePackManager(bundle: Bundle(for: NSString.self))
+        XCTAssertEqual(emptyManager.state(for: .english), .bundled)
+        XCTAssertEqual(emptyManager.state(for: .vietnamese), .notDownloaded)
+        XCTAssertTrue(emptyManager.statusSubtitle(for: .vietnamese).contains("Download"))
+        let okWithoutNetwork = await emptyManager.ensureDownloaded(.vietnamese, allowsNetwork: false)
+        XCTAssertFalse(okWithoutNetwork)
+        if case .failed = emptyManager.state(for: .vietnamese) {
+            // Expected graceful failure message when network/Full Access is disabled.
+        } else {
+            XCTFail("Expected .failed state when network is disallowed and pack is not cached")
+        }
     }
 }
