@@ -8223,6 +8223,35 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertTrue(showsLetters())
     }
 
+    func testLeavingTheLettersEndsShiftAndCapsLock() throws {
+        let lock: [Key] = [.shift, .shift, .text("w")]
+        let cases: [(before: String, keys: [Key], expected: String)] = [
+            ("Hello ", lock + [.symbols, .letters], "Hello Wxy"),
+            ("Hello ", lock + [.symbols, .text("1"), .letters], "Hello W1xy"),
+            ("Hello ", lock + [.symbols, .more, .letters], "Hello Wxy"),
+            // Space, Return and an apostrophe bring the letters back on their own.
+            ("Hello ", lock + [.symbols, .text("1"), .space], "Hello W1 xy"),
+            ("Hello ", lock + [.symbols, .text("1"), .enter], "Hello W1\nXy"),
+            ("Hello ", lock + [.symbols, .text("'")], "Hello W'xy"),
+            // Shift starts over afterwards.
+            ("Hello ", lock + [.symbols, .text("1"), .letters, .shift], "Hello W1Xy"),
+            ("Hello ", lock + [.symbols, .text("1"), .letters, .shift, .shift], "Hello W1XY"),
+            ("Hello ", [.shift, .symbols, .letters], "Hello xy"),
+            // A new sentence still gets its capital, and Caps Lock outlasts everything else.
+            ("Hello. ", [.symbols, .letters], "Hello. Xy"),
+            ("Hello ", lock + [.space], "Hello W XY"),
+            ("Hello ", lock + [.backspace], "Hello XY")
+        ]
+        for (before, keys, expected) in cases {
+            let host = MockKeyboardHost()
+            let keyboard = makeSwipeKeyboard(host, autoCorrect: false)
+            host.beforeCursor = before
+            keyboard.sync(cursorMoved: true)
+            for key in keys + [.text("x"), .text("y")] { try press(key, in: keyboard) }
+            XCTAssertEqual(host.beforeCursor, expected, "\(keys)")
+        }
+    }
+
     func testDoubleSpaceAfterASymbolEndsTheSentence() throws {
         for mark in [")", "$", "\""] {
             let host = MockKeyboardHost()

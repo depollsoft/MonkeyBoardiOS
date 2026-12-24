@@ -2465,6 +2465,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             recordTap(key: key, edit: edit, at: point)
             state.updateCapitalization(before: updatedBefore, style: capitalization(in: host))
+        } else if isLayerSwitch {
+            // The letters come back with only the capital the text calls for.
+            state.updateCapitalization(before: before, style: capitalization(in: host))
         }
         if currentSwipe == nil { refreshSuggestions() }
         if state.layer != previous.layer {

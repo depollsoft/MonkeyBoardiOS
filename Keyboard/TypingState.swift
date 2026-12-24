@@ -147,6 +147,8 @@ struct TypingState {
             typedSymbol = false
         case .symbols:
             layer = field.usesPad ? .pad : .symbols
+            // Caps Lock ends here too, as it does on the system keyboard.
+            shift = .off
         case .more:
             layer = layer == .more ? .symbols : .more
         case .backspace:
