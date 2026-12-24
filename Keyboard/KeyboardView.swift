@@ -2531,6 +2531,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let layer = state.layer
             state.finishWord()
             if state.layer != layer { setNeedsLayout() }
+        } else {
+            state.recordSymbol()
         }
         sync(cursorMoved: true)
         if delimiter == " " {

@@ -8166,6 +8166,13 @@ final class SwipeEditingTests: XCTestCase {
         try press(.symbols, .text("'"), in: keyboard)
         XCTAssertTrue(showsLetters())
         XCTAssertEqual(host.beforeCursor, "Room 4 '")
+
+        // A mark that corrects the word before it counts as typed.
+        host.beforeCursor = "Now i"
+        keyboard.sync(cursorMoved: true)
+        try press(.symbols, .text("-"), .space, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Now I- ")
+        XCTAssertTrue(showsLetters())
     }
 
     func testDeletingAWordAtATimeStopsAtLineBreaks() throws {

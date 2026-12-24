@@ -106,6 +106,10 @@ struct TypingState {
         lastShift = nil
     }
 
+    mutating func recordSymbol() {
+        if layer != .letters { typedSymbol = true }
+    }
+
     mutating func finishWord() {
         if typedSymbol { returnToLetters() }
     }
@@ -152,11 +156,9 @@ struct TypingState {
         case .text(let value):
             let inserted = shift == .off || !key.isLetter ? value : value.uppercased()
             if shift == .once { shift = .off }
-            if layer != .letters {
-                typedSymbol = true
-                // An apostrophe is usually the middle of a word.
-                if value == "'" { returnToLetters() }
-            }
+            recordSymbol()
+            // An apostrophe is usually the middle of a word.
+            if value == "'", typedSymbol { returnToLetters() }
             return .insert(inserted)
         case .globe, .paste, .voice:
             break
