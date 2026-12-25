@@ -4863,14 +4863,35 @@ final class TouchDisambiguationTests: XCTestCase {
             XCTAssertEqual(host.beforeCursor, expected)
         }
 
-        // Dictate needs a touch of its own.
-        let dictate = button(.voice, in: keyboard)
-        XCTAssertTrue(dictate.inToolbar)
-        (touch, owner) = strand(.text("m"))
-        send(touch, .moved, to: owner, at: center(.voice), time: 1.12)
-        XCTAssertFalse(dictate.isHighlighted)
-        send(touch, .ended, to: owner, at: center(.voice), time: 1.2)
-        XCTAssertEqual(host.beforeCursor, "m")
+        // Dictate and Globe need a touch of their own.
+        for key in [Key.voice, .globe] {
+            let control = button(key, in: keyboard)
+            (touch, owner) = strand(.text("m"))
+            send(touch, .moved, to: owner, at: center(key), time: 1.12)
+            XCTAssertFalse(control.isHighlighted || control.isTracking, "\(key)")
+            send(touch, .ended, to: owner, at: center(key), time: 1.2)
+            XCTAssertEqual(host.beforeCursor, "m")
+        }
+
+        // Two fingers on M lift in one event. Letters keep the order the fingers landed in, whether
+        // the finger on P shows up in that event or an earlier one.
+        for (recovered, landsEarly) in [(0, false), (1, false), (0, true), (1, true)] {
+            (touch, owner) = strand(.text("m"))
+            let second = StubTouch(view: keyboard, point: center(.text("m")))
+            send(second, .began, to: owner, at: center(.text("m")), time: 1.02, alongside: [touch])
+            let fingers = [touch, second]
+            if landsEarly {
+                send(fingers[recovered], .moved, to: owner, at: center(.text("p")), time: 1.12,
+                     alongside: [fingers[1 - recovered]])
+            }
+            fingers[recovered].pointInReference = center(.text("p"))
+            for finger in fingers {
+                finger.stubPhase = .ended
+                finger.stubTimestamp = 1.2
+            }
+            owner.touchesEnded(Set(fingers), with: TimedEvent(Set(fingers), at: 1.2))
+            XCTAssertEqual(host.beforeCursor, "mmp")
+        }
 
         // A finger that still reports once the symbol shows was holding. Without a report, the
         // symbol may only show because the lift was lost.
