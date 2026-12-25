@@ -212,6 +212,26 @@ except subprocess.TimeoutExpired:
 PY
 }
 
+# Turn off simulator services the tests never use. This writes the file that
+# `launchctl disable` keeps for each simulator, because it has to be in place
+# before the first boot: running launchctl afterwards competes with the startup
+# load it is meant to prevent and takes over four minutes on a CI runner.
+# If a future Xcode ignores the file, tests still run, only slower.
+disable_unused_simulator_services() {
+  python3 - "$1" Scripts/ci-simulator-disabled-jobs.txt <<'PY'
+import plistlib, sys
+from pathlib import Path
+
+udid, jobs_path = sys.argv[1:]
+lines = (line.strip() for line in Path(jobs_path).read_text(encoding="utf-8").splitlines())
+jobs = [line for line in lines if line and not line.startswith("#")]
+directory = Path(f"/private/var/tmp/com.apple.CoreSimulator.SimDevice.{udid}")
+directory.mkdir(mode=0o700, exist_ok=True)
+(directory / "disabled.plist").write_bytes(plistlib.dumps(dict.fromkeys(jobs, True)))
+print(f"Turned off {len(jobs)} unused simulator services")
+PY
+}
+
 is_runner_init_infra_failure() {
   local log_path="$1"
   python3 - "$log_path" <<'PY'
@@ -407,6 +427,12 @@ if [[ $run_unit -eq 1 || $run_ui -eq 1 ]]; then
   sim_t1="$(now_sec)"
   echo "Selected simulator: $sim_info"
   echo "[timing] sim_select=$(elapsed_sec "$sim_t0" "$sim_t1")s"
+  # Before any suite boots the simulator, including unit tests run ahead of UI tests.
+  if [[ $run_ui -eq 1 && "${CI:-false}" == "true" ]]; then
+    shutdown_simulator "$simulator"
+    disable_unused_simulator_services "$simulator" \
+      || echo "::warning::Could not turn off unused simulator services."
+  fi
 fi
 
 if [[ $run_unit_catalyst -eq 1 ]]; then
