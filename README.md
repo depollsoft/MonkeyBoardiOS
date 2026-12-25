@@ -136,6 +136,16 @@ While searching, Delete and space-bar cursor gestures edit only the query. When 
 
 The clock shows the last 30 emoji you chose on this device. Tap the trash can in Recents to clear them. Emoji work with Full Access off.
 
+### Stickers
+
+1. In the MonkeyBoard app, tap **Stickers**. Tap **Choose Photo** to cut the subject out of a picture, or **Create Image** to describe one to Apple’s Image Playground. Give it a name and tap **Save**.
+2. In any app, tap the smiley on the keyboard and choose the **Stickers** tab beside Recents. Tap a sticker to copy it.
+3. Tap the text field and choose **Paste**. iOS lets keyboards insert only text, so pasting is up to you. It works where the app accepts pictures.
+
+The installed keyboard needs **Allow Full Access** for stickers. Tap a sticker in the app to rename or delete it.
+
+**Create Image** appears on devices with Apple Intelligence. Apple’s sheet creates the picture, on iOS 27 and later in Private Cloud Compute. MonkeyBoard leaves out the ChatGPT styles. Background removal runs on the device.
+
 ### Clipboard history
 
 Hold **Paste** and turn on **Clipboard history** to keep up to 20 recent text clips. The installed keyboard needs **Allow Full Access** for this. The practice keyboard has its own switch and history. Both start off.
@@ -161,7 +171,7 @@ iOS does not expose the active app to keyboard extensions, so MonkeyBoard suppor
 
 ## Privacy and iOS constraints
 
-Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Clipboard history reads text from [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only when you turn it on or open it. MonkeyBoard stores keyboard preferences locally and processes dictation on device. The keyboard makes no network requests. The companion app uses Apple’s StoreKit for products, purchases and entitlement checks, sharing only the Pro plan and expiration date through the existing device Keychain. In the companion app, searching or browsing the optional iTerm2ColorSchemes.com theme pack fetches scheme listings and `.itermcolors` files from GitHub only when you request them. [Learn phrases](#learn-phrases) saves repeated phrases on this device by default. Turn it off under **Typing** to erase them and stop learning. The containing app and extension have no third-party dependencies.
+Typing works with **Allow Full Access** off. The extension declares optional [Full Access](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) for clipboard availability, stickers, settings sync and inline dictation. Leave it off if you prefer to paste from the text field’s edit menu. The Paste key uses [UIPasteControl](https://developer.apple.com/documentation/uikit/uipastecontrol). Clipboard history reads text from [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard) only when you turn it on or open it. MonkeyBoard stores keyboard preferences locally and processes dictation on device. The keyboard makes no network requests. The companion app uses Apple’s StoreKit for products, purchases and entitlement checks, sharing only the Pro plan and expiration date through the existing device Keychain. In the companion app, searching or browsing the optional iTerm2ColorSchemes.com theme pack fetches scheme listings and `.itermcolors` files from GitHub only when you request them. [Image Playground](#stickers) opens only from the companion app and is run by Apple. The app shares stickers with the keyboard through an App Group container on the device. [Learn phrases](#learn-phrases) saves repeated phrases on this device by default. Turn it off under **Typing** to erase them and stop learning. The containing app and extension have no third-party dependencies.
 
 The keyboard uses WebKit for microphone input during dictation. A bundled, local document renders the mic icon and passes mono audio buffers to the on-device speech recognizer. The document cannot load remote resources. This approach is experimental and may stop working in future iOS versions. The companion app’s practice keyboard uses native audio capture. Neither path keeps a background recording session or saves transcripts to the shared keychain. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 
