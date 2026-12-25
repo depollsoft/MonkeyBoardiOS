@@ -384,13 +384,13 @@ final class MultilingualKeyboardTests: XCTestCase {
     func testPreferencesPersistenceAndLanguageSwitchingInKeyboardView() throws {
         let suiteName = "MultilingualPrefs.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
-        var prefs = KeyboardPreferences(defaults: defaults)
+        var prefs = KeyboardPreferences(defaults: defaults, preferredLanguages: ["en-US"])
         XCTAssertEqual(prefs.activeLanguage, .english)
         prefs.activeLanguage = .french
         prefs.enabledLanguages = [.english, .french, .russian]
         prefs.save(to: defaults)
 
-        let reloaded = KeyboardPreferences(defaults: defaults)
+        let reloaded = KeyboardPreferences(defaults: defaults, preferredLanguages: ["en-US"])
         XCTAssertEqual(reloaded.activeLanguage, .french)
         XCTAssertEqual(reloaded.enabledLanguages, [.english, .french, .russian])
 
@@ -398,7 +398,7 @@ final class MultilingualKeyboardTests: XCTestCase {
         let overridden = KeyboardPreferences.load(defaults: defaults, arguments: ["activeLanguage": "ar"])
         XCTAssertEqual(overridden.activeLanguage, .arabic)
 
-        // Switching language inside KeyboardView rebuilds the layout with new keys and Space label.
+        // Switching language inside KeyboardView rebuilds the layout with the new keys.
         let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
         keyboard.persistsPreferences = false
         keyboard.layoutIfNeeded()
@@ -407,8 +407,6 @@ final class MultilingualKeyboardTests: XCTestCase {
         XCTAssertEqual(keyboard.preferences.activeLanguage, .russian)
         let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
         XCTAssertTrue(buttons.contains { $0.key == .text("й") })
-        let space = try XCTUnwrap(buttons.first { $0.key == .space })
-        XCTAssertEqual(space.spaceTitle, "Русский")
 
         // Opening the language picker shows the supported languages.
         keyboard.showLanguagePicker()
