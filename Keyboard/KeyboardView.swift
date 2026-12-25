@@ -260,7 +260,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private struct Contact {
         weak var touch: UITouch?
         weak var owner: UIView?
-        /// Counts up with each press, including one that UIKit reported through an older touch.
+        /// When the finger landed, even if UIKit reported it through an older touch. `order` breaks ties.
+        var start: TimeInterval
         let order: Int
         var activity: TouchActivity
     }
@@ -1935,7 +1936,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func beginContacts(_ touches: Set<UITouch>, on view: UIView?, event: UIEvent?) {
         dropLostTouches(began: touches, event: event)
         for touch in touches {
-            contacts[ObjectIdentifier(touch)] = Contact(touch: touch, owner: view, order: nextContactOrder,
+            contacts[ObjectIdentifier(touch)] = Contact(touch: touch, owner: view, start: touch.timestamp,
+                                                        order: nextContactOrder,
                                                         activity: TouchActivity(touch, in: self))
             nextContactOrder += 1
         }
@@ -1962,9 +1964,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     /// the key now under it. `handle` gets the touches that still belong to `view`.
     private func route(_ touches: Set<UITouch>, _ phase: UITouch.Phase, event: UIEvent?, from view: UIView,
                        handle: (UITouch) -> Void) {
-        func order(_ touch: UITouch) -> Int { contacts[ObjectIdentifier(touch)]?.order ?? -1 }
+        func landed(_ touch: UITouch) -> (TimeInterval, Int) {
+            contacts[ObjectIdentifier(touch)].map { ($0.start, $0.order) } ?? (0, 0)
+        }
         var waiting = touches
-        while let touch = waiting.min(by: { order($0) < order($1) }) {
+        while let touch = waiting.min(by: { landed($0) < landed($1) }) {
             let id = ObjectIdentifier(touch)
             // One event can hold several fingers' samples when the main thread was busy. Each landing
             // is a newer press, so touches that landed before it go first.
@@ -2004,6 +2008,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         // Follow the new finger from where it landed, so the rest of this event still counts.
         contacts[id]?.activity = old.activity
+        contacts[id]?.start = landing.sample.timestamp
     }
 
     private func cancelGapSwipe() {

@@ -3224,6 +3224,8 @@ private final class TimedEvent: UIEvent {
     let stubTouches: Set<UITouch>
     let stubTime: TimeInterval
     var samples: [UITouch]?
+    /// Overrides `samples` when several touches report in one event.
+    var samplesByTouch = [ObjectIdentifier: [UITouch]]()
 
     init(_ touches: Set<UITouch>, at time: TimeInterval) {
         stubTouches = touches
@@ -3233,7 +3235,9 @@ private final class TimedEvent: UIEvent {
 
     override var allTouches: Set<UITouch>? { stubTouches }
     override var timestamp: TimeInterval { stubTime }
-    override func coalescedTouches(for touch: UITouch) -> [UITouch]? { samples }
+    override func coalescedTouches(for touch: UITouch) -> [UITouch]? {
+        samplesByTouch[ObjectIdentifier(touch)] ?? samples
+    }
 }
 
 /// Delivers one step of a touch to the view UIKit would send it to.
@@ -4891,6 +4895,24 @@ final class TouchDisambiguationTests: XCTestCase {
             }
             owner.touchesEnded(Set(fingers), with: TimedEvent(Set(fingers), at: 1.2))
             XCTAssertEqual(host.beforeCursor, "mmp")
+        }
+
+        // Both fingers on M lose their lifts. The next two land in either order and lift together.
+        for (first, second, expected) in [(1.12, 1.1, "mmap"), (1.1, 1.12, "mmpa")] {
+            (touch, owner) = strand(.text("m"))
+            let other = StubTouch(view: keyboard, point: center(.text("m")))
+            send(other, .began, to: owner, at: center(.text("m")), time: 1.02, alongside: [touch])
+            let event = TimedEvent([touch, other], at: 1.2)
+            for (finger, letter, landing) in [(touch, "p", first), (other, "a", second)] {
+                let sample = StubTouch(view: keyboard, point: center(.text(letter)))
+                sample.stubTimestamp = landing
+                event.samplesByTouch[ObjectIdentifier(finger)] = [sample]
+                finger.pointInReference = center(.text(letter))
+                finger.stubPhase = .ended
+                finger.stubTimestamp = 1.2
+            }
+            owner.touchesEnded([touch, other], with: event)
+            XCTAssertEqual(host.beforeCursor, expected)
         }
 
         // A finger that still reports once the symbol shows was holding. Without a report, the
