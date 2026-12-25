@@ -410,11 +410,49 @@ final class MultilingualKeyboardTests: XCTestCase {
         let space = try XCTUnwrap(buttons.first { $0.key == .space })
         XCTAssertEqual(space.spaceTitle, "Русский")
 
-        // Opening the Space-hold language picker shows all 10 languages.
+        // Opening the language picker shows the supported languages.
         keyboard.showLanguagePicker()
         let picker = keyboard.subviews.compactMap { $0 as? LanguageSwitcherPanel }.first
         XCTAssertNotNil(picker)
         keyboard.setActiveLanguage(.english)
+    }
+
+    @MainActor
+    func testSpaceBarTitleOnlyShowsWhenActiveLanguageDiffersFromDeviceDefault() throws {
+        // Pure rule checks across English and non-English device defaults.
+        XCTAssertNil(KeyboardLanguage.spaceBarTitle(for: .english, deviceDefault: .english))
+        XCTAssertEqual(KeyboardLanguage.spaceBarTitle(for: .spanish, deviceDefault: .english), "Español")
+        XCTAssertNil(KeyboardLanguage.spaceBarTitle(for: .spanish, deviceDefault: .spanish))
+        XCTAssertEqual(KeyboardLanguage.spaceBarTitle(for: .english, deviceDefault: .spanish), "English")
+        XCTAssertNil(KeyboardLanguage.spaceBarTitle(for: .hebrew, deviceDefault: .hebrew))
+        XCTAssertEqual(KeyboardLanguage.spaceBarTitle(for: .hebrew, deviceDefault: .english), "עברית")
+
+        // On KeyboardView, switching away from the device default shows the language on Space,
+        // and switching back hides it again even when multiple languages remain enabled.
+        let deviceDefault = KeyboardLanguage.systemDefault()
+        let alternate: KeyboardLanguage = deviceDefault == .russian ? .spanish : .russian
+
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        keyboard.persistsPreferences = false
+        keyboard.setActiveLanguage(deviceDefault)
+        keyboard.layoutIfNeeded()
+
+        let initialSpace = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .space })
+        XCTAssertNil(initialSpace.spaceTitle)
+        XCTAssertEqual(initialSpace.accessibilityLabel, "Space")
+
+        keyboard.setActiveLanguage(alternate)
+        keyboard.layoutIfNeeded()
+        let alternateSpace = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .space })
+        XCTAssertEqual(alternateSpace.spaceTitle, alternate.nativeName)
+        XCTAssertEqual(alternateSpace.accessibilityLabel, "Space, \(alternate.nativeName)")
+
+        keyboard.setActiveLanguage(deviceDefault)
+        keyboard.layoutIfNeeded()
+        XCTAssertGreaterThan(keyboard.preferences.enabledLanguages.count, 1)
+        let restoredSpace = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .space })
+        XCTAssertNil(restoredSpace.spaceTitle)
+        XCTAssertEqual(restoredSpace.accessibilityLabel, "Space")
     }
 
     func testSystemLanguageDefaultingFromPreferredLanguages() {
