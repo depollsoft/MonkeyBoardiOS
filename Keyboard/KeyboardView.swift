@@ -3041,7 +3041,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             showPasteHint("Couldn’t open that sticker", announcement: "Couldn’t open that sticker.")
             return
         }
-        pasteboard().setItems([[sticker.format.type.identifier: data]])
+        // The person pastes it here, so Universal Clipboard needn't send it to their other devices.
+        pasteboard().setItems([[sticker.format.type.identifier: data]], options: [.localOnly: true])
         refreshPasteButton(force: true)
         if host?.isPreview == true {
             showPasteHint("Copied. Paste it in another app", announcement: "Sticker copied. Paste it in another app.")
