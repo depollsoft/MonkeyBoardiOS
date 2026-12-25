@@ -4828,6 +4828,22 @@ final class TouchDisambiguationTests: XCTestCase {
             XCTAssertEqual(host.beforeCursor, "mpal")
         }
 
+        // The old finger swiped before the new one landed, all in one event. The swipe is dropped.
+        (touch, owner) = strand(.text("t"))
+        touch.stubPhase = .moved
+        owner.touchesMoved([touch], with: batch(touch, swipe.map { ($0.0, $0.1 - 0.19) } + [(center(.text("a")), 1.3)]))
+        send(touch, .ended, to: owner, at: center(.text("a")), time: 1.38)
+        XCTAssertEqual(host.beforeCursor, "a")
+
+        // Dictate needs a touch of its own.
+        let dictate = button(.voice, in: keyboard)
+        XCTAssertTrue(dictate.inToolbar)
+        (touch, owner) = strand(.text("m"))
+        send(touch, .moved, to: owner, at: center(.voice), time: 1.12)
+        XCTAssertFalse(dictate.isHighlighted)
+        send(touch, .ended, to: owner, at: center(.voice), time: 1.2)
+        XCTAssertEqual(host.beforeCursor, "m")
+
         // A finger that still reports once the symbol shows was holding. Without a report, the
         // symbol may only show because the lift was lost.
         for (lastMove, expected) in [(1.4, "?a"), (1.1, "ma")] {

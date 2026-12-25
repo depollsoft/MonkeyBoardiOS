@@ -2,11 +2,13 @@ import UIKit
 
 extension UITouch {
     /// Coalescing is optional. Always include the delivered position, even if the
-    /// event has no samples or its last sample predates this move or lift. Samples from
-    /// before `start` belong to an earlier finger that UIKit reported through this touch.
-    func keyboardSamples(in event: UIEvent?, since start: TimeInterval = -.infinity) -> [UITouch] {
-        guard let samples = event?.coalescedTouches(for: self), let last = samples.last else { return [self] }
-        return (last.timestamp < timestamp ? samples + [self] : samples).filter { $0.timestamp >= start }
+    /// event has no samples or its last sample predates this move or lift. Samples before
+    /// `start` or from `end` on belong to other fingers that UIKit reported through this touch.
+    func keyboardSamples(in event: UIEvent?, since start: TimeInterval = -.infinity,
+                         before end: TimeInterval = .infinity) -> [UITouch] {
+        var samples = event?.coalescedTouches(for: self) ?? []
+        if samples.last.map({ $0.timestamp < timestamp }) ?? true { samples.append(self) }
+        return samples.filter { $0.timestamp >= start && $0.timestamp < end }
     }
 }
 

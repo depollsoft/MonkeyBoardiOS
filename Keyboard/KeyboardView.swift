@@ -1977,14 +1977,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func press(_ landing: TouchActivity.Landing, of touch: UITouch, event: UIEvent?) {
         let id = ObjectIdentifier(touch)
         guard let old = contacts[id] else { return }
-        let silence = landing.sample.timestamp - landing.lastReport
-        (old.owner as? KeyButton)?.endLostTouch(touch, lastReport: landing.lastReport,
-                                                typesTap: silence < TouchActivity.abandonedSwipeAge)
+        (old.owner as? KeyButton)?.endLostTouch(touch, before: landing, event: event)
         cancelGapStrokes([id])
         contacts[id]?.owner = nil
-        // Typing the old key can switch layers, so look for the new one afterwards.
+        // Typing the old key can switch layers, so look for the new one afterwards. A toolbar
+        // button such as Dictate needs a touch of its own.
         let target = hitTest(landing.sample.location(in: self), with: event)
-        if let key = target as? KeyButton {
+        if let key = target as? KeyButton, !key.inToolbar {
             key.pressLanding(landing.sample, of: touch, event: event)
         } else if target === self {
             beginContacts([touch], on: self, event: event)
