@@ -4849,6 +4849,20 @@ final class TouchDisambiguationTests: XCTestCase {
             XCTAssertEqual(host.beforeCursor, expected)
         }
 
+        // A second finger that slid off Space before its lift was lost types nothing. Swipes can't
+        // start on the lower half of Space.
+        let onSpace = CGPoint(x: center(.space).x, y: button(.space, in: keyboard).frame.maxY - 4)
+        for (end, expected) in [(CGPoint(x: onSpace.x, y: onSpace.y - 90), "x a"), (onSpace, "x. a")] {
+            (touch, owner) = strand(.space, text: "x")
+            let second = StubTouch(view: keyboard, point: onSpace)
+            send(second, .began, to: owner, at: onSpace, time: 1.05, alongside: [touch])
+            slide(second, on: owner, to: end, from: 1.05, alongside: [touch])
+            send(touch, .ended, to: owner, at: center(.space), time: 1.11, alongside: [second])
+            send(second, .moved, to: owner, at: center(.text("a")), time: 1.3)
+            send(second, .ended, to: owner, at: center(.text("a")), time: 1.38)
+            XCTAssertEqual(host.beforeCursor, expected)
+        }
+
         // Dictate needs a touch of its own.
         let dictate = button(.voice, in: keyboard)
         XCTAssertTrue(dictate.inToolbar)

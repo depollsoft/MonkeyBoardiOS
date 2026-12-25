@@ -1075,6 +1075,7 @@ final class KeyButton: UIControl {
         if let state = secondaryStrokes[id] {
             isTap = !state.swiping && !state.dragging && !state.deferredSpaceDrag
                 && (key != .backspace || state.isRescue)
+                && isSecondaryTap(endingAt: convert(landing.lastPoint, from: superview), start: state.points.first)
             origin = state.points.first
             cancelSecondaryTouch(id: id)
         } else if touch === primaryTouch {
@@ -1381,11 +1382,15 @@ final class KeyButton: UIControl {
             }
         }
         guard key != .globe, key != .backspace || state.isRescue else { return }
-        let localPoint = touch.location(in: self)
-        let localStart = state.points.first.flatMap { superview?.convert($0, to: self) }
-        if Self.isWithinTrackingBounds(point: localPoint, bounds: bounds, origin: localStart, dx: -26, dy: -32) {
+        if isSecondaryTap(endingAt: touch.location(in: self), start: state.points.first) {
             onPress?(key, state.points.first)
         }
+    }
+
+    /// Whether a second finger that didn't swipe lifted close enough to the key to type it.
+    private func isSecondaryTap(endingAt point: CGPoint, start: CGPoint?) -> Bool {
+        let localStart = start.flatMap { superview?.convert($0, to: self) }
+        return Self.isWithinTrackingBounds(point: point, bounds: bounds, origin: localStart, dx: -26, dy: -32)
     }
 
     private func cancelSecondaryTouch(id: ObjectIdentifier) {

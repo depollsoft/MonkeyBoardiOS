@@ -32,10 +32,11 @@ struct TouchActivity {
         time = touch.timestamp
     }
 
-    /// A new finger's first sample, and when the finger before it last reported.
+    /// A new finger's first sample, and when and where the finger before it last reported.
     struct Landing {
         let sample: UITouch
         let lastReport: TimeInterval
+        let lastPoint: CGPoint
     }
 
     /// Records a move or lift. Stops where a different finger lands and returns that landing.
@@ -58,7 +59,7 @@ struct TouchActivity {
                 ? distance >= max(40, keyPitch * 0.9)
                 : distance >= max(64, keyPitch * 1.6) && speed < next.speed / 4
             if leapt, !skipsSamples {
-                let landing = Landing(sample: sample, lastReport: time)
+                let landing = Landing(sample: sample, lastReport: time, lastPoint: point)
                 next.speed = 0
                 self = next
                 return landing
