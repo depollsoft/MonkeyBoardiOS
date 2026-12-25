@@ -2636,8 +2636,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let displayed = gridState
         let returnType: UIReturnKeyType = emojiSearch == nil ? lastReturnType : .search
         let activeLanguage = preferences.activeLanguage
-        let showsSpaceLanguage = activeLanguage != .english || preferences.enabledLanguages.count > 1
-        let spaceTitle = showsSpaceLanguage ? activeLanguage.nativeName : nil
+        let spaceTitle = KeyboardLanguage.spaceBarTitle(for: activeLanguage)
         if activeLanguage.shiftedLetterRows != nil, (displayed.shift != .off) != (lastLayout?.shifted == true) {
             setNeedsLayout()
         }

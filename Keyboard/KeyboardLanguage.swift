@@ -63,6 +63,14 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         return result.isEmpty ? [.english] : result
     }
 
+    /// Returns the space bar language label only when the active language differs from the device default.
+    static func spaceBarTitle(
+        for activeLanguage: KeyboardLanguage,
+        deviceDefault: KeyboardLanguage = systemDefault()
+    ) -> String? {
+        activeLanguage == deviceDefault ? nil : activeLanguage.nativeName
+    }
+
     var nativeName: String {
         switch self {
         case .english: "English"
