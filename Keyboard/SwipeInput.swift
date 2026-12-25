@@ -2,22 +2,29 @@ import UIKit
 
 extension UITouch {
     /// Coalescing is optional. Always include the delivered position, even if the
-    /// event has no samples or its last sample predates this move or lift.
-    func keyboardSamples(in event: UIEvent?) -> [UITouch] {
-        guard let samples = event?.coalescedTouches(for: self), let last = samples.last else { return [self] }
-        return last.timestamp < timestamp ? samples + [self] : samples
+    /// event has no samples or its last sample predates this move or lift. Samples before
+    /// `start` or from `end` on belong to other fingers that UIKit reported through this touch.
+    func keyboardSamples(in event: UIEvent?, since start: TimeInterval = -.infinity,
+                         before end: TimeInterval = .infinity) -> [UITouch] {
+        var samples = event?.coalescedTouches(for: self) ?? []
+        if samples.last.map({ $0.timestamp < timestamp }) ?? true { samples.append(self) }
+        return samples.filter { $0.timestamp >= start && $0.timestamp < end }
     }
 }
 
-/// When and where a tracked touch last reported, used to spot touches whose lift never
-/// arrived. iOS can keep such a touch "down" and append later taps to it as moves.
+/// When and where a touch last reported. UIKit can miss a lift. It then keeps the old touch
+/// down and reports the next finger as that touch's moves, still sent to the key the old
+/// finger pressed, so every later tap looks like a swipe from that key.
 struct TouchActivity {
     /// A swipe silent for this long is abandoned once another finger lands.
     static let abandonedSwipeAge: TimeInterval = 1.5
-    private static let restartPause: TimeInterval = 0.2
+    /// A moving finger reports every 8 to 17 ms. UIKit keeps those samples and their times even
+    /// when the main thread stalls, so a longer gap means the finger rested or lifted.
+    private static let restGap: TimeInterval = 0.05
 
     private(set) var point: CGPoint
     private(set) var time: TimeInterval
+    private var speed: CGFloat = 0
 
     @MainActor
     init(_ touch: UITouch, in view: UIView?) {
@@ -25,21 +32,41 @@ struct TouchActivity {
         time = touch.timestamp
     }
 
-    /// Records a move or lift. Returns false when the touch paused and then teleported: a resting
-    /// finger speeds up through nearby samples, so a distant one is a different contact.
+    /// A new finger's first sample, and when and where the finger before it last reported.
+    struct Landing {
+        let sample: UITouch
+        let lastReport: TimeInterval
+        let lastPoint: CGPoint
+    }
+
+    /// Records a move or lift. Stops where a different finger lands and returns that landing.
+    /// Call it again for the rest of the event.
     @MainActor
-    mutating func follow(_ touch: UITouch, event: UIEvent?, in view: UIView?, keyPitch: CGFloat) -> Bool {
-        let jump = max(48, keyPitch * 1.25)
-        var continuous = true
-        for sample in touch.keyboardSamples(in: event) {
-            let next = TouchActivity(sample, in: view)
-            if next.time - time >= Self.restartPause,
-               hypot(next.point.x - point.x, next.point.y - point.y) >= jump {
-                continuous = false
+    mutating func follow(_ touch: UITouch, event: UIEvent?, in view: UIView?, keyPitch: CGFloat) -> Landing? {
+        // Near a screen edge iOS holds a new touch back while it checks for a system gesture. It then
+        // delivers the landing event again as a move or lift, without the samples in between.
+        let skipsSamples = event.map { $0.timestamp < touch.timestamp } ?? false
+        for sample in touch.keyboardSamples(in: event, since: time) {
+            var next = TouchActivity(sample, in: view)
+            let gap = next.time - time
+            guard gap > 0 else { continue }
+            let distance = hypot(next.point.x - point.x, next.point.y - point.y)
+            next.speed = distance / gap
+            // A resting finger speeds up through nearby points. It can't reach another key in one
+            // step. Two thumbs can swap within the gap, and the old finger can shift just before it
+            // lifts, so also catch a longer leap from near standstill.
+            let leapt = gap >= Self.restGap
+                ? distance >= max(40, keyPitch * 0.9)
+                : distance >= max(64, keyPitch * 1.6) && speed < next.speed / 4
+            if leapt, !skipsSamples {
+                let landing = Landing(sample: sample, lastReport: time, lastPoint: point)
+                next.speed = 0
+                self = next
+                return landing
             }
             self = next
         }
-        return continuous
+        return nil
     }
 
     /// The touch can hold a newer time than the last move handled here, because UIKit may
