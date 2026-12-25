@@ -281,6 +281,47 @@ final class MultilingualKeyboardTests: XCTestCase {
         checkFix(.romanian, before: "", typed: "multumesc", expected: "mulțumesc")
     }
 
+    @MainActor
+    func testMisspellingsAreCorrectedInEveryLanguage() throws {
+        let suite = try XCTUnwrap(UserDefaults(suiteName: "MultilingualMisspellings.\(UUID().uuidString)"))
+        let engine = Completions(userDictionary: UserDictionary(defaults: suite, syncShared: false))
+        defer { SwipeLexicon.setActiveLanguage(.english) }
+        let misspelled: [KeyboardLanguage: [String: String]] = [
+            .spanish: ["Es una exepcion": "excepción", "Lo hemos resivido": "recibido"],
+            .french: ["C'est une discution": "discussion", "Ils vivent enssenble": "ensemble"],
+            .german: ["Er hat mich korregiert": "korrigiert", "Das ist garnicht": "gar nicht"],
+            .portuguese: ["Não está desponivel": "disponível", "A casa propia": "própria"],
+            .italian: ["Sono in ospidale": "ospedale"], .dutch: ["Een nieuw produkt": "product"],
+            .swedish: ["Han sitter brevid": "bredvid"], .russian: ["Это наш призедент": "президент"]
+        ]
+        // Rare spellings, English words and informal forms that people choose stay as typed.
+        let literal: [KeyboardLanguage: String] = [
+            .spanish: "Vive tranquilamente", .french: "Il fait du shopping", .german: "Das ist krass",
+            .turkish: "Sen nerde", .italian: "Ho visto un film"
+        ]
+        var failures = [String]()
+        for language in KeyboardLanguage.allCases {
+            SwipeLexicon.setActiveLanguage(language)
+            func correction(_ text: String) throws -> String? {
+                let context = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off, language: language))
+                return engine.correction(for: context, tapPoints: nil, keyMap: nil)
+            }
+            for (text, expected) in misspelled[language] ?? [:] {
+                XCTAssertEqual(try correction(text), expected, "\(language) \(text)")
+            }
+            if let text = literal[language] { XCTAssertNil(try correction(text), "\(language) \(text)") }
+            XCTAssertGreaterThanOrEqual(language.everydayMisspellings.count, 10, "\(language)")
+            for (typed, meant) in language.everydayMisspellings {
+                if typed != language.lowercased(typed) || language.everydayMisspellings[language.lowercased(meant)] != nil {
+                    failures.append("\(language) \(typed) can't be looked up")
+                }
+                let fix = try correction("x, " + typed)
+                if fix?.lowercased() != meant.lowercased() { failures.append("\(language) \(typed) became \(fix ?? "nil")") }
+            }
+        }
+        XCTAssertEqual(failures, [])
+    }
+
     func testSwipeDecodingAcrossAllTwentyLanguagesContinuousAndSplit() {
         let samples: [(KeyboardLanguage, String)] = [
             (.english, "hello"),

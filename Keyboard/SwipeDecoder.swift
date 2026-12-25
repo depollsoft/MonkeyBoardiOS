@@ -264,6 +264,8 @@ struct SwipeLexicon: Sendable {
     private(set) var canonicalForms = [String: String]()
     // Maps diacritic/hamza-folded spellings (e.g. "manana", "cafe", "nao", "uber") to ranked canonical words.
     private(set) var foldedSpellings = [String: [String]]()
+    /// Common words with an apostrophe, by the spelling without it: French "la" for "l'a".
+    private(set) var apostropheSpellings = [String: [String]]()
     // Both optional models share the lexicon cache so memory pressure
     // can release them without dropping the essential word indexes.
     private(set) var predictor: EnglishPredictor?
@@ -384,6 +386,7 @@ struct SwipeLexicon: Sendable {
         var commonWords = [String: Int](minimumCapacity: commonCount)
         var canonicalForms = [String: String]()
         var foldedSpellings = [String: [String]]()
+        var apostropheSpellings = [String: [String]]()
 
         var rawPrefixEntries = [PrefixEntry]()
         rawPrefixEntries.reserveCapacity(prefixRawCount)
@@ -410,6 +413,9 @@ struct SwipeLexicon: Sendable {
                 if !isEnglish {
                     if rawWord != lowerWord {
                         canonicalForms[lowerWord] = rawWord
+                    }
+                    if rank < 12_000 && lowerWord.contains("'") {
+                        apostropheSpellings[Self.withoutApostrophes(lowerWord), default: []].append(rawWord)
                     }
                     if rank < 20_000 {
                         let folded = alphabet.fold(lowerWord)
@@ -519,6 +525,7 @@ struct SwipeLexicon: Sendable {
         self.commonWords = commonWords
         self.canonicalForms = canonicalForms
         self.foldedSpellings = foldedSpellings
+        self.apostropheSpellings = apostropheSpellings
         self.completionEntries = completionEntries
         self.completionOffsets = completionOffsets
         self.typoOffsets = typoOffsets

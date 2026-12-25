@@ -540,6 +540,13 @@ extension Completions {
         let prediction = precomputedPrediction ?? computeMultilingualPrediction(for: context, lexicon: lexicon, model: model)
         let activeTaps = tapPoints?.count == raw.count ? tapPoints : nil
 
+        let deliberate = language.hasCase && raw != lower && !context.surrounding.atSentenceStart
+            || context.surrounding.recentWords.contains(lower)
+        if !deliberate, let word = language.everydayMisspellings[lower] {
+            let styled = context.styled(word)
+            return styled == raw ? nil : styled
+        }
+
         // 1. Diacritic, hamza, elision, or German noun capitalization restoration (includes 1-char pairs like a->à, e->è/é).
         let restoration = diacriticOrCaseRestoration(
             raw: raw, lower: lower, context: context,
@@ -554,8 +561,21 @@ extension Completions {
         // 2. If word is already valid, only replace on strong tap-position evidence, OR when
         // an obscure non-common spelling (absent from top 12k) is 1 edit away from a very common word.
         let isCommon = lexicon.commonWords[lower] != nil
+        // The rare end of a vocabulary includes misspellings. The system dictionary can tell.
+        let checkerGuesses = isCommon ? nil : multilingualCheckerGuesses(for: lower, language: language)
+        func misspelling(over slip: String?) -> String? {
+            guard !isCommon, !deliberate, lower.count >= 5, let checkerGuesses,
+                  let prediction = prediction ?? lexicon.predictor?.unconditioned else { return nil }
+            return self.misspelling(of: lower, guesses: checkerGuesses,
+                                    isVerified: hasWorkingSpellChecker(for: language), slip: slip, language: language,
+                                    surrounding: context.surrounding, prediction: prediction, model: model)?.word
+        }
         let isValid = isCommon || isValidMultilingualWord(lower, language: language, lexicon: lexicon)
         if isValid {
+            if hasWorkingSpellChecker(for: language), let word = misspelling(over: nil) {
+                let styled = context.styled(lexicon.displayWord(for: word))
+                return styled == raw ? nil : styled
+            }
             guard raw == lower || !language.hasCase else { return nil }
             let tapCandidates = multilingualTapMatches(
                 for: lower, context: context, lexicon: lexicon, model: model,
@@ -608,10 +628,9 @@ extension Completions {
         )
 
         // 4. Single-edit + transposition + spell-checker recovery.
-        let checkerGuesses = multilingualCheckerGuesses(for: lower, language: language) ?? []
         let edits = multilingualEditCandidates(
             for: lower, context: context, lexicon: lexicon, model: model,
-            prediction: prediction, checkerGuesses: checkerGuesses
+            prediction: prediction, checkerGuesses: checkerGuesses ?? []
         )
 
         // Compare best tap-position match against best edit match.
@@ -631,6 +650,12 @@ extension Completions {
             }
         }
 
+        // 5. A misspelling that no single slip explains.
+        if let word = misspelling(over: edits.first?.word) {
+            let styled = context.styled(lexicon.displayWord(for: word))
+            return styled == raw ? nil : styled
+        }
+
         if let bestEdit = edits.first, bestEdit.cost <= tuning.maxSingleEditCost {
             // Avoid guessing between two nearly tied rare words on 2-letter inputs.
             if lower.count == 2 && (lexicon.commonWords[bestEdit.word] ?? .max) > 250 {
@@ -640,13 +665,13 @@ extension Completions {
             return styled == raw ? nil : styled
         }
 
-        // 5. Missing-space / bottom-row-key bigram split.
+        // 6. Missing-space / bottom-row-key bigram split.
         if let split = multilingualBigramSplit(for: lower, lexicon: lexicon, model: model, surrounding: context.surrounding) {
             let styled = context.styled(split)
             return styled == raw ? nil : styled
         }
 
-        // 6. Two-slip recovery on longer misspellings (>= 5 chars).
+        // 7. Two-slip recovery on longer misspellings (>= 5 chars).
         if (5...18).contains(lower.count) {
             var bestTwo: (display: String, score: Double)?
             var secondTwo = -Double.infinity
@@ -737,7 +762,8 @@ extension Completions {
         let lower = language.lowercased(raw)
         let activeTaps = tapPoints?.count == raw.count ? tapPoints : nil
         let pending = autoCorrect
-            ? multilingualCorrection(for: context, tapPoints: activeTaps, keyMap: keyMap, precomputedPrediction: prediction)
+            ? context.phraseCorrection?.replacement
+                ?? multilingualCorrection(for: context, tapPoints: activeTaps, keyMap: keyMap, precomputedPrediction: prediction)
             : nil
 
         var words = [raw]

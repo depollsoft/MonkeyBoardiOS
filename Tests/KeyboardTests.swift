@@ -8715,7 +8715,7 @@ final class ContextualPredictionTests: XCTestCase {
         let map = tapMap()
         for (before, target) in [
             ("The view was spwxtaxular", "spectacular"), ("I need some motivqtionql", "motivational"),
-            ("We have two cinferences", "conferences"), ("I am vwey", "very"),
+            ("We have two conferwncws", "conferences"), ("I am vwey", "very"),
             ("This looks luje", "like"), ("I know thus", "this"), ("It depends om", "on")
         ] {
             let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
@@ -9286,7 +9286,12 @@ final class ContextualPredictionTests: XCTestCase {
             ("its own ", "Its own "), ("well done ", "Well done "), ("were you ", "Were you "),
             ("ill will ", "Ill will "), ("they were going ", "They were going "),
             ("he never lets go ", "He never lets go "), ("she lets me ", "She lets me "),
-            ("this sure lets me ", "This sure lets me ")
+            ("this sure lets me ", "This sure lets me "),
+            ("id go ", "I'd go "), ("i think id go ", "I think I'd go "), ("so id be ", "So I'd be "),
+            ("id say ", "I'd say "), ("ill bring ", "I'll bring "), ("but its my ", "But it's my "),
+            ("its definately ", "It's definitely "), ("id definately ", "I'd definitely "),
+            ("the id go ", "The id go "), ("my id card ", "My id card "), ("ill health ", "Ill health "),
+            ("were the ", "Were the "), ("a well known ", "A well known ")
         ] {
             begin()
             try type(input)
@@ -9398,8 +9403,7 @@ final class ContextualPredictionTests: XCTestCase {
         for (before, expected) in [
             ("I need an awnser", "answer"), ("See you tomorw", "tomorrow"),
             ("I was thnkng", "thinking"), ("It was wondefl", "wonderful"),
-            ("Thank you for hlpign", "helping"), ("I am defintly", "definitely"),
-            ("We made it togthr", "together")
+            ("Thank you for hlpign", "helping"), ("We made it togthr", "together")
         ] {
             let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
             for auto in [true, false] {
@@ -9434,7 +9438,6 @@ final class ContextualPredictionTests: XCTestCase {
     func testNamesAndUnfinishedWordsDoNotForceACorrection() throws {
         let engine = Completions()
         for (before, expected) in [
-            ("I am defintly", "definitely"), ("It was a great preformmance", "performance"),
             ("I asked the eolpe", "people"), ("In the mioddl", "middle"),
             ("I aldo", "also"), ("That must have bren", "been"), ("A cup of cofe", "coffee"),
             ("I completely undr", "understand"), ("and becme", "became"),
@@ -14704,5 +14707,185 @@ final class FieldLayoutTests: XCTestCase {
         let letterKey = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("a") })
         XCTAssertNil(letterKey.capEffectView)
         XCTAssertEqual(letterKey.capBackgroundColor, .clear)
+    }
+}
+
+@MainActor
+final class MisspellingTests: XCTestCase {
+    private func makeEngine(words: [String] = []) throws -> Completions {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "Misspellings." + UUID().uuidString))
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+        for word in words { dictionary.add(word) }
+        return Completions(userDictionary: dictionary)
+    }
+
+    private func correction(_ text: String, _ engine: Completions) throws -> String? {
+        engine.correction(for: try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off)))
+    }
+
+    private func type(_ text: String, in keyboard: KeyboardView) throws {
+        for ch in text {
+            let key: Key = ch == " " ? .space : .text(String(ch))
+            try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key }).onPress?(key, nil)
+        }
+    }
+
+    private func swipe(_ word: String, in keyboard: KeyboardView) throws {
+        let buttons = keyboard.subviews.compactMap { $0 as? KeyButton }
+        var points = [CGPoint]()
+        for letter in word {
+            let frame = try XCTUnwrap(buttons.first { $0.key == .text(String(letter)) }?.frame)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            if let last = points.last {
+                points += [0.25, 0.5, 0.75].map {
+                    CGPoint(x: last.x + (point.x - last.x) * $0, y: last.y + (point.y - last.y) * $0)
+                }
+            }
+            points.append(point)
+        }
+        XCTAssertTrue(keyboard.commitSwipe(points), "Swiping \(word)")
+    }
+
+    private func makeKeyboard(_ host: MockKeyboardHost) throws -> KeyboardView {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "Misspellings." + UUID().uuidString))
+        let preferences = KeyboardPreferences(defaults: defaults)
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
+                                    userDictionary: UserDictionary(defaults: defaults, syncShared: false),
+                                    loadPreferences: { preferences })
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        return keyboard
+    }
+
+    func testWordsSpelledByEarAreCorrected() throws {
+        let engine = try makeEngine()
+        for (text, expected) in [
+            ("We live seperately", "separately"), ("Keep them seperate", "separate"), ("I will definately", "definitely"),
+            ("It was definetly", "definitely"), ("That is rediculous", "ridiculous"), ("I am sorry for the inconvienence", "inconvenience"),
+            ("We need more goverment", "government"), ("How embarassing", "embarrassing"), ("On that occassion", "occasion"),
+            ("It is neccessary", "necessary"), ("Ask the restaraunt", "restaurant"), ("Good grammer", "grammar"),
+            ("I was suprised", "surprised"), ("This is wierd", "weird"), ("I didn't recieve", "receive"),
+            ("You are wellcome", "welcome"), ("What a beautifull", "beautiful"), ("See you tommorow", "tomorrow"),
+            ("I am defintly", "definitely"), ("It was a great preformmance", "performance"),
+            ("There is noone", "no one"), ("I like that alot", "a lot"), ("Meet me on wensday", "Wednesday")
+        ] {
+            XCTAssertEqual(try correction(text, engine), expected, text)
+        }
+        XCTAssertEqual(try correction("Definately", engine), "Definitely")
+    }
+
+    func testCorrectAndDeliberateSpellingsStay() throws {
+        let engine = try makeEngine(words: ["definately"])
+        for text in [
+            "My favorite colour", "We went to the theatre", "I like to organise", "Go visit rodgers", "That was palin",
+            "She is stationary", "It's a compliment", "We hafta", "Ask Seperate", "I will definately"
+        ] {
+            XCTAssertNil(try correction(text, engine), text)
+        }
+    }
+
+    func testFingerSlipsAreStillReadAsSlips() throws {
+        let engine = try makeEngine()
+        for (text, expected) in [
+            ("I went to teh", "the"), ("I think abuot", "about"), ("I am goimg", "going"), ("See you tomorrpw", "tomorrow")
+        ] {
+            XCTAssertEqual(try correction(text, engine), expected, text)
+        }
+        // The first tap landed between R and T, so this was "turning" and not "running".
+        let host = MockKeyboardHost()
+        let keyboard = try makeKeyboard(host)
+        var centers = [Character: CGPoint]()
+        for case let button as KeyButton in keyboard.subviews {
+            if case .text(let label) = button.key, let letter = label.first, letter.isLetter {
+                centers[letter] = CGPoint(x: button.frame.midX, y: button.frame.midY)
+            }
+        }
+        let t = try XCTUnwrap(centers["t"]), r = try XCTUnwrap(centers["r"]), q = try XCTUnwrap(centers["q"])
+        let a = try XCTUnwrap(centers["a"])
+        let map = KeyboardKeyMap(pitch: t.x - r.x, rowHeight: a.y - q.y, keys: centers.map { ($0.key, $0.value) })
+        var taps = "rurning".compactMap { centers[$0] }
+        taps[0].x += (t.x - r.x) * 0.48
+        let context = try XCTUnwrap(WordContext(before: "The car was rurning", after: "", selected: false, shift: .off))
+        XCTAssertEqual(engine.correction(for: context, tapPoints: taps, keyMap: map), "turning")
+    }
+
+    func testDeleteBringsBackAMisspelling() throws {
+        let host = MockKeyboardHost()
+        let keyboard = try makeKeyboard(host)
+        try type("we live seperately ", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "We live separately ")
+        let delete = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .backspace })
+        delete.onPress?(.backspace, nil)
+        XCTAssertEqual(host.beforeCursor, "We live seperately")
+        try type(" ", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "We live seperately ")
+    }
+
+    func testSwipedWordSettlesTheContractionBeforeIt() throws {
+        for (typed, swiped, expected) in [
+            ("id", "go", "I'd go"), ("id ", "go", "I'd go"), ("but id ", "love", "But I'd love"),
+            ("ill ", "call", "I'll call"), ("were ", "going", "We're going"),
+            ("the id ", "go", "The id go"), ("shed ", "light", "Shed light")
+        ] {
+            let host = MockKeyboardHost()
+            let keyboard = try makeKeyboard(host)
+            try type(typed, in: keyboard)
+            try swipe(swiped, in: keyboard)
+            XCTAssertEqual(host.beforeCursor, expected, "\(typed)~\(swiped)")
+        }
+
+        // Delete removes the swiped word first and then brings back the typed one with its space.
+        let host = MockKeyboardHost()
+        let keyboard = try makeKeyboard(host)
+        try type("id ", in: keyboard)
+        try swipe("go", in: keyboard)
+        let delete = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .backspace })
+        delete.onPress?(.backspace, nil)
+        XCTAssertEqual(host.beforeCursor, "I'd ")
+        delete.onPress?(.backspace, nil)
+        XCTAssertEqual(host.beforeCursor, "Id ")
+
+        // Text that was already there isn't touched.
+        host.beforeCursor = "Id "
+        keyboard.sync(cursorMoved: true)
+        try swipe("go", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Id go")
+    }
+
+    func testNextWordSettlesAnAccentOrApostrophe() throws {
+        let host = MockKeyboardHost()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "MultilingualAccents.\(UUID().uuidString)"))
+        var preferences = KeyboardPreferences(defaults: defaults)
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
+                                    userDictionary: UserDictionary(defaults: defaults, syncShared: false),
+                                    loadPreferences: { preferences })
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        defer { keyboard.setActiveLanguage(.english) }
+        func typed(_ text: String, in language: KeyboardLanguage) throws -> String? {
+            host.beforeCursor = ""
+            preferences.activeLanguage = language
+            keyboard.setActiveLanguage(language)
+            // Models normally load in the background after a language change.
+            SwipeLexicon.warmUp(for: language)
+            _ = ContextLanguageModel.shared(for: language)
+            keyboard.layoutIfNeeded()
+            keyboard.startEditing()
+            for ch in text {
+                let key: Key = ch == " " ? .space : .text(String(ch))
+                let button = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == key && !$0.isHidden })
+                button.onPress?(key, nil)
+            }
+            return host.beforeCursor
+        }
+        for (language, text, expected) in [
+            (KeyboardLanguage.spanish, "no se que ", "No sé que "), (.spanish, "se fue ", "Se fue "),
+            (.italian, "questo e vero ", "Questo è vero "), (.italian, "pane e vino ", "Pane e vino "),
+            (.portuguese, "isso e verdade ", "Isso é verdade "), (.portuguese, "pai e filho ", "Pai e filho "),
+            (.french, "je vais a la ", "Je vais à la "), (.french, "il a une ", "Il a une ")
+        ] {
+            XCTAssertEqual(try typed(text, in: language), expected, "\(language) \(text)")
+        }
     }
 }
