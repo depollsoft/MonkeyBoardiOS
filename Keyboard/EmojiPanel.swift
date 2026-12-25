@@ -5,6 +5,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     var onClose: (() -> Void)?
     var onDelete: (() -> Void)?
     var onInsert: ((String) -> Void)?
+    var onCopySticker: ((Sticker) -> Void)?
     var onSearchModeChange: (() -> Void)?
 
     private static let categories = [
@@ -12,12 +13,17 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         ("People & Body", "hand.wave"), ("Animals & Nature", "pawprint"),
         ("Food & Drink", "fork.knife"), ("Travel & Places", "car"),
         ("Activities", "soccerball"), ("Objects", "lightbulb"),
-        ("Symbols", "heart"), ("Flags", "flag")
+        ("Symbols", "heart"), ("Flags", "flag"),
+        ("Stickers", "face.dashed")
     ]
+    private static let stickerCategory = categories.count - 1
+    /// Stickers sit beside Recents, where a phone shows them without scrolling.
+    private static let tabOrder = [0, stickerCategory] + Array(1..<stickerCategory)
 
     private let preferences: KeyboardPreferences
     private let recent = RecentEmoji()
     private let catalog: EmojiCatalog
+    private let library: StickerLibrary?
     private let back = UIButton(type: .system)
     private let search = UIButton(type: .system)
     private let clear = UIButton(type: .system)
@@ -33,14 +39,19 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     private var editing = false
     private var variants: [String]?
     private var glyphs = [String]()
+    private var stickers = [Sticker]()
+    private var showsStickers: Bool { category == Self.stickerCategory && query == nil && variants == nil }
     private(set) var searching = false
     var typingState: TypingState { query?.state ?? TypingState(language: preferences.activeLanguage) }
     private var layoutSize: CGSize = .zero
+    private var layoutCell: CGFloat = 0
     private var previousOffset: CGPoint = .zero
     private var appearance: KeyboardAppearance = .defaultAdaptive
 
-    init(preferences: KeyboardPreferences) {
+    /// Pass no library when the keyboard lacks the Full Access that copying a sticker needs.
+    init(preferences: KeyboardPreferences, stickers library: StickerLibrary? = nil) {
         self.preferences = preferences
+        self.library = library
         self.catalog = EmojiCatalog.shared(for: preferences.activeLanguage)
         super.init(frame: .zero)
         back.setTitle("ABC", for: .normal)
@@ -89,7 +100,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             let button = UIButton(type: .system)
             button.setImage(UIImage(systemName: item.1), for: .normal)
             button.accessibilityLabel = item.0
-            button.accessibilityIdentifier = "emoji.category.\(index)"
+            button.accessibilityIdentifier = index == Self.stickerCategory ? "emoji.stickers" : "emoji.category.\(index)"
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 self.onFeedback?()
@@ -99,12 +110,17 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
                                               animated: !UIAccessibility.isReduceMotionEnabled)
             }, for: .touchUpInside)
             categories.append(button)
-            tabs.addSubview(button)
         }
+        Self.tabOrder.forEach { tabs.addSubview(categories[$0]) }
         grid.backgroundColor = .clear
         grid.contentInsetAdjustmentBehavior = .never
         grid.delaysContentTouches = false
+        if #available(iOS 26.0, *) {
+            // The system blurs whatever touches the edge of a scroll view, which smears the first row.
+            [grid.topEdgeEffect, grid.bottomEdgeEffect].forEach { $0.isHidden = true }
+        }
         grid.register(EmojiCell.self, forCellWithReuseIdentifier: "emoji")
+        grid.register(StickerCell.self, forCellWithReuseIdentifier: "sticker")
         grid.dataSource = self
         grid.delegate = self
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
@@ -113,6 +129,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         empty.textAlignment = .center
         empty.font = .preferredFont(forTextStyle: .subheadline)
         empty.adjustsFontSizeToFitWidth = true
+        empty.numberOfLines = 3
         empty.textColor = .secondaryLabel
         queryText.font = .preferredFont(forTextStyle: .subheadline)
         queryText.adjustsFontForContentSizeCategory = true
@@ -213,18 +230,27 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             button.backgroundColor = active ? accent.withAlphaComponent(0.16) : .clear
             button.layer.cornerRadius = 12
         }
+        stickers = showsStickers ? (try? library?.stickers()) ?? [] : []
         if let variants {
             glyphs = variants
         } else if hasQuery && !text.trimmingCharacters(in: .whitespaces).isEmpty {
             glyphs = catalog.search(text)
         } else if category == 0 {
             glyphs = recent.glyphs
+        } else if showsStickers {
+            glyphs = []
         } else {
             let group = Self.categories[category].0
             glyphs = catalog.entries.filter { $0.category == group }.map { $0.glyphs[0] }
         }
-        empty.text = hasQuery ? "No matches" : "Emoji you use will appear here."
-        empty.isHidden = !glyphs.isEmpty
+        if showsStickers {
+            empty.text = library == nil
+                ? "Turn on Allow Full Access for MonkeyBoard in Keyboard Settings to use stickers."
+                : "Make stickers from photos or Image Playground in the MonkeyBoard app. They’ll appear here."
+        } else {
+            empty.text = hasQuery ? "No matches" : "Emoji you use will appear here."
+        }
+        empty.isHidden = !(glyphs.isEmpty && stickers.isEmpty)
         grid.reloadData()
         grid.contentOffset = .zero
         setNeedsLayout()
@@ -254,12 +280,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             let searchWidth = min(420, max(0, right - back.frame.maxX - 8))
             search.frame = CGRect(x: (right + back.frame.maxX - searchWidth) / 2, y: 0, width: searchWidth, height: 44)
             tabs.frame = CGRect(x: inset, y: bounds.height - 44, width: width, height: 44)
-            let step = max(44, (width - gap) / CGFloat(categories.count))
-            tabs.contentSize = CGSize(width: step * CGFloat(categories.count) + gap, height: 44)
-            for (index, button) in categories.enumerated() {
-                let x = CGFloat(index) * step + (index >= categories.count / 2 ? gap : 0)
-                button.frame = CGRect(x: x, y: 0, width: step, height: 44)
-            }
+            layoutTabs(width: width, split: split, gap: gap)
             let height = singleRow ? 64 : max(0, bounds.height - (tabs.isHidden ? 44 : 88))
             let gridWidth = singleRow ? min(width, 6 * 64 + gap) : width
             let top = singleRow ? (bounds.height + 44 - height) / 2 : 44
@@ -267,9 +288,11 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         }
         let height = grid.bounds.height
         let gridWidth = grid.bounds.width
-        empty.frame = grid.frame
-        guard layoutSize != grid.bounds.size, gridWidth > 0, height > 0 else { return }
+        let cell: CGFloat = showsStickers ? 76 : 44
+        empty.frame = showsStickers ? grid.frame.insetBy(dx: min(24, gridWidth / 8), dy: 0) : grid.frame
+        guard layoutSize != grid.bounds.size || layoutCell != cell, gridWidth > 0, height > 0 else { return }
         layoutSize = grid.bounds.size
+        layoutCell = cell
         if searching {
             let flow = UICollectionViewFlowLayout()
             flow.sectionInsetReference = .fromContentInset
@@ -281,8 +304,8 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         } else {
             let sides = split ? 2 : 1
             let sideWidth = (gridWidth - gap) / CGFloat(sides)
-            let columns = singleRow ? 6 / sides : max(1, Int(sideWidth / 44))
-            let rowHeight = height / max(1, floor(height / 44))
+            let columns = singleRow ? 6 / sides : max(1, Int(sideWidth / cell))
+            let rowHeight = height / max(1, floor(height / cell))
             let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1 / CGFloat(columns)),
                                                                heightDimension: .absolute(rowHeight)))
             let side = NSCollectionLayoutGroup.horizontal(
@@ -301,6 +324,20 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
                                          animated: false)
         }
         grid.contentOffset = .zero
+    }
+
+    /// A split keyboard fills both halves, although they hold different numbers of tabs.
+    private func layoutTabs(width: CGFloat, split: Bool, gap: CGFloat) {
+        let count = Self.tabOrder.count
+        let left = split ? (count + 1) / 2 : count
+        let side = split ? (width - gap) / 2 : width
+        for (position, index) in Self.tabOrder.enumerated() {
+            let onRight = position >= left
+            let step = max(44, side / CGFloat(onRight ? count - left : left))
+            let x = onRight ? side + gap + CGFloat(position - left) * step : CGFloat(position) * step
+            categories[index].frame = CGRect(x: x, y: 0, width: step, height: 44)
+        }
+        tabs.contentSize = CGSize(width: split ? width : max(width, 44 * CGFloat(count)), height: 44)
     }
 
     private func layoutSearchBar(inset: CGFloat, width: CGFloat, split: Bool) {
@@ -326,9 +363,16 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         caret.frame = CGRect(x: caretX, y: 9, width: 2, height: max(0, height - 18))
     }
 
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { glyphs.count }
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        showsStickers ? stickers.count : glyphs.count
+    }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        if showsStickers {
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "sticker", for: indexPath) as! StickerCell
+            cell.show(stickers[indexPath.item], from: library)
+            return cell
+        }
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "emoji", for: indexPath) as! EmojiCell
         let glyph = glyphs[indexPath.item]
         cell.label.text = glyph
@@ -348,6 +392,10 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
+        if showsStickers {
+            onCopySticker?(stickers[indexPath.item])
+            return
+        }
         let glyph = glyphs[indexPath.item]
         onFeedback?()
         onInsert?(glyph)
@@ -363,7 +411,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     }
 
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, variants == nil,
+        guard gesture.state == .began, variants == nil, !showsStickers,
               let index = grid.indexPathForItem(at: gesture.location(in: grid)) else { return }
         showVariants(for: glyphs[index.item])
     }
@@ -401,6 +449,46 @@ private final class EmojiCell: UICollectionViewCell {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+}
+
+private final class StickerCell: UICollectionViewCell {
+    private let picture = UIImageView()
+    private var loading: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityHint = "Copies this sticker so you can paste it"
+        picture.contentMode = .scaleAspectFit
+        picture.frame = bounds.insetBy(dx: 5, dy: 5)
+        picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(picture)
+        let highlight = UIView()
+        highlight.layer.cornerRadius = 12
+        highlight.backgroundColor = UIColor.monkeyTeal.withAlphaComponent(0.16)
+        selectedBackgroundView = highlight
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        loading?.cancel()
+        picture.image = nil
+    }
+
+    func show(_ sticker: Sticker, from library: StickerLibrary?) {
+        accessibilityLabel = sticker.name
+        accessibilityIdentifier = "sticker.\(sticker.name)"
+        loading?.cancel()
+        loading = Task { [weak self] in
+            // Decode away from the main thread so scrolling stays smooth.
+            let image = await library?.thumbnail(for: sticker)?.byPreparingForDisplay()
+            guard !Task.isCancelled else { return }
+            self?.picture.image = image
+        }
+    }
 }
 
 /// Text and typing modes for the picker never touch the host document.

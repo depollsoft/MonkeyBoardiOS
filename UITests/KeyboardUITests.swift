@@ -741,6 +741,42 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.assertEditor("😀🚀🚀a")
     }
 
+    func testStickersCopyFromTheKeyboardAndCanBeEdited() {
+        let app = XCUIApplication()
+        app.launchArguments = SharedAppSession.defaultLaunchArguments + ["-uiTestPrivateClipboard", "-uiTestStickers"]
+        app.launch()
+        defer { app.terminate() }
+        let kb = KeyboardDriver(app: app)
+        func sticker(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any)["sticker.\(name)"].firstMatch
+        }
+        kb.refreshFrames()
+        kb.tapKey("emoji")
+        app.buttons["emoji.stickers"].tap()
+        XCTAssertTrue(waitFor(sticker("Paw")))
+        capturePanel("stickers")
+        sticker("Paw").tap()
+        XCTAssertTrue(waitFor(app.staticTexts["suggestion.hint"]))
+        capturePanel("sticker-copied")
+        kb.assertEditor("")
+
+        app.buttons["openStickers"].tap()
+        let item = app.buttons["stickers.item.Paw"]
+        XCTAssertTrue(waitFor(item))
+        capturePanel("sticker-library")
+        item.tap()
+        XCTAssertTrue(waitFor(app.buttons["sticker.delete"]))
+        app.buttons["sticker.delete"].tap()
+        XCTAssertTrue(waitFor(app.buttons["stickers.item.Star"]))
+        XCTAssertFalse(item.exists)
+        app.buttons["stickers.done"].tap()
+        XCTAssertTrue(waitFor(app.buttons["key.emoji"]))
+        kb.tapKey("emoji")
+        app.buttons["emoji.stickers"].tap()
+        XCTAssertTrue(waitFor(sticker("Star")))
+        XCTAssertFalse(sticker("Paw").exists)
+    }
+
     func testPracticeSheetsCloseHistoryAndResumeCaptureOnDismissal() {
         let kb = makeDriver()
         let app = kb.app

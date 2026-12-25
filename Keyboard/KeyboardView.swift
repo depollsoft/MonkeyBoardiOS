@@ -163,6 +163,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
     private let emojiButton = ToolbarActionButton(systemImage: "face.smiling", label: "Emoji", identifier: "key.emoji")
     private let clipboard: ClipboardHistory
+    private let stickers: StickerLibrary
     private let pasteboard: () -> UIPasteboard
     private let pasteChangeCount: () -> Int
     private let pasteHasImageOnly: () -> Bool
@@ -257,7 +258,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
 
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
-         clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
+         clipboard: ClipboardHistory = ClipboardHistory(), stickers: StickerLibrary = StickerLibrary(),
+         phraseLearning: PhraseLearning = PhraseLearning(),
          themeStore: ThemeStore = .shared,
          overrideStore: AppThemeOverrideStore = .shared,
          pasteboard: @escaping () -> UIPasteboard = { .general },
@@ -272,6 +274,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         self.pasteMonitorInterval = pasteMonitorInterval
         self.pasteHintDuration = pasteHintDuration
         self.clipboard = clipboard
+        self.stickers = stickers
         self.dictation = dictation
         self.themeStore = themeStore
         self.overrideStore = overrideStore
@@ -2940,7 +2943,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func showEmoji() {
         dismissPanel()
         toolDocumentID = host?.documentIdentifier
-        let view = EmojiPanel(preferences: preferences)
+        let view = EmojiPanel(preferences: preferences, stickers: allowsPaste ? stickers : nil)
         view.onFeedback = { [weak self] in self?.keyFeedback() }
         view.onSearchModeChange = { [weak self, weak view] in
             guard let self, let view, self.panel === view else { return }
@@ -2949,6 +2952,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             UIAccessibility.post(notification: .layoutChanged, argument: view)
         }
         view.onInsert = { [weak self] glyph in self?.insertToolText(glyph) }
+        view.onCopySticker = { [weak self] sticker in self?.copySticker(sticker) }
         view.onDelete = { [weak self] in self?.press(.backspace) }
         view.onClose = { [weak self] in
             guard let self else { return }
@@ -2956,6 +2960,24 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         presentPanel(view)
         UIAccessibility.post(notification: .screenChanged, argument: view)
+    }
+
+    /// iOS lets a keyboard insert only text, so the person pastes the picture.
+    private func copySticker(_ sticker: Sticker) {
+        guard allowsPaste else { return }
+        closeTool(returningTo: self.emojiButton)
+        guard let data = stickers.imageData(for: sticker) else {
+            showPasteHint("Couldn’t open that sticker", announcement: "Couldn’t open that sticker.")
+            return
+        }
+        pasteboard().setItems([[sticker.format.type.identifier: data]])
+        refreshPasteButton(force: true)
+        if host?.isPreview == true {
+            showPasteHint("Copied. Paste it in another app", announcement: "Sticker copied. Paste it in another app.")
+        } else {
+            showPasteHint("Copied. Tap text field to paste",
+                          announcement: "Sticker copied. Tap the text field and choose Paste.")
+        }
     }
 
     private func showClipboard() {
@@ -3567,11 +3589,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func showPasteImageHint() {
-        suggestions.showHint(
-            "Tap text field to paste images",
-            announcement: "Tap the text field and choose Paste to paste images.",
-            duration: pasteHintDuration
-        ) { [weak self] in
+        showPasteHint("Tap text field to paste images",
+                      announcement: "Tap the text field and choose Paste to paste images.")
+    }
+
+    private func showPasteHint(_ text: String, announcement: String) {
+        suggestions.showHint(text, announcement: announcement, duration: pasteHintDuration) { [weak self] in
             guard let self else { return }
             if let activeSwipe = self.currentSwipe {
                 self.showAlternatives(activeSwipe)

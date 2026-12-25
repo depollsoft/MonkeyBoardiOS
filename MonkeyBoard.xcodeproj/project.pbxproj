@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		571C00020000000000000001 /* StickersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 571C0F020000000000000001 /* StickersView.swift */; };
+		571C00030000000000000001 /* SubjectCutout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 571C0F030000000000000001 /* SubjectCutout.swift */; };
+		571C00010000000000000001 /* StickerLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 571C0F010000000000000001 /* StickerLibrary.swift */; };
+		571C00010000000000000002 /* StickerLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 571C0F010000000000000001 /* StickerLibrary.swift */; };
+		571C00010000000000000003 /* StickerLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 571C0F010000000000000001 /* StickerLibrary.swift */; };
 		0FD91C2AFFF4ACAC21FEA6A5 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		0FF0F4507B673EFC4A17382A /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92863047F040D5CF0A8090AB /* KeyboardView.swift */; };
 		16FEA1D1CC7D6728706219D1 /* TypingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31206BC8659F1581951EF1E /* TypingState.swift */; };
@@ -380,6 +385,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		571C0F020000000000000001 /* StickersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickersView.swift; sourceTree = "<group>"; };
+		571C0F030000000000000001 /* SubjectCutout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubjectCutout.swift; sourceTree = "<group>"; };
+		571C0F010000000000000001 /* StickerLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerLibrary.swift; sourceTree = "<group>"; };
 		16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardLayout.swift; sourceTree = "<group>"; };
 		39B154558F403E2E4BF49261 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		3FE26E85B690EAF83E0F0281 /* Completions.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Completions.swift; sourceTree = "<group>"; };
@@ -611,6 +619,7 @@
 				E92BF0010000000000000001 /* SwipeModel.swift */,
 				E001F0010000000000000001 /* EmojiCatalog.swift */,
 				E001F0020000000000000001 /* EmojiPanel.swift */,
+				571C0F010000000000000001 /* StickerLibrary.swift */,
 				E001F0030000000000000001 /* ClipboardHistory.swift */,
 				E001F0040000000000000001 /* ClipboardPanel.swift */,
 				C07EF0020000000000000001 /* ContextModel.bin */,
@@ -749,6 +758,8 @@
 				7B00F0040000000000000001 /* ThemeBrowserView.swift */,
 				7B00F0060000000000000001 /* KeyboardThemeIntents.swift */,
 				AACC00110022003300440008 /* ProView.swift */,
+				571C0F020000000000000001 /* StickersView.swift */,
+				571C0F030000000000000001 /* SubjectCutout.swift */,
 				DACC00110022003300440001 /* DataCreditsView.swift */,
 				DACC00110022003300440003 /* Licenses */,
 				AACC00110022003300440005 /* ProStore.swift */,
@@ -1196,6 +1207,8 @@
 				C041A0F4B7D3631475C64134 /* LanguagePackManager.swift in Sources */,
 				AACC00110022003300440006 /* ProStore.swift in Sources */,
 				AACC00110022003300440009 /* ProView.swift in Sources */,
+				571C00020000000000000001 /* StickersView.swift in Sources */,
+				571C00030000000000000001 /* SubjectCutout.swift in Sources */,
 				DACC00110022003300440002 /* DataCreditsView.swift in Sources */,
 				D7FC3F38B85BE042D36C5E88 /* MonkeyBoardApp.swift in Sources */,
 				7B0000040000000000000001 /* ThemeBrowserView.swift in Sources */,
@@ -1225,6 +1238,7 @@
 				E92B00010000000000000001 /* SwipeModel.swift in Sources */,
 				E00100010000000000000001 /* EmojiCatalog.swift in Sources */,
 				E00100020000000000000001 /* EmojiPanel.swift in Sources */,
+				571C00010000000000000001 /* StickerLibrary.swift in Sources */,
 				E00100030000000000000001 /* ClipboardHistory.swift in Sources */,
 				E00100040000000000000001 /* ClipboardPanel.swift in Sources */,
 				D1C700010000000000000001 /* DictationCleaner.swift in Sources */,
@@ -1273,6 +1287,7 @@
 				E92B00010000000000000002 /* SwipeModel.swift in Sources */,
 				E00100010000000000000002 /* EmojiCatalog.swift in Sources */,
 				E00100020000000000000002 /* EmojiPanel.swift in Sources */,
+				571C00010000000000000002 /* StickerLibrary.swift in Sources */,
 				E00100030000000000000002 /* ClipboardHistory.swift in Sources */,
 				E00100040000000000000002 /* ClipboardPanel.swift in Sources */,
 				D1C700010000000000000002 /* DictationCleaner.swift in Sources */,
@@ -1326,6 +1341,7 @@
 				E92B00010000000000000003 /* SwipeModel.swift in Sources */,
 				E00100010000000000000003 /* EmojiCatalog.swift in Sources */,
 				E00100020000000000000003 /* EmojiPanel.swift in Sources */,
+				571C00010000000000000003 /* StickerLibrary.swift in Sources */,
 				E00100030000000000000003 /* ClipboardHistory.swift in Sources */,
 				E00100040000000000000003 /* ClipboardPanel.swift in Sources */,
 				D1C700010000000000000003 /* DictationCleaner.swift in Sources */,

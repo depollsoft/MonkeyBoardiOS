@@ -80,6 +80,8 @@ The keyboard repository uses the [Actions variable](https://github.com/depollsof
 
 For identifier maintenance, [Regenerate iOS Provisioning Profiles](https://github.com/depollsoft/MonkeyBoardiOS/actions/workflows/regenerate-ios-profiles.yml) on main with **task → register** verifies the team can see MonkeySSH and registers only missing identifiers. The two existing targets need no registration step.
 
+The app shares stickers with the keyboard through the App Group `group.xyz.depollsoft.monkeykeyboard`. Both bundle IDs need the **App Groups** capability with that group assigned in [Identifiers](https://developer.apple.com/account/resources/identifiers/list), and profiles made before then lack it. The registration task doesn’t add capabilities.
+
 For cloud signing, Xcode archives without credentials, then exports using `fastlane/CloudExport.plist` (`app-store-connect`) for TestFlight or `fastlane/CloudAdHocExport.plist` (`release-testing`) for Firebase App Distribution on team `43AWMS3YJX`. Temporary Apple `.p8` and Firebase credential files exist only during export or upload with owner-only permissions and are removed even if a step fails. Local Xcode builds keep automatic signing. Revisit the non-exempt encryption setting if the app starts implementing encryption.
 
 ## Matching MonkeySSH’s shared signing setup

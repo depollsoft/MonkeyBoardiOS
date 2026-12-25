@@ -12363,6 +12363,168 @@ final class KeyboardToolsTests: XCTestCase {
 }
 
 @MainActor
+final class StickerTests: XCTestCase {
+    private var folder: URL!
+    private var library: StickerLibrary!
+
+    override func setUp() async throws {
+        folder = .temporaryDirectory.appending(path: "Stickers-\(UUID().uuidString)")
+        library = StickerLibrary(folder: folder)
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func picture(width: Int = 1600, height: Int = 800, opaque: Bool = false) throws -> CGImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = opaque
+        let size = CGSize(width: width, height: height)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.systemTeal.setFill()
+            context.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
+        }
+        return try XCTUnwrap(image.cgImage)
+    }
+
+    private func files() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path)
+    }
+
+    private func keyboard(host: MockKeyboardHost, board: UIPasteboard, width: CGFloat = 390) -> KeyboardView {
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 255), userDictionary: .shared,
+                                    stickers: library, pasteboard: { board }, pasteChangeCount: { board.changeCount },
+                                    pasteHasImageOnly: { KeyboardView.hasImageOnly(board) },
+                                    loadPreferences: { KeyboardPreferences() })
+        keyboard.host = host
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        return keyboard
+    }
+
+    private func openStickers(in keyboard: KeyboardView) throws -> (panel: EmojiPanel, grid: UICollectionView) {
+        let emoji = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(emoji.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        try tab("emoji.stickers", in: panel).sendActions(for: .touchUpInside)
+        panel.layoutIfNeeded()
+        return (panel, try XCTUnwrap(panel.subviews.compactMap { $0 as? UICollectionView }.first))
+    }
+
+    private func tab(_ identifier: String, in panel: EmojiPanel) throws -> UIButton {
+        let tabs = panel.subviews.compactMap { $0 as? UIScrollView }.first { !($0 is UICollectionView) }
+        return try XCTUnwrap(tabs?.subviews.first { $0.accessibilityIdentifier == identifier } as? UIButton)
+    }
+
+    func testLibraryKeepsNewestFirstAndSharesAcrossInstances() throws {
+        XCTAssertEqual(try library.stickers(), [])
+        let first = try library.add(picture(), name: "  Banana ")
+        let second = try library.add(picture(opaque: true), name: " ")
+        XCTAssertEqual(first.name, "Banana")
+        XCTAssertEqual(second.name, Sticker.defaultName)
+        XCTAssertEqual([first.format, second.format], [.png, .jpeg])
+        // The keyboard reads the same folder from another process.
+        let reader = StickerLibrary(folder: folder)
+        XCTAssertEqual(try reader.stickers(), [second, first])
+        try library.rename(first.id, to: "Bunch")
+        XCTAssertEqual(try reader.stickers().map(\.name), [Sticker.defaultName, "Bunch"])
+    }
+
+    func testStoredPicturesAreBoundedAndKeepTransparency() throws {
+        let sticker = try library.add(picture(), name: "Oval")
+        let image = try XCTUnwrap(library.imageData(for: sticker).flatMap(UIImage.init(data:))?.cgImage)
+        XCTAssertEqual([image.width, image.height], [1024, 512])
+        XCTAssertFalse([.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo))
+        XCTAssertEqual(library.thumbnail(for: sticker)?.cgImage?.width, StickerLibrary.thumbnailPixels)
+        let small = try library.add(picture(width: 90, height: 60), name: "Small")
+        XCTAssertEqual(library.imageData(for: small).flatMap(UIImage.init(data:))?.cgImage?.width, 90)
+        XCTAssertThrowsError(try StickerLibrary.decode(Data("not a picture".utf8)))
+    }
+
+    func testRemovingAStickerDeletesItsPictures() throws {
+        let kept = try library.add(picture(), name: "Kept")
+        let removed = try library.add(picture(), name: "Removed")
+        try library.remove(removed.id)
+        XCTAssertEqual(try library.stickers(), [kept])
+        XCTAssertFalse(try files().contains { $0.contains(removed.id.uuidString) })
+        XCTAssertNil(library.imageData(for: removed))
+        try library.removeAll()
+        XCTAssertEqual(try library.stickers(), [])
+    }
+
+    func testADamagedListIsNeverOverwritten() throws {
+        try library.add(picture(), name: "Kept")
+        let index = folder.appending(path: "stickers.json")
+        try Data("{".utf8).write(to: index)
+        let before = try files().sorted()
+        XCTAssertThrowsError(try library.add(picture(), name: "New"))
+        XCTAssertEqual(try files().sorted(), before)
+        XCTAssertEqual(try Data(contentsOf: index), Data("{".utf8))
+    }
+
+    func testTappingAStickerCopiesItAndLeavesTheMessageAlone() throws {
+        let sticker = try library.add(picture(), name: "Banana")
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.beforeCursor = "Look"
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let keyboard = keyboard(host: host, board: board)
+        let (panel, grid) = try openStickers(in: keyboard)
+        XCTAssertEqual(grid.numberOfItems(inSection: 0), 1)
+        let cell = panel.collectionView(grid, cellForItemAt: IndexPath(item: 0, section: 0))
+        XCTAssertEqual(cell.accessibilityLabel, "Banana")
+        panel.collectionView(grid, didSelectItemAt: IndexPath(item: 0, section: 0))
+        XCTAssertEqual(board.data(forPasteboardType: UTType.png.identifier), library.imageData(for: sticker))
+        XCTAssertNil(panel.superview)
+        XCTAssertEqual(host.beforeCursor, "Look")
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        let hint = try XCTUnwrap(bar.subviews.first { $0.accessibilityIdentifier == "suggestion.hint" } as? UILabel)
+        XCTAssertEqual(hint.text, "Copied. Tap text field to paste")
+    }
+
+    func testStickersNeedFullAccessInOtherApps() throws {
+        try library.add(picture(), name: "Banana")
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = false
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let (panel, grid) = try openStickers(in: keyboard(host: host, board: board))
+        XCTAssertEqual(grid.numberOfItems(inSection: 0), 0)
+        let message = try XCTUnwrap(panel.subviews.compactMap { $0 as? UILabel }.first { !$0.isHidden })
+        XCTAssertTrue(message.text?.contains("Allow Full Access") == true)
+        // Emoji keep working.
+        try tab("emoji.category.1", in: panel).sendActions(for: .touchUpInside)
+        XCTAssertGreaterThan(grid.numberOfItems(inSection: 0), 100)
+        XCTAssertTrue(message.isHidden)
+    }
+
+    func testStickersSitBesideRecentsAndTabsFillBothHalves() throws {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        for width in [390.0, 801.0] {
+            let host = MockKeyboardHost()
+            let (panel, _) = try openStickers(in: keyboard(host: host, board: board, width: width))
+            let recents = try tab("emoji.category.0", in: panel).frame
+            let stickers = try tab("emoji.stickers", in: panel).frame
+            let flags = try tab("emoji.category.9", in: panel).frame
+            XCTAssertEqual(stickers.minX, recents.maxX, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(min(recents.width, flags.width), 44)
+            let strip = try XCTUnwrap(tab("emoji.stickers", in: panel).superview as? UIScrollView)
+            XCTAssertEqual(flags.maxX, strip.contentSize.width, accuracy: 0.5)
+            guard width > 640 else { continue }
+            XCTAssertEqual(strip.contentSize.width, strip.bounds.width, accuracy: 0.5)
+            let food = try tab("emoji.category.4", in: panel).frame
+            let travel = try tab("emoji.category.5", in: panel).frame
+            XCTAssertEqual(travel.minX - food.maxX, 52, accuracy: 0.5)
+            XCTAssertEqual((food.maxX + travel.minX) / 2, strip.bounds.width / 2, accuracy: 0.5)
+        }
+    }
+}
+
+@MainActor
 final class PhraseLearningTests: XCTestCase {
     private func context(_ text: String, after: String = "") throws -> WordContext {
         try XCTUnwrap(WordContext(before: text, after: after, selected: false, shift: .off))

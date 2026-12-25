@@ -49,6 +49,10 @@ class ArchiveEntitlementsTests(unittest.TestCase):
         self.assertEqual(ext["com.apple.developer.team-identifier"], "43AWMS3YJX")
         self.assertEqual(app["keychain-access-groups"], ["43AWMS3YJX.xyz.depollsoft.monkeykeyboard"])
         self.assertEqual(ext["keychain-access-groups"], ["43AWMS3YJX.xyz.depollsoft.monkeykeyboard"])
+        # The app writes stickers here and the keyboard reads them.
+        for entitlements in (app, ext):
+            self.assertEqual(entitlements["com.apple.security.application-groups"],
+                             ["group.xyz.depollsoft.monkeykeyboard"])
 
     @unittest.skipUnless(platform.system() == "Darwin", "codesign is macOS-only")
     def test_embed_and_verify_ipa_roundtrip_and_rejects_missing_group(self) -> None:
@@ -84,6 +88,7 @@ class ArchiveEntitlementsTests(unittest.TestCase):
             broken_plist.write_bytes(plistlib.dumps({
                 "application-identifier": "43AWMS3YJX.xyz.depollsoft.monkeykeyboard.keyboard",
                 "com.apple.developer.team-identifier": "43AWMS3YJX",
+                "com.apple.security.application-groups": ["group.xyz.depollsoft.monkeykeyboard"],
             }, fmt=plistlib.FMT_XML))
             subprocess.run(
                 ["codesign", "--force", "--sign", "-", "--entitlements", str(broken_plist), str(broken_ext)],

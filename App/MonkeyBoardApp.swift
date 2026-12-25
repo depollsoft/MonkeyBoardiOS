@@ -21,6 +21,19 @@ private enum UITestSupport {
     @MainActor static let pasteboard: UIPasteboard =
         isEnabled && ProcessInfo.processInfo.arguments.contains("-uiTestPrivateClipboard") ? .withUniqueName() : .general
 
+    /// Draws a few stickers, because CI simulators have no reliable photo library.
+    @MainActor
+    private static func addStickers() {
+        for (name, symbol, color) in [("Leaf", "leaf.fill", UIColor.systemGreen), ("Paw", "pawprint.fill", .brown),
+                                      ("Star", "star.fill", .systemYellow)] {
+            let configuration = UIImage.SymbolConfiguration(pointSize: 120)
+            guard let image = UIImage(systemName: symbol, withConfiguration: configuration)?
+                .withTintColor(color, renderingMode: .alwaysOriginal) else { continue }
+            let drawn = UIGraphicsImageRenderer(size: image.size).image { _ in image.draw(at: .zero) }
+            if let picture = drawn.cgImage { _ = try? StickerLibrary().add(picture, name: name) }
+        }
+    }
+
     @MainActor
     @discardableResult
     static func resetPersistedState() -> KeyboardPreferences {
@@ -48,6 +61,8 @@ private enum UITestSupport {
         try? PhraseLearning.shared.setEnabled(false)
         try? PhraseLearning.shared.setEnabled(true)
         RecentEmoji().clear()
+        try? StickerLibrary().removeAll()
+        if ProcessInfo.processInfo.arguments.contains("-uiTestStickers") { addStickers() }
         pasteboard.items = []
         return clean
     }
@@ -127,6 +142,7 @@ private struct Playground: View {
         case setup
         case dictionary
         case themes
+        case stickers
 
         var id: Self { self }
     }
@@ -229,6 +245,8 @@ private struct Playground: View {
                 ) { _ in
                     sample.reloadPreferences()
                 }
+            case .stickers:
+                StickersView(library: StickerLibrary())
             }
         }
     }
@@ -253,6 +271,12 @@ private struct Playground: View {
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
                     .accessibilityIdentifier("openDictionary")
+                    Button("Stickers", systemImage: "face.dashed") {
+                        openStickersSheet()
+                    }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .accessibilityIdentifier("openStickers")
                     if sample.usingSystemKeyboard {
                         Button("Back") { sample.returnToPlayground() }
                             .fixedSize()
@@ -303,6 +327,12 @@ private struct Playground: View {
                         identifier: "openDictionary",
                         action: openDictionarySheet
                     )
+                    compactActionPill(
+                        title: "Stickers",
+                        systemImage: "face.dashed",
+                        identifier: "openStickers",
+                        action: openStickersSheet
+                    )
                     if sample.usingSystemKeyboard {
                         compactActionPill(
                             title: "Back",
@@ -328,9 +358,9 @@ private struct Playground: View {
                                     .labelStyle(.iconOnly)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(activeTint)
-                                    .frame(width: 44, height: 40)
-                                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                                    .contentShape(Capsule())
+                                    .frame(width: 44, height: 50)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
+                                    .contentShape(.rect(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
                         }
@@ -405,21 +435,23 @@ private struct Playground: View {
         action: @escaping () -> Void
     ) -> some View {
         let button = Button(action: action) {
-            HStack(spacing: 5) {
+            VStack(spacing: 3) {
                 Image(systemName: systemImage)
+                    .font(.body.weight(.medium))
+                    .frame(height: 22)
                     .foregroundStyle(activeTint)
                 if !dynamicTypeSize.isAccessibilitySize {
                     Text(title)
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.primary)
                 }
             }
-            .font(.subheadline.weight(.medium))
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-            .contentShape(Capsule())
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
+            .contentShape(.rect(cornerRadius: 14))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel ?? title)
@@ -457,7 +489,7 @@ private struct Playground: View {
             sample.reloadUserDictionary()
         case .themes:
             sample.reloadPreferences()
-        case .pro, .setup, nil:
+        case .pro, .setup, .stickers, nil:
             break
         }
         if let next = pendingSheet {
@@ -475,6 +507,10 @@ private struct Playground: View {
 
     private func openDictionarySheet() {
         presentSheet(.dictionary)
+    }
+
+    private func openStickersSheet() {
+        presentSheet(.stickers)
     }
 
     private func openKeyboardSettings() {
@@ -669,7 +705,7 @@ private struct SetupGuide: View {
                 } header: {
                     Text("Use MonkeyBoard in other apps")
                 } footer: {
-                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Typing and speech stay on your device.")
+                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, stickers, and syncing settings and your dictionary with this app. Typing and speech stay on your device.")
                 }
                 Section {
                     if permissionIssue == .setupRequired {
@@ -725,6 +761,7 @@ private struct SetupGuide: View {
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
                     Label("Tap the gear or hold ?123 for layout, typing and feedback settings, plus themes with Pro.", systemImage: "slider.horizontal.3")
                     Label("Tap the palette button in this app to try Light and Dark themes or import palettes from iTerm2ColorSchemes.com. Pro enables them in other apps.", systemImage: "paintpalette")
+                    Label("Tap Stickers in this app to make stickers. On the keyboard, tap the smiley and choose Stickers to copy one.", systemImage: "face.dashed")
                     Label("Tap the microphone to dictate. With Pro, hold it to give writing instructions on supported devices.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")
