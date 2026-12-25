@@ -249,12 +249,24 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var pendingSwipeEndings = [PendingSwipeEnding]()
     private struct GapStroke {
         weak var touch: UITouch?
-        var activity: TouchActivity
+        let start: TimeInterval
         var points: [CGPoint]
         var swiping: Bool
         let sequence: Int
     }
     private var activeGapStrokes = [ObjectIdentifier: GapStroke]()
+    /// A touch on the keys or the gaps between them, and the view its finger pressed. UIKit keeps
+    /// sending a touch to the first view it hit, even once a different finger is reporting through it.
+    private struct Contact {
+        weak var touch: UITouch?
+        weak var owner: UIView?
+        /// When the finger landed, even if UIKit reported it through an older touch. `order` breaks ties.
+        var start: TimeInterval
+        let order: Int
+        var activity: TouchActivity
+    }
+    private var contacts = [ObjectIdentifier: Contact]()
+    private var nextContactOrder = 0
 
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
          clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
@@ -656,8 +668,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                                        hold: placement.hold)
                     isNew = true
                 }
-                button.onTouchesBegan = { [weak self] touches, event in
-                    self?.dropLostTouches(began: touches, event: event)
+                button.onTouchesBegan = { [weak self, weak button] touches, event in
+                    self?.beginContacts(touches, on: button, event: event)
+                }
+                button.routeTouches = { [weak self, weak button] touches, phase, event, handle in
+                    guard let self, let button else { return }
+                    self.route(touches, phase, event: event, from: button, handle: handle)
                 }
                 button.onTouchStarted = nil
                 button.onStroke = nil
@@ -1917,16 +1933,82 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         trail.clear(animated: false)
     }
 
+    private func beginContacts(_ touches: Set<UITouch>, on view: UIView?, event: UIEvent?) {
+        dropLostTouches(began: touches, event: event)
+        for touch in touches {
+            contacts[ObjectIdentifier(touch)] = Contact(touch: touch, owner: view, start: touch.timestamp,
+                                                        order: nextContactOrder,
+                                                        activity: TouchActivity(touch, in: self))
+            nextContactOrder += 1
+        }
+    }
+
     /// iOS can drop a touch without ending or cancelling it. Its swipe would otherwise keep
     /// redrawing its trail and hold back later words until the key it began on was pressed again.
     private func dropLostTouches(began: Set<UITouch>, event: UIEvent?) {
-        buttons.forEach { $0.pruneLostTouches(began: began, event: event) }
+        func activity(of touch: UITouch) -> TouchActivity? { contacts[ObjectIdentifier(touch)]?.activity }
+        buttons.forEach { $0.pruneLostTouches(began: began, event: event, activity: activity) }
         let lost = activeGapStrokes.filter { _, gap in
             guard let touch = gap.touch else { return true }
-            return KeyButton.isLostTouch(touch, activity: gap.activity, swiping: gap.swiping,
+            return KeyButton.isLostTouch(touch, activity: activity(of: touch), swiping: gap.swiping,
                                          began: began, event: event)
         }
         cancelGapStrokes(lost.keys)
+        contacts = contacts.filter { _, contact in
+            contact.touch.map { !KeyButton.isStaleTouch($0, in: event) } ?? false
+        }
+    }
+
+    /// Sorts out the touches that UIKit sent to `view`, the oldest press first, so text keeps the order the
+    /// fingers landed in. When a touch turns out to be a different finger, ends the old press and presses
+    /// the key now under it. `handle` gets the touches that still belong to `view`.
+    private func route(_ touches: Set<UITouch>, _ phase: UITouch.Phase, event: UIEvent?, from view: UIView,
+                       handle: (UITouch) -> Void) {
+        func landed(_ touch: UITouch) -> (TimeInterval, Int) {
+            contacts[ObjectIdentifier(touch)].map { ($0.start, $0.order) } ?? (0, 0)
+        }
+        var waiting = touches
+        while let touch = waiting.min(by: { landed($0) < landed($1) }) {
+            let id = ObjectIdentifier(touch)
+            // One event can hold several fingers' samples when the main thread was busy. Each landing
+            // is a newer press, so touches that landed before it go first.
+            if phase != .cancelled,
+               let landing = contacts[id]?.activity.follow(touch, event: event, in: self, keyPitch: keyPitch) {
+                press(landing, of: touch, event: event)
+                continue
+            }
+            waiting.remove(touch)
+            if let contact = contacts[id], contact.owner !== view {
+                switch phase {
+                case .ended: contact.owner?.touchesEnded([touch], with: event)
+                case .cancelled: contact.owner?.touchesCancelled([touch], with: event)
+                default: contact.owner?.touchesMoved([touch], with: event)
+                }
+            } else {
+                handle(touch)
+            }
+            if phase == .ended || phase == .cancelled { contacts.removeValue(forKey: id) }
+        }
+    }
+
+    private func press(_ landing: TouchActivity.Landing, of touch: UITouch, event: UIEvent?) {
+        let id = ObjectIdentifier(touch)
+        guard let old = contacts[id] else { return }
+        (old.owner as? KeyButton)?.endLostTouch(touch, before: landing, event: event)
+        cancelGapStrokes([id])
+        contacts[id]?.owner = nil
+        // Typing the old key can switch layers, so look for the new one afterwards. Globe and
+        // toolbar buttons such as Dictate need a touch of their own.
+        let target = hitTest(landing.sample.location(in: self), with: event)
+        if let key = target as? KeyButton, !key.inToolbar, key.key != .globe {
+            key.pressLanding(landing.sample, of: touch, event: event)
+        } else if target === self {
+            beginContacts([touch], on: self, event: event)
+            beginGapStroke(touch, at: landing.sample)
+        }
+        // Follow the new finger from where it landed, so the rest of this event still counts.
+        contacts[id]?.activity = old.activity
+        contacts[id]?.start = landing.sample.timestamp
     }
 
     private func cancelGapSwipe() {
@@ -1948,20 +2030,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
-    /// Cancels a gap stroke and returns false when its touch jumped to a different contact.
-    private func gapStrokeContinues(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) -> Bool {
-        if activeGapStrokes[id]?.activity.follow(touch, event: event, in: self, keyPitch: keyPitch) == true { return true }
-        cancelGapStrokes([id])
-        return false
-    }
-
     private func traceGapSwipe(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) {
         guard var gap = activeGapStrokes[id], let start = gap.points.first else { return }
         let minSide = min(keyPitch, keyRowHeight)
         let swipeThreshold: CGFloat = isRecentSwipe
             ? max(6.5, min(8.5, minSide * 0.18))
             : max(8, min(10, minSide * 0.22))
-        for sample in touch.keyboardSamples(in: event) {
+        for sample in touch.keyboardSamples(in: event, since: gap.start) {
             let point = sample.location(in: self)
             if let last = gap.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }
             if gap.points.count >= 512 {
@@ -1990,32 +2065,36 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        dropLostTouches(began: touches, event: event)
+        beginContacts(touches, on: self, event: event)
+        for touch in touches where touch.view === self {
+            beginGapStroke(touch, at: touch)
+        }
+    }
+
+    /// `landing` is the finger's first sample, which differs from `touch` when UIKit reused that touch.
+    private func beginGapStroke(_ touch: UITouch, at landing: UITouch) {
         guard gridState.layer == .letters, preferences.swipe, gridVisible else { return }
         let gridButtons = buttons.filter { !$0.isHidden && $0.frame.minY >= 16 }
         guard let minY = gridButtons.map(\.frame.minY).min(),
               let maxY = gridButtons.map(\.frame.maxY).max() else { return }
-        for touch in touches where touch.view === self {
-            let origin = touch.location(in: self)
-            guard origin.y >= minY - 6 && origin.y <= maxY else { continue }
-            if let layout = lastLayout, layout.activeOneHanded != .off {
-                guard origin.x >= layout.contentFrame.minX - 16 && origin.x <= layout.contentFrame.maxX + 16 else { continue }
-            }
-            let id = ObjectIdentifier(touch)
-            let sequence = nextStrokeSequence
-            nextStrokeSequence += 1
-            strokeStartSequences[id] = sequence
-            activeGapStrokes[id] = GapStroke(touch: touch, activity: TouchActivity(touch, in: self),
-                                             points: [origin], swiping: false, sequence: sequence)
+        let origin = landing.location(in: self)
+        guard origin.y >= minY - 6 && origin.y <= maxY else { return }
+        if let layout = lastLayout, layout.activeOneHanded != .off {
+            guard origin.x >= layout.contentFrame.minX - 16 && origin.x <= layout.contentFrame.maxX + 16 else { return }
         }
+        let id = ObjectIdentifier(touch)
+        let sequence = nextStrokeSequence
+        nextStrokeSequence += 1
+        strokeStartSequences[id] = sequence
+        activeGapStrokes[id] = GapStroke(touch: touch, start: landing.timestamp,
+                                         points: [origin], swiping: false, sequence: sequence)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        for touch in touches {
+        route(touches, .moved, event: event, from: self) { touch in
             let id = ObjectIdentifier(touch)
             if activeGapStrokes[id] != nil {
-                guard gapStrokeContinues(touch, id: id, event: event) else { continue }
                 traceGapSwipe(touch, id: id, event: event)
             }
         }
@@ -2023,29 +2102,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        var endings = [(sequence: Int, touch: UITouch, id: ObjectIdentifier)]()
-        for touch in touches {
+        route(touches, .ended, event: event, from: self) { touch in
             let id = ObjectIdentifier(touch)
-            if let gap = activeGapStrokes[id] {
-                endings.append((gap.sequence, touch, id))
-            }
-        }
-        endings.sort { $0.sequence < $1.sequence }
-        for item in endings {
-            guard gapStrokeContinues(item.touch, id: item.id, event: event) else { continue }
-            traceGapSwipe(item.touch, id: item.id, event: event)
-            guard let gap = activeGapStrokes.removeValue(forKey: item.id) else { continue }
+            traceGapSwipe(touch, id: id, event: event)
+            guard let gap = activeGapStrokes.removeValue(forKey: id) else { return }
             if gap.swiping {
-                finishSwipe(source: item.id, points: gap.points, fallbackKey: nil, originFrame: nil)
+                finishSwipe(source: id, points: gap.points, fallbackKey: nil, originFrame: nil)
             } else {
-                strokeStartSequences.removeValue(forKey: item.id)
+                strokeStartSequences.removeValue(forKey: id)
             }
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        for touch in touches {
+        route(touches, .cancelled, event: event, from: self) { touch in
             let id = ObjectIdentifier(touch)
             strokeStartSequences.removeValue(forKey: id)
             if let gap = activeGapStrokes.removeValue(forKey: id), gap.swiping {
