@@ -4773,7 +4773,7 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "m")
     }
 
-    /// Swipes that pause, or arrive in one batch after a stall, still belong to one finger.
+    /// Swipes that pause, stall or start near a screen edge still belong to one finger.
     @MainActor
     func testPausedAndStalledSwipesStayWithOneFinger() throws {
         let host = MockKeyboardHost()
@@ -4812,6 +4812,30 @@ final class TouchDisambiguationTests: XCTestCase {
         key.touchesMoved([stalled], with: batch)
         send(stalled, .ended, to: key, at: end, time: 5.31)
         XCTAssertEqual(host.beforeCursor, "to")
+
+        // iOS holds back a touch near a screen edge, then delivers its first move or its lift in the
+        // landing's event, without the samples in between. That event may list the landing or nothing.
+        for (phase, listsLanding) in [(UITouch.Phase.moved, true), (.moved, false), (.ended, true), (.ended, false)] {
+            keyboard.startEditing()
+            host.beforeCursor = ""
+            let landing = StubTouch(view: keyboard, point: start)
+            landing.stubTimestamp = 8
+            let held = StubTouch(view: keyboard, point: start)
+            send(held, .began, to: key, at: start, time: 8)
+            held.stubPhase = phase
+            held.pointInReference = phase == .moved ? middle : end
+            held.stubTimestamp = 8.1
+            let release = TimedEvent([held], at: 8)
+            release.samples = listsLanding ? [landing] : nil
+            if phase == .moved {
+                key.touchesMoved([held], with: release)
+                slide(held, on: key, to: end, from: 8.1)
+                send(held, .ended, to: key, at: end, time: 8.16)
+            } else {
+                key.touchesEnded([held], with: release)
+            }
+            XCTAssertEqual(host.beforeCursor, "to")
+        }
     }
 
     @MainActor

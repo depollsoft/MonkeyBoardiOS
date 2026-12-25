@@ -33,6 +33,9 @@ struct TouchActivity {
     /// Records a move or lift. Returns false when a different finger made it.
     @MainActor
     mutating func follow(_ touch: UITouch, event: UIEvent?, in view: UIView?, keyPitch: CGFloat) -> Bool {
+        // Near a screen edge iOS holds a new touch back while it checks for a system gesture. It then
+        // delivers the landing event again as a move or lift, without the samples in between.
+        let skipsSamples = event.map { $0.timestamp < touch.timestamp } ?? false
         var sameFinger = true
         for sample in touch.keyboardSamples(in: event, since: time) {
             var next = TouchActivity(sample, in: view)
@@ -46,7 +49,7 @@ struct TouchActivity {
             let leapt = gap >= Self.restGap
                 ? distance >= max(40, keyPitch * 0.9)
                 : distance >= max(64, keyPitch * 1.6) && speed < next.speed / 4
-            if leapt {
+            if leapt, !skipsSamples {
                 sameFinger = false
                 next.speed = 0
             }
