@@ -4835,6 +4835,20 @@ final class TouchDisambiguationTests: XCTestCase {
         send(touch, .ended, to: owner, at: center(.text("a")), time: 1.38)
         XCTAssertEqual(host.beforeCursor, "a")
 
+        // A small slide on Space is still a tap, and a longer one moves the cursor.
+        for (distance, expected) in [(20.0, "x a"), (40.0, "xa")] {
+            (touch, owner) = strand(.space, text: "x")
+            touch.stubPhase = .moved
+            let slide = (0...10).map { step in
+                (CGPoint(x: center(.space).x + distance * Double(step) / 10, y: center(.space).y), 1.01 + 0.01 * Double(step))
+            }
+            owner.touchesMoved([touch], with: batch(touch, slide + [(center(.text("a")), 1.3)]))
+            XCTAssertEqual(host.cursorMoves.isEmpty, distance < 28)
+            host.beforeCursor = distance < 28 ? host.beforeCursor : "x"
+            send(touch, .ended, to: owner, at: center(.text("a")), time: 1.38)
+            XCTAssertEqual(host.beforeCursor, expected)
+        }
+
         // Dictate needs a touch of its own.
         let dictate = button(.voice, in: keyboard)
         XCTAssertTrue(dictate.inToolbar)
@@ -4867,6 +4881,24 @@ final class TouchDisambiguationTests: XCTestCase {
         send(touch, .moved, to: owner, at: center(.text("a")), time: 1.6)
         send(touch, .ended, to: owner, at: center(.text("a")), time: 1.68)
         XCTAssertEqual(host.beforeCursor, picked + "a")
+
+        // The finger slid to another symbol, and a stalled event holds both the slide and the next tap.
+        let toSymbol = (0...10).map { step in
+            (CGPoint(x: center(.text(".")).x - 5 * CGFloat(step), y: center(.text(".")).y), 1.4 + 0.01 * Double(step))
+        }
+        (touch, owner) = strand(.text("."))
+        owner.showPicker(rows)
+        touch.stubPhase = .moved
+        owner.touchesMoved([touch], with: batch(touch, toSymbol))
+        send(touch, .ended, to: owner, at: toSymbol.last!.0, time: 1.52)
+        let slidTo = try XCTUnwrap(host.beforeCursor)
+        XCTAssertFalse([".", "", picked].contains(slidTo))
+        (touch, owner) = strand(.text("."))
+        owner.showPicker(rows)
+        touch.stubPhase = .moved
+        owner.touchesMoved([touch], with: batch(touch, toSymbol + [(center(.text("a")), 1.7)]))
+        send(touch, .ended, to: owner, at: center(.text("a")), time: 1.78)
+        XCTAssertEqual(host.beforeCursor, slidTo + "a")
 
         // The keyboard follows each touch afresh once it has lifted.
         (touch, owner) = strand(.text("m"))

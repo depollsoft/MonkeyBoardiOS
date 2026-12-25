@@ -1060,39 +1060,38 @@ final class KeyButton: UIControl {
     /// waiting for its lift still types its key. An unfinished swipe, drag or old tap is dropped.
     func endLostTouch(_ touch: UITouch, before landing: TouchActivity.Landing, event: UIEvent?) {
         let id = ObjectIdentifier(touch)
+        let start = secondaryStrokes[id]?.start ?? primaryStart
+        // A busy main thread can deliver the old finger's last moves in the same event as the new landing.
+        for sample in touch.keyboardSamples(in: event, since: start, before: landing.sample.timestamp) {
+            if secondaryStrokes[id] != nil {
+                moveSecondaryTouch(sample, id: id, event: nil)
+            } else if touch === primaryTouch, !continueTracking(sample, with: nil) {
+                primaryTouch = nil
+            }
+        }
         let isTap: Bool
-        let start: TimeInterval
         var output: Key? = key
         var origin: CGPoint?
         if let state = secondaryStrokes[id] {
             isTap = !state.swiping && !state.dragging && !state.deferredSpaceDrag
                 && (key != .backspace || state.isRescue)
-            start = state.start
             origin = state.points.first
             cancelSecondaryTouch(id: id)
         } else if touch === primaryTouch {
             isTap = touchOrigin != nil && !swiping && !cancelled && !dragging && !deferredSpaceDrag
                 && !inToolbar && (key != .backspace || deferredBackspace)
-            start = primaryStart
             origin = touchOrigin
-        } else {
-            return
-        }
-        let silence = landing.sample.timestamp - landing.lastReport
-        // A busy main thread can deliver the old finger's swipe in the same event as the new landing.
-        let moved = touch.keyboardSamples(in: event, since: start, before: landing.sample.timestamp).contains {
-            let point = $0.location(in: superview)
-            return origin.map { hypot($0.x - point.x, $0.y - point.y) > currentSwipeThreshold() } ?? false
-        }
-        if touch === primaryTouch {
             // A lost lift lets the hold timer run out too. Only a finger that reported after that was holding.
             if landing.lastReport - start >= Double(holdMilliseconds) / 1000, punctuationPicker != nil || preview != nil {
                 output = (punctuationPicker.map(\.selectedValue) ?? preview?.text).map(Key.text)
                 origin = nil
             }
             resetTracking()
+        } else {
+            return
         }
-        if isTap, !moved, silence < TouchActivity.abandonedSwipeAge, let output { onPress?(output, origin) }
+        let silence = landing.sample.timestamp - landing.lastReport
+        if isTap, silence < TouchActivity.abandonedSwipeAge, let output { onPress?(output, origin) }
     }
 
     func pruneLostTouches(began: Set<UITouch>, event: UIEvent?,
