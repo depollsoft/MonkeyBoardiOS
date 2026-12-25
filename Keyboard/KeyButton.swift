@@ -32,6 +32,8 @@ final class KeyButton: UIControl {
     private var deferredSpaceDrag = false
     private var primaryTouch: UITouch?
     private var primaryStart: TimeInterval = 0
+    /// Where a finger landed when UIKit reports it through an older touch, which may have moved on since.
+    private var landing: UITouch?
     private var primaryTouchSequence = 0
     private var nextTouchSequence = 0
     private struct SecondaryStroke {
@@ -1047,12 +1049,20 @@ final class KeyButton: UIControl {
         return activity.isAbandoned(touch, at: event.timestamp)
     }
 
+    /// Presses this key with a finger that UIKit reports through an older touch.
+    func pressLanding(_ sample: UITouch, of touch: UITouch, event: UIEvent?) {
+        landing = sample
+        touchesBegan([touch], with: event)
+        landing = nil
+    }
+
     /// Ends a touch whose finger lifted unreported before another one landed. A tap that was only
     /// waiting for its lift still types its key. An unfinished swipe, drag or old tap is dropped.
-    func endLostTouch(_ touch: UITouch, typesTap: Bool) {
+    func endLostTouch(_ touch: UITouch, lastReport: TimeInterval, typesTap: Bool) {
         let id = ObjectIdentifier(touch)
         let isTap: Bool
-        let origin: CGPoint?
+        var output: Key? = key
+        var origin: CGPoint?
         if let state = secondaryStrokes[id] {
             isTap = !state.swiping && !state.dragging && !state.deferredSpaceDrag
                 && (key != .backspace || state.isRescue)
@@ -1062,11 +1072,16 @@ final class KeyButton: UIControl {
             isTap = touchOrigin != nil && !swiping && !cancelled && !dragging && !deferredSpaceDrag
                 && !inToolbar && (key != .backspace || deferredBackspace)
             origin = touchOrigin
+            // A lost lift lets the hold timer run out too. Only a finger that reported after that was holding.
+            if lastReport - primaryStart >= Double(holdMilliseconds) / 1000, punctuationPicker != nil || preview != nil {
+                output = (punctuationPicker.map(\.selectedValue) ?? preview?.text).map(Key.text)
+                origin = nil
+            }
             resetTracking()
         } else {
             return
         }
-        if isTap, typesTap { onPress?(key, origin) }
+        if isTap, typesTap, let output { onPress?(output, origin) }
     }
 
     func pruneLostTouches(began: Set<UITouch>, event: UIEvent?,
@@ -1243,7 +1258,8 @@ final class KeyButton: UIControl {
 
     private func beginSecondaryTouch(_ touch: UITouch) {
         guard key != .globe, key != .paste, !inToolbar else { return }
-        let location = touch.location(in: superview)
+        let first = landing ?? touch
+        let location = first.location(in: superview)
         let canSwipe: Bool
         let isRescue: Bool
         if onStroke != nil {
@@ -1267,12 +1283,12 @@ final class KeyButton: UIControl {
         }
         secondaryStrokes[id] = SecondaryStroke(
             touch: touch,
-            start: touch.timestamp,
+            start: first.timestamp,
             points: [location],
             swiping: false,
             canSwipe: canSwipe,
             isRescue: isRescue,
-            cursorAnchor: touch.location(in: self).x,
+            cursorAnchor: first.location(in: self).x,
             dragging: false,
             deferredSpaceDrag: false,
             sequence: sequence
@@ -1404,7 +1420,8 @@ final class KeyButton: UIControl {
             primaryTouchSequence = nextTouchSequence
             nextTouchSequence += 1
         }
-        primaryStart = touch.timestamp
+        let first = landing ?? touch
+        primaryStart = first.timestamp
         onTouchStarted?(ObjectIdentifier(self))
         dismissPressPopup(immediate: true)
         cancelled = false
@@ -1413,8 +1430,8 @@ final class KeyButton: UIControl {
         previewCancelledForSwipe = false
         deferredSpaceDrag = false
         stroke.removeAll()
-        let locationInSuperview = touch.location(in: superview)
-        let localLocation = touch.location(in: self)
+        let locationInSuperview = first.location(in: superview)
+        let localLocation = first.location(in: self)
         touchOrigin = locationInSuperview
         localTouchOrigin = localLocation
         pickerAnchorPoint = locationInSuperview
