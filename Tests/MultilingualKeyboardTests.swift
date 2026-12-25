@@ -299,6 +299,12 @@ final class MultilingualKeyboardTests: XCTestCase {
             .spanish: "Vive tranquilamente", .french: "Il fait du shopping", .german: "Das ist krass",
             .turkish: "Sen nerde", .italian: "Ho visto un film"
         ]
+        // Close to a common word, but with a meaning of their own.
+        let ownMeaning: [KeyboardLanguage: String] = [
+            .arabic: "ثم نضيف", .turkish: "Bu kurala tabi", .dutch: "De verassing", .polish: "Ona jest niema",
+            .romanian: "Pentru a mia", .portuguese: "A cruz que encima", .hebrew: "היה יותר משהוא",
+            .greek: "Συγνώμη", .italian: "Io dò"
+        ]
         var failures = [String]()
         for language in KeyboardLanguage.allCases {
             SwipeLexicon.setActiveLanguage(language)
@@ -310,7 +316,8 @@ final class MultilingualKeyboardTests: XCTestCase {
                 XCTAssertEqual(try correction(text), expected, "\(language) \(text)")
             }
             if let text = literal[language] { XCTAssertNil(try correction(text), "\(language) \(text)") }
-            XCTAssertGreaterThanOrEqual(language.everydayMisspellings.count, 10, "\(language)")
+            if let text = ownMeaning[language] { XCTAssertNil(try correction(text), "\(language) \(text)") }
+            XCTAssertGreaterThanOrEqual(language.everydayMisspellings.count, 9, "\(language)")
             for (typed, meant) in language.everydayMisspellings {
                 if typed != language.lowercased(typed) || language.everydayMisspellings[language.lowercased(meant)] != nil {
                     failures.append("\(language) \(typed) can't be looked up")
@@ -320,6 +327,26 @@ final class MultilingualKeyboardTests: XCTestCase {
             }
         }
         XCTAssertEqual(failures, [])
+    }
+
+    @MainActor
+    func testPhraseSuggestionKeepsTheCasingOfBothWords() throws {
+        let suite = try XCTUnwrap(UserDefaults(suiteName: "PhraseCasing.\(UUID().uuidString)"))
+        let engine = Completions(userDictionary: UserDictionary(defaults: suite, syncShared: false))
+        defer { SwipeLexicon.setActiveLanguage(.english) }
+        for (language, text, typed, phrase) in [
+            (KeyboardLanguage.italian, "Questo e VERO", "e VERO", "è VERO"), (.italian, "Questo e Vero", "e Vero", "è Vero"),
+            (.italian, "Questo e vero", "e vero", "è vero"), (.english, "I think id GO", "id GO", "I'd GO")
+        ] {
+            SwipeLexicon.setActiveLanguage(language)
+            var context = try XCTUnwrap(WordContext(before: text, after: "", selected: false, shift: .off, language: language))
+            context.phraseCorrection = try XCTUnwrap(engine.precedingFix(before: text, current: context), text)
+            let suggestions = engine.suggestions(for: context, autoCorrect: true)
+            let index = try XCTUnwrap(suggestions.autoCorrectIndex, text)
+            XCTAssertEqual(suggestions.words[index], phrase, text)
+            // The whole phrase is replaced, not just the word being typed.
+            XCTAssertEqual(context.edit(for: suggestions.words[index]).deletions, typed.count, text)
+        }
     }
 
     func testSwipeDecodingAcrossAllTwentyLanguagesContinuousAndSplit() {

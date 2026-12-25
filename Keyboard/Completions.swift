@@ -747,7 +747,8 @@ final class Completions {
 
     private func settled(_ word: String, in prior: WordContext, next: String) -> String? {
         guard prior.language == .english else { return accentSettled(byNext: next, for: word, in: prior) }
-        guard let contraction = suggestedContractions[word] ?? Self.openingPronouns[word] else { return nil }
+        guard !prior.surrounding.recentWords.contains(word),
+              let contraction = suggestedContractions[word] ?? Self.openingPronouns[word] else { return nil }
         if Self.openingContractions[word]?.contains(next) == true,
            Self.permitsDeferredContraction(word, in: prior.surrounding),
            let fixed = contractionFix(for: word, in: prior) { return fixed }

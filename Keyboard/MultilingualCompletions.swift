@@ -777,7 +777,11 @@ extension Completions {
         }
 
         // Reserve a slot for the pending Space autocorrection so user-dictionary completions never hide it.
-        if let pending, pending != raw {
+        if let phrase = context.phraseCorrection?.replacement, phrase == pending {
+            // Both words already have their casing.
+            words.append(phrase)
+            seenKeys.insert(language.lowercased(phrase))
+        } else if let pending, pending != raw {
             append(pending)
         }
         if let canonical = userDictionary.canonicalWord(for: raw, language: language), canonical != raw {

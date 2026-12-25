@@ -9291,7 +9291,8 @@ final class ContextualPredictionTests: XCTestCase {
             ("id say ", "I'd say "), ("ill bring ", "I'll bring "), ("but its my ", "But it's my "),
             ("its definately ", "It's definitely "), ("id definately ", "I'd definitely "),
             ("the id go ", "The id go "), ("my id card ", "My id card "), ("ill health ", "Ill health "),
-            ("were the ", "Were the "), ("a well known ", "A well known ")
+            ("were the ", "Were the "), ("a well known ", "A well known "),
+            ("my id card. id go ", "My id card. Id go "), ("i feel ill. ill go ", "I feel ill. Ill go ")
         ] {
             begin()
             try type(input)
@@ -14779,7 +14780,8 @@ final class MisspellingTests: XCTestCase {
         let engine = try makeEngine(words: ["definately"])
         for text in [
             "My favorite colour", "We went to the theatre", "I like to organise", "Go visit rodgers", "That was palin",
-            "She is stationary", "It's a compliment", "We hafta", "Ask Seperate", "I will definately"
+            "She is stationary", "It's a compliment", "We hafta", "Ask Seperate", "I will definately",
+            "The ram and the wether"
         ] {
             XCTAssertNil(try correction(text, engine), text)
         }
@@ -14826,7 +14828,8 @@ final class MisspellingTests: XCTestCase {
         for (typed, swiped, expected) in [
             ("id", "go", "I'd go"), ("id ", "go", "I'd go"), ("but id ", "love", "But I'd love"),
             ("ill ", "call", "I'll call"), ("were ", "going", "We're going"),
-            ("the id ", "go", "The id go"), ("shed ", "light", "Shed light")
+            ("the id ", "go", "The id go"), ("shed ", "light", "Shed light"),
+            ("my id card. id ", "go", "My id card. Id go")
         ] {
             let host = MockKeyboardHost()
             let keyboard = try makeKeyboard(host)
@@ -14851,6 +14854,17 @@ final class MisspellingTests: XCTestCase {
         keyboard.sync(cursorMoved: true)
         try swipe("go", in: keyboard)
         XCTAssertEqual(host.beforeCursor, "Id go")
+    }
+
+    func testSoundsThatShareTheirFirstLetterAreCompared() throws {
+        for (language, typed, word) in [
+            (KeyboardLanguage.german, "zihmlich", "ziemlich"), (.german, "vihl", "viel"),
+            (.italian, "sufficente", "sufficiente"), (.italian, "superfice", "superficie")
+        ] {
+            let sounds = SpellingSounds.of(language)
+            let cost = try XCTUnwrap(sounds.cost(sounds.letters(typed), sounds.letters(word), limit: 3))
+            XCTAssertEqual(cost, 0.3, accuracy: 0.001, "\(language) \(typed)")
+        }
     }
 
     func testNextWordSettlesAnAccentOrApostrophe() throws {

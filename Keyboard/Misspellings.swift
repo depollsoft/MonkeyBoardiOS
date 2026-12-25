@@ -113,23 +113,21 @@ struct SpellingSounds: Sendable {
                 let a = typed.units[i], b = word.units[j]
                 if a == b {
                     reach(i + 1, j + 1, 0)
-                    continue
-                }
-                if typed.keys[i] >= 0, typed.keys[i] == word.keys[j] {
+                } else if typed.keys[i] >= 0, typed.keys[i] == word.keys[j] {
                     reach(i + 1, j + 1, 0.2)
                 } else {
                     let different = typed.vowels[i] && word.vowels[j] ? vowelSwap
                         : alphabet.keyDistance(typed.keys[i], word.keys[j]) <= 1.45 ? 1.1 : 1.9
                     reach(i + 1, j + 1, different + (first ? 1 : 0))
                 }
-                if i + 1 < typed.count, j + 1 < word.count, a == word.units[j + 1], typed.units[i + 1] == b {
+                if a != b, i + 1 < typed.count, j + 1 < word.count, a == word.units[j + 1], typed.units[i + 1] == b {
                     // "Recieve" is a misspelling, but most other swaps are fingers out of order.
                     reach(i + 2, j + 2, typed.vowels[i] && word.vowels[j] ? 0.5 : 1)
                 }
                 for rule in rules[a] ?? [] where rule.word[0] == b
                     && typed.units.dropFirst(i).starts(with: rule.typed) && word.units.dropFirst(j).starts(with: rule.word) {
                     // "Fone" for "phone" is less common than the same swap later in a word.
-                    reach(i + rule.typed.count, j + rule.word.count, rule.cost + (first ? 0.4 : 0))
+                    reach(i + rule.typed.count, j + rule.word.count, rule.cost + (first && a != b ? 0.4 : 0))
                 }
             }
         }
@@ -469,8 +467,10 @@ extension Completions {
 
 extension KeyboardLanguage {
     /// Everyday misspellings that drop a syllable or a space, land closer to another word or come out
-    /// too uncertain for `Completions.misspelling` to judge. None of them is a word, and informal
-    /// spellings that people choose, such as Turkish "nerde", stay out.
+    /// too uncertain for `Completions.misspelling` to judge. These change without looking at the sentence,
+    /// so words with another meaning stay out, such as Turkish "tabi" (subject to) and Romanian "mia"
+    /// (thousandth). So do spellings that people choose, such as Turkish "nerde" and Greek "συγνώμη".
+    /// "Calender" and "incase" are rare English words, but Apple's keyboard always changes them too.
     var everydayMisspellings: [String: String] { Self.everydayMisspellings[self] ?? [:] }
 
     private static let everydayMisspellings: [KeyboardLanguage: [String: String]] = [
@@ -485,18 +485,17 @@ extension KeyboardLanguage {
             "incase": "in case", "jelious": "jealous", "jewelery": "jewelry", "lazer": "laser", "liscense": "license",
             "lisence": "license", "maintainance": "maintenance", "neice": "niece", "nineth": "ninth",
             "noone": "no one", "occurance": "occurrence", "occured": "occurred", "occuring": "occurring",
-            "offen": "often", "ofter": "often", "particurly": "particularly", "peice": "piece",
-            "perminant": "permanent", "persue": "pursue", "privelege": "privilege", "privledge": "privilege",
-            "probly": "probably", "publically": "publicly", "reccomend": "recommend", "recepie": "recipe",
-            "recipie": "recipe", "refered": "referred", "rember": "remember", "repitition": "repetition",
-            "restaraunt": "restaurant", "resteraunt": "restaurant", "restraunt": "restaurant",
-            "resturaunt": "restaurant", "rythem": "rhythm", "sandwhich": "sandwich", "schedual": "schedule",
-            "sence": "sense", "sory": "sorry", "speach": "speech", "specialy": "specially", "stomache": "stomach",
-            "stomack": "stomach", "stoped": "stopped", "sugest": "suggest", "suprizingly": "surprisingly",
-            "tempature": "temperature", "tounge": "tongue", "tradegy": "tragedy", "twelth": "twelfth",
-            "tyrany": "tyranny", "unfortunetly": "unfortunately", "vaccum": "vacuum", "vacume": "vacuum",
-            "vehical": "vehicle", "visable": "visible", "wellcome": "welcome", "wendsday": "Wednesday",
-            "wensday": "Wednesday", "wether": "whether", "wich": "which", "yatch": "yacht"
+            "offen": "often", "particurly": "particularly", "peice": "piece", "perminant": "permanent",
+            "persue": "pursue", "privelege": "privilege", "privledge": "privilege", "probly": "probably",
+            "publically": "publicly", "reccomend": "recommend", "recepie": "recipe", "recipie": "recipe",
+            "refered": "referred", "rember": "remember", "repitition": "repetition", "restaraunt": "restaurant",
+            "resteraunt": "restaurant", "restraunt": "restaurant", "resturaunt": "restaurant", "rythem": "rhythm",
+            "sandwhich": "sandwich", "schedual": "schedule", "sence": "sense", "sory": "sorry", "speach": "speech",
+            "specialy": "specially", "stomache": "stomach", "stomack": "stomach", "sugest": "suggest",
+            "suprizingly": "surprisingly", "tempature": "temperature", "tounge": "tongue", "tradegy": "tragedy",
+            "twelth": "twelfth", "tyrany": "tyranny", "unfortunetly": "unfortunately", "vaccum": "vacuum",
+            "vacume": "vacuum", "vehical": "vehicle", "visable": "visible", "wellcome": "welcome",
+            "wendsday": "Wednesday", "wensday": "Wednesday", "wich": "which", "yatch": "yacht"
         ],
         .spanish: [
             "aver": "a ver", "haver": "haber", "aiga": "haya", "haiga": "haya", "hiba": "iba", "hize": "hice",
@@ -512,36 +511,32 @@ extension KeyboardLanguage {
             "parceque": "parce que", "biensur": "bien sûr", "biensûr": "bien sûr", "quesque": "qu'est-ce que",
             "apeller": "appeler", "appeller": "appeler", "apelle": "appelle", "connection": "connexion",
             "defois": "des fois", "cauchemard": "cauchemar", "evidemment": "évidemment",
-            "évidement": "évidemment", "rendezvous": "rendez-vous", "aprés": "après",
-            "quelquechose": "quelque chose", "quelqun": "quelqu'un", "traffic": "trafic", "language": "langage",
-            "ocuper": "occuper", "occurence": "occurrence", "bonjours": "bonjour", "enfaite": "en fait",
-            "enfait": "en fait", "chaqun": "chacun", "conaitre": "connaître", "na": "n'a", "lai": "l'ai",
-            "ny": "n'y", "quon": "qu'on", "jen": "j'en", "tai": "t'ai", "sen": "s'en", "men": "m'en",
-            "nen": "n'en", "jy": "j'y"
+            "rendezvous": "rendez-vous", "aprés": "après", "quelquechose": "quelque chose",
+            "quelqun": "quelqu'un", "traffic": "trafic", "language": "langage", "ocuper": "occuper",
+            "occurence": "occurrence", "bonjours": "bonjour", "enfaite": "en fait", "enfait": "en fait",
+            "chaqun": "chacun", "conaitre": "connaître", "na": "n'a", "ny": "n'y", "quon": "qu'on",
+            "jen": "j'en", "tai": "t'ai", "men": "m'en", "nen": "n'en", "jy": "j'y"
         ],
         .german: [
             "garnicht": "gar nicht", "garnichts": "gar nichts", "garkein": "gar kein", "garkeine": "gar keine",
             "garkeinen": "gar keinen", "aufjedenfall": "auf jeden Fall", "aufeinmal": "auf einmal",
             "achso": "ach so", "immernoch": "immer noch", "packet": "Paket", "karierre": "Karriere",
             "kariere": "Karriere", "brilliant": "brillant", "billiard": "Billard", "zumindestens": "zumindest",
-            "lizens": "Lizenz", "bißchen": "bisschen", "endschuldige": "entschuldige", "wehrend": "während",
-            "hälst": "hältst"
+            "lizens": "Lizenz", "bißchen": "bisschen", "endschuldige": "entschuldige", "hälst": "hältst"
         ],
         .portuguese: [
             "concerteza": "com certeza", "derrepente": "de repente", "porisso": "por isso",
-            "porfavor": "por favor", "apartir": "a partir", "encima": "em cima", "menas": "menos",
-            "excessão": "exceção", "excessao": "exceção", "previlégio": "privilégio",
-            "previlegio": "privilégio", "impecilho": "empecilho", "iorgute": "iogurte",
-            "asterístico": "asterisco", "pobrema": "problema", "poblema": "problema", "enchada": "enxada",
-            "concientizar": "conscientizar", "expontâneo": "espontâneo", "frustado": "frustrado",
-            "sombrançelha": "sobrancelha"
+            "porfavor": "por favor", "apartir": "a partir", "menas": "menos", "excessão": "exceção",
+            "excessao": "exceção", "previlégio": "privilégio", "previlegio": "privilégio",
+            "impecilho": "empecilho", "iorgute": "iogurte", "asterístico": "asterisco", "pobrema": "problema",
+            "poblema": "problema", "enchada": "enxada", "concientizar": "conscientizar",
+            "expontâneo": "espontâneo", "frustado": "frustrado", "sombrançelha": "sobrancelha"
         ],
         .italian: [
             "qual'è": "qual è", "qual'e": "qual è", "daccordo": "d'accordo", "dacordo": "d'accordo",
-            "cè": "c'è", "pò": "po'", "po": "po'", "nè": "né", "dò": "do", "fà": "fa", "sà": "sa", "và": "va",
-            "sò": "so", "stò": "sto", "quì": "qui", "quà": "qua", "scenza": "scienza", "igene": "igiene",
-            "aqua": "acqua", "valige": "valigie", "metereologia": "meteorologia",
-            "metereologico": "meteorologico"
+            "cè": "c'è", "pò": "po'", "po": "po'", "nè": "né", "fà": "fa", "sà": "sa", "và": "va", "sò": "so",
+            "stò": "sto", "quì": "qui", "quà": "qua", "scenza": "scienza", "igene": "igiene", "aqua": "acqua",
+            "valige": "valigie", "metereologia": "meteorologia", "metereologico": "meteorologico"
         ],
         .russian: [
             "вообщем": "в общем", "вобщем": "в общем", "всмысле": "в смысле", "покачто": "пока что",
@@ -560,9 +555,9 @@ extension KeyboardLanguage {
         .arabic: [
             "هاذا": "هذا", "هاذه": "هذه", "ذالك": "ذلك", "لاكن": "لكن", "انشاءالله": "إن شاء الله",
             "إنشاءالله": "إن شاء الله", "انشالله": "إن شاء الله", "اللة": "الله", "شكرآ": "شكرا",
-            "ضروف": "ظروف", "نضيف": "نظيف", "نضام": "نظام", "انتضار": "انتظار", "الانتضار": "الانتظار",
-            "أنتضر": "أنتظر", "لحضة": "لحظة", "موضف": "موظف", "بالظبط": "بالضبط", "الظابط": "الضابط",
-            "أيظا": "أيضا", "ايظا": "أيضا", "فى": "في", "شئ": "شيء", "اللذي": "الذي", "اللتي": "التي"
+            "ضروف": "ظروف", "نضام": "نظام", "انتضار": "انتظار", "الانتضار": "الانتظار", "أنتضر": "أنتظر",
+            "لحضة": "لحظة", "موضف": "موظف", "بالظبط": "بالضبط", "الظابط": "الضابط", "أيظا": "أيضا",
+            "ايظا": "أيضا", "شئ": "شيء", "اللذي": "الذي", "اللتي": "التي"
         ],
         .turkish: [
             "yanlız": "yalnız", "yalnış": "yanlış", "herşey": "her şey", "herşeyi": "her şeyi",
@@ -572,9 +567,9 @@ extension KeyboardLanguage {
             "herzaman": "her zaman", "hoşgeldin": "hoş geldin", "hoşgeldiniz": "hoş geldiniz",
             "hoşbulduk": "hoş bulduk", "hoşçakal": "hoşça kal", "hiçkimse": "hiç kimse", "pekçok": "pek çok",
             "arasıra": "ara sıra", "yada": "ya da", "tabiki": "tabii ki", "tabiiki": "tabii ki",
-            "tabi": "tabii", "orjinal": "orijinal", "şöför": "şoför", "klavuz": "kılavuz", "traş": "tıraş",
-            "ünvan": "unvan", "asvalt": "asfalt", "laboratuar": "laboratuvar", "taktir": "takdir",
-            "müsade": "müsaade", "müracat": "müracaat", "kiprit": "kibrit"
+            "orjinal": "orijinal", "şöför": "şoför", "klavuz": "kılavuz", "traş": "tıraş", "ünvan": "unvan",
+            "asvalt": "asfalt", "laboratuar": "laboratuvar", "taktir": "takdir", "müsade": "müsaade",
+            "müracat": "müracaat", "kiprit": "kibrit"
         ],
         .indonesian: [
             "dimana": "di mana", "disini": "di sini", "disana": "di sana", "disitu": "di situ",
@@ -593,22 +588,21 @@ extension KeyboardLanguage {
             "ngiên": "nghiên", "ngiệp": "nghiệp", "giử": "giữ", "xắp": "sắp", "tuỵêt": "tuyệt"
         ],
         .dutch: [
-            "zowiezo": "sowieso", "zoiezo": "sowieso", "zoizo": "sowieso", "enigste": "enige",
-            "onmiddelijk": "onmiddellijk", "eigelijk": "eigenlijk", "natuurlik": "natuurlijk",
-            "kompleet": "compleet", "kontakt": "contact", "lokatie": "locatie", "mischien": "misschien",
-            "meschien": "misschien", "missien": "misschien", "moelijk": "moeilijk", "paralel": "parallel",
-            "verassing": "verrassing", "faliet": "failliet", "ofzo": "of zo"
+            "zowiezo": "sowieso", "zoiezo": "sowieso", "zoizo": "sowieso", "onmiddelijk": "onmiddellijk",
+            "eigelijk": "eigenlijk", "natuurlik": "natuurlijk", "kompleet": "compleet", "kontakt": "contact",
+            "lokatie": "locatie", "mischien": "misschien", "meschien": "misschien", "missien": "misschien",
+            "moelijk": "moeilijk", "paralel": "parallel", "faliet": "failliet", "ofzo": "of zo"
         ],
         .polish: [
             "napewno": "na pewno", "wogóle": "w ogóle", "wogule": "w ogóle", "narazie": "na razie",
-            "poprostu": "po prostu", "niewiem": "nie wiem", "niemam": "nie mam", "niema": "nie ma",
-            "niemoge": "nie mogę", "niemogę": "nie mogę", "niebyło": "nie było", "niemożna": "nie można",
-            "dowidzenia": "do widzenia", "wziąść": "wziąć", "poszłem": "poszedłem", "przyszłem": "przyszedłem",
-            "weszłem": "wszedłem", "włanczać": "włączać", "wyłanczać": "wyłączać", "włancz": "włącz",
-            "rozumię": "rozumiem", "umię": "umiem", "muj": "mój", "tesz": "też", "jusz": "już", "jóż": "już",
-            "mugł": "mógł", "durzo": "dużo", "rzeby": "żeby", "spowrotem": "z powrotem",
-            "zpowrotem": "z powrotem", "zpowodu": "z powodu", "bende": "będę", "bendę": "będę", "krul": "król",
-            "hcę": "chcę", "wkońcu": "w końcu"
+            "poprostu": "po prostu", "niewiem": "nie wiem", "niemam": "nie mam", "niemoge": "nie mogę",
+            "niemogę": "nie mogę", "niebyło": "nie było", "niemożna": "nie można", "dowidzenia": "do widzenia",
+            "wziąść": "wziąć", "poszłem": "poszedłem", "przyszłem": "przyszedłem", "weszłem": "wszedłem",
+            "włanczać": "włączać", "wyłanczać": "wyłączać", "włancz": "włącz", "rozumię": "rozumiem",
+            "umię": "umiem", "muj": "mój", "tesz": "też", "jusz": "już", "jóż": "już", "mugł": "mógł",
+            "durzo": "dużo", "rzeby": "żeby", "spowrotem": "z powrotem", "zpowrotem": "z powrotem",
+            "zpowodu": "z powodu", "bende": "będę", "bendę": "będę", "krul": "król", "hcę": "chcę",
+            "wkońcu": "w końcu"
         ],
         .persian: [
             "حظرت": "حضرت", "لزت": "لذت", "بلاخره": "بالاخره", "خاهش": "خواهش", "خاب": "خواب", "صهبت": "صحبت",
@@ -622,37 +616,33 @@ extension KeyboardLanguage {
             "знаеш": "знаєш", "маеш": "маєш", "щос": "щось"
         ],
         .swedish: [
-            "iallafall": "i alla fall", "tillexempel": "till exempel", "tillslut": "till slut",
-            "försent": "för sent", "apsolut": "absolut", "resturang": "restaurang", "resturant": "restaurang",
-            "abbonemang": "abonnemang", "shema": "schema", "helsa": "hälsa", "kolega": "kollega",
-            "parantes": "parentes"
+            "tillexempel": "till exempel", "tillslut": "till slut", "apsolut": "absolut",
+            "resturang": "restaurang", "resturant": "restaurang", "abbonemang": "abonnemang", "helsa": "hälsa",
+            "kolega": "kollega", "parantes": "parentes"
         ],
         .hebrew: [
             "תודא": "תודה", "טודה": "תודה", "אחשיו": "עכשיו", "היתי": "הייתי", "כושב": "חושב",
-            "מישהוא": "מישהו", "משהוא": "משהו", "הולח": "הולך", "צריכ": "צריך", "תוב": "טוב", "רוצא": "רוצה",
-            "מעוד": "מאוד"
+            "מישהוא": "מישהו", "הולח": "הולך", "צריכ": "צריך", "תוב": "טוב", "רוצא": "רוצה"
         ],
         .greek: [
             "είμε": "είμαι", "είσε": "είσαι", "έχο": "έχω", "έχης": "έχεις", "κάνο": "κάνω", "θέλο": "θέλω",
-            "ξέρο": "ξέρω", "πάο": "πάω", "συγνώμη": "συγγνώμη", "σιγνώμη": "συγγνώμη", "συγνόμη": "συγγνώμη",
-            "καληνύκτα": "καληνύχτα", "μαζύ": "μαζί", "μαζή": "μαζί", "πολί": "πολύ", "πολή": "πολύ",
-            "κε": "και", "αλλοιώς": "αλλιώς", "όπος": "όπως", "ερότηση": "ερώτηση", "μύνημα": "μήνυμα",
-            "λυπόν": "λοιπόν"
+            "ξέρο": "ξέρω", "πάο": "πάω", "σιγνώμη": "συγγνώμη", "συγνόμη": "συγγνώμη", "μαζύ": "μαζί",
+            "μαζή": "μαζί", "πολί": "πολύ", "πολή": "πολύ", "κε": "και", "αλλοιώς": "αλλιώς", "όπος": "όπως",
+            "ερότηση": "ερώτηση", "μύνημα": "μήνυμα", "λυπόν": "λοιπόν"
         ],
         .czech: [
-            "výjmka": "výjimka", "ssebou": "s sebou", "nashledanou": "na shledanou",
-            "naschledanou": "na shledanou", "nazhledanou": "na shledanou", "odemně": "ode mě",
-            "semnou": "se mnou", "smnou": "se mnou", "vyděl": "viděl", "stejňe": "stejně", "skoušet": "zkoušet",
-            "zpolečně": "společně", "zapoměl": "zapomněl", "mišlenka": "myšlenka", "byjsem": "byl jsem"
+            "výjmka": "výjimka", "ssebou": "s sebou", "naschledanou": "na shledanou",
+            "nazhledanou": "na shledanou", "odemně": "ode mě", "semnou": "se mnou", "smnou": "se mnou",
+            "stejňe": "stejně", "skoušet": "zkoušet", "zpolečně": "společně", "zapoměl": "zapomněl",
+            "mišlenka": "myšlenka", "byjsem": "byl jsem"
         ],
         .romanian: [
-            "sînt": "sunt", "sint": "sunt", "vroiam": "voiam", "vroiai": "voiai", "vroia": "voia",
-            "decît": "decât", "dealungul": "de-a lungul", "deasemenea": "de asemenea", "deobicei": "de obicei",
-            "deacord": "de acord", "dinou": "din nou", "intradevar": "într-adevăr", "intradevăr": "într-adevăr",
-            "întradevăr": "într-adevăr", "nam": "n-am", "nare": "n-are", "nai": "n-ai", "miai": "mi-ai",
-            "miam": "mi-am", "mia": "mi-a", "iam": "i-am", "tiam": "ți-am", "dintro": "dintr-o",
-            "dintrun": "dintr-un", "întrun": "într-un", "intrun": "într-un", "întro": "într-o",
-            "printrun": "printr-un", "printro": "printr-o", "insfarsit": "în sfârșit",
+            "sint": "sunt", "vroiam": "voiam", "vroiai": "voiai", "vroia": "voia", "dealungul": "de-a lungul",
+            "deasemenea": "de asemenea", "deobicei": "de obicei", "deacord": "de acord", "dinou": "din nou",
+            "intradevar": "într-adevăr", "intradevăr": "într-adevăr", "întradevăr": "într-adevăr",
+            "nam": "n-am", "miai": "mi-ai", "miam": "mi-am", "iam": "i-am", "tiam": "ți-am",
+            "dintro": "dintr-o", "dintrun": "dintr-un", "întrun": "într-un", "intrun": "într-un",
+            "întro": "într-o", "printrun": "printr-un", "printro": "printr-o", "insfarsit": "în sfârșit",
             "însfârșit": "în sfârșit", "servici": "serviciu", "repercursiune": "repercusiune"
         ]
     ]

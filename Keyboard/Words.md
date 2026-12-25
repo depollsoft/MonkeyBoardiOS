@@ -37,7 +37,7 @@ A slip lands on a neighboring key. A misspelling doesn't: “seperately” and �
 
 Candidates come from the system dictionary and the bundled vocabulary. The cost of the spelling is added to the sentence score, and longer words may differ more. The best word has to lead the next one. If a slip explains the same letters, the misspelling needs a clear lead over it, and taps near another key settle the question. English skips words the British dictionary accepts, and names such as “rodgers”. In languages where iOS has no spelling dictionary, the keyboard can't tell a rare word from a mistake and asks for a closer match.
 
-A list of everyday misspellings for each language covers the ones that drop a syllable or a space or sit closer to another word, such as “noone”, “garnicht” and “peice”. Informal spellings that people choose stay out of it. Saved words, words already used nearby and names capitalized in the middle of a sentence keep their spelling.
+A list of everyday misspellings for each language covers the ones that drop a syllable or a space or sit closer to another word, such as “noone”, “garnicht” and “peice”. Words with a meaning of their own, such as Turkish “tabi”, stay out of it, and so do informal spellings that people choose. Saved words, words already used nearby and names capitalized in the middle of a sentence keep their spelling.
 
 The next word can also settle the previous one. In English, “id go” becomes “I'd go” and “the id card” stays. In other languages the keyboard scores the last word and the next one together, with and without the accent, and makes the change when it is at least 12 times as likely. One-letter words such as Italian “e” and “è” aren't in the language models, so they use votes from the neighboring words, learned from the Tatoeba training sentences. Only words typed without interruption can change, and Delete restores the original.
 
@@ -48,15 +48,15 @@ We tested on lists of real mistakes: Wikipedia's lists of common misspellings, W
 | Set | Misspellings | Corrected before | Corrected now | Wrong before | Wrong now |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | English, Wikipedia (held out) | 965 | 567 (58.8%) | 771 (79.9%) | 49 | 45 |
-| English, Wikipedia (tuning) | 950 | 562 (59.2%) | 772 (81.3%) | 49 | 49 |
-| English, Norvig | 618 | 306 (49.5%) | 465 (75.2%) | 36 | 38 |
+| English, Wikipedia (tuning) | 950 | 562 (59.2%) | 771 (81.2%) | 49 | 49 |
+| English, Norvig | 618 | 306 (49.5%) | 463 (74.9%) | 36 | 38 |
 | English, Aspell | 447 | 132 (29.5%) | 222 (49.7%) | 52 | 59 |
-| English, codespell | 2,000 | 1,193 (59.7%) | 1,515 (75.8%) | 67 | 74 |
-| 18 other languages (held out) | 4,981 | 3,075 (61.7%) | 3,474 (69.7%) | 606 | 547 |
+| English, codespell | 2,000 | 1,193 (59.7%) | 1,516 (75.8%) | 67 | 74 |
+| 18 other languages (held out) | 4,981 | 3,075 (61.7%) | 3,478 (69.8%) | 606 | 547 |
 
-The largest held-out gains outside English were Italian (62% to 74%), Dutch (47% to 64%) and French (63% to 76%). Some languages have few test cases: 10 or fewer for Greek, Polish, Romanian and Vietnamese, and none for Hebrew.
+The largest held-out gains outside English were Italian (62% to 74%), Dutch (47% to 64%) and French (63% to 77%). Some languages have few test cases: 10 or fewer for Greek, Polish, Romanian and Vietnamese, and none for Hebrew.
 
-The cost is a few more changes to text that was already right. Over 113,608 words of ordinary sentences in the 19 other languages, the keyboard changed 1,547 before and 1,568 now. Four in five of those are in the nine languages where the simulator has no spelling dictionary: Arabic, Czech, Greek, Hebrew, Indonesian, Persian, Polish, Romanian and Ukrainian. In 8,293 uncommon words from English chats, changes rose from 911 to 1,049. Most of the new ones fix real misspellings, but some respell a name typed in lowercase. Single slips in the 19 languages stayed level (12,300 to 12,293 of 13,095 on the held-out split).
+The cost is a few more changes to text that was already right. Over 113,608 words of ordinary sentences in the 19 other languages, the keyboard changed 1,547 before and 1,564 now. Four in five of those are in the nine languages where the simulator has no spelling dictionary: Arabic, Czech, Greek, Hebrew, Indonesian, Persian, Polish, Romanian and Ukrainian. In 8,293 uncommon words from English chats, changes rose from 911 to 1,049. Most of the new ones fix real misspellings, but some respell a name typed in lowercase. Single slips in the 19 languages stayed level (12,300 to 12,294 of 13,095 on the held-out split).
 
 With every accent left out of the held-out sentences, the next word restored 1,153 more accents and apostrophes, mostly in Vietnamese, French, Italian, Spanish and Portuguese. It wrongly changed 28 of 15,405 words that had none.
 
