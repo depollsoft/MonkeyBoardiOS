@@ -17,13 +17,16 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         ("Stickers", "face.dashed")
     ]
     private static let stickerCategory = categories.count - 1
-    /// Stickers sit beside Recents, where a phone shows them without scrolling.
-    private static let tabOrder = [0, stickerCategory] + Array(1..<stickerCategory)
 
     private let preferences: KeyboardPreferences
     private let recent = RecentEmoji()
     private let catalog: EmojiCatalog
     private let library: StickerLibrary?
+    private var hasProAccess: Bool
+    /// Stickers sit beside Recents, where a phone shows them without scrolling.
+    private var tabOrder: [Int] {
+        [0] + (hasProAccess ? [Self.stickerCategory] : []) + Array(1..<Self.stickerCategory)
+    }
     private let back = UIButton(type: .system)
     private let search = UIButton(type: .system)
     private let clear = UIButton(type: .system)
@@ -49,9 +52,10 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
     private var appearance: KeyboardAppearance = .defaultAdaptive
 
     /// Pass no library when the keyboard lacks the Full Access that copying a sticker needs.
-    init(preferences: KeyboardPreferences, stickers library: StickerLibrary? = nil) {
+    init(preferences: KeyboardPreferences, stickers library: StickerLibrary? = nil, hasProAccess: Bool = true) {
         self.preferences = preferences
         self.library = library
+        self.hasProAccess = hasProAccess
         self.catalog = EmojiCatalog.shared(for: preferences.activeLanguage)
         super.init(frame: .zero)
         back.setTitle("ABC", for: .normal)
@@ -110,8 +114,8 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
                                               animated: !UIAccessibility.isReduceMotionEnabled)
             }, for: .touchUpInside)
             categories.append(button)
+            tabs.addSubview(button)
         }
-        Self.tabOrder.forEach { tabs.addSubview(categories[$0]) }
         grid.backgroundColor = .clear
         grid.contentInsetAdjustmentBehavior = .never
         grid.delaysContentTouches = false
@@ -159,6 +163,13 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         let savedOffset = grid.contentOffset
         refresh()
         grid.contentOffset = savedOffset
+    }
+
+    func updateProAccess(_ enabled: Bool) {
+        guard hasProAccess != enabled else { return }
+        hasProAccess = enabled
+        if !enabled, category == Self.stickerCategory { category = 1 }
+        refresh()
     }
 
     func press(_ key: Key) {
@@ -222,6 +233,7 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
         search.isUserInteractionEnabled = !searching && !choosing
         search.accessibilityTraits = search.isUserInteractionEnabled ? .button : .staticText
         tabs.isHidden = hasQuery || choosing
+        categories[Self.stickerCategory].isHidden = !hasProAccess
         for (index, button) in categories.enumerated() where !tabs.isHidden {
             let active = index == category
             button.tintColor = active ? accent : (palette?.toolbarIcon ?? .secondaryLabel)
@@ -328,10 +340,10 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     /// A split keyboard fills both halves, although they hold different numbers of tabs.
     private func layoutTabs(width: CGFloat, split: Bool, gap: CGFloat) {
-        let count = Self.tabOrder.count
+        let count = tabOrder.count
         let left = split ? (count + 1) / 2 : count
         let side = split ? (width - gap) / 2 : width
-        for (position, index) in Self.tabOrder.enumerated() {
+        for (position, index) in tabOrder.enumerated() {
             let onRight = position >= left
             let step = max(44, side / CGFloat(onRight ? count - left : left))
             let x = onRight ? side + gap + CGFloat(position - left) * step : CGFloat(position) * step

@@ -504,6 +504,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else if panel is DictationPanel || panel is ClipboardPanel || panel is KeyboardSettings {
             dismissPanel()
         }
+        (panel as? EmojiPanel)?.updateProAccess(hasProAccess)
         if !hasProAccess {
             // A cancelled rewrite leaves the previous draft in the field.
             // Keep its Undo record, but discard the paid follow-up actions.
@@ -3012,9 +3013,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func showEmoji() {
+        host?.refreshProAccess()
         dismissPanel()
         toolDocumentID = host?.documentIdentifier
-        let view = EmojiPanel(preferences: preferences, stickers: allowsPaste ? stickers : nil)
+        let view = EmojiPanel(preferences: preferences, stickers: allowsPaste ? stickers : nil,
+                              hasProAccess: hasProAccess)
         view.onFeedback = { [weak self] in self?.keyFeedback() }
         view.onSearchModeChange = { [weak self, weak view] in
             guard let self, let view, self.panel === view else { return }
@@ -3035,7 +3038,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// iOS lets a keyboard insert only text, so the person pastes the picture.
     private func copySticker(_ sticker: Sticker) {
-        guard allowsPaste else { return }
+        guard allowsPaste, hasProAccess else { return }
         closeTool(returningTo: self.emojiButton)
         guard let data = stickers.imageData(for: sticker) else {
             showPasteHint("Couldn’t open that sticker", announcement: "Couldn’t open that sticker.")

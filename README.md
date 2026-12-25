@@ -18,11 +18,11 @@ A native iOS keyboard for two-thumb typing on iPhone Duo, with full support for 
 
 ## MonkeyBoard Pro
 
-The practice keyboard includes every tool for free. In other apps, typing, swipe, split and one-handed layouts, correction, the dictionary, phrase learning, emoji, Paste and raw dictation remain free. Pro adds Clean and spoken edits, Prompt and Rewrite on supported devices, opt-in clipboard history and color themes (20 built-in palettes plus imports from [iTerm2-Color-Schemes](https://iterm2colorschemes.com)). These features need Allow Full Access in the installed keyboard. Prompt and Rewrite also require Apple Intelligence on iOS 26 or later.
+The practice keyboard includes every tool for free. In other apps, typing, swipe, split and one-handed layouts, correction, the dictionary, phrase learning, emoji, Paste and raw dictation remain free. Pro adds Clean and spoken edits, Prompt and Rewrite on supported devices, opt-in clipboard history, color themes (20 built-in palettes plus imports from [iTerm2-Color-Schemes](https://iterm2colorschemes.com)) and your own [stickers](#stickers). These features need Allow Full Access in the installed keyboard. Prompt and Rewrite also require Apple Intelligence on iOS 26 or later.
 
 Tap **Pro** next to **Set Up** at the top of the app, or choose **Set Up → MonkeyBoard Pro**. Choose a monthly or annual subscription, or buy lifetime access once. Apple shows local prices. Eligible customers can start with seven days free on annual. Subscriptions renew automatically unless canceled. To change plans, use **Manage Subscription**. To recover a purchase with the same Apple Account, tap **Restore Purchases**.
 
-The app requests a background check at renewal. If iOS defers it, reopen MonkeyBoard to update access, then switch back to the keyboard. If Pro expires, previously enabled clipboard history pauses (its switch remains available to erase saved clips) and the installed keyboard returns to the System palette while keeping your saved theme choices.
+The app requests a background check at renewal. If iOS defers it, reopen MonkeyBoard to update access, then switch back to the keyboard. If Pro expires, previously enabled clipboard history pauses (its switch remains available to erase saved clips) and the installed keyboard returns to the System palette while keeping your saved theme choices. The Stickers tab disappears from the installed keyboard, and your stickers stay in the app.
 
 [Privacy policy](PRIVACY.md) · [Terms of use](https://www.apple.com/legal/internet-services/itunes/dev/stdeula/)
 
@@ -142,7 +142,7 @@ The clock shows the last 30 emoji you chose on this device. Tap the trash can in
 2. In any app, tap the smiley on the keyboard and choose the **Stickers** tab beside Recents. Tap a sticker to copy it.
 3. Tap the text field and choose **Paste**. iOS lets keyboards insert only text, so pasting is up to you. It works where the app accepts pictures.
 
-The installed keyboard needs **Allow Full Access** for stickers. Tap a sticker in the app to rename or delete it.
+You can make stickers and try them on the practice keyboard for free. The installed keyboard needs MonkeyBoard Pro and **Allow Full Access**. Tap a sticker in the app to rename or delete it.
 
 **Create Image** appears on devices with Apple Intelligence. Apple’s sheet creates the picture, on iOS 27 and later in Private Cloud Compute. MonkeyBoard leaves out the ChatGPT styles. Background removal runs on the device.
 

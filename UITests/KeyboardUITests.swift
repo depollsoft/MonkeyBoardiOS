@@ -764,6 +764,14 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let item = app.buttons["stickers.item.Paw"]
         XCTAssertTrue(waitFor(item))
         capturePanel("sticker-library")
+        // Without Pro, the screen says what a purchase adds.
+        let pro = app.buttons["stickers.openPro"]
+        XCTAssertTrue(waitFor(pro, timeout: 6))
+        pro.tap()
+        XCTAssertTrue(waitFor(app.buttons["pro.done"], timeout: 6))
+        capturePanel("sticker-pro")
+        app.buttons["pro.done"].tap()
+        XCTAssertTrue(waitFor(item))
         item.tap()
         XCTAssertTrue(waitFor(app.buttons["sticker.delete"]))
         app.buttons["sticker.delete"].tap()

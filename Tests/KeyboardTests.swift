@@ -12861,6 +12861,48 @@ final class StickerTests: XCTestCase {
         XCTAssertEqual(hint.text, "Copied. Tap text field to paste")
     }
 
+    func testStickersNeedProInOtherApps() throws {
+        try library.add(picture(), name: "Banana")
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasProAccess = false
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let keyboard = keyboard(host: host, board: board)
+        var refreshes = 0
+        host.onRefreshProAccess = { refreshes += 1 }
+        let emoji = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(emoji.accessibilityActivate())
+        XCTAssertEqual(refreshes, 1)
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        panel.layoutIfNeeded()
+        let stickers = try tab("emoji.stickers", in: panel)
+        let recents = try tab("emoji.category.0", in: panel)
+        let smileys = try tab("emoji.category.1", in: panel)
+        XCTAssertTrue(stickers.isHidden)
+        XCTAssertEqual(smileys.frame.minX, recents.frame.maxX, accuracy: 0.5)
+
+        // Buying Pro adds the tab without closing the picker.
+        host.hasProAccess = true
+        keyboard.proAccessDidChange()
+        panel.layoutIfNeeded()
+        XCTAssertNotNil(panel.superview)
+        XCTAssertFalse(stickers.isHidden)
+        XCTAssertEqual(stickers.frame.minX, recents.frame.maxX, accuracy: 0.5)
+        XCTAssertEqual(smileys.frame.minX, stickers.frame.maxX, accuracy: 0.5)
+        stickers.sendActions(for: .touchUpInside)
+        let grid = try XCTUnwrap(panel.subviews.compactMap { $0 as? UICollectionView }.first)
+        XCTAssertEqual(grid.numberOfItems(inSection: 0), 1)
+
+        // Nothing is copied if Pro has ended by the time of the tap, and the picker goes back to emoji.
+        host.hasProAccess = false
+        panel.collectionView(grid, didSelectItemAt: IndexPath(item: 0, section: 0))
+        XCTAssertNil(board.data(forPasteboardType: UTType.png.identifier))
+        keyboard.proAccessDidChange()
+        XCTAssertTrue(stickers.isHidden)
+        XCTAssertGreaterThan(grid.numberOfItems(inSection: 0), 100)
+    }
+
     func testStickersNeedFullAccessInOtherApps() throws {
         try library.add(picture(), name: "Banana")
         let host = MockKeyboardHost()

@@ -153,7 +153,10 @@ struct ThemeBrowserView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     livePreviewBanner
                     if proStore.checkedAccess && proStore.access == nil {
-                        proNoticeBanner
+                        ProNotice(
+                            text: "Try themes free in the practice editor. Pro and Allow Full Access enable them in other apps.",
+                            screen: "themes"
+                        ) { showPro = true }
                     }
                     if let activeOverride {
                         activeOverrideBanner(activeOverride)
@@ -329,41 +332,6 @@ struct ThemeBrowserView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("themes.livePreview")
-    }
-
-    private var proNoticeBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "sparkles")
-                .font(.title3)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("MonkeyBoard Pro")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text("Try themes free in the practice editor. Pro and Allow Full Access enable them in other apps.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            Button("Pro") {
-                showPro = true
-            }
-            .font(.subheadline.bold())
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .accessibilityLabel("MonkeyBoard Pro")
-            .accessibilityIdentifier("themes.openPro")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.75)
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("themes.proBanner")
     }
 
     private var slotAndStyleControls: some View {

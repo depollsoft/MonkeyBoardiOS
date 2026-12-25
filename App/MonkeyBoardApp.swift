@@ -705,7 +705,7 @@ private struct SetupGuide: View {
                 } header: {
                     Text("Use MonkeyBoard in other apps")
                 } footer: {
-                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, stickers, and syncing settings and your dictionary with this app. Typing and speech stay on your device.")
+                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Typing and speech stay on your device.")
                 }
                 Section {
                     if permissionIssue == .setupRequired {
@@ -761,7 +761,7 @@ private struct SetupGuide: View {
                     Label("Hold a letter until its symbol appears, then lift. Slide away to cancel.", systemImage: "hand.tap")
                     Label("Tap the gear or hold ?123 for layout, typing and feedback settings, plus themes with Pro.", systemImage: "slider.horizontal.3")
                     Label("Tap the palette button in this app to try Light and Dark themes or import palettes from iTerm2ColorSchemes.com. Pro enables them in other apps.", systemImage: "paintpalette")
-                    Label("Tap Stickers in this app to make stickers. On the keyboard, tap the smiley and choose Stickers to copy one.", systemImage: "face.dashed")
+                    Label("Tap Stickers in this app to make stickers. On the keyboard, tap the smiley and choose Stickers to copy one. Pro adds them in other apps.", systemImage: "face.dashed")
                     Label("Tap the microphone to dictate. With Pro, hold it to give writing instructions on supported devices.", systemImage: "mic")
                     Label("Hold comma for / or hold period for a punctuation picker.", systemImage: "ellipsis")
                     Label("Slide along either space bar to move the cursor.", systemImage: "arrow.left.and.right")

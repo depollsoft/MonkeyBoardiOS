@@ -13,9 +13,13 @@ struct StickersView: View {
     }
 
     let library: StickerLibrary
+    @Environment(ProStore.self) private var proStore
     @Environment(\.dismiss) private var dismiss
     @State private var stickers = [Sticker]()
     @State private var photo: PhotosPickerItem?
+    /// A photo in iCloud can take a while, so whatever is chosen next replaces it.
+    @State private var opening: Task<Void, Never>?
+    @State private var showPro = false
     @State private var draft: Draft?
     @State private var editing: Sticker?
     @State private var choosingPhoto = false
@@ -25,6 +29,15 @@ struct StickersView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if proStore.checkedAccess && proStore.access == nil {
+                        ProNotice(
+                            text: "Try stickers free in the practice editor. Pro and Allow Full Access add them to the keyboard in other apps.",
+                            screen: "stickers"
+                        ) {
+                            opening?.cancel()
+                            showPro = true
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 10) { sources }
@@ -60,7 +73,8 @@ struct StickersView: View {
             .onChange(of: photo) { _, item in
                 guard let item else { return }
                 photo = nil
-                Task { await open(item) }
+                opening?.cancel()
+                opening = Task { await open(item) }
             }
             .sheet(item: $draft, onDismiss: reload) { draft in
                 StickerEditor(image: draft.image, name: draft.name, cutsOut: draft.cutsOut) { image, name in
@@ -70,6 +84,7 @@ struct StickersView: View {
             .sheet(item: $editing, onDismiss: reload) { sticker in
                 StickerDetail(sticker: sticker, library: library)
             }
+            .sheet(isPresented: $showPro) { ProView() }
             .alert("Couldn’t open that picture", isPresented: .constant(problem != nil), presenting: problem) { _ in
                 Button("OK") { problem = nil }
             } message: { Text($0) }
@@ -81,7 +96,7 @@ struct StickersView: View {
         SourceButton(title: "Choose Photo", systemImage: "photo") { choosingPhoto = true }
             .accessibilityIdentifier("stickers.choosePhoto")
         if #available(iOS 18.1, *) {
-            ImagePlaygroundButton { data, name in
+            ImagePlaygroundButton { opening?.cancel() } onCreate: { data, name in
                 do {
                     draft = Draft(image: try StickerLibrary.decode(data), name: name, cutsOut: false)
                 } catch {
@@ -105,7 +120,10 @@ struct StickersView: View {
     private var grid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 12)], spacing: 12) {
             ForEach(stickers) { sticker in
-                Button { editing = sticker } label: {
+                Button {
+                    opening?.cancel()
+                    editing = sticker
+                } label: {
                     VStack(spacing: 6) {
                         Image(uiImage: library.thumbnail(for: sticker) ?? UIImage())
                             .resizable()
@@ -137,9 +155,11 @@ struct StickersView: View {
             guard let data = try await item.loadTransferable(type: Data.self) else {
                 throw StickerLibrary.Failure.unreadableImage
             }
+            guard !Task.isCancelled else { return }
             // A subject can be a small part of the photo, so cut it out before shrinking to sticker size.
             draft = Draft(image: try StickerLibrary.decode(data, maxPixels: 2 * StickerLibrary.maxPixels), cutsOut: true)
         } catch {
+            guard !Task.isCancelled else { return }
             problem = "Try another photo. If it’s in iCloud, check your connection."
         }
     }
@@ -166,13 +186,17 @@ private struct SourceButton: View {
 /// Apple's sheet takes the description, creates the picture and applies its own content rules.
 @available(iOS 18.1, *)
 private struct ImagePlaygroundButton: View {
+    let onOpen: () -> Void
     let onCreate: (Data, String) -> Void
     @Environment(\.supportsImagePlayground) private var supported
     @State private var presented = false
 
     var body: some View {
         if supported {
-            let button = SourceButton(title: "Create Image", systemImage: "apple.image.playground") { presented = true }
+            let button = SourceButton(title: "Create Image", systemImage: "apple.image.playground") {
+                onOpen()
+                presented = true
+            }
                 .accessibilityIdentifier("stickers.create")
             // Name Apple's own styles. The default list includes ChatGPT as an external provider.
             if #available(iOS 27.0, *) {

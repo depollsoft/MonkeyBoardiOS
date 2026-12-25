@@ -13,6 +13,46 @@ private extension ProPlan {
     }
 }
 
+/// Tells people without Pro what they can try here and what needs a purchase.
+struct ProNotice: View {
+    let text: String
+    let screen: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles")
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("MonkeyBoard Pro")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button("Pro", action: action)
+                .font(.subheadline.bold())
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .accessibilityLabel("MonkeyBoard Pro")
+                .accessibilityIdentifier("\(screen).openPro")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.75)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(screen).proBanner")
+    }
+}
+
 struct ProView: View {
     @Environment(ProStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
@@ -42,7 +82,7 @@ struct ProView: View {
                                 .font(.headline)
                                 .accessibilityIdentifier("pro.active")
                         } else {
-                            Text("Use voice editing, clipboard history and themes in other apps with Allow Full Access.")
+                            Text("Use voice editing, clipboard history, themes and stickers in other apps with Allow Full Access.")
                                 .font(.subheadline)
                         }
                     }
@@ -75,6 +115,7 @@ struct ProView: View {
                         feature("text.cursor", "Write and rewrite", "Speak instructions or revise selected text with Apple Intelligence.")
                         feature("clock.arrow.circlepath", "Reuse copied text", "Opt in to keep your last 20 clips on this device.")
                         feature("paintpalette", "Color themes", "Choose Light and Dark palettes or import themes from iTerm2ColorSchemes.com.")
+                        feature("face.dashed", "Make stickers", "Cut them out of photos or create them in Image Playground.")
                     }
                     Text("Try these features free in the practice editor. In other apps, they require Pro and Allow Full Access. Prompt and Rewrite need Apple Intelligence on iOS 26 or later.")
                         .font(.footnote)
