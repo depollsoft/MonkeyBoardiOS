@@ -14889,6 +14889,40 @@ final class MisspellingTests: XCTestCase {
         }
     }
 
+    func testChoosingAnotherSwipedWordSettlesTheContractionAgain() throws {
+        for typed in ["id ", "id"] {
+            let host = MockKeyboardHost()
+            let keyboard = try makeKeyboard(host)
+            let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+            func choose(_ word: String) throws {
+                try XCTUnwrap(bar.visibleButtons.first { $0.title(for: .normal) == word }, word).sendActions(for: .touchUpInside)
+            }
+            let delete = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .backspace })
+            try type(typed, in: keyboard)
+            try swipe("go", in: keyboard)
+            XCTAssertEqual(host.beforeCursor, "I'd go")
+            try choose("goo")
+            XCTAssertEqual(host.beforeCursor, "Id goo")
+            try choose("go")
+            XCTAssertEqual(host.beforeCursor, "I'd go")
+            delete.onPress?(.backspace, nil)
+            XCTAssertEqual(host.beforeCursor, "I'd ")
+            delete.onPress?(.backspace, nil)
+            XCTAssertEqual(host.beforeCursor, "I" + typed.dropFirst())
+
+            // With "goo" there is no correction left to undo.
+            host.beforeCursor = ""
+            keyboard.startEditing()
+            try type(typed, in: keyboard)
+            try swipe("go", in: keyboard)
+            try choose("goo")
+            delete.onPress?(.backspace, nil)
+            XCTAssertEqual(host.beforeCursor, "Id ")
+            delete.onPress?(.backspace, nil)
+            XCTAssertEqual(host.beforeCursor, "Id")
+        }
+    }
+
     func testSoundsThatShareTheirFirstLetterAreCompared() throws {
         for (language, typed, word) in [
             (KeyboardLanguage.german, "zihmlich", "ziemlich"), (.german, "vihl", "viel"),

@@ -2208,8 +2208,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             return word
         }
-        if canFix, fix == nil, let word = words.first {
-            fix = precedingCorrection(swiping: word, in: host)
+        var precedingFixes = [(original: String, replacement: String)?]()
+        if canFix, fix == nil {
+            precedingFixes = words.map { precedingCorrection(swiping: $0, in: host) }
+            fix = precedingFixes.first ?? nil
             before = corrected()
         }
         var effective = state
@@ -2222,10 +2224,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                                           joinsWords: state.field.isAddress, addsSpace: addsSpace,
                                           language: activeLanguage) else { return false }
         let space = addsSpace ? " " : ""
-        let spaced = String(((before ?? "") + space).suffix(20))
-        result.correction = fix.map {
-            WordCorrection(original: $0.original, replacement: $0.replacement + space, context: spaced,
-                           following: String((after ?? "").prefix(20)))
+        func record(_ fix: (original: String, replacement: String)?, before: String) -> WordCorrection? {
+            fix.map {
+                WordCorrection(original: $0.original, replacement: $0.replacement + space,
+                               context: String((before + space).suffix(20)), following: String((after ?? "").prefix(20)))
+            }
+        }
+        result.correction = record(fix, before: before ?? "")
+        if let original = precedingFixes.lazy.compactMap({ $0?.original }).first {
+            let base = (host.beforeCursor ?? "").dropLast(original.count)
+            result.precedings = precedingFixes.map { fix in
+                let text = fix?.replacement ?? original
+                return SwipeInsertion.Preceding(text: text, prior: String((base + text).suffix(20)),
+                                                correction: record(fix, before: base + text))
+            }
         }
         lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
         tapsSinceLastSwipe = 0
@@ -2253,9 +2265,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                   active.choices.indices.contains(index), active.index != index else { return }
             self.keyFeedback()
             self.swipeInsertion = nil
-            let count = active.choices[active.index].count
-            active.select(index)
-            self.replaceTypedText(count, with: active.choices[index], in: host)
+            let edit = active.select(index)
+            self.replaceTypedText(edit.deletions, with: edit.text, in: host)
             self.sync(cursorMoved: true)
             self.showAlternatives(active)
         }

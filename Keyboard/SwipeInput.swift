@@ -63,7 +63,7 @@ struct WordCorrection {
 struct SwipeInsertion {
     let choices: [String]
     private let leading: String
-    private let prior: String
+    private var prior: String
     private let following: String
     private(set) var index = 0
     /// What Delete removes. The space before the word stays, as it does on the system keyboard.
@@ -74,6 +74,14 @@ struct SwipeInsertion {
     let addsSpaceAfter: Bool
     /// Once the word is deleted, another Delete can still take back a correction the swipe made.
     var correction: WordCorrection?
+    /// How the word before this one reads with each choice, if a choice can settle it: "I'd go" but "id to".
+    var precedings = [Preceding]()
+
+    struct Preceding {
+        let text: String
+        let prior: String
+        let correction: WordCorrection?
+    }
 
     static func needsSpace(after text: String?, in language: KeyboardLanguage = .english) -> Bool {
         guard let text, let last = text.last else { return false }
@@ -114,8 +122,18 @@ struct SwipeInsertion {
         return before.hasSuffix(prior + text) && (after ?? "").prefix(20) == following
     }
 
-    mutating func select(_ position: Int) {
+    /// Switches to another choice and returns the edit that puts it in the text.
+    @discardableResult
+    mutating func select(_ position: Int) -> (deletions: Int, text: String) {
+        let old = (text: text, word: word, index: index)
         index = position
+        guard precedings.count == choices.count, precedings[position].text != precedings[old.index].text else {
+            return (old.word.count, word)
+        }
+        let preceding = precedings[position]
+        prior = preceding.prior
+        correction = preceding.correction
+        return (precedings[old.index].text.count + old.text.count, preceding.text + text)
     }
 }
 
