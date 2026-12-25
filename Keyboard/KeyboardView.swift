@@ -2216,9 +2216,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if addsSpace {
             effective.updateCapitalization(before: (before ?? "") + " ", style: capitalization(in: host))
         }
+        // Correcting the last word can end it in an apostrophe. The space still goes after it.
         guard var result = SwipeInsertion(words: words, before: before, after: after,
                                           shift: effective.shift, selected: host.hasSelection,
-                                          joinsWords: state.field.isAddress,
+                                          joinsWords: state.field.isAddress, addsSpace: addsSpace,
                                           language: activeLanguage) else { return false }
         let space = addsSpace ? " " : ""
         let spaced = String(((before ?? "") + space).suffix(20))

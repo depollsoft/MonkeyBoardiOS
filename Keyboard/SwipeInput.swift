@@ -79,17 +79,20 @@ struct SwipeInsertion {
         guard let text, let last = text.last else { return false }
         if last.isLetter || last.isNumber || ".,?!;:…)]}&”،؛؟".contains(last) { return true }
         // A quote mark closes when it follows a word and opens after a space. Outside English an
-        // apostrophe joins what follows, as in "l'homme" or "İstanbul'da".
+        // apostrophe joins what follows, as in "l'homme" or "İstanbul'da". Italian "po'" is a whole word.
+        if language == .italian, let word = text.split(whereSeparator: { !$0.isLetter && !"'’".contains($0) }).last,
+           text.hasSuffix(word), ["po'", "po’"].contains(word.lowercased()) { return true }
         let quotes = language == .english ? "\"'’“»" : "\"“»"
         guard quotes.contains(last), let previous = text.dropLast().last else { return false }
         return !previous.isWhitespace && !"([{".contains(previous)
     }
 
+    /// `addsSpace` says whether a space goes before the word. Without it, `before` decides.
     init?(words: [String], before: String?, after: String?, shift: TypingState.Shift, selected: Bool,
-          joinsWords: Bool = false, language: KeyboardLanguage = .english) {
+          joinsWords: Bool = false, addsSpace: Bool? = nil, language: KeyboardLanguage = .english) {
         guard !words.isEmpty else { return nil }
         let previous = before ?? ""
-        leading = !selected && !joinsWords && Self.needsSpace(after: previous, in: language) ? " " : ""
+        leading = !selected && !joinsWords && addsSpace ?? Self.needsSpace(after: previous, in: language) ? " " : ""
         addsSpaceAfter = !selected && !joinsWords && after?.first.map { $0.isLetter || $0.isNumber } == true
         prior = String(previous.suffix(20))
         following = String(((addsSpaceAfter ? " " : "") + (after ?? "")).prefix(20))

@@ -14856,6 +14856,39 @@ final class MisspellingTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Id go")
     }
 
+    func testSwipeKeepsItsSpaceAfterACorrectionThatEndsInAnApostrophe() throws {
+        let host = MockKeyboardHost()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "Misspellings." + UUID().uuidString))
+        var preferences = KeyboardPreferences(defaults: defaults)
+        preferences.activeLanguage = .italian
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
+                                    userDictionary: UserDictionary(defaults: defaults, syncShared: false),
+                                    loadPreferences: { preferences })
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        defer { keyboard.setActiveLanguage(.english) }
+        keyboard.setActiveLanguage(.italian)
+        SwipeLexicon.warmUp(for: .italian)
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+
+        try type("un po", in: keyboard)
+        try swipe("di", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Un po' di")
+        let delete = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .backspace })
+        delete.onPress?(.backspace, nil)
+        XCTAssertEqual(host.beforeCursor, "Un po' ")
+        delete.onPress?(.backspace, nil)
+        XCTAssertEqual(host.beforeCursor, "Un po")
+
+        for (text, expected) in [("Un po'", "Un po' di"), ("Un po’", "Un po’ di"), ("Parlo dell'", "Parlo dell'di")] {
+            host.beforeCursor = text
+            keyboard.sync(cursorMoved: true)
+            try swipe("di", in: keyboard)
+            XCTAssertEqual(host.beforeCursor, expected)
+        }
+    }
+
     func testSoundsThatShareTheirFirstLetterAreCompared() throws {
         for (language, typed, word) in [
             (KeyboardLanguage.german, "zihmlich", "ziemlich"), (.german, "vihl", "viel"),
