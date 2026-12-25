@@ -16,6 +16,7 @@ struct StickersView: View {
     @Environment(ProStore.self) private var proStore
     @Environment(\.dismiss) private var dismiss
     @State private var stickers = [Sticker]()
+    @State private var unreadable = false
     @State private var photo: PhotosPickerItem?
     /// A photo in iCloud can take a while, so whatever is chosen next replaces it.
     @State private var opening: Task<Void, Never>?
@@ -43,11 +44,22 @@ struct StickersView: View {
                             HStack(spacing: 10) { sources }
                             VStack(spacing: 10) { sources }
                         }
+                        .disabled(unreadable)
                         Text(footnote)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    if stickers.isEmpty {
+                    if unreadable {
+                        ContentUnavailableView {
+                            Label("Couldn’t open your stickers", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text("MonkeyBoard hasn’t changed or deleted them.")
+                        } actions: {
+                            Button("Try Again", action: reload)
+                                .accessibilityIdentifier("stickers.retry")
+                        }
+                        .padding(.top, 24)
+                    } else if stickers.isEmpty {
                         ContentUnavailableView(
                             "No stickers yet",
                             systemImage: "face.dashed",
@@ -147,7 +159,13 @@ struct StickersView: View {
     }
 
     private func reload() {
-        stickers = (try? library.stickers()) ?? []
+        do {
+            stickers = try library.stickers()
+            unreadable = false
+        } catch {
+            stickers = []
+            unreadable = true
+        }
     }
 
     private func open(_ item: PhotosPickerItem) async {

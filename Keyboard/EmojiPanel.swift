@@ -242,7 +242,8 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             button.backgroundColor = active ? accent.withAlphaComponent(0.16) : .clear
             button.layer.cornerRadius = 12
         }
-        stickers = showsStickers ? (try? library?.stickers()) ?? [] : []
+        let saved = showsStickers ? Result { try library?.stickers() ?? [] } : .success([])
+        stickers = (try? saved.get()) ?? []
         if let variants {
             glyphs = variants
         } else if hasQuery && !text.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -256,9 +257,13 @@ final class EmojiPanel: UIView, UICollectionViewDataSource, UICollectionViewDele
             glyphs = catalog.entries.filter { $0.category == group }.map { $0.glyphs[0] }
         }
         if showsStickers {
-            empty.text = library == nil
-                ? "Turn on Allow Full Access for MonkeyBoard in Keyboard Settings to use stickers."
-                : "Make stickers from photos or Image Playground in the MonkeyBoard app. They’ll appear here."
+            if library == nil {
+                empty.text = "Turn on Allow Full Access for MonkeyBoard in Keyboard Settings to use stickers."
+            } else if case .failure = saved {
+                empty.text = "Couldn’t open your stickers. Open Stickers in the MonkeyBoard app and try again."
+            } else {
+                empty.text = "Make stickers from photos or Image Playground in the MonkeyBoard app. They’ll appear here."
+            }
         } else {
             empty.text = hasQuery ? "No matches" : "Emoji you use will appear here."
         }

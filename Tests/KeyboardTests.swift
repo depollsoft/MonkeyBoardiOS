@@ -12838,6 +12838,13 @@ final class StickerTests: XCTestCase {
         XCTAssertThrowsError(try library.add(picture(), name: "New"))
         XCTAssertEqual(try files().sorted(), before)
         XCTAssertEqual(try Data(contentsOf: index), Data("{".utf8))
+        // The picker says so, instead of asking for new stickers.
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let host = MockKeyboardHost()
+        let (panel, _) = try openStickers(in: keyboard(host: host, board: board))
+        let message = try XCTUnwrap(panel.subviews.compactMap { $0 as? UILabel }.first { !$0.isHidden })
+        XCTAssertTrue(message.text?.hasPrefix("Couldn’t open your stickers.") == true)
     }
 
     func testTappingAStickerCopiesItAndLeavesTheMessageAlone() throws {
