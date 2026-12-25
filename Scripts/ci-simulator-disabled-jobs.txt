@@ -1,11 +1,14 @@
 # launchd jobs that Scripts/ci.sh turns off when it boots a simulator on CI.
 # A fresh simulator starts over 240 processes, which swamps a 3-core runner.
-# None of these are used by MonkeyBoard or its UI tests.
+# The UI tests use none of these. If a new test needs one, remove it here, or the
+# test may fail only on CI. The app's theme shortcuts use App Intents (linkd,
+# siriactionsd), which no UI test covers.
 #
 # Leave these on:
 #   nanoregistryd      the simulator never finishes booting without it
 #   sleepd, healthd    SpringBoard retries sleepd in a busy loop, and sleepd
 #                      needs healthd
+#   contactsd          email suggestions read Contacts through it
 
 # Home Screen widgets, Live Activities and App Intents indexing
 com.apple.chronod
@@ -47,7 +50,6 @@ com.apple.photoanalysisd
 com.apple.amsengagementd
 com.apple.avatarsd
 com.apple.calaccessd
-com.apple.contactsd
 com.apple.dataaccess.dataaccessd
 com.apple.email.maild
 com.apple.financed
