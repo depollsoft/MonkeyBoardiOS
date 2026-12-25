@@ -57,8 +57,11 @@
 		57EAD10950E695F3E56A00DF /* KeyboardLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 167A937C312E479636FF941D /* KeyboardLanguage.swift */; };
 		12365AF5F72AF8366555506F /* KeyboardLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 167A937C312E479636FF941D /* KeyboardLanguage.swift */; };
 		B824E711C07B24A9CB191E05 /* KeyboardLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 167A937C312E479636FF941D /* KeyboardLanguage.swift */; };
+		2A269AFF67A225AC23964741 /* Misspellings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C2C8727CE95508B93E7EBCC /* Misspellings.swift */; };
 		002DAFAA784E5CB2B9D31BBF /* MultilingualCompletions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC73DEF5D8D43CA2A2C1279A /* MultilingualCompletions.swift */; };
+		01BD228C0BCC19959651AB06 /* Misspellings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C2C8727CE95508B93E7EBCC /* Misspellings.swift */; };
 		D0983BEE281C96A81C87BD30 /* MultilingualCompletions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC73DEF5D8D43CA2A2C1279A /* MultilingualCompletions.swift */; };
+		E2D9673A2BAB842D358ACEC6 /* Misspellings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C2C8727CE95508B93E7EBCC /* Misspellings.swift */; };
 		95FD59212A43242727460751 /* MultilingualCompletions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC73DEF5D8D43CA2A2C1279A /* MultilingualCompletions.swift */; };
 		D7FE81F96B1E8A5C5040A3B8 /* LanguageSwitcherPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2338CB5148F5D2AB660FA0BC /* LanguageSwitcherPanel.swift */; };
 		FE7064A4BD922E9C73885678 /* LanguageSwitcherPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2338CB5148F5D2AB660FA0BC /* LanguageSwitcherPanel.swift */; };
@@ -408,6 +411,7 @@
 		E92BF0020000000000000001 /* SwipeModel.bin */ = {isa = PBXFileReference; includeInIndex = 1; path = SwipeModel.bin; sourceTree = "<group>"; };
 		E001F0050000000000000001 /* Emoji.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = Emoji.txt; sourceTree = "<group>"; };
 		167A937C312E479636FF941D /* KeyboardLanguage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardLanguage.swift; sourceTree = "<group>"; };
+		3C2C8727CE95508B93E7EBCC /* Misspellings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Misspellings.swift; sourceTree = "<group>"; };
 		BC73DEF5D8D43CA2A2C1279A /* MultilingualCompletions.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MultilingualCompletions.swift; sourceTree = "<group>"; };
 		2338CB5148F5D2AB660FA0BC /* LanguageSwitcherPanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LanguageSwitcherPanel.swift; sourceTree = "<group>"; };
 		B64A692B3125C50B79E95D79 /* Words_es.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = Words_es.txt; sourceTree = "<group>"; };
@@ -614,6 +618,7 @@
 				E92BF0020000000000000001 /* SwipeModel.bin */,
 				E001F0050000000000000001 /* Emoji.txt */,
 				167A937C312E479636FF941D /* KeyboardLanguage.swift */,
+				3C2C8727CE95508B93E7EBCC /* Misspellings.swift */,
 				BC73DEF5D8D43CA2A2C1279A /* MultilingualCompletions.swift */,
 				2338CB5148F5D2AB660FA0BC /* LanguageSwitcherPanel.swift */,
 				346775478A9CA2C18B04E562 /* LanguagePackManager.swift */,
@@ -1213,6 +1218,7 @@
 				40A1B2C3D4E5F60718293B01 /* PhraseLearning.swift in Sources */,
 				C07E00010000000000000001 /* ContextModel.swift in Sources */,
 				57EAD10950E695F3E56A00DF /* KeyboardLanguage.swift in Sources */,
+				2A269AFF67A225AC23964741 /* Misspellings.swift in Sources */,
 				002DAFAA784E5CB2B9D31BBF /* MultilingualCompletions.swift in Sources */,
 				D7FE81F96B1E8A5C5040A3B8 /* LanguageSwitcherPanel.swift in Sources */,
 				E92A00010000000000000001 /* EnglishPredictor.swift in Sources */,
@@ -1260,6 +1266,7 @@
 				40A1B2C3D4E5F60718293B02 /* PhraseLearning.swift in Sources */,
 				C07E00010000000000000002 /* ContextModel.swift in Sources */,
 				12365AF5F72AF8366555506F /* KeyboardLanguage.swift in Sources */,
+				01BD228C0BCC19959651AB06 /* Misspellings.swift in Sources */,
 				D0983BEE281C96A81C87BD30 /* MultilingualCompletions.swift in Sources */,
 				FE7064A4BD922E9C73885678 /* LanguageSwitcherPanel.swift in Sources */,
 				E92A00010000000000000002 /* EnglishPredictor.swift in Sources */,
@@ -1312,6 +1319,7 @@
 				40A1B2C3D4E5F60718293B03 /* PhraseLearning.swift in Sources */,
 				C07E00010000000000000003 /* ContextModel.swift in Sources */,
 				B824E711C07B24A9CB191E05 /* KeyboardLanguage.swift in Sources */,
+				E2D9673A2BAB842D358ACEC6 /* Misspellings.swift in Sources */,
 				95FD59212A43242727460751 /* MultilingualCompletions.swift in Sources */,
 				E16AC9BD8D5EF64EEC627CB5 /* LanguageSwitcherPanel.swift in Sources */,
 				E92A00010000000000000003 /* EnglishPredictor.swift in Sources */,

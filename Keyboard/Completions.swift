@@ -399,6 +399,9 @@ final class Completions {
         }()
         var singleEditMatches: [SpellingMatch]?
         var manualChoices = [String]()
+        // The best guess if a finger slipped, and the better one if the word was misspelled.
+        var slippedWord: String?
+        var misspelledWord: String?
         var tapMatches: [TapMatch]?
         // Share the bounded two-edit search across the correction and
         // the strip. Only a much narrower subset qualifies for Space.
@@ -527,11 +530,20 @@ final class Completions {
         }
         guard lower.count > 3 || word == lower || context.surrounding.atSentenceStart else { return nil }
         let edited = bestSpellingFix(for: request, ranks: ranks, tapPoints: activeTaps, keyMap: keyMap)
-        let nearby = tapFix(for: request, over: edited, tapPoints: activeTaps, keyMap: keyMap)
+        // Taps near another key are direct evidence of a slip. They don't have to beat a guess about
+        // spelling, and they settle it if they agree with the best guess at a slip. An everyday
+        // misspelling such as "peice" is more than a guess.
+        let isGuess = request.misspelledWord != nil && KeyboardLanguage.english.everydayMisspellings[lower] == nil
+        let slip = isGuess ? request.slippedWord : edited
+        var nearby = tapFix(for: request, over: slip, tapPoints: activeTaps, keyMap: keyMap)
+        if nearby == nil, isGuess, let slip,
+           let tapped = tapFix(for: request, tapPoints: activeTaps, keyMap: keyMap), tapped.lowercased() == slip.lowercased() {
+            nearby = tapped
+        }
         guard let best = nearby ?? edited else { return nil }
         // Don't trade an uncommon spelling such as a name for another
         // uncommon one on weak evidence. Preserve a supported -ing ending.
-        if nearby == nil, lower.count >= 4, !best.contains(" "), (ranks[best.lowercased()] ?? .max) >= 1_500,
+        if nearby == nil, best != request.misspelledWord, lower.count >= 4, !best.contains(" "), (ranks[best.lowercased()] ?? .max) >= 1_500,
            !userDictionary.contains(best), SwipeLexicon.shared.containsSpelling(lower),
            contextModel.contextualFit(for: best, in: context.surrounding) < 4,
            !(best == lower + "g" && (request.prediction?.endingBonus(for: best) ?? 0) > 0) {
@@ -640,7 +652,7 @@ final class Completions {
         "id": preferenceVerbs, "hed": preferenceVerbs, "shed": preferenceVerbs,
         "itd": ["be", "make", "take", "help", "cost"],
         "its": ["a", "an", "the", "not", "been", "going", "raining", "snowing", "just", "too", "so"],
-        "well": ["be", "see", "have", "get", "meet", "find", "figure"],
+        "well": ["be", "see", "have", "need", "get", "meet", "find", "figure"],
         "were": ["going", "almost", "ready", "trying", "getting", "looking", "working", "leaving"],
         "wed": ["like", "love", "rather", "better"]
     ]
@@ -653,19 +665,94 @@ final class Completions {
         return ["think", "thought", "believe", "know", "if", "whether", "because", "sure"].contains(lead)
     }
 
-    func precedingContraction(before: String, current: WordContext) -> WordContext.PhraseCorrection? {
-        guard current.atEnd, let previous = current.surrounding.previous1,
-              Self.openingContractions[previous]?.contains(current.prefix) == true,
-              !userDictionary.contains(previous), !userDictionary.contains(current.prefix) else { return nil }
+    // What can follow "I'd" or "she'll". A noun after "id" or "shell" leaves them alone.
+    private static let verbsAfterContraction: Set<String> = [
+        "accept", "add", "admit", "agree", "appreciate", "argue", "ask", "assume", "be", "become", "believe",
+        "bet", "bring", "build", "buy", "call", "choose", "come", "consider", "cook", "do", "drink", "drive",
+        "eat", "email", "enjoy", "expect", "feel", "figure", "find", "finish", "fix", "follow", "forget", "get",
+        "give", "go", "grab", "guess", "handle", "happen", "hate", "have", "hear", "help", "hold", "hope",
+        "imagine", "invite", "join", "keep", "know", "learn", "leave", "let", "like", "live", "look", "lose",
+        "love", "make", "meet", "miss", "move", "need", "offer", "open", "pay", "pick", "play", "post", "prefer",
+        "put", "read", "recommend", "remember", "reply", "respond", "run", "save", "say", "see", "sell", "send",
+        "set", "share", "show", "sleep", "speak", "spend", "start", "stay", "stick", "stop", "suggest",
+        "suppose", "take", "talk", "teach", "tell", "text", "think", "try", "turn", "understand", "use", "visit",
+        "wait", "walk", "want", "watch", "wear", "win", "work", "worry", "write",
+        "absolutely", "actually", "also", "always", "certainly", "definitely", "even", "ever", "gladly",
+        "happily", "honestly", "just", "maybe", "never", "only", "probably", "rather", "really", "still",
+        "totally"
+    ]
+
+    /// Finishing the next word can settle a spelling that was ambiguous on its own. "Id" is a word,
+    /// but not in "but id go". Compares both readings of the sentence so far.
+    private func nextWordSettles(_ word: String, as contraction: String, in prior: WordContext, next: String) -> Bool {
+        guard prior.prefix == word || prior.surrounding.atSentenceStart || prior.surrounding.afterClauseBreak,
+              contextModel.isLoaded, let predictor = SwipeLexicon.shared.predictor else { return false }
+        let start = predictor.predict(history: prior.history)
+        guard let contracted = start.logProbabilities(for: contraction)?.context else { return false }
+        // "Hed" and "itd" aren't words, so the model has no literal reading to compare.
+        let place = start.logProbabilities(for: word).map { contracted - $0.context } ?? 9
+        guard word == "its" || word == "were" else {
+            // A message can open with "well". It takes a conjunction before it to suggest "we'll".
+            return place >= (word == "well" ? 1 : 0) && (Self.verbsAfterContraction.contains(next)
+                || contraction.hasSuffix("'d") && ["already", "been", "better"].contains(next))
+        }
+        func probability(after token: String) -> Double? {
+            predictor.predict(history: prior.history + [token]).logProbabilities(for: next)?.context
+        }
+        guard let long = probability(after: contraction), let short = probability(after: word), long - short >= -1 else {
+            return false
+        }
+        if word == "its" {
+            return place >= 0 && contextModel.contextualFit(for: contraction, in: prior.surrounding)
+                - contextModel.contextualFit(for: word, in: prior.surrounding) >= 3.4
+        }
+        // "Were you …" is a question, and the subject of "and were" can be several words back.
+        return place >= (prior.history.isEmpty ? 0.4 : 2) && !Self.subjectsAfterWere.contains(next)
+    }
+
+    private static let subjectsAfterWere: Set<String> = [
+        "you", "they", "we", "he", "she", "it", "i", "there", "the", "those", "these", "any", "your", "my",
+        "his", "her", "their", "our", "people", "some"
+    ]
+
+    /// Finishing a word can settle the one before it: "id go" is "I'd go" and "se que" is "sé que".
+    /// The replacement also corrects the current word unless `isFinal`, as in "its definately".
+    func precedingFix(before: String, current: WordContext, isFinal: Bool = false,
+                      tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) -> WordContext.PhraseCorrection? {
+        let language = current.language
+        guard current.atEnd, let previous = current.surrounding.previous1, previous != "lets",
+              isUnsettled(previous, language: language), !current.prefix.isEmpty,
+              !userDictionary.contains(previous, language: language),
+              !userDictionary.contains(current.prefix, language: language) else { return nil }
         let left = before.dropLast(current.prefix.count)
-        guard left.last == " ",
-              let prior = WordContext(before: String(left.dropLast()), after: " " + current.prefix,
-                                      selected: false, shift: .off),
-              prior.prefix.lowercased() == previous, prior.prefix.dropFirst().allSatisfy(\.isLowercase),
-              Self.permitsDeferredContraction(previous, in: prior.surrounding),
-              let fixed = contractionFix(for: previous, in: prior) else { return nil }
-        let suffix = " " + current.prefix
-        return WordContext.PhraseCorrection(original: prior.prefix + suffix, replacement: prior.styled(fixed) + suffix)
+        guard left.last == " " else { return nil }
+        let word = isFinal ? current.prefix : correction(for: current, tapPoints: tapPoints, keyMap: keyMap) ?? current.prefix
+        let next = language.lowercased(word).prefix { $0 != " " }
+        guard let prior = WordContext(before: String(left.dropLast()), after: " " + word,
+                                      selected: false, shift: .off, language: language),
+              language.lowercased(prior.prefix) == previous,
+              prior.prefix.dropFirst() == previous.dropFirst(),
+              let fixed = settled(previous, in: prior, next: String(next)) else { return nil }
+        return WordContext.PhraseCorrection(original: prior.prefix + " " + current.prefix,
+                                            replacement: prior.styled(fixed) + " " + word)
+    }
+
+    /// Whether the word could be missing an apostrophe or an accent, depending on what follows.
+    private func isUnsettled(_ word: String, language: KeyboardLanguage) -> Bool {
+        if language == .english { return suggestedContractions[word] != nil || Self.openingPronouns[word] != nil }
+        let lexicon = SwipeLexicon.shared(for: language)
+        return OneLetterAccent.of(language)?.plain == word || language.ambiguousDiacriticPairs[word] != nil
+            || lexicon.foldedSpellings[word] != nil || lexicon.apostropheSpellings[word] != nil
+    }
+
+    private func settled(_ word: String, in prior: WordContext, next: String) -> String? {
+        guard prior.language == .english else { return accentSettled(byNext: next, for: word, in: prior) }
+        guard !prior.surrounding.recentWords.contains(word),
+              let contraction = suggestedContractions[word] ?? Self.openingPronouns[word] else { return nil }
+        if Self.openingContractions[word]?.contains(next) == true,
+           Self.permitsDeferredContraction(word, in: prior.surrounding),
+           let fixed = contractionFix(for: word, in: prior) { return fixed }
+        return nextWordSettles(word, as: contraction.lowercased(), in: prior, next: next) ? contraction : nil
     }
 
     private func contractionFix(for lower: String, in context: WordContext) -> String? {
@@ -862,6 +949,11 @@ final class Completions {
         if let request { checked = request.guesses }
         else { checked = checkedGuesses(for: lower) }
         guard let guesses = checked else { return nil }
+        // The system dictionary has "Occassion" and "Wonderfull" as names.
+        guard KeyboardLanguage.english.everydayMisspellings[lower] == nil else { return nil }
+        let sounds = SpellingSounds.of(.english)
+        if lower.count >= 8, let first = guesses.first, SwipeLexicon.shared.commonWords[first] != nil,
+           sounds.cost(sounds.letters(lower), sounds.letters(first), limit: SpellingSounds.doubledLetterCost) != nil { return nil }
         let candidateWindow = lower.count >= 4 ? guesses.prefix(4) : guesses.prefix(1)
         return candidateWindow.first { guess in
             guess != lower && guess.lowercased() == lower && guess.first?.isUppercase == true
@@ -910,8 +1002,9 @@ final class Completions {
                                  tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
         let lower = request.lower
         let surrounding = request.context.surrounding
-        guard let best = spellingCandidate(for: request, ranks: ranks, tapPoints: tapPoints, keyMap: keyMap)
-        else { return nil }
+        request.slippedWord = spellingCandidate(for: request, ranks: ranks, tapPoints: tapPoints, keyMap: keyMap)
+        request.misspelledWord = misspelledWord(for: request, over: request.slippedWord)
+        guard let best = request.misspelledWord ?? request.slippedWord else { return nil }
         // "you shou…" is probably still being typed. Don't advertise a weak
         // correction to "shout" over a much more likely continuation "should".
         if surrounding.hasNeighborWords, !userDictionary.contains(best),
@@ -1090,6 +1183,34 @@ final class Completions {
             if contextModel.bigramGain(first, second) < 7 { return nil }
         }
         return resolvedCasing(bigramTop.word)
+    }
+
+    /// The word someone meant if they didn't know how to spell it, rather than missing a key.
+    private func misspelledWord(for request: Request, over slip: String?) -> String? {
+        let typed = request.lower
+        let lexicon = SwipeLexicon.shared
+        guard typed.allSatisfy({ $0.isASCII && $0.isLetter }),
+              lexicon.commonWords[typed] == nil, !Self.protectedTerms.contains(typed), !userDictionary.contains(typed),
+              !request.context.surrounding.recentWords.contains(typed) else { return nil }
+        // "Throwin" is how some people write "throwing".
+        if let slip, slip.contains(where: { !$0.isLowercase }) || userDictionary.contains(slip)
+            || typed.hasSuffix("in") && slip == typed + "g" { return nil }
+        if let word = KeyboardLanguage.english.everydayMisspellings[typed] { return word }
+        guard (5...24).contains(typed.count), let guesses = request.guesses,
+              let prediction = request.prediction ?? lexicon.predictor?.unconditioned,
+              let best = misspelling(of: typed, guesses: guesses, slip: slip, language: .english,
+                                     surrounding: request.context.surrounding, prediction: prediction,
+                                     model: contextModel) else { return nil }
+        func isSpelled(_ word: String, in language: String) -> Bool {
+            checker.rangeOfMisspelledWord(in: word, range: NSRange(location: 0, length: word.utf16.count), startingAt: 0,
+                                          wrap: false, language: language).location == NSNotFound
+        }
+        // "Colour" and "theatre" are spelled correctly. The American dictionary disagrees.
+        if UITextChecker.availableLanguages.contains("en_GB"), isSpelled(typed, in: "en_GB") { return nil }
+        // Leave a name such as "rodgers" alone, but not "occassion", which the dictionary also has as one.
+        if best.cost > SpellingSounds.doubledLetterCost,
+           isSpelled(typed.prefix(1).uppercased() + typed.dropFirst(), in: "en_US") { return nil }
+        return dictionaryCapitalization(for: best.word) ?? best.word
     }
 
     private static let strongSingleWordThreshold = 2.55
@@ -2243,7 +2364,7 @@ final class Completions {
         let prefix = request.lower
         let activeTaps = tapPoints?.count == prefix.count ? tapPoints : nil
         let pending = autoCorrect
-            ? correction(for: request, tapPoints: activeTaps, keyMap: keyMap) ?? context.phraseCorrection?.replacement
+            ? context.phraseCorrection?.replacement ?? correction(for: request, tapPoints: activeTaps, keyMap: keyMap)
             : nil
         var words = [raw]
         func append(_ value: String, allowExcluded: Bool = false) {

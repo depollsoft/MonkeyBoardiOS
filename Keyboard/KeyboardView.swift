@@ -2187,9 +2187,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         // The space a swipe adds finishes the word typed before it, just like tapping Space.
         let addsSpace = !host.hasSelection && !state.field.isAddress
             && SwipeInsertion.needsSpace(after: host.beforeCursor, in: activeLanguage)
-        let fix = addsSpace && canAutoCorrect && currentSwipe == nil ? pendingCorrection(in: host) : nil
-        let before = fix.map { String((host.beforeCursor ?? "").dropLast($0.original.count)) + $0.replacement }
-            ?? host.beforeCursor
+        let canFix = canAutoCorrect && currentSwipe == nil && !host.hasSelection && !state.field.isAddress
+        var fix = addsSpace && canFix ? pendingCorrection(in: host) : nil
+        func corrected() -> String? {
+            fix.map { String((host.beforeCursor ?? "").dropLast($0.original.count)) + $0.replacement } ?? host.beforeCursor
+        }
+        var before = corrected()
         let surrounding = host.allowsCorrection
             ? SurroundingContext.extract(before: before, after: after, language: activeLanguage)
             : nil
@@ -2205,18 +2208,36 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             return word
         }
+        var precedingFixes = [(original: String, replacement: String)?]()
+        if canFix, fix == nil {
+            precedingFixes = words.map { precedingCorrection(swiping: $0, in: host) }
+            fix = precedingFixes.first ?? nil
+            before = corrected()
+        }
         var effective = state
         if addsSpace {
             effective.updateCapitalization(before: (before ?? "") + " ", style: capitalization(in: host))
         }
+        // Correcting the last word can end it in an apostrophe. The space still goes after it.
         guard var result = SwipeInsertion(words: words, before: before, after: after,
                                           shift: effective.shift, selected: host.hasSelection,
-                                          joinsWords: state.field.isAddress,
+                                          joinsWords: state.field.isAddress, addsSpace: addsSpace,
                                           language: activeLanguage) else { return false }
-        let spaced = String(((before ?? "") + " ").suffix(20))
-        result.correction = fix.map {
-            WordCorrection(original: $0.original, replacement: $0.replacement + " ", context: spaced,
-                           following: String((after ?? "").prefix(20)))
+        let space = addsSpace ? " " : ""
+        func record(_ fix: (original: String, replacement: String)?, before: String) -> WordCorrection? {
+            fix.map {
+                WordCorrection(original: $0.original, replacement: $0.replacement + space,
+                               context: String((before + space).suffix(20)), following: String((after ?? "").prefix(20)))
+            }
+        }
+        result.correction = record(fix, before: before ?? "")
+        if let original = precedingFixes.lazy.compactMap({ $0?.original }).first {
+            let base = (host.beforeCursor ?? "").dropLast(original.count)
+            result.precedings = precedingFixes.map { fix in
+                let text = fix?.replacement ?? original
+                return SwipeInsertion.Preceding(text: text, prior: String((base + text).suffix(20)),
+                                                correction: record(fix, before: base + text))
+            }
         }
         lastSwipeCommittedAt = ProcessInfo.processInfo.systemUptime
         tapsSinceLastSwipe = 0
@@ -2244,9 +2265,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                   active.choices.indices.contains(index), active.index != index else { return }
             self.keyFeedback()
             self.swipeInsertion = nil
-            let count = active.choices[active.index].count
-            active.select(index)
-            self.replaceTypedText(count, with: active.choices[index], in: host)
+            let edit = active.select(index)
+            self.replaceTypedText(edit.deletions, with: edit.text, in: host)
             self.sync(cursorMoved: true)
             self.showAlternatives(active)
         }
@@ -2281,9 +2301,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func makeWordContext(before: String?, after: String?, in host: KeyboardHost) -> WordContext? {
         guard var context = WordContext(before: before, after: after, selected: host.hasSelection,
                                         shift: state.shift, language: preferences.activeLanguage) else { return nil }
-        if context.language == .english, let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
+        if let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
            run.matches(before: before, document: host.documentIdentifier),
-           let pair = suggestions.completions.precedingContraction(before: before, current: context),
+           let pair = suggestions.completions.precedingFix(before: before, current: context,
+                                                           tapPoints: activeTapPoints(for: context), keyMap: keyMap),
            run.text.hasSuffix(pair.original) {
             context.phraseCorrection = pair
         }
@@ -2586,12 +2607,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let original: String
         let replacement: String
         let context = makeWordContext(before: before, after: after, in: host)
-        if let context, let word = spelling.correction(for: context, tapPoints: activeTapPoints(for: context), keyMap: keyMap) {
-            original = context.prefix
-            replacement = word
-        } else if let pair = context?.phraseCorrection {
+        if let pair = context?.phraseCorrection {
             original = pair.original
             replacement = pair.replacement
+        } else if let context, let word = spelling.correction(for: context, tapPoints: activeTapPoints(for: context), keyMap: keyMap) {
+            original = context.prefix
+            replacement = word
         } else if after.isEmpty, let pair = spelling.accidentalPeriod(in: before) {
             (original, replacement) = pair
         } else { return nil }
@@ -2599,6 +2620,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         // Recheck the edit location after the spell checker returns.
         guard !host.hasSelection, host.beforeCursor == before, (host.afterCursor ?? "") == after else { return nil }
         return (original, replacement)
+    }
+
+    /// The change that swiping `word` next would make to the word typed before it, as in "id" then "go".
+    private func precedingCorrection(swiping word: String, in host: KeyboardHost) -> (original: String, replacement: String)? {
+        guard let run = typedRun, let before = host.beforeCursor, host.afterCursor?.isEmpty != false,
+              run.matches(before: before, document: host.documentIdentifier) else { return nil }
+        let space = before.last == " " ? " " : ""
+        let text = before.dropLast(space.count) + " " + word
+        guard let context = WordContext(before: String(text), after: nil, selected: false, shift: .off,
+                                        language: preferences.activeLanguage), context.prefix == word,
+              let pair = suggestions.completions.precedingFix(before: String(text), current: context, isFinal: true) else { return nil }
+        let original = pair.original.dropLast(word.count + 1) + space
+        guard run.text.hasSuffix(original) else { return nil }
+        return (String(original), pair.replacement.dropLast(word.count + 1) + space)
     }
 
     private func correctWord(before delimiter: String, key: Key, in host: KeyboardHost) -> Bool {

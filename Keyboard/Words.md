@@ -31,6 +31,35 @@ Longer words can have more than one slip. A wider automatic correction requires 
 
 The same first- and last-letter index used for swipes protects less common spellings against weak replacements. When a prefix has at least four letters and few common completions, the bar can offer longer matches from that index. After two letters it can also prioritize a matching content word mentioned nearby. This uses the text around the cursor and the bundled vocabulary. It adds no history or new dictionary entries.
 
+## Misspellings and missing apostrophes
+
+A slip lands on a neighboring key. A misspelling doesn't: “seperately” and “definately” put E and A at opposite ends of the row, so tap distance rules out the right word. `Misspellings.swift` compares how two spellings sound instead. Swapping vowels, doubling a letter, leaving out a silent one or writing a letter that sounds alike costs little. Changing the first letter or a final consonant costs a lot. Each language has its own table of sounds, such as B and V in Spanish or “é”, “er” and “ez” in French.
+
+Candidates come from the system dictionary and the bundled vocabulary. The cost of the spelling is added to the sentence score, and longer words may differ more. The best word has to lead the next one. If a slip explains the same letters, the misspelling needs a clear lead over it, and taps near another key settle the question. English skips words the British dictionary accepts, and names such as “rodgers”. In languages where iOS has no spelling dictionary, the keyboard can't tell a rare word from a mistake and asks for a closer match.
+
+A list of everyday misspellings for each language covers the ones that drop a syllable or a space or sit closer to another word, such as “noone”, “garnicht” and “peice”. Words with a meaning of their own, such as Turkish “tabi”, stay out of it, and so do informal spellings that people choose. Saved words, words already used nearby and names capitalized in the middle of a sentence keep their spelling.
+
+The next word can also settle the previous one. In English, “id go” becomes “I'd go” and “the id card” stays. In other languages the keyboard scores the last word and the next one together, with and without the accent, and makes the change when it is at least 12 times as likely. One-letter words such as Italian “e” and “è” aren't in the language models, so they use votes from the neighboring words, learned from the Tatoeba training sentences. Only words typed without interruption can change, and Delete restores the original.
+
+### Results on real misspellings
+
+We tested on lists of real mistakes: Wikipedia's lists of common misspellings, Wiktionary's misspelling categories, Peter Norvig's collection, GNU Aspell's test set and codespell. None of those lists ship with the app. The English lists were tested without a sentence around the word. In the other languages, each misspelling was placed in a real sentence when we found one. The held-out rows were not used for tuning.
+
+| Set | Misspellings | Corrected before | Corrected now | Wrong before | Wrong now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| English, Wikipedia (held out) | 965 | 567 (58.8%) | 771 (79.9%) | 49 | 45 |
+| English, Wikipedia (tuning) | 950 | 562 (59.2%) | 771 (81.2%) | 49 | 49 |
+| English, Norvig | 618 | 306 (49.5%) | 463 (74.9%) | 36 | 38 |
+| English, Aspell | 447 | 132 (29.5%) | 222 (49.7%) | 52 | 59 |
+| English, codespell | 2,000 | 1,193 (59.7%) | 1,516 (75.8%) | 67 | 74 |
+| 18 other languages (held out) | 4,981 | 3,075 (61.7%) | 3,478 (69.8%) | 606 | 547 |
+
+The largest held-out gains outside English were Italian (62% to 74%), Dutch (47% to 64%) and French (63% to 77%). Some languages have few test cases: 10 or fewer for Greek, Polish, Romanian and Vietnamese, and none for Hebrew.
+
+The cost is a few more changes to text that was already right. Over 113,608 words of ordinary sentences in the 19 other languages, the keyboard changed 1,547 before and 1,564 now. Four in five of those are in the nine languages where the simulator has no spelling dictionary: Arabic, Czech, Greek, Hebrew, Indonesian, Persian, Polish, Romanian and Ukrainian. In 8,293 uncommon words from English chats, changes rose from 911 to 1,049. Most of the new ones fix real misspellings, but some respell a name typed in lowercase. Single slips in the 19 languages stayed level (12,300 to 12,294 of 13,095 on the held-out split).
+
+With every accent left out of the held-out sentences, the next word restored 1,153 more accents and apostrophes, mostly in Vietnamese, French, Italian, Spanish and Portuguese. It wrongly changed 28 of 15,405 words that had none.
+
 ## English tap predictions
 
 `EnglishPredictor.bin` is an offline neural word model. It scores a vocabulary of 10,452 English words plus four internal tokens. Its input is up to eight tokens from the current sentence, with markers for the beginning, unknown words, numbers and clause breaks. It can distinguish similar short phrases using earlier words in the sentence. It uses only the live cursor context for each request. It never records typing history or trains on your text.

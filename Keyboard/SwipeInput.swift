@@ -63,7 +63,7 @@ struct WordCorrection {
 struct SwipeInsertion {
     let choices: [String]
     private let leading: String
-    private let prior: String
+    private var prior: String
     private let following: String
     private(set) var index = 0
     /// What Delete removes. The space before the word stays, as it does on the system keyboard.
@@ -74,22 +74,33 @@ struct SwipeInsertion {
     let addsSpaceAfter: Bool
     /// Once the word is deleted, another Delete can still take back a correction the swipe made.
     var correction: WordCorrection?
+    /// How the word before this one reads with each choice, if a choice can settle it: "I'd go" but "id to".
+    var precedings = [Preceding]()
+
+    struct Preceding {
+        let text: String
+        let prior: String
+        let correction: WordCorrection?
+    }
 
     static func needsSpace(after text: String?, in language: KeyboardLanguage = .english) -> Bool {
         guard let text, let last = text.last else { return false }
         if last.isLetter || last.isNumber || ".,?!;:…)]}&”،؛؟".contains(last) { return true }
         // A quote mark closes when it follows a word and opens after a space. Outside English an
-        // apostrophe joins what follows, as in "l'homme" or "İstanbul'da".
+        // apostrophe joins what follows, as in "l'homme" or "İstanbul'da". Italian "po'" is a whole word.
+        if language == .italian, let word = text.split(whereSeparator: { !$0.isLetter && !"'’".contains($0) }).last,
+           text.hasSuffix(word), ["po'", "po’"].contains(word.lowercased()) { return true }
         let quotes = language == .english ? "\"'’“»" : "\"“»"
         guard quotes.contains(last), let previous = text.dropLast().last else { return false }
         return !previous.isWhitespace && !"([{".contains(previous)
     }
 
+    /// `addsSpace` says whether a space goes before the word. Without it, `before` decides.
     init?(words: [String], before: String?, after: String?, shift: TypingState.Shift, selected: Bool,
-          joinsWords: Bool = false, language: KeyboardLanguage = .english) {
+          joinsWords: Bool = false, addsSpace: Bool? = nil, language: KeyboardLanguage = .english) {
         guard !words.isEmpty else { return nil }
         let previous = before ?? ""
-        leading = !selected && !joinsWords && Self.needsSpace(after: previous, in: language) ? " " : ""
+        leading = !selected && !joinsWords && addsSpace ?? Self.needsSpace(after: previous, in: language) ? " " : ""
         addsSpaceAfter = !selected && !joinsWords && after?.first.map { $0.isLetter || $0.isNumber } == true
         prior = String(previous.suffix(20))
         following = String(((addsSpaceAfter ? " " : "") + (after ?? "")).prefix(20))
@@ -111,8 +122,18 @@ struct SwipeInsertion {
         return before.hasSuffix(prior + text) && (after ?? "").prefix(20) == following
     }
 
-    mutating func select(_ position: Int) {
+    /// Switches to another choice and returns the edit that puts it in the text.
+    @discardableResult
+    mutating func select(_ position: Int) -> (deletions: Int, text: String) {
+        let old = (text: text, word: word, index: index)
         index = position
+        guard precedings.count == choices.count, precedings[position].text != precedings[old.index].text else {
+            return (old.word.count, word)
+        }
+        let preceding = precedings[position]
+        prior = preceding.prior
+        correction = preceding.correction
+        return (precedings[old.index].text.count + old.text.count, preceding.text + text)
     }
 }
 
