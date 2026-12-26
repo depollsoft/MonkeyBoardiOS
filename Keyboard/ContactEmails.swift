@@ -58,8 +58,10 @@ struct EmailSuggester: Sendable {
         let query = Self.fold(typed)
         guard !query.isEmpty else { return [] }
         let exact = typed.lowercased()
+        // Addresses only match email prefixes. Split a name query once for all contacts.
+        let words = entries.isEmpty || query.contains("@") ? [] : Self.words(in: query)
         let people = entries.filter { $0.contact.email.lowercased() != exact }
-            .compactMap { entry in rank(entry, query: query).map { (rank: $0, contact: entry.contact) } }
+            .compactMap { entry in rank(entry, query: query, words: words).map { (rank: $0, contact: entry.contact) } }
             .sorted { ($0.rank, $0.contact.name, $0.contact.email) < ($1.rank, $1.contact.name, $1.contact.email) }
             .map { match in
                 let name = match.contact.name
@@ -70,10 +72,8 @@ struct EmailSuggester: Sendable {
         return people.isEmpty ? domainSuggestions(for: typed) : people
     }
 
-    private func rank(_ entry: Entry, query: String) -> Int? {
+    private func rank(_ entry: Entry, query: String, words: [String]) -> Int? {
         if entry.searchEmail.hasPrefix(query) { return 0 }
-        if query.contains("@") { return nil }
-        let words = Self.words(in: query)
         guard !words.isEmpty else { return nil }
         // "nora sm" must match a word of the name for each word typed.
         if words.allSatisfy({ word in entry.nameWords.contains { $0.hasPrefix(word) } }) {
