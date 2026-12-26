@@ -1,12 +1,17 @@
 import XCTest
 import UIKit
 
-final class MultilingualKeyboardTests: XCTestCase {
+// XCTest schedules whole classes on separate workers. Keep the expensive
+// language-pack traversals in separate suites, with the same reset after each test.
+class MultilingualTestCase: XCTestCase {
     override func tearDown() {
         SwipeLexicon.setActiveLanguage(.english)
+        _ = EmojiCatalog.shared(for: .english)
         super.tearDown()
     }
+}
 
+final class MultilingualResourceTests: MultilingualTestCase {
     func testAllTwentyLanguagesMetadataAndAlphabetInvariants() {
         XCTAssertEqual(KeyboardLanguage.allCases.count, 20)
         for lang in KeyboardLanguage.allCases {
@@ -194,7 +199,9 @@ final class MultilingualKeyboardTests: XCTestCase {
         let ruLex = SwipeLexicon.shared(for: .russian)
         XCTAssertEqual(ruLex.language, .russian)
     }
+}
 
+final class MultilingualCorrectionTests: MultilingualTestCase {
     @MainActor
     func testAutocorrectAndDiacriticRestorationAcrossLanguages() throws {
         let suite = UserDefaults(suiteName: "MultilingualTests.\(UUID().uuidString)")!
@@ -348,7 +355,9 @@ final class MultilingualKeyboardTests: XCTestCase {
             XCTAssertEqual(context.edit(for: suggestions.words[index]).deletions, typed.count, text)
         }
     }
+}
 
+final class MultilingualKeyboardTests: MultilingualTestCase {
     func testSwipeDecodingAcrossAllTwentyLanguagesContinuousAndSplit() {
         let samples: [(KeyboardLanguage, String)] = [
             (.english, "hello"),
