@@ -3280,7 +3280,15 @@ private final class MockKeyboardHost: KeyboardHost {
         }
         set { fullBefore = newValue }
     }
-    var afterCursor: String? = ""
+    private var fullAfter: String? = ""
+    var afterCursorReads = 0
+    var afterCursor: String? {
+        get {
+            afterCursorReads += 1
+            return fullAfter
+        }
+        set { fullAfter = newValue }
+    }
     var selectedText: String?
     var hasSelection = false
     var capitalization: UITextAutocapitalizationType = .sentences
@@ -14765,6 +14773,46 @@ final class FieldLayoutTests: XCTestCase {
         XCTAssertEqual(addresses("zed@gmail.com"), [])
         XCTAssertEqual(EmailSuggester.typed(before: "a@b.co, Nora S"), "Nora S")
         XCTAssertEqual(EmailSuggester.typed(before: "a@b.co; "), "")
+    }
+
+    @MainActor
+    func testStartEditingReadsSuggestionsForTheNewFieldOnly() throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Hello"
+        let keyboard = makeKeyboard(host)
+        host.afterCursorReads = 0
+        keyboard.startEditing()
+        XCTAssertEqual(host.afterCursorReads, 1)
+
+        host.keyboardType = .emailAddress
+        host.allowsCorrection = false
+        host.beforeCursor = "hello@g"
+        host.afterCursorReads = 0
+        keyboard.startEditing()
+        XCTAssertEqual(host.afterCursorReads, 1)
+        XCTAssertEqual(try titles(in: keyboard), ["@gmail.com"])
+
+        // The previous email field must not trigger suggestions in a sensitive field.
+        host.keyboardType = .default
+        host.isSensitiveField = true
+        host.afterCursorReads = 0
+        keyboard.startEditing()
+        XCTAssertEqual(host.afterCursorReads, 0)
+        XCTAssertTrue(try titles(in: keyboard).isEmpty)
+
+        host.isSensitiveField = false
+        host.keyboardType = .emailAddress
+        keyboard.startEditing()
+        XCTAssertEqual(try titles(in: keyboard), ["@gmail.com"])
+        host.afterCursor = "mail.com"
+        keyboard.reloadPreferences()
+        XCTAssertTrue(try titles(in: keyboard).isEmpty)
+        host.afterCursor = ""
+        keyboard.reloadPreferences()
+        XCTAssertEqual(try titles(in: keyboard), ["@gmail.com"])
+        keyboard.host = nil
+        keyboard.startEditing()
+        XCTAssertTrue(try titles(in: keyboard).isEmpty)
     }
 
     @MainActor
