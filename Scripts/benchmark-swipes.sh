@@ -16,7 +16,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-flags=(-O -swift-version 6)
+flags=(-o benchmark)
 sources=(SwipeDecoder.swift EnglishPredictor.swift ContextModel.swift)
 if [[ -z "$revision" && -f "$root/Keyboard/KeyboardLanguage.swift" ]] ||
     { [[ -n "$revision" ]] && git -C "$root" cat-file -e "$revision:Keyboard/KeyboardLanguage.swift" 2>/dev/null; }; then
@@ -39,5 +39,9 @@ for name in "${sources[@]}" "${resources[@]}"; do
     fi
 done
 
-swiftc "${flags[@]}" "${sources[@]/#/$work/}" "$root/Scripts/benchmark-swipes.swift" -o "$work/benchmark"
+# Stable relative source names let Swift reuse jobs across temporary directories.
+(
+    cd "$work"
+    "$root/Scripts/benchmark-swiftc.sh" "${flags[@]}" "${sources[@]}" "$root/Scripts/benchmark-swipes.swift"
+)
 "$work/benchmark" "$@"
