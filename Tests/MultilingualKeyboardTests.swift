@@ -6,7 +6,6 @@ import UIKit
 class MultilingualTestCase: XCTestCase {
     override func tearDown() {
         SwipeLexicon.setActiveLanguage(.english)
-        _ = EmojiCatalog.shared(for: .english)
         super.tearDown()
     }
 }
@@ -172,6 +171,7 @@ final class MultilingualResourceTests: MultilingualTestCase {
     }
 
     func testAllTwentyLanguageResourcesLoadCleanly() {
+        defer { _ = EmojiCatalog.shared(for: .english) }
         for lang in KeyboardLanguage.allCases {
             SwipeLexicon.setActiveLanguage(lang)
             let lexicon = SwipeLexicon.shared(for: lang)
@@ -450,6 +450,7 @@ final class MultilingualKeyboardTests: MultilingualTestCase {
             (.czech, "úsměv"),
             (.romanian, "zâmbet")
         ]
+        defer { _ = EmojiCatalog.shared(for: .english) }
         for (lang, query) in queries {
             let catalog = EmojiCatalog.shared(for: lang)
             let results = catalog.search(query)
@@ -959,6 +960,7 @@ final class MultilingualKeyboardTests: MultilingualTestCase {
         // 9. EmojiPanel initializes its search TypingState with the active language.
         var trPrefs = KeyboardPreferences()
         trPrefs.activeLanguage = .turkish
+        defer { _ = EmojiCatalog.shared(for: .english) }
         let emojiPanel = EmojiPanel(preferences: trPrefs)
         XCTAssertEqual(emojiPanel.typingState.language, .turkish)
     }
