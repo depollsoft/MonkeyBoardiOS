@@ -16,7 +16,7 @@ Modes (combine any; default with no mode flags runs --unit --ui --archive):
 Options:
   --only-testing <spec>    Pass -only-testing:<spec> to test runs (repeatable)
   --skip-testing <spec>    Pass -skip-testing:<spec> to test runs (repeatable)
-  --derived-data <path>    DerivedData directory (default: temporary directory)
+  --derived-data <path>    Override DerivedData (local test-only runs reuse build/ci/DerivedData)
   --module-cache <path>    Clang module cache path (CLANG_MODULE_CACHE_PATH)
   --result-bundle <path>   Explicit .xcresult path (when running one test mode)
   --archive-path <path>    Explicit .xcarchive path (default: temp directory)
@@ -85,6 +85,13 @@ elapsed_sec() {
 work="$(mktemp -d "${TMPDIR:-/tmp}/monkeyboard.XXXXXX")"
 if [[ -z "$derived_data" ]]; then
   derived_data="$work/DerivedData"
+  # Reuse local test builds, but never share an active Xcode build database.
+  # Hold the lock through test-without-building so another run can't replace its products.
+  if [[ "${CI:-false}" == "false" && $run_archive -eq 0 ]] &&
+     (( run_unit || run_unit_catalyst || run_ui )) &&
+     mkdir -p build/ci && exec 9>>build/ci/build.lock && lockf -s -t 0 9; then
+    derived_data="$PWD/build/ci/DerivedData"
+  fi
 fi
 if [[ -z "$archive_path" ]]; then
   archive_path="$work/MonkeyBoard.xcarchive"

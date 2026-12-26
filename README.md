@@ -178,6 +178,7 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 - `Keyboard/` contains the shared layout, typing state, gesture handling and key views.
 - `Extension/` hosts the keyboard in a UIInputViewController. `App/` contains the SwiftUI playground and setup guide.
 - Use **Product → Test** to run unit and UI tests. The UI suite exercises swipes, alternatives, correction undo, long presses, editing, emoji search and skin tones, clipboard history, paste, layout selection and dictation cleanup in the playground.
+- Run `Scripts/ci.sh --unit-catalyst` for unit tests without a simulator. Local test-only runs reuse `build/ci/DerivedData` in each checkout. Concurrent runs use a temporary directory when the cache is busy. To start clean, pass `--derived-data "$(mktemp -d)"`.
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and inline dictation. After setup, quit MonkeyBoard. In another app, dictate twice, cancel once, and hide the keyboard mid-sentence. Check that the host stays in front and the microphone indicator clears between recordings.
 
