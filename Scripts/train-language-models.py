@@ -398,6 +398,7 @@ def _synthesize_human_stroke(
     pts: np.ndarray,
     split_mid: float,
     rng: np.random.Generator,
+    smooth: bool = False,
 ) -> tuple[np.ndarray, bool] | None:
     """Synthesize one realistic 60Hz/120Hz human swipe stroke with Catmull-Rom curvature,
     Fitts's-law velocity/dwell profile (producing realistic sampling density), heavy corner
@@ -452,8 +453,9 @@ def _synthesize_human_stroke(
         path = np.vstack((path, hook))
 
     # Simulate 60Hz/120Hz smooth Catmull-Rom trajectory with kinematic velocity/dwell profile.
-    spline_blend = rng.uniform(0.35, 1.0)
-    ease_blend = rng.uniform(0.35, 1.0)
+    min_blend = 0.8 if smooth else 0.35
+    spline_blend = rng.uniform(min_blend, 1.0)
+    ease_blend = rng.uniform(min_blend, 1.0)
     speed_exp = rng.uniform(0.48, 0.66)
     speed_gain = rng.uniform(2.5, 4.0)
     n = len(path)
@@ -483,6 +485,11 @@ def _synthesize_human_stroke(
 
     if is_split:
         xy[:, 0] -= np.clip(xy[:, 0] - split_mid, 0.0, gap)
+
+    if smooth:
+        # Match the bounds of SwipeDecoder.modelPoint after collapsing the gap.
+        xy[:, 0] = np.clip(xy[:, 0], 0, 2 * split_mid)
+        xy[:, 1] = np.clip(xy[:, 1], 0, 3)
 
     # Resample uniformly by arc length while preserving fractional sample index for density.
     d = np.diff(xy, axis=0)
@@ -550,6 +557,8 @@ def generate_swipe_strokes(
     targets = []
     split_flags = []
 
+    # Only the Hebrew pack has been calibrated for the extra smooth strokes.
+    variants = (False, True) if lang == "he" else (False,)
     for i, (rank, _, seq) in enumerate(valid_entries):
         # Guarantee broad coverage on the top 15k and light tail coverage beyond 15k.
         base_cov = 3 if rank < 3_000 else (2 if rank < 15_000 else 1)
@@ -557,13 +566,14 @@ def generate_swipe_strokes(
         pts = centers_arr[seq]
         target = [k + 1 for k in seq] + [0] * (SWIPE_MAX_KEYS - len(seq))
         for _ in range(reps):
-            sample = _synthesize_human_stroke(pts, split_mid, rng)
-            if sample is None:
-                continue
-            arr, is_split = sample
-            paths.append(arr)
-            targets.append(target)
-            split_flags.append(is_split)
+            for smooth in variants:
+                sample = _synthesize_human_stroke(pts, split_mid, rng, smooth=smooth)
+                if sample is None:
+                    continue
+                arr, is_split = sample
+                paths.append(arr)
+                targets.append(target)
+                split_flags.append(is_split)
 
     return (
         torch.from_numpy(np.asarray(paths, dtype=np.float32)),

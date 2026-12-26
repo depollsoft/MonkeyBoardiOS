@@ -260,7 +260,7 @@ final class SwipeModel: Sendable {
         // emitting j keys. Only a nonblank ending can extend the same key.
         // Adjacent repeats already share one key, as in the lexicon.
         func cost(for word: String, alphabet: KeyboardAlphabet = KeyboardLanguage.english.alphabet,
-                  lastKeyOverride: UInt8? = nil) -> Double {
+                  lastKeyOverride: UInt8? = nil, keyBonus: Double = 0) -> Double {
             let rawKeys = alphabet.swipeKeys(for: word)
             var keys = [Int]()
             keys.reserveCapacity(rawKeys.count)
@@ -281,7 +281,8 @@ final class SwipeModel: Sendable {
                 }
                 state[0] *= blank
             }
-            return -log(max(1e-100, state.last!))
+            // A repeated letter shares a key, so count emitted keys, not characters.
+            return -log(max(1e-100, state.last!)) - keyBonus * Double(keys.count)
         }
     }
 }
