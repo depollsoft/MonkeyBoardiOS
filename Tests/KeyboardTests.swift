@@ -5970,7 +5970,10 @@ final class DictationTests: XCTestCase {
         XCTAssertFalse(matches([.otherWord, nil, .verb]))
         XCTAssertFalse(matches([.determiner, .noun]))
 
-        for clause in ["the patient calls", "the young play", "our team works", "my manager called"] {
+        for clause in [
+            "the patient calls", "the young play", "our team works", "my manager called",
+            "the patient visits", "the phone rings", "our team changes"
+        ] {
             let tokens = clause.components(separatedBy: " ").map(DictationRepairs.Word.init)
             let unknown = [NLTag?](repeating: .otherWord, count: tokens.count)
             XCTAssertFalse(DictationRepairs.matchesNounPhrase(tokens[...], tags: unknown, hasDeterminer: true), clause)

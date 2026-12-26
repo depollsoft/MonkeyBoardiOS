@@ -631,22 +631,24 @@ struct ContextLanguageModel: Sendable {
         guard let last = words.last, words.count <= 2 else { return false }
         let head = mask(last)
         guard head & noun != 0 else { return false }
-        let unambiguous = head & ~(noun | adjective) == 0
-        guard words.count == 2 else { return unambiguous }
-
+        let nominal = noun | adjective
+        guard words.count == 2 else { return head & ~nominal == 0 }
         let modifier = mask(words[0])
-        if modifier & adjective != 0 && modifier & ~(noun | adjective) == 0 {
-            if unambiguous { return true }
-            // An adjective may itself be a subject ("the young play"). Only
-            // trust a possible verb after a role modifier, with independent
-            // evidence that the word occurs as a singular noun ("a lead").
-            guard head == (noun | verb), ["new", "current", "former", "interim"].contains(words[0])
-            else { return false }
-            return bigramLogProbability("a", last) != nil || bigramLogProbability("an", last) != nil
+        guard modifier != 0, modifier & ~nominal == 0 else { return false }
+
+        // The masks omit uncommon readings. In particular, "visits" can
+        // be a predicate in "the patient visits" despite its noun-only mask.
+        guard !last.hasSuffix("s"), !last.hasSuffix("ed") else { return false }
+        let roleModifier = ["new", "current", "former", "interim"].contains(words[0])
+        if head & ~nominal != 0 {
+            // "The young play" could be a clause. Only allow a possible verb
+            // after a role modifier and with evidence of a singular noun.
+            guard head == (noun | verb), roleModifier else { return false }
+        } else if bigramLogProbability(words[0], last) != nil {
+            return true
         }
-        // For two nouns require a known compound ("project manager"). Reject
-        // possible predicates ("team works") even when the pair occurs in prose.
-        return modifier == noun && unambiguous && bigramLogProbability(words[0], last) != nil
+        guard modifier == adjective || roleModifier else { return false }
+        return bigramLogProbability("a", last) != nil || bigramLogProbability("an", last) != nil
     }
 
     private func posTransitionBonus(from w1: UInt16, to w2: UInt16) -> Double {
