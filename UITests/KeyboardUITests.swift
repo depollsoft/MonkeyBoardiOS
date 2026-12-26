@@ -207,14 +207,24 @@ private final class KeyboardDriver {
 }
 
 @MainActor
-final class KeyboardCoreUITests: XCTestCase {
-    private func makeDriver(waitForLexicon: Bool = false) -> KeyboardDriver {
+private extension XCTestCase {
+    func makeDriver(waitForLexicon: Bool = false) -> KeyboardDriver {
         let app = SharedAppSession.launchOrReset()
         let driver = KeyboardDriver(app: app)
         driver.refreshFrames(waitForLexicon: waitForLexicon)
         return driver
     }
 
+    func capturePanel(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}
+
+@MainActor
+final class KeyboardCoreUITests: XCTestCase {
     func testTapsHoldsAndEditing() {
         let kb = makeDriver()
         let app = kb.app
@@ -530,24 +540,90 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.swipe(from: "h", to: "i")
         kb.assertEditor("To by we my hi")
     }
+
+    func testEmojiSearchVariantsAndRecents() {
+        let kb = makeDriver()
+        let app = kb.app
+        func emoji(_ glyph: String) -> XCUIElement {
+            app.descendants(matching: .any)["emoji.\(glyph)"].firstMatch
+        }
+        capturePanel("toolbar")
+        kb.tapKey("emoji")
+        XCTAssertTrue(waitFor(emoji("😀")))
+        capturePanel("picker")
+        emoji("😀").tap()
+        kb.assertEditor("😀")
+        app.buttons["emoji.category.2"].tap()
+        emoji("👋").press(forDuration: 0.6)
+        XCTAssertTrue(waitFor(emoji("👋🏽")))
+        capturePanel("tones")
+        emoji("👋🏽").tap()
+        kb.assertEditor("😀👋🏽")
+        app.buttons["Delete"].tap()
+        kb.assertEditor("😀")
+        app.buttons["emoji.search"].tap()
+        let searchFrames = kb.refreshFrames()
+        XCTAssertTrue(searchFrames.keys.contains("key.shift"))
+        XCTAssertTrue(searchFrames.keys.contains("key.space"))
+        XCTAssertTrue(searchFrames.keys.contains("key.search"))
+        kb.holdKey("m", duration: 0.5)
+        XCTAssertTrue(waitFor(emoji("❓")))
+        kb.tapKey("delete")
+        kb.typeWord("rocket")
+        kb.assertEditor("😀")
+        capturePanel("search")
+        XCTAssertTrue(waitFor(emoji("🚀")))
+        emoji("🚀").tap()
+        kb.assertEditor("😀🚀")
+        kb.tapKey("search")
+        XCTAssertTrue(waitFor(app.buttons["emoji.search"]))
+        capturePanel("results")
+        emoji("🚀").tap()
+        kb.assertEditor("😀🚀🚀")
+        app.buttons["emoji.search"].tap()
+        app.buttons["Clear search"].tap()
+        kb.typeWord("wave")
+        emoji("👋").press(forDuration: 0.5)
+        XCTAssertTrue(waitFor(emoji("👋🏽")))
+        app.buttons["Cancel skin tone"].tap()
+        XCTAssertTrue(waitFor(app.keys["key.search"]))
+        app.buttons["Cancel search"].tap()
+        XCTAssertTrue(waitFor(app.buttons["emoji.search"]))
+        app.buttons["Back to keyboard"].tap()
+        kb.tapKey("emoji")
+        XCTAssertTrue(waitFor(emoji("🚀")))
+        XCTAssertTrue(emoji("👋🏽").exists)
+        app.buttons["Back to keyboard"].tap()
+        kb.tapKey("a")
+        kb.assertEditor("😀🚀🚀a")
+    }
+
+    func testPhraseLearningStartsOnAndCanBeDisabled() {
+        let kb = makeDriver(waitForLexicon: true)
+        let app = kb.app
+        for _ in 0..<2 {
+            kb.typeWord("red moon.")
+            kb.assertEditor("Red moon.")
+            app.buttons["Clear"].tap()
+        }
+        kb.typeWord("red ")
+        let moon = app.buttons.matching(NSPredicate(format: "label == 'Insert moon'")).firstMatch
+        XCTAssertTrue(waitFor(moon))
+        moon.tap()
+        kb.assertEditor("Red moon ")
+        app.buttons["Keyboard settings"].tap()
+        app.buttons["Typing"].tap()
+        let toggle = app.switches["Learn phrases"]
+        XCTAssertTrue(waitFor(toggle))
+        XCTAssertEqual(toggle.value as? String, "1")
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.buttons["Done"].tap()
+    }
 }
 
 @MainActor
 final class KeyboardFeaturesUITests: XCTestCase {
-    private func makeDriver(waitForLexicon: Bool = false) -> KeyboardDriver {
-        let app = SharedAppSession.launchOrReset()
-        let driver = KeyboardDriver(app: app)
-        driver.refreshFrames(waitForLexicon: waitForLexicon)
-        return driver
-    }
-
-    private func capturePanel(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
-    }
-
     private func makeStoreSession() throws -> SKTestSession {
         SharedAppSession.app?.terminate()
         SharedAppSession.app = nil
@@ -682,63 +758,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.holdKey("pasteText", duration: 0.7)
         XCTAssertTrue(waitFor(app.switches["Save copied text"]))
         app.buttons["Back to keyboard"].tap()
-    }
-
-    func testEmojiSearchVariantsAndRecents() {
-        let kb = makeDriver()
-        let app = kb.app
-        func emoji(_ glyph: String) -> XCUIElement {
-            app.descendants(matching: .any)["emoji.\(glyph)"].firstMatch
-        }
-        capturePanel("toolbar")
-        kb.tapKey("emoji")
-        XCTAssertTrue(waitFor(emoji("😀")))
-        capturePanel("picker")
-        emoji("😀").tap()
-        kb.assertEditor("😀")
-        app.buttons["emoji.category.2"].tap()
-        emoji("👋").press(forDuration: 0.6)
-        XCTAssertTrue(waitFor(emoji("👋🏽")))
-        capturePanel("tones")
-        emoji("👋🏽").tap()
-        kb.assertEditor("😀👋🏽")
-        app.buttons["Delete"].tap()
-        kb.assertEditor("😀")
-        app.buttons["emoji.search"].tap()
-        let searchFrames = kb.refreshFrames()
-        XCTAssertTrue(searchFrames.keys.contains("key.shift"))
-        XCTAssertTrue(searchFrames.keys.contains("key.space"))
-        XCTAssertTrue(searchFrames.keys.contains("key.search"))
-        kb.holdKey("m", duration: 0.5)
-        XCTAssertTrue(waitFor(emoji("❓")))
-        kb.tapKey("delete")
-        kb.typeWord("rocket")
-        kb.assertEditor("😀")
-        capturePanel("search")
-        XCTAssertTrue(waitFor(emoji("🚀")))
-        emoji("🚀").tap()
-        kb.assertEditor("😀🚀")
-        kb.tapKey("search")
-        XCTAssertTrue(waitFor(app.buttons["emoji.search"]))
-        capturePanel("results")
-        emoji("🚀").tap()
-        kb.assertEditor("😀🚀🚀")
-        app.buttons["emoji.search"].tap()
-        app.buttons["Clear search"].tap()
-        kb.typeWord("wave")
-        emoji("👋").press(forDuration: 0.5)
-        XCTAssertTrue(waitFor(emoji("👋🏽")))
-        app.buttons["Cancel skin tone"].tap()
-        XCTAssertTrue(waitFor(app.keys["key.search"]))
-        app.buttons["Cancel search"].tap()
-        XCTAssertTrue(waitFor(app.buttons["emoji.search"]))
-        app.buttons["Back to keyboard"].tap()
-        kb.tapKey("emoji")
-        XCTAssertTrue(waitFor(emoji("🚀")))
-        XCTAssertTrue(emoji("👋🏽").exists)
-        app.buttons["Back to keyboard"].tap()
-        kb.tapKey("a")
-        kb.assertEditor("😀🚀🚀a")
     }
 
     func testPracticeSheetsCloseHistoryAndResumeCaptureOnDismissal() {
@@ -903,29 +922,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
         XCTAssertTrue(contextChip.label.hasPrefix("Context: Auto"))
         app.buttons["Cancel dictation"].tap()
         XCTAssertTrue(waitFor(mic, timeout: 4))
-    }
-
-    func testPhraseLearningStartsOnAndCanBeDisabled() {
-        let kb = makeDriver(waitForLexicon: true)
-        let app = kb.app
-        for _ in 0..<2 {
-            kb.typeWord("red moon.")
-            kb.assertEditor("Red moon.")
-            app.buttons["Clear"].tap()
-        }
-        kb.typeWord("red ")
-        let moon = app.buttons.matching(NSPredicate(format: "label == 'Insert moon'")).firstMatch
-        XCTAssertTrue(waitFor(moon))
-        moon.tap()
-        kb.assertEditor("Red moon ")
-        app.buttons["Keyboard settings"].tap()
-        app.buttons["Typing"].tap()
-        let toggle = app.switches["Learn phrases"]
-        XCTAssertTrue(waitFor(toggle))
-        XCTAssertEqual(toggle.value as? String, "1")
-        toggle.tap()
-        XCTAssertEqual(toggle.value as? String, "0")
-        app.buttons["Done"].tap()
     }
 
     func testLearnMisspelledWordAndEditInDictionary() {
