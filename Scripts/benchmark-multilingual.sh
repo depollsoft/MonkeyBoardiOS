@@ -23,7 +23,7 @@ for f in Keyboard/*.txt Keyboard/*.bin; do
 done
 
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
-swiftc -O -j 6 -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
+Scripts/benchmark-swiftc.sh -j 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
     -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
     Keyboard/*.swift Scripts/benchmark-multilingual.swift -o "$work/benchmark"
 

@@ -181,6 +181,8 @@ This build targets English QWERTY. Suggestions combine the iOS English spelling 
 
 For the final hardware check, type two-handed in a regular text field and a terminal on both displays. Check held punctuation, repeat deletion, the cursor, the globe menu, Paste with Full Access off and on, and inline dictation. After setup, quit MonkeyBoard. In another app, dictate twice, cancel once, and hide the keyboard mid-sentence. Check that the host stays in front and the microphone indicator clears between recordings.
 
+The swipe, prediction and multilingual benchmarks reuse Swift compiler jobs in `~/Library/Caches/MonkeyBoard/Swift` when Xcode supports caching and the directory is writable. Concurrent runs take turns compiling, then reload the models and score their own examples independently. Set `MB_BENCHMARK_CACHE=0` to build without the cache.
+
 ### Measure swipe typing
 
 On a Mac with Xcode, compare the current decoder with an earlier revision on the same gestures. The default run needs no downloads.

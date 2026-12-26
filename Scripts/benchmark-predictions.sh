@@ -30,25 +30,15 @@ if [[ ! -f "$1" ]]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/monkeyboard-predictions.XXXXXX")"
-files=("$work/benchmark")
-cleanup() {
-    rm -f -- "${files[@]}"
-    rmdir "$work"
-}
-trap cleanup EXIT
+trap 'rm -rf "$work"' EXIT
 
-# Completions.swift also contains the UIKit suggestion bar, including its
-# recognizers. Build the shared keyboard so its dependencies stay in sync.
-sources=()
+# Keep the source paths stable for Swift's compiler cache. Use the checkout's
+# harness with the full shared keyboard and resources of the selected revision.
+root="$PWD"
+source_dir="$root"
 if [[ -n "$revision" ]]; then
-    while IFS= read -r source; do
-        target="$work/${source##*/}"
-        files+=("$target")
-        git show "$revision:$source" > "$target"
-        sources+=("$target")
-    done < <(git ls-tree -r --name-only "$revision" Keyboard | grep '\.swift$')
-else
-    sources=(Keyboard/*.swift)
+    git archive "$revision" 'Keyboard/*.swift' | tar -xf - -C "$work"
+    source_dir="$work"
 fi
 resources=(English.txt ContextModel.bin EnglishPredictor.bin)
 if [[ -n "$revision" ]]; then
@@ -57,7 +47,6 @@ elif [[ -f Keyboard/SwipeModel.bin ]]; then
     resources+=(SwipeModel.bin)
 fi
 for name in "${resources[@]}"; do
-    files+=("$work/$name")
     if [[ -n "$revision" ]]; then
         git show "$revision:Keyboard/$name" > "$work/$name"
     else
@@ -66,9 +55,12 @@ for name in "${resources[@]}"; do
 done
 
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
-swiftc -O -j 6 -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
-    -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
-    "${sources[@]}" Scripts/benchmark-predictions.swift -o "$work/benchmark"
+(
+    cd "$source_dir"
+    "$root/Scripts/benchmark-swiftc.sh" -j 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
+        -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
+        Keyboard/*.swift "$root/Scripts/benchmark-predictions.swift" -o "$work/benchmark"
+)
 # Some macOS releases log a failed personal dictionary lookup on every
 # UITextChecker call in command-line tools. Leave other diagnostics visible.
 "$work/benchmark" "$@" 2> >(grep -vF 'com.apple.TextInput.rdt' >&2)
