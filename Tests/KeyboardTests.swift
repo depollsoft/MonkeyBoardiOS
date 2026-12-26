@@ -5948,7 +5948,7 @@ final class DictationTests: XCTestCase {
 
     func testOfflineNounPhrasesRejectPredicatesAndUnknownWords() {
         let model = ContextLanguageModel.shared(for: .english)
-        for phrase in ["physical therapy", "local doctor", "new lead", "colleague", "project manager", "senior analyst"] {
+        for phrase in ["physical therapy", "local doctor", "appointment", "new lead", "colleague", "project manager", "senior analyst"] {
             XCTAssertTrue(model.isLikelyNounPhrase(phrase.components(separatedBy: " ")), phrase)
         }
         for phrase in ["team works", "project matters", "manager called", "team needs help", "flight was late", "physical", "unknown zqxk"] {
@@ -5970,6 +5970,11 @@ final class DictationTests: XCTestCase {
         XCTAssertFalse(matches([.otherWord, nil, .verb]))
         XCTAssertFalse(matches([.determiner, .noun]))
 
+        // After a day and time the rest may be just a verb ("Wednesday afternoon conflicts").
+        for predicate in ["conflicts", "visits", "changes"] {
+            let tail = [DictationRepairs.Word(predicate)][...]
+            XCTAssertFalse(DictationRepairs.matchesNounPhrase(tail, tags: [.otherWord], hasDeterminer: false), predicate)
+        }
         for clause in [
             "the patient calls", "the young play", "our team works", "my manager called",
             "the patient visits", "the phone rings", "our team changes"

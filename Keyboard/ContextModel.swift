@@ -632,7 +632,10 @@ struct ContextLanguageModel: Sendable {
         let head = mask(last)
         guard head & noun != 0 else { return false }
         let nominal = noun | adjective
-        guard words.count == 2 else { return head & ~nominal == 0 }
+        func seenWithArticle() -> Bool {
+            bigramLogProbability("a", last) != nil || bigramLogProbability("an", last) != nil
+        }
+        guard words.count == 2 else { return head & ~nominal == 0 && seenWithArticle() }
         let modifier = mask(words[0])
         guard modifier != 0, modifier & ~nominal == 0 else { return false }
 
@@ -648,7 +651,7 @@ struct ContextLanguageModel: Sendable {
             return true
         }
         guard modifier == adjective || roleModifier else { return false }
-        return bigramLogProbability("a", last) != nil || bigramLogProbability("an", last) != nil
+        return seenWithArticle()
     }
 
     private func posTransitionBonus(from w1: UInt16, to w2: UInt16) -> Double {
