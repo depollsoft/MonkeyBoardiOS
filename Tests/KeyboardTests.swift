@@ -9137,6 +9137,26 @@ final class ContextualPredictionTests: XCTestCase {
         XCTAssertNotEqual(engine.correction(for: opening, tapPoints: try taps("ild", toward: "old", on: map), keyMap: map), "old")
     }
 
+    func testTapLookupPreservesRepeatsWhileSwipesCollapseThem() {
+        let lexicon = SwipeLexicon("Straße\nStrasse\nStrafe\n", language: .german)
+        let alphabet = lexicon.alphabet
+        func matches(_ text: String) -> [String] {
+            let keys = alphabet.keyIndices(for: text)
+            var costs = [Float](repeating: 1, count: keys.count * alphabet.count)
+            for (tap, key) in keys.enumerated() {
+                costs[tap * alphabet.count + Int(key)] = 0
+            }
+            var found = [String]()
+            lexicon.forEachSpelling(nearTaps: costs, limit: 0) { word, _, _ in found.append(word) }
+            return found
+        }
+        XCTAssertEqual(matches("strasse"), ["straße", "strasse"])
+        XCTAssertTrue(matches("strase").isEmpty)
+        XCTAssertEqual(matches("strafe"), ["strafe"])
+        let paths = lexicon.buckets.flatMap { $0 }.map(\.keys)
+        XCTAssertEqual(paths, ["strase", "strase", "strafe"].map { alphabet.keyIndices(for: $0) })
+    }
+
     func testNearbySpellingLookupHandlesLengthApostrophesAndLimits() {
         let words = SwipeLexicon("this\nthus\nthese\ndon't\nthat\n")
         func find(_ typed: String, limit: Float) -> [String] {

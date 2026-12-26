@@ -35,6 +35,7 @@ struct SwipeLexicon: Sendable {
         let wordOffset: UInt32
         let wordLength: UInt8
         let keyCount: UInt8
+        let tapCount: UInt16
         let keyOffset: UInt32
         let prior: Float
     }
@@ -365,6 +366,7 @@ struct SwipeLexicon: Sendable {
                 bucketCounts[Int(start) * alphaCount + Int(end)] += 1
                 totalEntries += 1
                 totalKeyBytes += dedupKeys.count
+                if !isEnglish && keys.count != dedupKeys.count { totalKeyBytes += keys.count }
             }
         }
 
@@ -376,7 +378,7 @@ struct SwipeLexicon: Sendable {
         for i in 0..<alphaCount { completionOffsets[i + 1] = completionOffsets[i] + completionCounts[i] }
         var completionWriteCursor = completionOffsets
 
-        let placeholderEntry = CompactEntry(wordOffset: 0, wordLength: 0, keyCount: 0, keyOffset: 0, prior: 0)
+        let placeholderEntry = CompactEntry(wordOffset: 0, wordLength: 0, keyCount: 0, tapCount: 0, keyOffset: 0, prior: 0)
         var entries = Array(repeating: placeholderEntry, count: totalEntries)
         var keyBytes = [UInt8]()
         keyBytes.reserveCapacity(totalKeyBytes)
@@ -488,11 +490,18 @@ struct SwipeLexicon: Sendable {
                 }
                 let keyOffset = UInt32(keyBytes.count)
                 keyBytes.append(contentsOf: dedupKeys)
+                // Taps keep repeats (including ß → ss). Share the swipe path unless it
+                // collapsed a run, then store the full tap sequence immediately after it.
+                // English already scores taps directly from the vocabulary bytes.
+                if !isEnglish && keys.count != dedupKeys.count {
+                    keyBytes.append(contentsOf: keys)
+                }
                 let bucket = Int(start) * alphaCount + Int(end)
                 let dst = bucketWriteCursor[bucket]
                 entries[dst] = CompactEntry(wordOffset: UInt32(lineStart),
                                             wordLength: UInt8(slice.count),
                                             keyCount: UInt8(dedupKeys.count),
+                                            tapCount: UInt16(keys.count),
                                             keyOffset: keyOffset,
                                             prior: Float(prior))
                 bucketWriteCursor[bucket] = dst + 1
@@ -873,22 +882,21 @@ struct SwipeLexicon: Sendable {
             return
         }
 
-        // Generalized Unicode path for the other 9 languages.
+        // Decode and lowercase only the candidates that fit the taps.
         costs.withUnsafeBufferPointer { costs in
             for first in 0..<alphaCount where costs[first] <= limit {
                 for last in 0..<alphaCount where costs[first] + costs[(count - 1) * alphaCount + last] <= limit {
                     search: for index in bucketOffsets[first * alphaCount + last]..<bucketOffsets[first * alphaCount + last + 1] {
                         let entry = entries[index]
-                        guard Int(entry.keyCount) <= count else { continue }
-                        let rawWord = word(atOffset: entry.wordOffset, length: entry.wordLength)
-                        let lower = language.lowercased(rawWord)
-                        let keys = alphabet.keyIndices(for: lower)
-                        guard keys.count == count else { continue }
+                        guard Int(entry.tapCount) == count else { continue }
+                        let swipeCount = Int(entry.keyCount)
+                        let start = Int(entry.keyOffset) + (swipeCount == count ? 0 : swipeCount)
                         var total: Float = 0
                         for tap in 0..<count {
-                            total += costs[tap * alphaCount + Int(keys[tap])]
+                            total += costs[tap * alphaCount + Int(keyBytes[start + tap])]
                             if total > limit { continue search }
                         }
+                        let lower = language.lowercased(word(atOffset: entry.wordOffset, length: entry.wordLength))
                         visit(lower, commonWords[lower] ?? max(12_000, Int(entry.wordOffset) / 10), Double(total))
                     }
                 }
