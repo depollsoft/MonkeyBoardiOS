@@ -959,13 +959,34 @@ final class KeyboardFeaturesUITests: XCTestCase {
         suggestion.tap()
         kb.assertEditor("Zqxk zqxk ")
 
-        // Open the Dictionary in the app, verify the learned word, add a word, edit one, and delete one.
+        // Open the Dictionary in the app, edit the learned word, then add and remove a second word.
         let openDictionary = app.buttons["openDictionary"]
         XCTAssertTrue(waitFor(openDictionary, timeout: 4))
         openDictionary.tap()
 
         let learnedRow = app.buttons["dictionary.word.zqxk"]
         XCTAssertTrue(waitFor(learnedRow, timeout: 4))
+
+        // Edit before focusing the add field so the alert owns the keyboard.
+        learnedRow.tap()
+        let editAlert = app.alerts["Edit word"]
+        XCTAssertTrue(waitFor(editAlert, timeout: 4))
+        let alertField = editAlert.textFields.firstMatch
+        XCTAssertTrue(alertField.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        alertField.tap()
+        alertField.typeKey("a", modifierFlags: .command)
+        alertField.typeKey(.delete, modifierFlags: [])
+        alertField.typeText("Zqxk")
+        let editedField = editAlert.textFields.matching(NSPredicate(format: "value == %@", "Zqxk")).firstMatch
+        guard editedField.waitForExistence(timeout: 5) else {
+            XCTFail("The dictionary editor did not show the replacement word")
+            return
+        }
+        let saveButton = editAlert.buttons["Save"]
+        XCTAssertTrue(saveButton.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(saveButton.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        saveButton.tap()
+        XCTAssertTrue(waitFor(app.buttons["dictionary.word.Zqxk"], timeout: 4))
 
         let addField = app.textFields["dictionary.addField"]
         XCTAssertTrue(waitFor(addField, timeout: 4))
@@ -974,31 +995,6 @@ final class KeyboardFeaturesUITests: XCTestCase {
         app.buttons["dictionary.addButton"].tap()
         let addedRow = app.buttons["dictionary.word.quuxify"]
         XCTAssertTrue(waitFor(addedRow, timeout: 4))
-
-        // Edit "zqxk" to "Zqxk".
-        learnedRow.tap()
-        let editAlert = app.alerts["Edit word"]
-        XCTAssertTrue(waitFor(editAlert, timeout: 4))
-        let alertField = editAlert.textFields.firstMatch
-        alertField.tap()
-        alertField.typeKey("a", modifierFlags: .command)
-        alertField.typeText("Zqxk")
-        let editedField = editAlert.textFields.matching(NSPredicate(format: "value == %@", "Zqxk")).firstMatch
-        guard editedField.waitForExistence(timeout: 5) else {
-            XCTFail("The dictionary editor did not show the replacement word")
-            return
-        }
-        let saveButton = editAlert.buttons["Save"]
-        XCTAssertTrue(waitFor(saveButton, timeout: 4))
-        if !(saveButton.isEnabled && saveButton.isHittable) {
-            let ready = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "enabled == true AND hittable == true"),
-                object: saveButton
-            )
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 4), .completed)
-        }
-        saveButton.tap()
-        XCTAssertTrue(waitFor(app.buttons["dictionary.word.Zqxk"], timeout: 4))
 
         // Delete "quuxify" via swipe-to-delete.
         addedRow.swipeLeft()
