@@ -806,6 +806,47 @@ final class MultilingualKeyboardTests: MultilingualTestCase {
         XCTAssertNil(globe.accessibilityHint)
     }
 
+    func testHebrewSwipesKeepShortTurnsOnBothLayouts() throws {
+        SwipeLexicon.setActiveLanguage(.hebrew)
+        let lexicon = SwipeLexicon.shared(for: .hebrew)
+        let model = ContextLanguageModel.shared(for: .hebrew)
+
+        // Noisy development strokes in key widths and row heights from the top-left
+        // letter. Preserve the sampling density around each change of direction.
+        func first(_ width: CGFloat, after prefix: String, _ samples: [(CGFloat, CGFloat)]) throws -> String? {
+            let context = SurroundingContext.extract(before: prefix, after: "", language: .hebrew)
+            let layout = KeyboardLayout(size: CGSize(width: width, height: 266),
+                                        layer: .letters, showsGlobe: false, language: .hebrew)
+            let keys: [(String, CGRect)] = layout.placements().compactMap {
+                guard case .text(let label) = $0.key, $0.key.isLetter(in: .hebrew) else { return nil }
+                return (label, $0.frame)
+            }
+            let origin = try XCTUnwrap(keys.first?.1)
+            let path = samples.map { CGPoint(x: origin.minX + $0.0 * origin.width,
+                                             y: origin.minY + $0.1 * origin.height) }
+            return SwipeDecoder(keys: keys, language: .hebrew)
+                .candidates(for: path, lexicon: lexicon, context: context, contextModel: model).first
+        }
+
+        // After למה, keep the brief turn through נ instead of shortening אני to אה.
+        XCTAssertEqual(try first(390, after: "למה ", [
+            (2.26110, 0.59864), (2.30612, 0.62654), (2.46049, 0.72224), (2.76016, 0.90805), (3.20710, 1.18520),
+            (3.74737, 1.52019), (4.28744, 1.85494), (4.73380, 2.13143), (5.03273, 2.31639), (5.18646, 2.41135),
+            (5.23121, 2.43894), (5.35390, 2.51426), (5.44453, 2.56781), (5.33720, 2.49753), (5.22748, 2.42693),
+            (5.21178, 2.41651)
+        ]), "אני")
+        // Deliberate two-key strokes should stay short.
+        XCTAssertEqual(try first(390, after: "", [(9.5, 1.5), (7.5, 1), (5.5, 0.5)]), "תן")
+        // With a five-key gap, the turn from י to ן is on the far half.
+        XCTAssertEqual(try first(865, after: "", [
+            (2.64668, 0.31030), (2.70501, 0.31545), (2.89255, 0.33235), (3.24431, 0.36481), (3.79127, 0.41608),
+            (4.53667, 0.48639), (5.44563, 0.57190), (6.44846, 0.66519), (7.45477, 0.75681), (8.37361, 0.83763),
+            (9.13364, 0.90098), (9.69744, 0.94424), (10.06511, 0.96912), (10.26431, 0.98048), (10.32707, 0.98353),
+            (10.59852, 0.99179), (11.00427, 0.96912), (11.11437, 0.87940), (11.00191, 0.77017), (10.93356, 0.70595),
+            (10.94162, 0.69112)
+        ]), "אין")
+    }
+
     @MainActor
     func testHebrewShalomCornerCutAndFinalLetterFallbackAndPersianBounceSwipe() throws {
         // Hebrew: realistic corner-cut swipe across ש -> ל -> ו -> ם and fallback ending on regular מ.

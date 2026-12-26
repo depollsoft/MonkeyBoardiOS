@@ -350,6 +350,15 @@ To rebuild just Hebrew, set `RAW` to the directory with the original Tatoeba, Wi
     python3 Scripts/train-language-models.py --splits-dir "$SPLITS" --langs he
     Scripts/benchmark-multilingual.sh he "$SPLITS" --split test --max-sentences 350
 
+The Hebrew swipe model adds a smooth, eased version of each training gesture with the same keyboard bounds as the decoder. It trained on 527,601 synthetic paths in 10 epochs. Its 378,964-byte on-device format is unchanged. The Hebrew decoder compensates for the preference for shorter key sequences in the gesture model and gives the word predictor more weight for close alternatives. Consecutive repeated letters still count as one key.
+
+The Hebrew reranking weights were chosen on development sentences with five noise seeds. For a direct comparison with the earlier pack, replay the same 1,285 shared held-out sentences in the same order on both revisions. The regular table below uses only the first 350 Hebrew sentences.
+
+| Hebrew first choice / top three | Before (e2001e3) | Revised |
+| --- | ---: | ---: |
+| Continuous, 1,906 simulated swipes | 94.8% / 98.8% | 95.5% / 99.3% |
+| Split, 1,906 simulated swipes | 91.9% / 98.4% | 93.3% / 98.9% |
+
 ### Held-out test evaluation across all 19 additional languages
 
 Every language's Tatoeba sentences were hash-split into strictly disjoint `train`, `dev`, and `test` splits before training. Tuning and bug fixes ran only on `dev`. The table below reports final numbers on the held-out `test` split (300 sentences for the first 9 languages, 350 sentences for the next 10) using `Scripts/benchmark-multilingual.sh`.
@@ -371,7 +380,7 @@ Every language's Tatoeba sentences were hash-split into strictly disjoint `train
 | Persian (`fa`) | 90.2% (strip 92.1%) | 88.8% (strip 100.0%) | 0.0% (1/2,457) | 24.6% -> 30.1% | 26.7% / 56.7% / 78.1% | 97.3% / 100.0% | 97.8% / 99.8% |
 | Ukrainian (`uk`) | 93.5% (strip 95.1%) | 100.0% (strip 100.0%) | 0.0% (0/1,340) | 22.7% -> 31.0% | 41.2% / 66.6% / 79.5% | 100.0% / 100.0% | 99.8% / 100.0% |
 | Swedish (`sv`) | 95.3% (strip 96.9%) | 94.9% (strip 98.9%) | 0.1% (1/1,875) | 30.9% -> 36.1% | 39.8% / 61.6% / 77.1% | 99.5% / 100.0% | 99.7% / 100.0% |
-| Hebrew (`he`) | 91.6% (strip 93.1%) | n/a | 0.0% (0/1,570) | 23.8% -> 30.5% | 26.7% / 56.7% / 80.3% | 91.9% / 99.2% | 91.6% / 98.7% |
+| Hebrew (`he`) | 91.6% (strip 93.1%) | n/a | 0.0% (0/1,570) | 23.8% -> 30.5% | 26.7% / 56.7% / 80.3% | 93.8% / 99.8% | 93.2% / 98.7% |
 | Greek (`el`) | 95.6% (strip 96.4%) | 98.0% (strip 100.0%) | 0.4% (7/1,681) | 27.0% -> 32.0% | 40.7% / 61.9% / 73.4% | 98.4% / 100.0% | 98.1% / 100.0% |
 | Czech (`cs`) | 93.5% (strip 95.7%) | 96.7% (strip 99.6%) | 0.3% (5/1,557) | 20.0% -> 28.4% | 27.0% / 47.3% / 67.5% | 97.5% / 100.0% | 98.6% / 100.0% |
 | Romanian (`ro`) | 94.0% (strip 95.5%) | 94.2% (strip 100.0%) | 0.3% (6/2,017) | 26.8% -> 32.0% | 37.7% / 62.2% / 75.5% | 97.8% / 100.0% | 98.3% / 100.0% |

@@ -1565,7 +1565,11 @@ struct SwipeDecoder: Sendable {
         let close = 0.10
         let weight = gesture == nil ? 0 : min(1, pool.reduce(close) { min($0, $1.error) } / close)
         let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 1.5 : 2.4)
-        let gestureWeight = isEnglish ? 0.14 : (isSplit ? 0.28 : 0.36)
+        // The Hebrew model trains on smooth strokes as well as rough ones.
+        // Use its full weight on both layouts and offset CTC's preference for
+        // shorter paths. The same fit factor still protects centered strokes.
+        let isHebrew = lexicon.language == .hebrew
+        let gestureWeight = isEnglish ? 0.14 : (isSplit && !isHebrew ? 0.28 : 0.36)
         var ranked = pool
         for i in ranked.indices {
             let item = pool[i]
@@ -1576,7 +1580,8 @@ struct SwipeDecoder: Sendable {
                 score += gestureWeight * weight * gesture.cost(
                     for: item.word,
                     alphabet: lexicon.alphabet,
-                    lastKeyOverride: item.lastKeyOverride
+                    lastKeyOverride: item.lastKeyOverride,
+                    keyBonus: isHebrew ? 1.5 : 0
                 )
             }
             ranked[i].score = score
@@ -1591,7 +1596,8 @@ struct SwipeDecoder: Sendable {
         // Leave two-sided edits to the phrase model. For non-English languages, keep
         // a floor on the predictor weight so clean same-path diacritic/tonal ties still
         // get contextual disambiguation.
-        let scale = isEnglish ? (0.08 * weight) : max(0.16, 0.20 * weight)
+        let predictorWeight = isHebrew ? 0.30 : 0.20
+        let scale = isEnglish ? (0.08 * weight) : max(0.16, predictorWeight * weight)
         if ranked[1].score - ranked[0].score < 9 * scale,
            let context, !context.afterClauseBreak, context.next1 == nil,
            context.previous1 != nil || context.atSentenceStart, let predictor = lexicon.predictor {
