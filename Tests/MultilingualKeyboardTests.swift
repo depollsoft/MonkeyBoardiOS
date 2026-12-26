@@ -1,12 +1,16 @@
 import XCTest
 import UIKit
 
-final class MultilingualKeyboardTests: XCTestCase {
+// XCTest schedules whole classes on separate workers. Keep the expensive
+// language-pack traversals in separate suites, with the same reset after each test.
+class MultilingualTestCase: XCTestCase {
     override func tearDown() {
         SwipeLexicon.setActiveLanguage(.english)
         super.tearDown()
     }
+}
 
+final class MultilingualResourceTests: MultilingualTestCase {
     func testAllTwentyLanguagesMetadataAndAlphabetInvariants() {
         XCTAssertEqual(KeyboardLanguage.allCases.count, 20)
         for lang in KeyboardLanguage.allCases {
@@ -167,6 +171,7 @@ final class MultilingualKeyboardTests: XCTestCase {
     }
 
     func testAllTwentyLanguageResourcesLoadCleanly() {
+        defer { _ = EmojiCatalog.shared(for: .english) }
         for lang in KeyboardLanguage.allCases {
             SwipeLexicon.setActiveLanguage(lang)
             let lexicon = SwipeLexicon.shared(for: lang)
@@ -194,7 +199,9 @@ final class MultilingualKeyboardTests: XCTestCase {
         let ruLex = SwipeLexicon.shared(for: .russian)
         XCTAssertEqual(ruLex.language, .russian)
     }
+}
 
+final class MultilingualCorrectionTests: MultilingualTestCase {
     @MainActor
     func testAutocorrectAndDiacriticRestorationAcrossLanguages() throws {
         let suite = UserDefaults(suiteName: "MultilingualTests.\(UUID().uuidString)")!
@@ -348,7 +355,9 @@ final class MultilingualKeyboardTests: XCTestCase {
             XCTAssertEqual(context.edit(for: suggestions.words[index]).deletions, typed.count, text)
         }
     }
+}
 
+final class MultilingualKeyboardTests: MultilingualTestCase {
     func testSwipeDecodingAcrossAllTwentyLanguagesContinuousAndSplit() {
         let samples: [(KeyboardLanguage, String)] = [
             (.english, "hello"),
@@ -441,6 +450,7 @@ final class MultilingualKeyboardTests: XCTestCase {
             (.czech, "úsměv"),
             (.romanian, "zâmbet")
         ]
+        defer { _ = EmojiCatalog.shared(for: .english) }
         for (lang, query) in queries {
             let catalog = EmojiCatalog.shared(for: lang)
             let results = catalog.search(query)
@@ -950,6 +960,7 @@ final class MultilingualKeyboardTests: XCTestCase {
         // 9. EmojiPanel initializes its search TypingState with the active language.
         var trPrefs = KeyboardPreferences()
         trPrefs.activeLanguage = .turkish
+        defer { _ = EmojiCatalog.shared(for: .english) }
         let emojiPanel = EmojiPanel(preferences: trPrefs)
         XCTAssertEqual(emojiPanel.typingState.language, .turkish)
     }

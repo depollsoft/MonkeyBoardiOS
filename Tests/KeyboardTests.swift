@@ -10822,7 +10822,7 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     func testEmojiNamesKeywordsAndSequences() throws {
-        let catalog = EmojiCatalog.shared
+        let catalog = EmojiCatalog.shared(for: .english)
         XCTAssertGreaterThan(catalog.entries.count, 1800)
         XCTAssertEqual(Set(catalog.entries.map(\.category)).count, 9)
         XCTAssertEqual(catalog.search(" Rocket ").first, "🚀")
