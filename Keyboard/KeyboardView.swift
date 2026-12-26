@@ -1573,6 +1573,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func reloadPreferences() {
+        reloadStoresAndPreferences()
+        if currentSwipe == nil, dictationInsertion == nil {
+            refreshSuggestions()
+        }
+    }
+
+    private func reloadStoresAndPreferences() {
         userDictionary.reload()
         if hasProAccess {
             themeStore.reload()
@@ -1597,9 +1604,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else if let settings = panel as? KeyboardSettings {
             settings.refreshOverrides()
         }
-        if currentSwipe == nil, dictationInsertion == nil {
-            refreshSuggestions()
-        }
     }
 
     func reloadUserDictionary() {
@@ -1612,7 +1616,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func startEditing() {
         phraseRun = nil
         dismissPanel()
-        reloadPreferences()
+        // Let sync refresh suggestions once the new field and cursor are known.
+        reloadStoresAndPreferences()
         prepareHaptics()
         resetStrokes()
         pinchHandled = false
@@ -1641,7 +1646,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         setNeedsLayout()
         suggestions.clearHint()
         refreshPasteButton(force: true)
-        sync(cursorMoved: true)
+        if host == nil {
+            suggestions.update(nil)
+        } else {
+            sync(cursorMoved: true)
+        }
         refreshKeys()
     }
 
@@ -1760,7 +1769,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let after = host?.afterCursor
         let typed = EmailSuggester.typed(before: before)
         // Only complete at the end of an address, never inside one.
-        let atEnd = host?.afterCursor?.first.map { $0.isWhitespace || ",;>".contains($0) } ?? true
+        let atEnd = after?.first.map { $0.isWhitespace || ",;>".contains($0) } ?? true
         let matches = host?.hasSelection == false && atEnd && host?.isSensitiveField == false
             ? emailSuggester.suggestions(for: typed) : []
         suggestions.showEmails(matches) { [weak self] suggestion in
