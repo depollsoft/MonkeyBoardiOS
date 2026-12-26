@@ -16,9 +16,13 @@ trap 'rm -rf "$work"' EXIT
 # rest of the keyboard. Keep the harness and fixtures from the checkout.
 if [[ -n "$revision" ]]; then
     git archive "$revision" 'Keyboard/*.swift' | tar -xf - -C "$work"
+    if git cat-file -e "$revision:Keyboard/ContextModel.bin" 2>/dev/null; then
+        git show "$revision:Keyboard/ContextModel.bin" > "$work/ContextModel.bin"
+    fi
     sources=("$work"/Keyboard/*.swift)
 else
     sources=(Keyboard/*.swift)
+    cp Keyboard/ContextModel.bin "$work/"
 fi
 
 sdk="$(xcrun --sdk macosx --show-sdk-path)"

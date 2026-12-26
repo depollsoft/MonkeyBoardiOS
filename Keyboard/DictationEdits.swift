@@ -1,5 +1,4 @@
 import Foundation
-import NaturalLanguage
 
 extension DictationRepairs {
     /// Both ranges belong to this utterance. An edit can never delete text
@@ -319,23 +318,12 @@ extension DictationRepairs {
 
     /// A determiner can start either "our new lead" or "our team left".
     /// Only move a confirmed noun phrase or a relative clause beside the
-    /// corrected name. If tagging is unavailable, keep uncertain text in place.
+    /// corrected name. Keep uncertain text in place.
     private static func isNameDescription(_ words: ArraySlice<Word>) -> Bool {
         guard let first = words.first, words.count >= 2, words.last?.text.hasSuffix("?") == false else { return false }
         if ["who", "whom", "whose"].contains(first.key) { return true }
         guard ["our", "my", "your", "their", "his", "her", "the", "a", "an"].contains(first.key) else { return false }
-        let phrase = words.map(\.withoutMarks).joined(separator: " ")
-        let prefix = "Email Lee, "
-        let text = prefix + phrase + ", the slides."
-        let tagger = NLTagger(tagSchemes: [.lexicalClass])
-        tagger.string = text
-        tagger.setLanguage(.english, range: text.startIndex..<text.endIndex)
-        let start = text.index(text.startIndex, offsetBy: prefix.count)
-        let end = text.index(start, offsetBy: phrase.count)
-        let tags = tagger.tags(in: start..<end, unit: .word, scheme: .lexicalClass,
-                               options: [.omitPunctuation, .omitWhitespace]).map(\.0)
-        return tags.count == words.count && tags.first == .determiner && tags.last == .noun &&
-            tags.dropFirst().allSatisfy { $0 == .noun || $0 == .adjective }
+        return isNounPhrase(words, prefix: "Email Lee, ", suffix: ", the slides.", hasDeterminer: true)
     }
 
     private static func contrastiveEdit(in clause: ArraySlice<Word>, after: ArraySlice<Word>) -> Edit? {

@@ -381,9 +381,8 @@ enum DictationRepairs {
             guard word.value == .day || word.value == .number || word.isMeridiem ||
                 ["instead", "please"].contains(word.key)
             else {
-                // Mid-phrase day+day-part repair ("missing Tuesday, sorry Wednesday afternoon physical therapy")
-                // requires a recognized day-part followed strictly by a short nominal phrase (adjectives + nouns,
-                // verified with NLTagger) so independent clauses like "Wednesday afternoon conflicts with my appointment" stay intact.
+                // Keep "Wednesday afternoon physical therapy" together, but leave
+                // "Wednesday afternoon conflicts with my appointment" intact.
                 if head.value == .day, allowUnit, sawDayPart,
                    isNominalContinuation(remaining) {
                     return true
@@ -407,23 +406,37 @@ enum DictationRepairs {
             if word.paused { break }
         }
         guard !slice.isEmpty else { return false }
-        let phrase = slice.map(\.withoutMarks).joined(separator: " ")
-        let prefix = "Wednesday afternoon "
-        let carrier = prefix + phrase + "."
+        return isNounPhrase(slice[...], prefix: "Wednesday afternoon ", suffix: ".", hasDeterminer: false)
+    }
+
+    /// Both callers supply a sentence frame so the tagger can disambiguate the words in context.
+    static func isNounPhrase(_ words: ArraySlice<Word>, prefix: String, suffix: String,
+                             hasDeterminer: Bool) -> Bool {
+        let phrase = words.map(\.withoutMarks).joined(separator: " ")
+        let carrier = prefix + phrase + suffix
         let tagger = NLTagger(tagSchemes: [.lexicalClass])
         tagger.string = carrier
         tagger.setLanguage(.english, range: carrier.startIndex..<carrier.endIndex)
         let start = carrier.index(carrier.startIndex, offsetBy: prefix.count)
         let end = carrier.index(start, offsetBy: phrase.count)
-        let tags = tagger.tags(
-            in: start..<end,
-            unit: .word,
-            scheme: .lexicalClass,
-            options: [.omitPunctuation, .omitWhitespace]
-        ).map(\.0)
-        return tags.count == slice.count
-            && tags.last == .noun
-            && tags.allSatisfy { $0 == .noun || $0 == .adjective }
+        let tags = tagger.tags(in: start..<end, unit: .word, scheme: .lexicalClass,
+                               options: [.omitPunctuation, .omitWhitespace]).map(\.0)
+
+        return matchesNounPhrase(words, tags: tags, hasDeterminer: hasDeterminer)
+    }
+
+    static func matchesNounPhrase(_ words: ArraySlice<Word>, tags: [NLTag?], hasDeterminer: Bool) -> Bool {
+        // Some iOS installations only return OtherWord. Never override a verb
+        // or other actual classification, even when some tags are missing.
+        let skip = hasDeterminer ? 1 : 0
+        if tags.allSatisfy({ $0 == nil || $0 == .otherWord }) {
+            guard words.count > skip, words.count <= skip + 2 else { return false }
+            // The name repair has already checked the leading determiner.
+            let content = words.dropFirst(skip).map { $0.withoutMarks.lowercased() }
+            return ContextLanguageModel.shared(for: .english).isLikelyNounPhrase(content)
+        }
+        return tags.count == words.count && (!hasDeterminer || tags.first == .determiner)
+            && tags.last == .noun && tags.dropFirst(skip).allSatisfy { $0 == .noun || $0 == .adjective }
     }
 
     /// Prefer a matching unit over mere proximity. In "5% for two

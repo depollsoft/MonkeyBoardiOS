@@ -619,6 +619,31 @@ struct ContextLanguageModel: Sendable {
         }
     }
 
+    /// Conservative fallback for short English descriptions without a determiner.
+    /// The masks come from the eight part-of-speech classes in prepare-context-model.py.
+    func isLikelyNounPhrase(_ words: [String]) -> Bool {
+        let noun: UInt8 = 1 << 0, verb: UInt8 = 1 << 1, adjective: UInt8 = 1 << 2
+        func mask(_ word: String) -> UInt8 {
+            guard let id = wordToID[word] else { return 0 }
+            return storage[storage.startIndex + posMasksOffset + Int(id)]
+        }
+
+        guard let last = words.last, words.count <= 2 else { return false }
+        let head = mask(last)
+        guard head & noun != 0 else { return false }
+        let unambiguous = head & ~(noun | adjective) == 0
+        guard words.count == 2 else { return unambiguous }
+
+        let modifier = mask(words[0])
+        if modifier & adjective != 0 && modifier & ~(noun | adjective) == 0 {
+            // An adjective supports a noun reading even for "lead" in "new lead".
+            return head & ~(noun | verb | adjective) == 0
+        }
+        // For two nouns require a known compound ("project manager"). Reject
+        // possible predicates ("team works") even when the pair occurs in prose.
+        return modifier == noun && unambiguous && bigramLogProbability(words[0], last) != nil
+    }
+
     private func posTransitionBonus(from w1: UInt16, to w2: UInt16) -> Double {
         let idx1 = Int(w1), idx2 = Int(w2)
         guard idx1 < vocab.count, idx2 < vocab.count else { return 0 }

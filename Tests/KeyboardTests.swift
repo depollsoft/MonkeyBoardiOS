@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import XCTest
+import NaturalLanguage
 import UIKit
 import UniformTypeIdentifiers
 import WebKit
@@ -5943,6 +5944,31 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I will call Bob tomorrow replace Bob with Jim"),
                        "I will call Jim tomorrow.")
         XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart("I can leave later delete the last word"), "I can leave.")
+    }
+
+    func testOfflineNounPhrasesRejectPredicatesAndUnknownWords() {
+        let model = ContextLanguageModel.shared(for: .english)
+        for phrase in ["physical therapy", "local doctor", "new lead", "colleague", "project manager", "senior analyst"] {
+            XCTAssertTrue(model.isLikelyNounPhrase(phrase.components(separatedBy: " ")), phrase)
+        }
+        for phrase in ["team works", "project matters", "manager called", "team needs help", "flight was late", "physical", "unknown zqxk"] {
+            XCTAssertFalse(model.isLikelyNounPhrase(phrase.components(separatedBy: " ")), phrase)
+        }
+        XCTAssertFalse(model.isLikelyNounPhrase([]))
+        XCTAssertFalse(ContextLanguageModel().isLikelyNounPhrase(["project", "manager"]))
+    }
+
+    func testDictationUsesOfflineGrammarOnlyForMissingClassifications() {
+        let words = ["our", "new", "lead"].map(DictationRepairs.Word.init)[...]
+        func matches(_ tags: [NLTag?]) -> Bool {
+            DictationRepairs.matchesNounPhrase(words, tags: tags, hasDeterminer: true)
+        }
+        XCTAssertTrue(matches([.otherWord, .otherWord, .otherWord]))
+        XCTAssertTrue(matches([]))
+        XCTAssertTrue(matches([.determiner, .adjective, .noun]))
+        XCTAssertFalse(matches([.determiner, .adjective, .verb]))
+        XCTAssertFalse(matches([.otherWord, nil, .verb]))
+        XCTAssertFalse(matches([.determiner, .noun]))
     }
 
     func testNameCorrectionsDoNotMoveIndependentStatements() {
