@@ -636,8 +636,13 @@ struct ContextLanguageModel: Sendable {
 
         let modifier = mask(words[0])
         if modifier & adjective != 0 && modifier & ~(noun | adjective) == 0 {
-            // An adjective supports a noun reading even for "lead" in "new lead".
-            return head & ~(noun | verb | adjective) == 0
+            if unambiguous { return true }
+            // An adjective may itself be a subject ("the young play"). Only
+            // trust a possible verb after a role modifier, with independent
+            // evidence that the word occurs as a singular noun ("a lead").
+            guard head == (noun | verb), ["new", "current", "former", "interim"].contains(words[0])
+            else { return false }
+            return bigramLogProbability("a", last) != nil || bigramLogProbability("an", last) != nil
         }
         // For two nouns require a known compound ("project manager"). Reject
         // possible predicates ("team works") even when the pair occurs in prose.
