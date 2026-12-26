@@ -619,6 +619,41 @@ struct ContextLanguageModel: Sendable {
         }
     }
 
+    /// Conservative fallback for short English descriptions without a determiner.
+    /// The masks come from the eight part-of-speech classes in prepare-context-model.py.
+    func isLikelyNounPhrase(_ words: [String]) -> Bool {
+        let noun: UInt8 = 1 << 0, verb: UInt8 = 1 << 1, adjective: UInt8 = 1 << 2
+        func mask(_ word: String) -> UInt8 {
+            guard let id = wordToID[word] else { return 0 }
+            return storage[storage.startIndex + posMasksOffset + Int(id)]
+        }
+
+        guard let last = words.last, words.count <= 2 else { return false }
+        let head = mask(last)
+        guard head & noun != 0 else { return false }
+        let nominal = noun | adjective
+        func seenWithArticle() -> Bool {
+            bigramLogProbability("a", last) != nil || bigramLogProbability("an", last) != nil
+        }
+        guard words.count == 2 else { return head & ~nominal == 0 && seenWithArticle() }
+        let modifier = mask(words[0])
+        guard modifier != 0, modifier & ~nominal == 0 else { return false }
+
+        // The masks omit uncommon readings. In particular, "visits" can
+        // be a predicate in "the patient visits" despite its noun-only mask.
+        guard !last.hasSuffix("s"), !last.hasSuffix("ed") else { return false }
+        let roleModifier = ["new", "current", "former", "interim"].contains(words[0])
+        if head & ~nominal != 0 {
+            // "The young play" could be a clause. Only allow a possible verb
+            // after a role modifier and with evidence of a singular noun.
+            guard head == (noun | verb), roleModifier else { return false }
+        } else if bigramLogProbability(words[0], last) != nil {
+            return true
+        }
+        guard modifier == adjective || roleModifier else { return false }
+        return seenWithArticle()
+    }
+
     private func posTransitionBonus(from w1: UInt16, to w2: UInt16) -> Double {
         let idx1 = Int(w1), idx2 = Int(w2)
         guard idx1 < vocab.count, idx2 < vocab.count else { return 0 }
