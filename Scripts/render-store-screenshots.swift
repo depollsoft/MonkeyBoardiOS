@@ -436,7 +436,10 @@ struct Shots {
         guard wants(file) else { return }
         let capture = try capture(device, "symbols")
         let rise = monkeyWidth * 0.46
-        let hero = Format(canvas: format.canvas, screenWidth: format.screenWidth * (format.portrait ? 0.92 : 0.86),
+        // Fill more of the iPad page while keeping the typed price below the headline.
+        let pad = device == "ipad"
+        let widthScale: CGFloat = pad ? 0.91 : (format.portrait ? 0.92 : 0.86)
+        let hero = Format(canvas: format.canvas, screenWidth: format.screenWidth * widthScale,
                           bottom: format.bottom, corner: format.corner * 0.92, capHeight: format.capHeight * (format.portrait ? 0.88 : 0.94),
                           headline: format.headline, callout: format.callout)
         let place = Page<EmptyView>.placement(hero, capture)
@@ -447,11 +450,16 @@ struct Shots {
         let capTop = rise + size * 0.9
         let held = place(capture["key.m"])
         let notes = place(capture["editor"]).maxY - size
-        let hold = CGPoint(x: min(popup.midX - size, format.canvas.width - size * 5), y: notes - size * 2.4)
-        let dollarLabel = CGPoint(x: max(dollar.midX, place.origin.x + size * 5.2), y: notes)
+        // On iPad, angle the pointers past the editor hints and between the key labels.
+        let holdX = pad ? place(capture["key.u"]).midX : min(popup.midX - size, format.canvas.width - size * 5)
+        let dollarX = pad ? place(capture["key.t"]).maxX + size * 1.4 : max(dollar.midX, place.origin.x + size * 5.2)
+        let hold = CGPoint(x: holdX, y: notes - size * 2.4)
+        let dollarLabel = CGPoint(x: dollarX, y: notes)
         try save(file, format.canvas, ZStack(alignment: .topLeading) {
             look.ground
             Device(capture: capture, place: place, corner: hero.corner, bezel: hero.bezel)
+            // The enlarged iPad extends above the cap. Keep its status bar behind the headline.
+            if pad { look.ground.frame(height: capTop + size) }
             Monkey(image: monkey, width: monkeyWidth)
                 .position(x: format.canvas.width / 2, y: capTop - rise + monkeyWidth * 0.394)
             Keycap(color: look.cap, radius: size * 1.4, line: format.line * 1.5, lip: size * 0.5)
@@ -464,9 +472,10 @@ struct Shots {
                         .foregroundStyle(look.capText)
                 }
                 .position(x: format.canvas.width / 2, y: capTop + (hero.capHeight - size) / 2)
-            Pointer(from: hold, to: CGPoint(x: popup.midX, y: popup.minY - size * 0.05), bend: -size * 0.4, width: format.line)
+            Pointer(from: hold, to: CGPoint(x: popup.midX, y: popup.minY - size * 0.05),
+                    bend: -size * (pad ? 1.25 : 0.4), width: format.line)
             Pointer(from: dollarLabel,
-                    to: CGPoint(x: dollar.maxX - dollar.width * 0.17, y: dollar.minY - format.line * 0.65),
+                    to: CGPoint(x: pad ? dollar.midX : dollar.maxX - dollar.width * 0.17, y: dollar.minY - format.line * 0.65),
                     width: format.line)
             Finger(size: held.height * 1.12).position(held.center)
             Callout(text: "Hold M for ?", size: size).position(hold)
@@ -482,7 +491,8 @@ struct Shots {
             let start = place(capture.touches.first!), end = place(capture.touches.last!)
             let space = place(capture["key.space"])
             let key = place(capture["key.c"])
-            let label = CGPoint(x: end.x + size * 3.2, y: place(capture["editor"]).maxY - size)
+            let labelX = device == "ipad" ? place(capture["key.t"]).maxX + size * 4 : end.x + size * 3.2
+            let label = CGPoint(x: labelX, y: place(capture["editor"]).maxY - size)
             Pointer(from: CGPoint(x: label.x - size * 1.4, y: label.y), to: CGPoint(x: end.x + key.height * 0.42, y: end.y - key.height * 0.42),
                     bend: size * 0.4, width: format.line)
             Finger(size: key.height * 1.12).position(end)
