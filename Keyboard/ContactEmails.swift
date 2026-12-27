@@ -31,8 +31,16 @@ struct EmailSuggester: Sendable {
         let localParts: [String]
     }
 
+    struct UsageMatch: Equatable, Sendable {
+        let email: String
+        let lower: String
+        let prefixHash: Int
+    }
+
     static let commonDomains = ["gmail.com", "icloud.com", "outlook.com", "yahoo.com", "hotmail.com"]
     private static let separators: Set<Character> = [",", ";", "<", "\n"]
+    private static let usageBoundaries: Set<Character> = [",", ";", "<", ">", "\n"]
+    private static let contextWindowLimit = 100
     private static let allowedLocalSymbols: Set<Character> = Set("!#$%&'*+-/=?^_`{|}~.")
     private let entries: [Entry]
     private let domains: [String]
@@ -145,21 +153,58 @@ struct EmailSuggester: Sendable {
         return String(segment.drop(while: \.isWhitespace))
     }
 
-    /// Extracts the address immediately before the cursor for usage tracking.
-    /// Returns nil when the cursor follows whitespace or a recipient separator.
-    static func usageCandidate(before: String?) -> String? {
-        guard let before, let last = before.last, !last.isWhitespace, !separators.contains(last) else {
+    /// Extracts the address surrounding the cursor for usage tracking, along with a stable
+    /// recipient-position hash that ignores `<...>` wrappers and rejects clipped context windows.
+    static func usageMatch(before: String?, after: String? = nil) -> UsageMatch? {
+        let beforeText = before ?? ""
+        let afterText = after ?? ""
+        if let last = beforeText.last, last.isWhitespace || separators.contains(last) {
             return nil
         }
-        if last == ">" {
-            let withoutClose = before.dropLast()
+
+        // Cursor immediately after a closing angle bracket: `Nora <nora@example.com>|`.
+        if beforeText.last == ">" {
+            guard afterText.first.map({ $0.isWhitespace || usageBoundaries.contains($0) }) ?? true else {
+                return nil
+            }
+            let withoutClose = beforeText.dropLast()
             guard let openIndex = withoutClose.lastIndex(of: "<") else { return nil }
             let inside = String(withoutClose[withoutClose.index(after: openIndex)...])
-            guard !inside.contains(where: \.isWhitespace) else { return nil }
-            return OwnEmailsStore.normalize(inside)
+            guard !inside.contains(where: \.isWhitespace),
+                  let normalized = OwnEmailsStore.normalize(inside) else { return nil }
+            let prefix = String(beforeText[..<openIndex])
+            return UsageMatch(email: normalized, lower: normalized.lowercased(), prefixHash: prefix.hashValue)
         }
-        let token = String(before.reversed().prefix { !$0.isWhitespace && !separators.contains($0) }.reversed())
-        return OwnEmailsStore.normalize(token)
+
+        // Reject an unmatched closing angle bracket right after the cursor unless paired with `<`.
+        let leftStart = beforeText.lastIndex(where: { $0.isWhitespace || usageBoundaries.contains($0) })
+            .map { beforeText.index(after: $0) } ?? beforeText.startIndex
+        let rightEnd = afterText.firstIndex(where: { $0.isWhitespace || usageBoundaries.contains($0) })
+            ?? afterText.endIndex
+
+        // If the token touches the outer edge of a full context window, it may be clipped.
+        if leftStart == beforeText.startIndex && beforeText.count >= contextWindowLimit { return nil }
+        if rightEnd == afterText.endIndex && afterText.count >= contextWindowLimit { return nil }
+
+        let leftPart = beforeText[leftStart...]
+        let rightPart = afterText[..<rightEnd]
+        let combined = String(leftPart) + String(rightPart)
+        guard !combined.isEmpty else { return nil }
+
+        let hasLeadingOpen = leftStart > beforeText.startIndex
+            && beforeText[beforeText.index(before: leftStart)] == "<"
+        let hasTrailingClose = rightEnd < afterText.endIndex && afterText[rightEnd] == ">"
+        if hasTrailingClose && !hasLeadingOpen { return nil }
+
+        guard let normalized = OwnEmailsStore.normalize(combined) else { return nil }
+        let prefixEnd = hasLeadingOpen ? beforeText.index(before: leftStart) : leftStart
+        let prefix = String(beforeText[..<prefixEnd])
+        return UsageMatch(email: normalized, lower: normalized.lowercased(), prefixHash: prefix.hashValue)
+    }
+
+    /// Convenience wrapper returning only the extracted email address.
+    static func usageCandidate(before: String?, after: String? = nil) -> String? {
+        usageMatch(before: before, after: after)?.email
     }
 
     func suggestions(for typed: String) -> [Suggestion] {

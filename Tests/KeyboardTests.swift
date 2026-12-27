@@ -15074,8 +15074,19 @@ final class FieldLayoutTests: XCTestCase {
 
         XCTAssertEqual(EmailSuggester.usageCandidate(before: "first@example.com second@example.com"), "second@example.com")
         XCTAssertEqual(EmailSuggester.usageCandidate(before: "Nora <nora@example.com>"), "nora@example.com")
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "new", after: "@example.com"), "new@example.com")
         XCTAssertNil(EmailSuggester.usageCandidate(before: "first@example.com "))
         XCTAssertNil(EmailSuggester.usageCandidate(before: "nora@example.com>"))
+        // Clipped 100-character context windows without a left boundary are ignored.
+        let clipped = String(repeating: "a", count: 63) + "@" + String(repeating: "b", count: 32) + ".com"
+        XCTAssertEqual(clipped.count, 100)
+        XCTAssertNil(EmailSuggester.usageMatch(before: clipped))
+        // Wrapper identity stays identical before and after the closing `>`, while distinct occurrences differ.
+        let insideWrapper = EmailSuggester.usageMatch(before: "Nora <nora@example.com", after: ">")
+        let afterWrapper = EmailSuggester.usageMatch(before: "Nora <nora@example.com>", after: "")
+        let secondOccurrence = EmailSuggester.usageMatch(before: "Nora <nora@example.com>, Nora <nora@example.com>", after: "")
+        XCTAssertEqual(insideWrapper, afterWrapper)
+        XCTAssertNotEqual(afterWrapper?.prefixHash, secondOccurrence?.prefixHash)
 
         let suiteA = "OwnEmailsA.\(UUID().uuidString)"
         let suiteB = "OwnEmailsB.\(UUID().uuidString)"
@@ -15251,6 +15262,39 @@ final class FieldLayoutTests: XCTestCase {
         host.beforeCursor = ""
         keyboard.sync()
         XCTAssertEqual(usage.counts["pasted@clip.example"], 1)
+
+        // Editing an address in the middle (cursor before `@`) and leaving records the completed address.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = "ol"
+        host.afterCursor = "@mid.example"
+        keyboard.sync()
+        try press(.text("d"), in: keyboard)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        host.afterCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["old@mid.example"], 1)
+
+        // Tapping a suggestion inside `Nora <nor>` and then moving past `>` does not double-count on exit.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = "Dana <dan"
+        host.afterCursor = ">"
+        keyboard.sync()
+        await keyboard.emailContactsTask?.value
+        let beforeTapCount = usage.counts["dana@acme.example"] ?? 0
+        bar.visibleButtons.first?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(usage.counts["dana@acme.example"], beforeTapCount + 1)
+        host.beforeCursor = "Dana <dana@acme.example>"
+        host.afterCursor = ""
+        keyboard.sync(cursorMoved: true)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["dana@acme.example"], beforeTapCount + 1)
 
         // Turning off Learn phrases stops recording and boosting usage.
         try learning.setEnabled(false)
