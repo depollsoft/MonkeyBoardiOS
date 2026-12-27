@@ -6349,6 +6349,54 @@ final class DictationTests: XCTestCase {
                                                            forDraft: "The files is ready can you check them."))
     }
 
+    func testDictationDoesNotEndWithTrailingSemicolon() async {
+        for (raw, expected) in [
+            ("I'll be there soon;", "I'll be there soon."),
+            ("I'll be there soon;;", "I'll be there soon."),
+            ("I'll be there soon ;", "I'll be there soon."),
+            ("Can we meet tomorrow;", "Can we meet tomorrow?"),
+            ("Can we meet at 3 p.m.;", "Can we meet at 3 p.m.?"),
+            ("Meet at 3 p.m.;", "Meet at 3 p.m."),
+            ("He said “hello.”;", "He said “hello.”"),
+            ("He said “hello”;", "He said “hello”."),
+            ("Thanks;", "Thanks"),
+            ("We should leave now; um", "We should leave now."),
+            ("We should leave now; you know", "We should leave now."),
+            ("I'll be there soon;.", "I'll be there soon."),
+            ("I'll be there soon.;", "I'll be there soon."),
+            ("Can you check that;?", "Can you check that?"),
+            ("Can you check that?;", "Can you check that?"),
+            ("Great!;", "Great!"),
+            ("Great;!", "Great!"),
+            ("First item;\nSecond item;", "First item\nSecond item."),
+            ("Dictation ends with semicolon", "Dictation ends with semicolon."),
+            ("semicolon", ";"),
+            ("We agree; let's proceed.", "We agree; let's proceed."),
+            ("We agree semicolon let's proceed", "We agree; let's proceed.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("I'll be there soon;"), "I'll be there soon")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("Thanks;"), "Thanks")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("We agree; let's proceed"), "We agree; let's proceed")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim(";"), ";")
+
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I'm running late;", forDraft: "I'm running late."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("First line;\nSecond line.", forDraft: "First line\nSecond line."))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("We agree; let's proceed.", forDraft: "We agree; let's proceed."))
+
+        let proofreadStatement = await DictationCleaner.proofread("There's a few things to do.", sentenceStart: true) {
+            "There are a few things to do;"
+        }
+        XCTAssertEqual(proofreadStatement, "There are a few things to do.")
+
+        let proofreadQuestion = await DictationCleaner.proofread("Can we meet tomorrow?", sentenceStart: true) {
+            "Can we meet tomorrow;"
+        }
+        XCTAssertEqual(proofreadQuestion, "Can we meet tomorrow?")
+    }
+
     func testSmartGrammarAndPunctuation() {
         for (raw, expected) in [
             ("I sent the link and can you check it", "I sent the link. Can you check it?"),
