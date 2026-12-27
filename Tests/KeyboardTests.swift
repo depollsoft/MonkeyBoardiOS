@@ -15080,13 +15080,8 @@ final class FieldLayoutTests: XCTestCase {
         // Clipped 100-character context windows without a left boundary are ignored.
         let clipped = String(repeating: "a", count: 63) + "@" + String(repeating: "b", count: 32) + ".com"
         XCTAssertEqual(clipped.count, 100)
-        XCTAssertNil(EmailSuggester.usageMatch(before: clipped))
-        // Wrapper identity stays identical before and after the closing `>`, while distinct occurrences differ.
-        let insideWrapper = EmailSuggester.usageMatch(before: "Nora <nora@example.com", after: ">")
-        let afterWrapper = EmailSuggester.usageMatch(before: "Nora <nora@example.com>", after: "")
-        let secondOccurrence = EmailSuggester.usageMatch(before: "Nora <nora@example.com>, Nora <nora@example.com>", after: "")
-        XCTAssertEqual(insideWrapper, afterWrapper)
-        XCTAssertNotEqual(afterWrapper?.prefixHash, secondOccurrence?.prefixHash)
+        XCTAssertNil(EmailSuggester.usageCandidate(before: clipped))
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "Nora <nora@example.com", after: ">"), "nora@example.com")
 
         let suiteA = "OwnEmailsA.\(UUID().uuidString)"
         let suiteB = "OwnEmailsB.\(UUID().uuidString)"
@@ -15247,6 +15242,19 @@ final class FieldLayoutTests: XCTestCase {
         try press(.text("l"), in: keyboard)
         try press(.text("e"), in: keyboard)
         try press(.enter, in: keyboard)
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+        XCTAssertEqual(usage.counts["second@multi.example"], 1)
+
+        // Moving the cursor back into an earlier confirmed recipient (or after the context window slides)
+        // and leaving the field does not count that address a second time.
+        host.beforeCursor = "first@multi"
+        host.afterCursor = ".example second@multi.example"
+        keyboard.sync(cursorMoved: true)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        host.afterCursor = ""
+        keyboard.sync()
         XCTAssertEqual(usage.counts["first@multi.example"], 1)
         XCTAssertEqual(usage.counts["second@multi.example"], 1)
 

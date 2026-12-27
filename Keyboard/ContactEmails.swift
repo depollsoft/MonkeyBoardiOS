@@ -31,12 +31,6 @@ struct EmailSuggester: Sendable {
         let localParts: [String]
     }
 
-    struct UsageMatch: Equatable, Sendable {
-        let email: String
-        let lower: String
-        let prefixHash: Int
-    }
-
     static let commonDomains = ["gmail.com", "icloud.com", "outlook.com", "yahoo.com", "hotmail.com"]
     private static let separators: Set<Character> = [",", ";", "<", "\n"]
     private static let usageBoundaries: Set<Character> = [",", ";", "<", ">", "\n"]
@@ -153,9 +147,9 @@ struct EmailSuggester: Sendable {
         return String(segment.drop(while: \.isWhitespace))
     }
 
-    /// Extracts the address surrounding the cursor for usage tracking, along with a stable
-    /// recipient-position hash that ignores `<...>` wrappers and rejects clipped context windows.
-    static func usageMatch(before: String?, after: String? = nil) -> UsageMatch? {
+    /// Extracts the address surrounding the cursor for usage tracking, rejecting clipped context windows
+    /// and returning nil when the cursor sits after terminating whitespace or a recipient separator.
+    static func usageCandidate(before: String?, after: String? = nil) -> String? {
         let beforeText = before ?? ""
         let afterText = after ?? ""
         if let last = beforeText.last, last.isWhitespace || separators.contains(last) {
@@ -170,13 +164,10 @@ struct EmailSuggester: Sendable {
             let withoutClose = beforeText.dropLast()
             guard let openIndex = withoutClose.lastIndex(of: "<") else { return nil }
             let inside = String(withoutClose[withoutClose.index(after: openIndex)...])
-            guard !inside.contains(where: \.isWhitespace),
-                  let normalized = OwnEmailsStore.normalize(inside) else { return nil }
-            let prefix = String(beforeText[..<openIndex])
-            return UsageMatch(email: normalized, lower: normalized.lowercased(), prefixHash: prefix.hashValue)
+            guard !inside.contains(where: \.isWhitespace) else { return nil }
+            return OwnEmailsStore.normalize(inside)
         }
 
-        // Reject an unmatched closing angle bracket right after the cursor unless paired with `<`.
         let leftStart = beforeText.lastIndex(where: { $0.isWhitespace || usageBoundaries.contains($0) })
             .map { beforeText.index(after: $0) } ?? beforeText.startIndex
         let rightEnd = afterText.firstIndex(where: { $0.isWhitespace || usageBoundaries.contains($0) })
@@ -186,9 +177,7 @@ struct EmailSuggester: Sendable {
         if leftStart == beforeText.startIndex && beforeText.count >= contextWindowLimit { return nil }
         if rightEnd == afterText.endIndex && afterText.count >= contextWindowLimit { return nil }
 
-        let leftPart = beforeText[leftStart...]
-        let rightPart = afterText[..<rightEnd]
-        let combined = String(leftPart) + String(rightPart)
+        let combined = String(beforeText[leftStart...]) + String(afterText[..<rightEnd])
         guard !combined.isEmpty else { return nil }
 
         let hasLeadingOpen = leftStart > beforeText.startIndex
@@ -196,15 +185,7 @@ struct EmailSuggester: Sendable {
         let hasTrailingClose = rightEnd < afterText.endIndex && afterText[rightEnd] == ">"
         if hasTrailingClose && !hasLeadingOpen { return nil }
 
-        guard let normalized = OwnEmailsStore.normalize(combined) else { return nil }
-        let prefixEnd = hasLeadingOpen ? beforeText.index(before: leftStart) : leftStart
-        let prefix = String(beforeText[..<prefixEnd])
-        return UsageMatch(email: normalized, lower: normalized.lowercased(), prefixHash: prefix.hashValue)
-    }
-
-    /// Convenience wrapper returning only the extracted email address.
-    static func usageCandidate(before: String?, after: String? = nil) -> String? {
-        usageMatch(before: before, after: after)?.email
+        return OwnEmailsStore.normalize(combined)
     }
 
     func suggestions(for typed: String) -> [Suggestion] {

@@ -157,8 +157,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var emailSuggester = EmailSuggester()
     private(set) var emailContactsTask: Task<Void, Never>?
     private var emailFieldEdited = false
-    private var pendingEmailCandidate: (email: String, lower: String, document: UUID?)?
-    private var lastRecordedEmail: (email: String, document: UUID?, prefixHash: Int)?
+    private var pendingEmailCandidate: (email: String, lower: String)?
+    private var recordedEmailsInField = Set<String>()
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -823,7 +823,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             emailSuggester = EmailSuggester()
             emailFieldEdited = false
             pendingEmailCandidate = nil
-            lastRecordedEmail = nil
+            recordedEmailsInField.removeAll()
             setClipboardActive(false)
             cancelGapSwipe()
             cancelDictation()
@@ -1648,7 +1648,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         commitPendingEmailUsage()
         emailFieldEdited = false
         pendingEmailCandidate = nil
-        lastRecordedEmail = nil
+        recordedEmailsInField.removeAll()
         loadedEmailContacts = []
         phraseRun = nil
         dismissPanel()
@@ -1791,7 +1791,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         loadedEmailContacts = []
         emailFieldEdited = false
         pendingEmailCandidate = nil
-        lastRecordedEmail = nil
+        recordedEmailsInField.removeAll()
         guard field == .email, let host, host.isPreview || host.hasFullAccess else {
             emailSuggester = EmailSuggester()
             return
@@ -1822,17 +1822,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         )
     }
 
-    private func recordEmailUsage(_ match: EmailSuggester.UsageMatch, document: UUID?) {
+    private func recordEmailUsage(_ rawEmail: String) {
         guard phraseLearning.enabled, let host, !host.isSensitiveField,
-              host.isPreview || host.hasFullAccess else { return }
-        if let last = lastRecordedEmail,
-           last.email == match.lower, last.document == document,
-           last.prefixHash == match.prefixHash {
-            return
-        }
-        emailUsage.record(match.email)
-        lastRecordedEmail = (email: match.lower, document: document, prefixHash: match.prefixHash)
-        if pendingEmailCandidate?.lower == match.lower {
+              host.isPreview || host.hasFullAccess,
+              let normalized = OwnEmailsStore.normalize(rawEmail) else { return }
+        let lower = normalized.lowercased()
+        guard recordedEmailsInField.insert(lower).inserted else { return }
+        emailUsage.record(normalized)
+        if pendingEmailCandidate?.lower == lower {
             pendingEmailCandidate = nil
         }
         if state.field == .email {
@@ -1843,7 +1840,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func commitPendingEmailUsage() {
         guard let candidate = pendingEmailCandidate else { return }
         pendingEmailCandidate = nil
-        guard phraseLearning.enabled else { return }
+        guard phraseLearning.enabled, recordedEmailsInField.insert(candidate.lower).inserted else { return }
         emailUsage.record(candidate.email)
     }
 
@@ -1856,14 +1853,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let atEnd = after?.first.map { $0.isWhitespace || ",;>".contains($0) } ?? true
         let canTrack = emailFieldEdited && host?.hasSelection == false && host?.isSensitiveField == false
             && phraseLearning.enabled && (host?.isPreview == true || host?.hasFullAccess == true)
-        if canTrack, let match = EmailSuggester.usageMatch(before: before, after: after) {
-            if lastRecordedEmail?.email == match.lower
-                && lastRecordedEmail?.document == document
-                && lastRecordedEmail?.prefixHash == match.prefixHash {
-                pendingEmailCandidate = nil
-            } else {
-                pendingEmailCandidate = (email: match.email, lower: match.lower, document: document)
-            }
+        if canTrack, let normalized = EmailSuggester.usageCandidate(before: before, after: after) {
+            let lower = normalized.lowercased()
+            pendingEmailCandidate = recordedEmailsInField.contains(lower) ? nil : (email: normalized, lower: lower)
         } else {
             pendingEmailCandidate = nil
         }
@@ -1877,20 +1869,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.keyFeedback()
             self.swipeInsertion = nil
             self.replaceTypedText(typed.count, with: suggestion.address, in: host)
-            if let recorded = EmailSuggester.usageMatch(before: host.beforeCursor, after: host.afterCursor) {
-                self.recordEmailUsage(recorded, document: host.documentIdentifier)
-            } else if let normalized = OwnEmailsStore.normalize(suggestion.address) {
-                let prefix = String((before ?? "").dropLast(typed.count))
-                let trimmedPrefix = prefix.hasSuffix("<") ? String(prefix.dropLast()) : prefix
-                self.recordEmailUsage(
-                    EmailSuggester.UsageMatch(
-                        email: normalized,
-                        lower: normalized.lowercased(),
-                        prefixHash: trimmedPrefix.hashValue
-                    ),
-                    document: host.documentIdentifier
-                )
-            }
+            self.recordEmailUsage(suggestion.address)
             self.sync(cursorMoved: true)
         }
     }
@@ -2655,8 +2634,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                value == "\n" || value == " " || value == "," || value == ";",
                !host.hasSelection,
                host.afterCursor?.first.map({ $0.isWhitespace || ",;>".contains($0) }) ?? true,
-               let match = EmailSuggester.usageMatch(before: before, after: host.afterCursor) {
-                recordEmailUsage(match, document: host.documentIdentifier)
+               let candidate = EmailSuggester.usageCandidate(before: before, after: host.afterCursor) {
+                recordEmailUsage(candidate)
             }
             switch edit {
             case .insert(let value):
@@ -3322,7 +3301,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             if !enabled {
                 self.emailUsage.clear()
                 self.pendingEmailCandidate = nil
-                self.lastRecordedEmail = nil
+                self.recordedEmailsInField.removeAll()
             }
             if self.state.field == .email {
                 self.rebuildEmailSuggester()
@@ -3419,7 +3398,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             emailSuggester = EmailSuggester()
             emailFieldEdited = false
             pendingEmailCandidate = nil
-            lastRecordedEmail = nil
+            recordedEmailsInField.removeAll()
             suggestions.update(nil)
             resetStrokes()
             buttons.forEach { $0.removeFromSuperview() }
