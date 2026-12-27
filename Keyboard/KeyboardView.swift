@@ -1858,7 +1858,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let atEnd = after?.first.map { $0.isWhitespace || ",;>".contains($0) } ?? true
         let canTrack = emailFieldEdited && host?.hasSelection == false && atEnd && host?.isSensitiveField == false
             && phraseLearning.enabled && (host?.isPreview == true || host?.hasFullAccess == true)
-        if canTrack, let normalized = OwnEmailsStore.normalize(typed) {
+        if canTrack, let normalized = EmailSuggester.usageCandidate(before: before) {
             let lower = normalized.lowercased()
             let beforeHash = (before ?? "").hashValue
             if lastRecordedEmail?.email == lower && lastRecordedEmail?.document == document && lastRecordedEmail?.beforeHash == beforeHash {
@@ -2647,9 +2647,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             if state.field == .email, case .insert(let value) = edit,
                value == "\n" || value == " " || value == "," || value == ";",
                !host.hasSelection,
-               host.afterCursor?.first.map({ $0.isWhitespace || ",;>".contains($0) }) ?? true {
-                let typed = EmailSuggester.typed(before: before)
-                recordEmailUsage(typed, document: host.documentIdentifier, beforeHash: (before ?? "").hashValue)
+               host.afterCursor?.first.map({ $0.isWhitespace || ",;>".contains($0) }) ?? true,
+               let candidate = EmailSuggester.usageCandidate(before: before) {
+                recordEmailUsage(candidate, document: host.documentIdentifier, beforeHash: (before ?? "").hashValue)
             }
             switch edit {
             case .insert(let value):
@@ -2721,12 +2721,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     /// Only keyboard input goes through here. Verify the exact edit before
     /// counting it, even when the host slides its visible window on the left.
     private func replaceTypedText(_ count: Int, with text: String, in host: KeyboardHost) {
-        if state.field == .email {
-            emailFieldEdited = true
-        }
+        let beforeEdit = host.beforeCursor
+        let afterEdit = host.afterCursor
+        let hadSelection = host.hasSelection
+        let editDocument = host.documentIdentifier
         func apply() {
             for _ in 0..<count { host.apply(.delete) }
             if !text.isEmpty { host.apply(.insert(text)) }
+            if state.field == .email, host.documentIdentifier == editDocument,
+               host.beforeCursor != beforeEdit || host.afterCursor != afterEdit || host.hasSelection != hadSelection {
+                emailFieldEdited = true
+            }
         }
         guard canLearn(in: host) else {
             phraseRun = nil
@@ -3187,7 +3192,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         typedRun = nil
         autoSpaceContext = nil
         clearTapTrace()
+        let beforeEdit = host.beforeCursor
+        let afterEdit = host.afterCursor
+        let hadSelection = host.hasSelection
+        let editDocument = host.documentIdentifier
         host.apply(.insert(text))
+        if state.field == .email, host.documentIdentifier == editDocument,
+           host.beforeCursor != beforeEdit || host.afterCursor != afterEdit || host.hasSelection != hadSelection {
+            emailFieldEdited = true
+        }
         sync(cursorMoved: true)
     }
 

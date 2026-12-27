@@ -64,7 +64,7 @@ In email and web address fields the keyboard doesn’t capitalize the first lett
 
 ### Email suggestions
 
-In an email field, type **@** to complete common domains. Add your own addresses under **Set Up → My Emails** (or import them from your contact card) so they rank ahead of contacts when you type. To see addresses from your contacts too, open **Set Up → Suggest Contact Emails** in the app and allow access. Frequently used addresses also move up as you use them (cleared when you turn off **Learn phrases**). In other apps this needs **Allow Full Access**. Contacts are read on the device while an email field is open and are never saved or sent.
+In an email field, type **@** to complete common domains. Add your own addresses under **Set Up → My Emails** (or import them from your contact card) so they rank ahead of contacts when you type. To see addresses from your contacts too, open **Set Up → Suggest Contact Emails** in the app and allow access. Frequently used addresses also move up as you use them (stored on device and cleared when you turn off **Learn phrases**). In other apps this needs **Allow Full Access**. Your Contacts list stays in memory while an email field is open (only addresses you import into **My Emails** or enter while **Learn phrases** is on are cached on device) and nothing is ever sent off device.
 
 ## Swipe typing
 

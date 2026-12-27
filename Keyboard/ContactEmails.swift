@@ -33,6 +33,7 @@ struct EmailSuggester: Sendable {
 
     static let commonDomains = ["gmail.com", "icloud.com", "outlook.com", "yahoo.com", "hotmail.com"]
     private static let separators: Set<Character> = [",", ";", "<", "\n"]
+    private static let allowedLocalSymbols: Set<Character> = Set("!#$%&'*+-/=?^_`{|}~.")
     private let entries: [Entry]
     private let domains: [String]
 
@@ -144,6 +145,23 @@ struct EmailSuggester: Sendable {
         return String(segment.drop(while: \.isWhitespace))
     }
 
+    /// Extracts the address immediately before the cursor for usage tracking.
+    /// Returns nil when the cursor follows whitespace or a recipient separator.
+    static func usageCandidate(before: String?) -> String? {
+        guard let before, let last = before.last, !last.isWhitespace, !separators.contains(last) else {
+            return nil
+        }
+        if last == ">" {
+            let withoutClose = before.dropLast()
+            guard let openIndex = withoutClose.lastIndex(of: "<") else { return nil }
+            let inside = String(withoutClose[withoutClose.index(after: openIndex)...])
+            guard !inside.contains(where: \.isWhitespace) else { return nil }
+            return OwnEmailsStore.normalize(inside)
+        }
+        let token = String(before.reversed().prefix { !$0.isWhitespace && !separators.contains($0) }.reversed())
+        return OwnEmailsStore.normalize(token)
+    }
+
     func suggestions(for typed: String) -> [Suggestion] {
         let query = Self.fold(typed)
         guard !query.isEmpty else { return [] }
@@ -156,10 +174,6 @@ struct EmailSuggester: Sendable {
                 if lhs.entry.isOwn != rhs.entry.isOwn { return lhs.entry.isOwn }
                 if lhs.entry.isOwn {
                     if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-                    if lhs.entry.usageCount != rhs.entry.usageCount { return lhs.entry.usageCount > rhs.entry.usageCount }
-                    if lhs.entry.usageCount > 0, lhs.entry.lastUsedAt != rhs.entry.lastUsedAt {
-                        return lhs.entry.lastUsedAt > rhs.entry.lastUsedAt
-                    }
                     if lhs.entry.ownOrder != rhs.entry.ownOrder { return lhs.entry.ownOrder < rhs.entry.ownOrder }
                 } else {
                     // Keep email-prefix and first-name matches in the same primary bucket so frequently
@@ -210,12 +224,28 @@ struct EmailSuggester: Sendable {
         let lower = email.lowercased()
         guard lower.count <= 254, !lower.contains(where: \.isWhitespace) else { return nil }
         let parts = lower.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        guard parts.count == 2 else { return nil }
+        let local = parts[0]
         let domain = parts[1]
-        guard domain.contains("."), !domain.hasPrefix("."), !domain.hasSuffix("."), !domain.contains("..") else {
+        guard !local.isEmpty, local.count <= 64,
+              !local.hasPrefix("."), !local.hasSuffix("."), !local.contains(".."),
+              local.allSatisfy({ $0.isLetter || $0.isNumber || allowedLocalSymbols.contains($0) }) else {
             return nil
         }
-        return (parts[0], domain)
+        guard !domain.isEmpty, domain.contains("."),
+              !domain.hasPrefix("."), !domain.hasSuffix("."), !domain.contains("..") else {
+            return nil
+        }
+        let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2,
+              labels.allSatisfy({ label in
+                  !label.isEmpty && label.count <= 63 &&
+                  !label.hasPrefix("-") && !label.hasSuffix("-") &&
+                  label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+              }) else {
+            return nil
+        }
+        return (local, domain)
     }
 
     private static func fold(_ text: String) -> String {
@@ -300,7 +330,10 @@ final class OwnEmailsStore {
             trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let parts = EmailSuggester.validEmailParts(trimmed),
-              let tld = parts.domain.split(separator: ".").last, tld.count >= 2 else { return nil }
+              let tld = parts.domain.split(separator: ".").last,
+              (tld.count >= 2 && tld.allSatisfy(\.isLetter)) || (tld.hasPrefix("xn--") && tld.count >= 6) else {
+            return nil
+        }
         return trimmed
     }
 

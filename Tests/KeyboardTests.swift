@@ -14951,7 +14951,23 @@ final class FieldLayoutTests: XCTestCase {
         // Empty query stays empty even when own emails exist.
         XCTAssertEqual(addresses(""), [])
 
-        // Own emails come before alphabetically earlier contacts, preserving own-email order on equal rank.
+        // Own emails come before alphabetically earlier contacts, preserving own-email order on equal rank
+        // even if a lower-ordered own email was used more often.
+        let orderedWithUsage = EmailSuggester(
+            ownEmails: [
+                .init(name: "", email: "dpoll@work.example"),
+                .init(name: "David Poll", email: "david@personal.example")
+            ],
+            contacts: [
+                .init(name: "Dan Adams", email: "dan@acme.example")
+            ],
+            usageCounts: ["david@personal.example": 25],
+            usageRecency: ["david@personal.example": 999]
+        )
+        XCTAssertEqual(
+            orderedWithUsage.suggestions(for: "d").map(\.address),
+            ["dpoll@work.example", "david@personal.example", "dan@acme.example"]
+        )
         XCTAssertEqual(
             addresses("d"),
             ["dpoll@work.example", "david@personal.example", "dan@acme.example", "dana@acme.example", "david.allen@acme.example"]
@@ -15039,12 +15055,27 @@ final class FieldLayoutTests: XCTestCase {
         }
 
         XCTAssertEqual(OwnEmailsStore.normalize("  <Me@Example.COM> \n"), "Me@Example.COM")
+        XCTAssertEqual(OwnEmailsStore.normalize("me+tag@sub-domain.co.uk"), "me+tag@sub-domain.co.uk")
+        XCTAssertEqual(OwnEmailsStore.normalize("a@müller.example"), "a@müller.example")
         XCTAssertNil(OwnEmailsStore.normalize("not-an-email"))
         XCTAssertNil(OwnEmailsStore.normalize("me@gmail."))
         XCTAssertNil(OwnEmailsStore.normalize("me@.com"))
         XCTAssertNil(OwnEmailsStore.normalize("me@a..com"))
         XCTAssertNil(OwnEmailsStore.normalize("me@a.c"))
         XCTAssertNil(OwnEmailsStore.normalize("me @example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("first,last@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@exam_ple.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@example.com>"))
+        XCTAssertNil(OwnEmailsStore.normalize("<me@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize(".me@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me.@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@-example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@example.12"))
+
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "first@example.com second@example.com"), "second@example.com")
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "Nora <nora@example.com>"), "nora@example.com")
+        XCTAssertNil(EmailSuggester.usageCandidate(before: "first@example.com "))
+        XCTAssertNil(EmailSuggester.usageCandidate(before: "nora@example.com>"))
 
         let suiteA = "OwnEmailsA.\(UUID().uuidString)"
         let suiteB = "OwnEmailsB.\(UUID().uuidString)"
@@ -15169,17 +15200,57 @@ final class FieldLayoutTests: XCTestCase {
         keyboard.sync()
         XCTAssertEqual(usage.counts["fresh@custom.example"], 1)
 
-        // Focusing a pre-filled email field and leaving without editing does not record it.
+        // Focusing a pre-filled email field and leaving without editing does not record it,
+        // even after a no-op Backspace at the start of the field.
         host.documentIdentifier = UUID()
         host.keyboardType = .emailAddress
         host.isSensitiveField = false
-        host.beforeCursor = "prefilled@other.example"
+        host.beforeCursor = ""
+        host.afterCursor = "prefilled@other.example"
         keyboard.sync()
+        try press(.backspace, in: keyboard)
+        host.beforeCursor = "prefilled@other.example"
+        host.afterCursor = ""
+        keyboard.sync(cursorMoved: true)
         host.documentIdentifier = UUID()
         host.keyboardType = .default
         host.beforeCursor = ""
         keyboard.sync()
         XCTAssertNil(usage.counts["prefilled@other.example"])
+
+        // Confirming with Space counts once (not again on Return or exit), and a second
+        // whitespace-separated address is also learned.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = "first@multi.examp"
+        keyboard.sync()
+        try press(.text("l"), in: keyboard)
+        try press(.text("e"), in: keyboard)
+        try press(.space, in: keyboard)
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+        try press(.enter, in: keyboard)
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+
+        host.beforeCursor = "first@multi.example second@multi.examp"
+        keyboard.sync()
+        try press(.text("l"), in: keyboard)
+        try press(.text("e"), in: keyboard)
+        try press(.enter, in: keyboard)
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+        XCTAssertEqual(usage.counts["second@multi.example"], 1)
+
+        // Pasting an address via the Paste button marks the field edited and records on exit.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = ""
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        try button(.paste, in: keyboard).onPaste?("pasted@clip.example")
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["pasted@clip.example"], 1)
 
         // Turning off Learn phrases stops recording and boosting usage.
         try learning.setEnabled(false)
