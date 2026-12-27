@@ -2,7 +2,11 @@
 
 A perfectly reasonable question. Having to go hunting for the dollar sign to ask it? Less so.
 
-MonkeyBoard keeps the numbers above the letters and a symbol in the corner of every letter key. Hold D for the dollar sign and M for the question mark. Now go haggle.
+MonkeyBoard keeps the numbers above the letters and a symbol in the corner of every letter key. On the English keyboard, hold D for the dollar sign and M for the question mark. Now go haggle.
+
+“¿Cuánto cuestan las bananas?”
+
+Hold the settings gear to switch languages without leaving your conversation. Type or swipe in 20 languages, including Spanish, French, Arabic and Hebrew. English comes with the app. Download other languages for free from Apple under Set Up → Languages in MonkeyBoard, even with Allow Full Access off.
 
 Nice misatkee.
 
@@ -10,7 +14,11 @@ You ordered 600 bananas instead of 6. We can’t help with that. But when you ty
 
 One coffee. One swipe.
 
-Slide through the letters of an English word and lift to type it. Tap another suggestion to swap words, or hit Delete to undo the whole swipe. Slide along the space bar to move the cursor.
+Slide through the letters and lift to type a word. Tap another suggestion to swap words. Tap Delete right away to remove the word and keep the space before it. Slide along the space bar to move the cursor.
+
+Which email did I use for the banana stand?
+
+Add your addresses under Set Up → My Emails. In email fields, matching addresses from your list come before contacts. With Learn phrases on, MonkeyBoard remembers addresses you use on this device. Turn it off to clear that history. These suggestions are free and need Allow Full Access in other apps.
 
 Big phone. Same two thumbs.
 
@@ -35,7 +43,7 @@ MonkeyBoard Pro
 • Hold Paste to turn on clipboard history and keep up to 20 recent clips on your device. History is off by default.
 • Pick separate light and dark palettes or import more color themes.
 
-Dictation and Pro tools in other apps require Allow Full Access. Dictation also needs microphone and speech recognition permissions.
+Dictation and Pro tools in other apps require Allow Full Access. Dictation also needs microphone and speech recognition permissions and a language supported by on-device speech recognition.
 
 Subscribe monthly or annually, or buy lifetime access once. Eligible customers can try the annual plan free for seven days. Subscriptions renew automatically unless canceled at least 24 hours before renewal. Manage or cancel in your Apple Account subscriptions. To restore a purchase, open Pro and tap Restore Purchases.
 

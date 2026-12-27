@@ -1,0 +1,10 @@
+The banana stand now takes orders in 20 languages.
+
+Hold the settings gear to switch languages as you type. English is built in. Download any of the other 19 languages for free in MonkeyBoard under Set Up → Languages.
+
+• Add your addresses under Set Up → My Emails to see them ahead of matching contacts in email fields. With Learn phrases on, addresses you use often move up, too. In other apps, these suggestions need Allow Full Access.
+• Type “Ill be” and press Space. MonkeyBoard can now use the next word to spot a missing apostrophe, so you get “I’ll be” but keep “I feel ill.”
+• Tap out a word, then swipe the next one. The swipe can fix a typo in the first word, just like pressing Space. Tap Delete to remove the swiped word and keep the space.
+• Hold Delete to erase a few letters, then whole words.
+• Prefer bare keys? Turn off Key backgrounds under Layout.
+• Dictation handles short spoken corrections more reliably and stops adding stray semicolons at the end.

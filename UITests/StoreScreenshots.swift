@@ -111,6 +111,8 @@ final class StoreScreenshots: XCTestCase {
                 try test.expectText(test.draft + "Let's get ")
                 let path = curve(through: try "cofe".map { try test.key(String($0)) })
                 try test.touch(path, hold: 5) {
+                    // Long split swipes can finish drawing after the scheduled move ends.
+                    test.settle(2)
                     try test.save(name, touches: path)
                 }
                 try test.expectText(test.draft + "Let's get coffee")
@@ -310,6 +312,7 @@ final class StoreScreenshots: XCTestCase {
 }
 
 /// A smooth path through the points, rounding corners the way a finger does.
+@MainActor
 private func curve(through points: [CGPoint]) -> [CGPoint] {
     guard points.count > 2 else { return points }
     // Leave each point heading from the one before toward the one after. The shorter neighbor
@@ -324,6 +327,10 @@ private func curve(through points: [CGPoint]) -> [CGPoint] {
         let scale = reach / max(1, hypot(heading.dx, heading.dy))
         return CGVector(dx: heading.dx * scale, dy: heading.dy * scale)
     }
+    // XCTest can skip a run of moves scheduled less than one frame apart.
+    // On a split keyboard that turns a continuous swipe into a jump of several keys.
+    // Keep the turn on each letter and leave room for it on both sides.
+    let spacing = TouchSynthesizer.speed / 50
     var result = [points[0]]
     for index in 0..<(points.count - 1) {
         let start = points[index], end = points[index + 1], out = tangents[index], into = tangents[index + 1]
@@ -331,10 +338,15 @@ private func curve(through points: [CGPoint]) -> [CGPoint] {
         for step in 1...steps {
             let t = CGFloat(step) / CGFloat(steps)
             let toEnd = t * t * (3 - 2 * t), leaving = t * (1 - t) * (1 - t), arriving = t * t * (t - 1)
-            result.append(CGPoint(
+            let point = CGPoint(
                 x: start.x + (end.x - start.x) * toEnd + out.dx * leaving + into.dx * arriving,
                 y: start.y + (end.y - start.y) * toEnd + out.dy * leaving + into.dy * arriving
-            ))
+            )
+            if step < steps, let last = result.last,
+               hypot(point.x - last.x, point.y - last.y) < spacing || hypot(end.x - point.x, end.y - point.y) < spacing {
+                continue
+            }
+            result.append(point)
         }
     }
     return result
@@ -347,7 +359,7 @@ private func curve(through points: [CGPoint]) -> [CGPoint] {
 @MainActor
 private enum TouchSynthesizer {
     /// Points per second, about the pace of an unhurried swipe.
-    private static let speed: CGFloat = 520
+    static let speed: CGFloat = 520
 
     static func duration(of points: [CGPoint]) -> TimeInterval {
         zip(points, points.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) / speed }
