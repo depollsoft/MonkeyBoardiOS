@@ -1,7 +1,13 @@
 import UIKit
 
 final class KeyboardViewController: UIInputViewController, KeyboardHost {
-    private lazy var keyboard = KeyboardView(frame: .zero, userDictionary: .shared, phraseLearning: .shared)
+    private lazy var keyboard = KeyboardView(
+        frame: .zero,
+        userDictionary: .shared,
+        phraseLearning: .shared,
+        ownEmails: .shared,
+        emailUsage: .shared
+    )
     private var height: NSLayoutConstraint?
     private var keyboardTop: NSLayoutConstraint?
     private var hasAppeared = false

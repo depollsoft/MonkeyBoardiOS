@@ -151,8 +151,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var completionRun: CompletionRun?
     /// Tests replace this to avoid reading the simulator's address book.
     var emailContacts: @Sendable () async -> [EmailSuggester.Contact] = { await ContactEmails.load() }
+    private let ownEmails: OwnEmailsStore
+    private let emailUsage: EmailUsageHistory
+    private var loadedEmailContacts = [EmailSuggester.Contact]()
     private var emailSuggester = EmailSuggester()
     private(set) var emailContactsTask: Task<Void, Never>?
+    private var emailFieldEdited = false
+    private var pendingEmailCandidate: (email: String, lower: String, document: UUID?)?
+    private var lastRecordedEmail: (email: String, document: UUID?, beforeHash: Int)?
     private var keepSpellingContext: (before: String, after: String)?
     private var keepSpelling: Bool {
         guard let kept = keepSpellingContext, let host, !host.hasSelection else { return false }
@@ -270,6 +276,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
          clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
+         ownEmails: OwnEmailsStore = OwnEmailsStore(),
+         emailUsage: EmailUsageHistory = EmailUsageHistory(),
          themeStore: ThemeStore = .shared,
          overrideStore: AppThemeOverrideStore = .shared,
          pasteboard: @escaping () -> UIPasteboard = { .general },
@@ -291,6 +299,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         self.preferences = loadPreferences()
         self.userDictionary = userDictionary
         self.phraseLearning = phraseLearning
+        self.ownEmails = ownEmails
+        self.emailUsage = emailUsage
         self.suggestions = SuggestionBar(frame: .zero, userDictionary: userDictionary, phraseLearning: phraseLearning)
         super.init(frame: frame)
         state.language = preferences.activeLanguage
@@ -805,8 +815,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             phraseLearning.flush()
             phraseRun = nil
             // startEditing reads Contacts again the next time the keyboard appears.
+            commitPendingEmailUsage()
+            emailUsage.flush()
             emailContactsTask?.cancel()
+            emailContactsTask = nil
+            loadedEmailContacts = []
             emailSuggester = EmailSuggester()
+            emailFieldEdited = false
+            pendingEmailCandidate = nil
+            lastRecordedEmail = nil
             setClipboardActive(false)
             cancelGapSwipe()
             cancelDictation()
@@ -1581,6 +1598,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func reloadStoresAndPreferences() {
         userDictionary.reload()
+        ownEmails.reload()
+        if state.field == .email {
+            rebuildEmailSuggester()
+        }
         if hasProAccess {
             themeStore.reload()
         }
@@ -1613,7 +1634,22 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    func reloadOwnEmails() {
+        ownEmails.reload()
+        if state.field == .email {
+            rebuildEmailSuggester()
+            if currentSwipe == nil, dictationInsertion == nil {
+                refreshSuggestions()
+            }
+        }
+    }
+
     func startEditing() {
+        commitPendingEmailUsage()
+        emailFieldEdited = false
+        pendingEmailCandidate = nil
+        lastRecordedEmail = nil
+        loadedEmailContacts = []
         phraseRun = nil
         dismissPanel()
         // Let sync refresh suggestions once the new field and cursor are known.
@@ -1749,18 +1785,68 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     /// Reads Contacts each time an email field opens, so edits and revoked permission apply,
     /// and forgets the addresses once the field closes.
     private func loadEmailContacts(for field: FieldLayout) {
+        commitPendingEmailUsage()
         emailContactsTask?.cancel()
         emailContactsTask = nil
+        loadedEmailContacts = []
+        emailFieldEdited = false
+        pendingEmailCandidate = nil
+        lastRecordedEmail = nil
         guard field == .email, let host, host.isPreview || host.hasFullAccess else {
             emailSuggester = EmailSuggester()
             return
         }
+        ownEmails.reload()
+        rebuildEmailSuggester()
         emailContactsTask = Task { [weak self, emailContacts] in
-            let suggester = EmailSuggester(contacts: await emailContacts())
+            let contacts = await emailContacts()
             guard !Task.isCancelled, let self, self.state.field == .email else { return }
-            self.emailSuggester = suggester
+            self.loadedEmailContacts = contacts
+            self.rebuildEmailSuggester()
             if self.dictationInsertion == nil { self.refreshSuggestions() }
         }
+    }
+
+    private func rebuildEmailSuggester() {
+        guard state.field == .email, let host, host.isPreview || host.hasFullAccess else {
+            emailSuggester = EmailSuggester()
+            return
+        }
+        let usageCounts = phraseLearning.enabled ? emailUsage.counts : [:]
+        let usageRecency = phraseLearning.enabled ? emailUsage.recency : [:]
+        emailSuggester = EmailSuggester(
+            ownEmails: ownEmails.contacts,
+            contacts: loadedEmailContacts,
+            usageCounts: usageCounts,
+            usageRecency: usageRecency
+        )
+    }
+
+    private func recordEmailUsage(_ rawEmail: String, document: UUID?, beforeHash: Int?) {
+        guard phraseLearning.enabled, let host, !host.isSensitiveField,
+              host.isPreview || host.hasFullAccess,
+              let normalized = OwnEmailsStore.normalize(rawEmail) else { return }
+        let lower = normalized.lowercased()
+        if let last = lastRecordedEmail,
+           last.email == lower, last.document == document,
+           let beforeHash, last.beforeHash == beforeHash {
+            return
+        }
+        emailUsage.record(normalized)
+        lastRecordedEmail = (email: lower, document: document, beforeHash: beforeHash ?? 0)
+        if pendingEmailCandidate?.lower == lower {
+            pendingEmailCandidate = nil
+        }
+        if state.field == .email {
+            rebuildEmailSuggester()
+        }
+    }
+
+    private func commitPendingEmailUsage() {
+        guard let candidate = pendingEmailCandidate else { return }
+        pendingEmailCandidate = nil
+        guard phraseLearning.enabled else { return }
+        emailUsage.record(candidate.email)
     }
 
     private func showEmailSuggestions() {
@@ -1770,6 +1856,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let typed = EmailSuggester.typed(before: before)
         // Only complete at the end of an address, never inside one.
         let atEnd = after?.first.map { $0.isWhitespace || ",;>".contains($0) } ?? true
+        let canTrack = emailFieldEdited && host?.hasSelection == false && atEnd && host?.isSensitiveField == false
+            && phraseLearning.enabled && (host?.isPreview == true || host?.hasFullAccess == true)
+        if canTrack, let normalized = OwnEmailsStore.normalize(typed) {
+            let lower = normalized.lowercased()
+            let beforeHash = (before ?? "").hashValue
+            if lastRecordedEmail?.email == lower && lastRecordedEmail?.document == document && lastRecordedEmail?.beforeHash == beforeHash {
+                pendingEmailCandidate = nil
+            } else {
+                pendingEmailCandidate = (email: normalized, lower: lower, document: document)
+            }
+        } else {
+            pendingEmailCandidate = nil
+        }
         let matches = host?.hasSelection == false && atEnd && host?.isSensitiveField == false
             ? emailSuggester.suggestions(for: typed) : []
         suggestions.showEmails(matches) { [weak self] suggestion in
@@ -1780,6 +1879,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.keyFeedback()
             self.swipeInsertion = nil
             self.replaceTypedText(typed.count, with: suggestion.address, in: host)
+            self.recordEmailUsage(
+                suggestion.address,
+                document: host.documentIdentifier,
+                beforeHash: (host.beforeCursor ?? "").hashValue
+            )
             self.sync(cursorMoved: true)
         }
     }
@@ -2540,6 +2644,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 pendingRun = (String((previousRun + value).suffix(20)), document, value)
             }
             typedRun = nil
+            if state.field == .email, case .insert(let value) = edit,
+               value == "\n" || value == " " || value == "," || value == ";",
+               !host.hasSelection,
+               host.afterCursor?.first.map({ $0.isWhitespace || ",;>".contains($0) }) ?? true {
+                let typed = EmailSuggester.typed(before: before)
+                recordEmailUsage(typed, document: host.documentIdentifier, beforeHash: (before ?? "").hashValue)
+            }
             switch edit {
             case .insert(let value):
                 let replacesSpace = ([".", ",", "!", "?", ":", ";", "…"] + Key.domainEndings).contains(value)
@@ -2610,6 +2721,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     /// Only keyboard input goes through here. Verify the exact edit before
     /// counting it, even when the host slides its visible window on the left.
     private func replaceTypedText(_ count: Int, with text: String, in host: KeyboardHost) {
+        if state.field == .email {
+            emailFieldEdited = true
+        }
         func apply() {
             for _ in 0..<count { host.apply(.delete) }
             if !text.isEmpty { host.apply(.insert(text)) }
@@ -3183,6 +3297,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         settings.onOverrideChange = { [weak self] in
             self?.applyTheme()
         }
+        settings.onPhraseLearningChanged = { [weak self] enabled in
+            guard let self else { return }
+            if !enabled {
+                self.emailUsage.clear()
+                self.pendingEmailCandidate = nil
+                self.lastRecordedEmail = nil
+            }
+            if self.state.field == .email {
+                self.rebuildEmailSuggester()
+                if self.dictationInsertion == nil {
+                    self.refreshSuggestions()
+                }
+            }
+        }
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences
@@ -3247,6 +3375,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func releaseTransientMemory() {
         phraseLearning.flush()
         phraseRun = nil
+        emailUsage.flush()
         DictationCleaner.shared.releasePrewarmedSession()
         if !(panel is EmojiPanel) { EmojiCatalog.clearCache() }
         impact = nil
@@ -3265,7 +3394,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             hasImageOnlyClipboard = false
             dismissPanel()
             emailContactsTask?.cancel()
+            emailContactsTask = nil
+            loadedEmailContacts = []
             emailSuggester = EmailSuggester()
+            emailFieldEdited = false
+            pendingEmailCandidate = nil
+            lastRecordedEmail = nil
             suggestions.update(nil)
             resetStrokes()
             buttons.forEach { $0.removeFromSuperview() }

@@ -379,6 +379,7 @@ final class KeyboardSettings: UIView {
     var onDone: (() -> Void)?
     var onOpenThemeBrowser: (() -> Void)?
     var onOverrideChange: (() -> Void)?
+    var onPhraseLearningChanged: ((Bool) -> Void)?
     private var preferences: KeyboardPreferences
     private let phraseLearning: PhraseLearning
     private let themeStore: ThemeStore
@@ -989,6 +990,7 @@ final class KeyboardSettings: UIView {
             guard let self, let control else { return }
             do {
                 try self.phraseLearning.setEnabled(control.isOn)
+                self.onPhraseLearningChanged?(control.isOn)
                 detail?.text = explanation
             } catch {
                 control.isOn = self.phraseLearning.enabled
