@@ -16,6 +16,10 @@ One coffee. One swipe.
 
 Slide through the letters and lift to type a word. Tap another suggestion to swap words. Tap Delete right away to remove the word and keep the space before it. Slide along the space bar to move the cursor.
 
+Which email did I use for the banana stand?
+
+Add your addresses under Set Up → My Emails. In email fields, matching addresses from your list come before contacts. With Learn phrases on, MonkeyBoard remembers addresses you use on this device. Turn it off to clear that history. These suggestions are free and need Allow Full Access in other apps.
+
 Big phone. Same two thumbs.
 
 On iPhone Duo, unfold the phone and the keys split. Swipe straight across the gap. Fold it and you’re back to one keyboard. You can split the keys on iPad, too.
