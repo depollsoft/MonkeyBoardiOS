@@ -6370,7 +6370,16 @@ final class DictationTests: XCTestCase {
             ("Great;!", "Great!"),
             ("First item;\nSecond item;", "First item\nSecond item."),
             ("Dictation ends with semicolon", "Dictation ends with semicolon."),
+            ("Dictation ends with semi colon", "Dictation ends with semi colon."),
+            ("Use a semi colon", "Use a semi colon."),
             ("semicolon", ";"),
+            ("I'll be there soon؛", "I'll be there soon."),
+            ("Can we meet tomorrow؛", "Can we meet tomorrow?"),
+            ("Stay home semicolon “the roads are closed”", "Stay home; “the roads are closed”."),
+            ("Stay home semicolon open quote the roads are closed close quote", "Stay home; “The roads are closed.”"),
+            ("Dictation ends with semicolon\n“the roads are closed”", "Dictation ends with semicolon\n“the roads are closed”."),
+            ("Open https://example.com/?q=;", "Open https://example.com/?q=;"),
+            ("Use /tmp/a;", "Use /tmp/a;"),
             ("We agree; let's proceed.", "We agree; let's proceed."),
             ("We agree semicolon let's proceed", "We agree; let's proceed.")
         ] {
@@ -6378,11 +6387,17 @@ final class DictationTests: XCTestCase {
         }
 
         XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("I'll be there soon;"), "I'll be there soon")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("I'll be there soon؛"), "I'll be there soon")
         XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("Thanks;"), "Thanks")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("Open https://example.com/?q=;"), "Open https://example.com/?q=;")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("Use /tmp/a;"), "Use /tmp/a;")
         XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("We agree; let's proceed"), "We agree; let's proceed")
         XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim(";"), ";")
 
         XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I'm running late;", forDraft: "I'm running late."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I'm running late؛", forDraft: "I'm running late."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Open https://example.com;", forDraft: "Open https://example.com."))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Open https://example.com/?q=;", forDraft: "Open https://example.com/?q=;"))
         XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("First line;\nSecond line.", forDraft: "First line\nSecond line."))
         XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("We agree; let's proceed.", forDraft: "We agree; let's proceed."))
 
@@ -6390,6 +6405,11 @@ final class DictationTests: XCTestCase {
             "There are a few things to do;"
         }
         XCTAssertEqual(proofreadStatement, "There are a few things to do.")
+
+        let proofreadArabicSemicolon = await DictationCleaner.proofread("There's a few things to do.", sentenceStart: true) {
+            "There are a few things to do؛"
+        }
+        XCTAssertEqual(proofreadArabicSemicolon, "There are a few things to do.")
 
         let proofreadQuestion = await DictationCleaner.proofread("Can we meet tomorrow?", sentenceStart: true) {
             "Can we meet tomorrow;"
