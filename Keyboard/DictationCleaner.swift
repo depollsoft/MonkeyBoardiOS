@@ -467,7 +467,7 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             let text = RuleBasedDictationCleaner.formatProofreadText(
                 response, draft: draft, sentenceStart: sentenceStart, language: language
             )
-            return isAcceptableLLMOutput(text, forDraft: draft) ? text : nil
+            return isAcceptableLLMOutput(text, forDraft: draft, language: language) ? text : nil
         }
         return nil
     }
@@ -630,7 +630,9 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
 
     /// The local model is a proofreader. Compare against the corrected draft,
     /// so restoring a superseded value or dropping a request fails closed.
-    static func isAcceptableLLMOutput(_ output: String, forDraft draft: String) -> Bool {
+    static func isAcceptableLLMOutput(
+        _ output: String, forDraft draft: String, language: KeyboardLanguage = .english
+    ) -> Bool {
         guard !output.isEmpty, output.count <= draft.count * 2 + 20,
               DictationRepairs.quotations(in: draft) == DictationRepairs.quotations(in: output) else { return false }
         let lines = draft.components(separatedBy: "\n")
@@ -643,6 +645,15 @@ final class DictationCleaner: DictationTextRefining, @unchecked Sendable {
             }
             for mark: Character in ["?", "!", ";", ":", "(", ")", "…"] where before.filter({ $0 == mark }).count > after.filter({ $0 == mark }).count {
                 return false
+            }
+            if language != .greek, after.contains(where: { $0.isLetter || $0.isNumber }),
+               let lastWord = after.split(whereSeparator: \.isWhitespace).last,
+               let last = lastWord.last, last == ";" || last == "؛" {
+                let preservesLiteral = DictationSpacing.isLiteralToken(lastWord)
+                    && before.split(whereSeparator: \.isWhitespace).last?.last == last
+                if !preservesLiteral {
+                    return false
+                }
             }
             if !before.contains("?"), after.contains("?"), RuleBasedDictationCleaner.hasLimitingOpening(before) {
                 return false
@@ -1259,13 +1270,15 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         guard !trimmed.isEmpty else { return "" }
         if language != .english {
             // Preserve valid non-English repeated words (e.g. French "nous nous sommes rencontrés").
-            let normalized = normalizeSpacingAndPunctuation(trimmed)
+            let normalized = normalizeSpacingAndPunctuation(trimmed, language: language)
             return formatMultilingualSentences(normalized, sentenceStart: sentenceStart, language: language)
         }
 
         let paired = trimmed.range(of: "open ", options: .caseInsensitive) != nil
             ? DictationRepairs.editOutsideQuotes(trimmed, using: spokenPairs) : trimmed
-        let text = DictationRepairs.editOutsideQuotes(paired, using: cleanSpokenPhrase)
+        let text = DictationRepairs.editOutsideQuotes(paired) { fragment, precededByQuote, followedByQuote in
+            cleanSpokenPhrase(fragment, precededOnFirstLine: precededByQuote, continuesOnLastLine: followedByQuote)
+        }
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return text }
         return formatSentences(normalizeSpacingAndPunctuation(text), sentenceStart: sentenceStart, smart: true)
     }
@@ -1275,10 +1288,13 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
     private static func formatMultilingualSentences(
         _ input: String, sentenceStart: Bool, language: KeyboardLanguage
     ) -> String {
-        guard language.hasCase else { return input }
         let lines = input.split(separator: "\n", omittingEmptySubsequences: false)
         return lines.enumerated().map { lineIndex, line in
             var words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            if language != .greek, line.contains(where: { $0.isLetter || $0.isNumber }) {
+                stripTrailingSemicolons(from: &words)
+            }
+            guard language.hasCase else { return words.joined(separator: " ") }
             var start = 0
             for i in words.indices {
                 let atStart = i == start && (sentenceStart || start > 0 || lineIndex > 0)
@@ -1302,9 +1318,28 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         }.joined(separator: "\n")
     }
 
-    private static func cleanSpokenPhrase(_ input: String) -> String {
+    private static func stripTrailingSemicolons(from words: inout [String]) {
+        while let last = words.last {
+            guard !DictationSpacing.isLiteralToken(last) else { break }
+            let count = last.reversed().prefix { $0 == ";" || $0 == "؛" }.count
+            guard count > 0 else { break }
+            let stripped = String(last.dropLast(count))
+            if stripped.isEmpty {
+                words.removeLast()
+            } else {
+                words[words.count - 1] = stripped
+                break
+            }
+        }
+    }
+
+    private static func cleanSpokenPhrase(
+        _ input: String, precededOnFirstLine: Bool = false, continuesOnLastLine: Bool = false
+    ) -> String {
         var text = applySpokenBreaks(input)
-        text = applySpokenPunctuation(text)
+        text = applySpokenPunctuation(
+            text, precededOnFirstLine: precededOnFirstLine, continuesOnLastLine: continuesOnLastLine
+        )
         if !text.contains(where: { $0.isLetter || $0.isNumber }) { return text }
         text = removePureFillers(text)
         text = DictationSpacing.normalize(text)
@@ -1330,7 +1365,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
            (text.hasPrefix("\"") && text.hasSuffix("\"")) || (text.hasPrefix("“") && text.hasSuffix("”")) {
             text = String(text.dropFirst().dropLast())
         }
-        text = normalizeSpacingAndPunctuation(text)
+        text = normalizeSpacingAndPunctuation(text, language: language)
         if language != .english {
             return formatMultilingualSentences(text, sentenceStart: sentenceStart, language: language)
         }
@@ -1407,7 +1442,9 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
 
     /// Apple may have already converted commands to marks. Handle the remaining
     /// spoken forms in Clean only, avoiding common literal uses such as "a comma".
-    private static func applySpokenPunctuation(_ input: String) -> String {
+    private static func applySpokenPunctuation(
+        _ input: String, precededOnFirstLine: Bool = false, continuesOnLastLine: Bool = false
+    ) -> String {
         let commands = [
             "comma": ",", "period": ".", "full stop": ".", "question mark": "?",
             "exclamation point": "!", "exclamation mark": "!",
@@ -1418,7 +1455,10 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
             "word", "type", "use", "insert", "say", "trial", "grace", "time", "class", "first", "second",
             "third", "last", "short", "long", "waiting", "billing", "menstrual", "oxford"
         ]
-        return input.components(separatedBy: "\n").map { line in
+        let lines = input.components(separatedBy: "\n")
+        return lines.enumerated().map { lineIndex, line in
+            let linePreceded = precededOnFirstLine && lineIndex == 0
+            let lineContinues = continuesOnLastLine && lineIndex == lines.count - 1
             let tokens = line.split(whereSeparator: \.isWhitespace)
             var output = [String]()
             var i = 0
@@ -1431,7 +1471,11 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 let next = tokens.dropFirst(i + count).first?.lowercased().trimmingCharacters(in: .punctuationCharacters)
                 let literalPeriod = phrase == "period" && isLiteralPeriod(after: output, before: next)
                 let literalColon = phrase == "colon" && isLiteralColon(after: output, before: next)
-                if let mark = commands[phrase], !literal.contains(previous), !literalPeriod, !literalColon,
+                let isSemicolonPhrase = phrase == "semicolon" || phrase == "semi colon"
+                let hasPrecedingOnLine = !output.isEmpty || linePreceded
+                let isAtLineEnd = next == nil && !lineContinues
+                let literalSemicolon = isSemicolonPhrase && hasPrecedingOnLine && isAtLineEnd
+                if let mark = commands[phrase], !literal.contains(previous), !literalPeriod, !literalColon, !literalSemicolon,
                    !DictationSpacing.isLiteralToken(token),
                    !token.hasPrefix("“"), !token.hasPrefix("\""),
                    (!output.isEmpty || i + count == tokens.count) {
@@ -1439,6 +1483,9 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                         output[output.count - 1].removeLast()
                     }
                     output.append(mark)
+                    i += count
+                } else if commands[phrase] != nil && count > 1 {
+                    output.append(contentsOf: tokens[i..<(i + count)].map(String.init))
                     i += count
                 } else {
                     output.append(token)
@@ -1475,7 +1522,7 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         // Trailing ", you know" / ", I mean" before punctuation or end of sentence
         text = replaceRegex(
             text,
-            pattern: #"(?i),\s*(?:you know|i mean)\s*(?=[.!?\n]|$)"#,
+            pattern: #"(?i)[,;]\s*(?:you know|i mean)\s*(?=[.!?\n]|$)"#,
             with: ""
         )
         // Require a comma at the end of a leading filler chain. In ordinary
@@ -1589,30 +1636,41 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         }.joined(separator: "\n")
     }
 
-    private static func normalizeSpacingAndPunctuation(_ input: String) -> String {
+    private static func normalizeSpacingAndPunctuation(_ input: String, language: KeyboardLanguage = .english) -> String {
         let paragraphs = input.components(separatedBy: "\n")
         return paragraphs.map { line in
-            // Protect URLs/URIs (e.g. https://example.com?name=alice) from punctuation-spacing edits.
+            // Protect URLs, paths, dot-prefixed tokens, and identifiers from punctuation-spacing edits.
             var protected = [String]()
-            var s = protectURLs(in: DictationSpacing.normalize(line), storage: &protected)
+            var s = protectLiteralTokens(in: DictationSpacing.normalize(line), storage: &protected)
             // Collapse doubled punctuation like ",," or ",." while preserving ellipses "..."
-            s = replaceRegex(s, pattern: #",\s*([,.!?])"#, with: "$1")
-            s = replaceRegex(s, pattern: #"([!?])\s*,"#, with: "$1")
-            s = replaceRegex(s, pattern: #"(?<!\b[aApP]\.[mM])\.\s*,"#, with: ".")
-            s = replaceRegex(s, pattern: #"(?<!\b[aApP]\.[mM])(?<!\.)\.([!?])"#, with: "$1")
-            s = replaceRegex(s, pattern: #"([!?])\.(?!\.)"#, with: "$1")
+            if language == .greek {
+                s = replaceRegex(s, pattern: #"(?:,\s*)+([,.!?;])"#, with: "$1")
+                s = replaceRegex(s, pattern: #"([!?;])(?:\s*,)+"#, with: "$1")
+                s = replaceRegex(s, pattern: #"(?<!\b[aApP]\.[mM])\.(?:\s*,)+"#, with: ".")
+                s = replaceRegex(s, pattern: #"(?<!\b[aApP]\.[mM])(?<!\.)\.([!?;])"#, with: "$1")
+                s = replaceRegex(s, pattern: #"([!?;])\.(?!\.)"#, with: "$1")
+            } else {
+                s = replaceRegex(s, pattern: #"(?:[,;؛]\s*)+([,.!?])"#, with: "$1")
+                s = replaceRegex(s, pattern: #"(?:[,;]\s*)+;"#, with: ";")
+                s = replaceRegex(s, pattern: #"(?:[,؛]\s*)+؛"#, with: "؛")
+                s = replaceRegex(s, pattern: #"([!?])(?:\s*[,;؛])+"#, with: "$1")
+                s = replaceRegex(s, pattern: #"(?<!\b[aApP]\.[mM])\.(?:\s*[,;؛])+"#, with: ".")
+                s = replaceRegex(s, pattern: #"(?<!\b[aApP]\.[mM])(?<!\.)\.([!?])"#, with: "$1")
+                s = replaceRegex(s, pattern: #"([!?])\.(?!\.)"#, with: "$1")
+            }
             // Remove stray leading punctuation left behind by filler removal.
-            s = replaceRegex(s, pattern: #"^\s*[,;:]+\s*"#, with: "")
-            s = replaceRegex(s, pattern: #"(?<=[.!?]\s)[,;:]+\s*"#, with: "")
+            let leading = language == .greek ? #"[,:]"# : #"[,;:؛]"#
+            s = replaceRegex(s, pattern: #"^\s*\#(leading)+\s*"#, with: "")
+            s = replaceRegex(s, pattern: #"(?<=[.!?]\s)\#(leading)+\s*"#, with: "")
             for (index, original) in protected.enumerated() {
-                s = s.replacingOccurrences(of: "\u{FFFC}URL\(index)\u{FFFC}", with: original)
+                s = s.replacingOccurrences(of: "\u{FFFC}LIT\(index)\u{FFFC}", with: original)
             }
             return s.trimmingCharacters(in: .whitespaces)
         }.joined(separator: "\n")
     }
 
-    private static func protectURLs(in line: String, storage: inout [String]) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"(?i)\b[a-z][a-z0-9+.-]*://\S+"#) else {
+    private static func protectLiteralTokens(in line: String, storage: inout [String]) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"\S+"#) else {
             return line
         }
         let ns = line as NSString
@@ -1621,7 +1679,10 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         var result = line
         for match in matches.reversed() {
             let value = (result as NSString).substring(with: match.range)
-            let token = "\u{FFFC}URL\(storage.count)\u{FFFC}"
+            let stripped = value.drop { "\"'“‘([{".contains($0) }
+            guard let first = stripped.first, !",;:؛".contains(first),
+                  DictationSpacing.isLiteralToken(stripped) else { continue }
+            let token = "\u{FFFC}LIT\(storage.count)\u{FFFC}"
             storage.append(value)
             result = (result as NSString).replacingCharacters(in: match.range, with: token)
         }
@@ -1638,6 +1699,9 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
         return lines.enumerated().map { lineIndex, line in
             let tokens = line.split(whereSeparator: \.isWhitespace)
             var words = tokens.map(String.init)
+            if line.contains(where: { $0.isLetter || $0.isNumber }) {
+                stripTrailingSemicolons(from: &words)
+            }
             var start = 0
             for i in words.indices {
                 let atStart = i == start && (sentenceStart || start > 0 || lineIndex > 0)
@@ -1658,10 +1722,14 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                         words[i] = words[i].dropLast() + "?"
                     } else if !boundary && (final || question) {
                         if words[i].hasSuffix(",") { words[i].removeLast() }
-                        if question {
-                            words[i] += "?"
-                        } else if multipleWords && words[i].last.map({ !".:;".contains($0) }) == true {
-                            words[i] += "."
+                        let preservesLiteralSemicolon = DictationSpacing.isLiteralToken(words[i])
+                            && words[i].last.map({ $0 == ";" || $0 == "؛" }) == true
+                        if !DictationSpacing.endsSentence(words[i]) && !preservesLiteralSemicolon {
+                            if question {
+                                words[i] += "?"
+                            } else if multipleWords && words[i].last.map({ !".:".contains($0) }) == true {
+                                words[i] += "."
+                            }
                         }
                     }
                 }

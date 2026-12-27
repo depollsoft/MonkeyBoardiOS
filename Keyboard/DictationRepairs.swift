@@ -141,19 +141,23 @@ enum DictationRepairs {
 
     /// Never let a spoken edit execute inside a quotation or reach across it.
     static func editOutsideQuotes(_ text: String, using edit: (String) -> String) -> String {
-        func apply(_ part: Substring) -> String {
+        editOutsideQuotes(text) { fragment, _, _ in edit(fragment) }
+    }
+
+    static func editOutsideQuotes(_ text: String, using edit: (String, Bool, Bool) -> String) -> String {
+        func apply(_ part: Substring, precededByQuote: Bool, followedByQuote: Bool) -> String {
             guard !part.isEmpty else { return "" }
-            let value = edit(part.trimmingCharacters(in: .whitespaces))
+            let value = edit(part.trimmingCharacters(in: .whitespaces), precededByQuote, followedByQuote)
             return (part.first == " " ? " " : "") + value + (part.last == " " ? " " : "")
         }
         var result = ""
         var start = text.startIndex
         for quote in quotations(in: text) {
-            result += apply(text[start..<quote.startIndex])
+            result += apply(text[start..<quote.startIndex], precededByQuote: start != text.startIndex, followedByQuote: true)
             result += quote
             start = quote.endIndex
         }
-        return result + apply(text[start...])
+        return result + apply(text[start...], precededByQuote: start != text.startIndex, followedByQuote: false)
     }
 
     static func lastClause(in words: [Word]) -> ArraySlice<Word> {

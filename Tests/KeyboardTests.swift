@@ -6349,6 +6349,84 @@ final class DictationTests: XCTestCase {
                                                            forDraft: "The files is ready can you check them."))
     }
 
+    func testDictationDoesNotEndWithTrailingSemicolon() async {
+        for (raw, expected) in [
+            ("I'll be there soon;", "I'll be there soon."),
+            ("I'll be there soon;;", "I'll be there soon."),
+            ("I'll be there soon ;", "I'll be there soon."),
+            ("Can we meet tomorrow;", "Can we meet tomorrow?"),
+            ("Can we meet at 3 p.m.;", "Can we meet at 3 p.m.?"),
+            ("Meet at 3 p.m.;", "Meet at 3 p.m."),
+            ("He said “hello.”;", "He said “hello.”"),
+            ("He said “hello”;", "He said “hello”."),
+            ("Thanks;", "Thanks"),
+            ("We should leave now; um", "We should leave now."),
+            ("We should leave now; you know", "We should leave now."),
+            ("I'll be there soon;.", "I'll be there soon."),
+            ("I'll be there soon;;.", "I'll be there soon."),
+            ("I'll be there soon.;", "I'll be there soon."),
+            ("I'll be there soon.;;", "I'll be there soon."),
+            ("Can you check that;?", "Can you check that?"),
+            ("Can you check that?;", "Can you check that?"),
+            ("Great!;", "Great!"),
+            ("Great;!", "Great!"),
+            ("First item;\nSecond item;", "First item\nSecond item."),
+            ("Dictation ends with semicolon", "Dictation ends with semicolon."),
+            ("Dictation ends with semi colon", "Dictation ends with semi colon."),
+            ("Use a semi colon", "Use a semi colon."),
+            ("He said “hello” semicolon", "He said “hello” semicolon."),
+            ("He said “hello” semi colon", "He said “hello” semi colon."),
+            ("Use a “real” semicolon between clauses.", "Use a “real” semicolon between clauses."),
+            ("We had a “difficult” period yesterday.", "We had a “difficult” period yesterday."),
+            ("semicolon", ";"),
+            ("I'll be there soon؛", "I'll be there soon."),
+            ("Can we meet tomorrow؛", "Can we meet tomorrow?"),
+            ("Stay home semicolon “the roads are closed”", "Stay home; “the roads are closed”."),
+            ("Stay home semicolon open quote the roads are closed close quote", "Stay home; “The roads are closed.”"),
+            ("Dictation ends with semicolon\n“the roads are closed”", "Dictation ends with semicolon\n“the roads are closed”."),
+            ("Open https://example.com/?q=;", "Open https://example.com/?q=;"),
+            ("Can you open https://example.com/?q=;", "Can you open https://example.com/?q=;"),
+            ("Use /tmp/a;", "Use /tmp/a;"),
+            ("Use /tmp/a;.txt", "Use /tmp/a;.txt."),
+            ("Use /tmp/a.;", "Use /tmp/a.;"),
+            ("Use config; .env is next", "Use config; .env is next."),
+            ("We agree; let's proceed.", "We agree; let's proceed."),
+            ("We agree semicolon let's proceed", "We agree; let's proceed.")
+        ] {
+            XCTAssertEqual(RuleBasedDictationCleaner.cleanSmart(raw), expected, raw)
+        }
+
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("I'll be there soon;"), "I'll be there soon")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("I'll be there soon؛"), "I'll be there soon")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("Thanks;"), "Thanks")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("Open https://example.com/?q=;"), "Open https://example.com/?q=;")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("Use /tmp/a;"), "Use /tmp/a;")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim("We agree; let's proceed"), "We agree; let's proceed")
+        XCTAssertEqual(RuleBasedDictationCleaner.cleanVerbatim(";"), ";")
+
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I'm running late;", forDraft: "I'm running late."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("I'm running late؛", forDraft: "I'm running late."))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("Open https://example.com;", forDraft: "Open https://example.com."))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("Open https://example.com/?q=;", forDraft: "Open https://example.com/?q=;"))
+        XCTAssertFalse(DictationCleaner.isAcceptableLLMOutput("First line;\nSecond line.", forDraft: "First line\nSecond line."))
+        XCTAssertTrue(DictationCleaner.isAcceptableLLMOutput("We agree; let's proceed.", forDraft: "We agree; let's proceed."))
+
+        let proofreadStatement = await DictationCleaner.proofread("There's a few things to do.", sentenceStart: true) {
+            "There are a few things to do;"
+        }
+        XCTAssertEqual(proofreadStatement, "There are a few things to do.")
+
+        let proofreadArabicSemicolon = await DictationCleaner.proofread("There's a few things to do.", sentenceStart: true) {
+            "There are a few things to do؛"
+        }
+        XCTAssertEqual(proofreadArabicSemicolon, "There are a few things to do.")
+
+        let proofreadQuestion = await DictationCleaner.proofread("Can we meet tomorrow?", sentenceStart: true) {
+            "Can we meet tomorrow;"
+        }
+        XCTAssertEqual(proofreadQuestion, "Can we meet tomorrow?")
+    }
+
     func testSmartGrammarAndPunctuation() {
         for (raw, expected) in [
             ("I sent the link and can you check it", "I sent the link. Can you check it?"),

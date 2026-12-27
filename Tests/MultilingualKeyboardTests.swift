@@ -586,6 +586,45 @@ final class MultilingualKeyboardTests: MultilingualTestCase {
         // Greek semicolon acts as a question mark / sentence boundary.
         let greekCtx = DictationCleanupContext(beforeCursor: "Πάμε σινεμά; ", language: .greek)
         XCTAssertTrue(greekCtx.isSentenceStart)
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("πάμε σινεμά;", sentenceStart: true, language: .greek),
+            "Πάμε σινεμά;"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanVerbatim("πάμε σινεμά;", sentenceStart: true, language: .greek),
+            "Πάμε σινεμά;"
+        )
+        XCTAssertTrue(
+            DictationCleaner.isAcceptableLLMOutput("Πάμε σινεμά;", forDraft: "πάμε σινεμά;", language: .greek)
+        )
+        // Non-Greek languages strip trailing semicolons while preserving mid-sentence semicolons and Arabic ؟.
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("bonjour tout le monde;", sentenceStart: true, language: .french),
+            "Bonjour tout le monde"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("nous sommes prêts; allons-y.", sentenceStart: true, language: .french),
+            "Nous sommes prêts; allons-y."
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanVerbatim("hola mundo;", sentenceStart: true, language: .spanish),
+            "Hola mundo"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("שלום עולם;", sentenceStart: true, language: .hebrew),
+            "שלום עולם"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("مرحبا؛", sentenceStart: true, language: .arabic),
+            "مرحبا"
+        )
+        XCTAssertEqual(
+            RuleBasedDictationCleaner.cleanSmart("مرحبا؟", sentenceStart: true, language: .arabic),
+            "مرحبا؟"
+        )
+        XCTAssertFalse(
+            DictationCleaner.isAcceptableLLMOutput("Bonjour tout le monde;", forDraft: "Bonjour tout le monde", language: .french)
+        )
         // Hebrew / Arabic / Persian have no case, so mid-sentence insertion never mutates casing.
         let hebrewCtx = DictationCleanupContext(beforeCursor: "שלום ", language: .hebrew)
         XCTAssertFalse(hebrewCtx.isSentenceStart)
