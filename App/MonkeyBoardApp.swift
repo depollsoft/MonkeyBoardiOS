@@ -1178,7 +1178,8 @@ private final class KeyboardInputView: UIInputView {
             width: width - insets.left - insets.right,
             compactHeight: traitCollection.verticalSizeClass == .compact,
             height: preferences.height,
-            numberRow: preferences.numbers
+            numberRow: preferences.numbers,
+            oneHanded: preferences.oneHanded
         )
         return insets.top + contentHeight + insets.bottom
     }

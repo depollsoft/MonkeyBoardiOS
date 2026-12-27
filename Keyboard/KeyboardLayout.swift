@@ -170,18 +170,29 @@ struct KeyboardLayout {
         let hold: Key.Hold?
     }
 
+    // Grow from the widest phone to a landscape 13-inch iPad. Use the actual
+    // keyboard width so resizing an iPad window also brings the keys back in.
+    private static func tabletExpansion(for width: CGFloat) -> CGFloat {
+        min(1, max(0, (width - 960) / 400))
+    }
+
     // iOS adds its own top and bottom insets around the extension. On an open
     // Duo a 255-point content area gives a 278-point system keyboard panel.
     static func preferredHeight(width: CGFloat, compactHeight: Bool,
                                 height: KeyboardPreferences.Height = .standard,
-                                numberRow: Bool = true) -> CGFloat {
+                                numberRow: Bool = true,
+                                oneHanded: KeyboardPreferences.OneHanded = .off) -> CGFloat {
         let base: CGFloat
         switch height {
         case .short: base = compactHeight ? 184 : 226
         case .standard: base = compactHeight ? 208 : 255
         case .tall: base = compactHeight ? 256 : (width >= 640 ? 322 : 310)
         }
-        return numberRow ? base : base - (compactHeight ? 26 : 34)
+        if compactHeight { return numberRow ? base : base - 26 }
+        // Grow the four full rows by about 20 pt each and the shorter number row by 14.
+        let expansion = oneHanded == .off ? tabletExpansion(for: width) : 0
+        let gridGrowth = (expansion * (numberRow ? 96 : 82)).rounded()
+        return base + gridGrowth - (numberRow ? 0 : 34)
     }
 
     // A local UIInputView covers the whole panel. The keyboard service gives an
@@ -305,9 +316,15 @@ struct KeyboardLayout {
         if !split { return (size.width - 2 * inset) / cols }
         let splitCols: CGFloat = halfColumns * 2 + (atEdges ? 3 : 1)
         let minInnerGap: CGFloat = size.width - 2 * inset >= 720 ? 64 : 52
-        return min(57, (size.width - 2 * inset - minInnerGap) / splitCols)
+        // Cap the pitch at 90 pt on the largest iPads so the halves stay distinct.
+        let maxPitch = 57 + 33 * Self.tabletExpansion(for: size.width)
+        return min(maxPitch, (size.width - 2 * inset - minInnerGap) / splitCols)
     }
     var columnPitch: CGFloat { pitch }
+    var keyLabelScale: CGFloat {
+        // The digit pad and docked keyboard keep their narrow columns.
+        isPad ? 1 : 1 + Self.tabletExpansion(for: contentFrame.width) / 3
+    }
     private var left: CGFloat {
         if activeOneHanded != .off { return contentFrame.minX }
         return inset + (atEdges ? pitch : 0)

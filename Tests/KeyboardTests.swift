@@ -425,6 +425,29 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    func testSplitKeysGrowBeyondPhoneWidths() throws {
+        for width in [1194.0, 1376] {
+            let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
+            let layout = KeyboardLayout(size: CGSize(width: width, height: height), layer: .letters, showsGlobe: true)
+            let keys = layout.placements()
+            let q = try XCTUnwrap(keys.first { $0.key == .text("q") }).frame
+            let t = try XCTUnwrap(keys.first { $0.key == .text("t") }).frame
+            let y = try XCTUnwrap(keys.first { $0.key == .text("y") }).frame
+            // Keep both thumb groups substantial, with a clear gap even at the staggered rows.
+            XCTAssertEqual(keys.filter { $0.key == .space }.count, 2)
+            XCTAssertLessThan(y.minX - t.maxX, width * 0.4)
+            XCTAssertGreaterThan(y.minX - t.maxX - q.width, 160)
+            XCTAssertGreaterThan(q.height, 54)
+            XCTAssertGreaterThan(layout.keyLabelScale, 1)
+
+            let dockedHeight = KeyboardLayout.preferredHeight(width: width, compactHeight: false, oneHanded: .right)
+            let docked = KeyboardLayout(size: CGSize(width: width, height: dockedHeight), layer: .letters,
+                                        showsGlobe: true, oneHanded: .right)
+            XCTAssertEqual(dockedHeight, 255)
+            XCTAssertEqual(docked.keyLabelScale, 1)
+        }
+    }
+
     func testSplitRowsAlignAndStayNearOuterEdges() {
         for width in [669.0, 801, 951] {
             for page in [Layer.letters, .symbols, .more] {
@@ -489,7 +512,7 @@ final class KeyboardTests: XCTestCase {
 
         let probeButton = KeyButton(key: .text("q"), inToolbar: false, theme: .classic)
         for compact in [false, true] {
-            for width in [320.0, 390, 466, 640, 801, 951, 1024] {
+            for width in [320.0, 390, 466, 640, 801, 951, 1024, 1376] {
                 for heightSetting in KeyboardPreferences.Height.allCases {
                     for numberRow in [true, false] {
                         let height = KeyboardLayout.preferredHeight(
@@ -650,7 +673,7 @@ final class KeyboardTests: XCTestCase {
 
     func testShorterHeightAndOptionalNumberRow() {
         for compact in [false, true] {
-            for width in [320.0, 390, 669, 801, 951] {
+            for width in [320.0, 390, 669, 801, 951, 1194, 1376] {
                 var previous: CGFloat = 0
                 for setting in KeyboardPreferences.Height.allCases {
                     let height = KeyboardLayout.preferredHeight(width: width, compactHeight: compact, height: setting)
@@ -726,7 +749,7 @@ final class KeyboardTests: XCTestCase {
     }
 
     func testHitRegionsFitAndStayOffFold() {
-        for width in [320.0, 390, 466, 639, 640, 669, 678, 867, 951, 1024] {
+        for width in [320.0, 390, 466, 639, 640, 669, 678, 867, 951, 1024, 1194, 1376] {
             let size = CGSize(width: width, height: 266)
             for layer in [Layer.letters, .symbols, .more] {
                 for globe in [true, false] {
@@ -2285,7 +2308,7 @@ final class SwipeTests: XCTestCase {
 
     func testRecognitionAcrossDisplays() {
         XCTAssertGreaterThan(SwipeLexicon.shared.buckets.reduce(0) { $0 + $1.count }, 45_000)
-        for width in [390.0, 466, 669, 951, 1194] {
+        for width in [390.0, 466, 669, 951, 1194, 1376] {
             let keys = letterGeometry(width)
             let decoder = SwipeDecoder(keys: keys)
             for word in ["hello", "world", "coffee", "swipe", "keyboard", "monkey", "don't"] {

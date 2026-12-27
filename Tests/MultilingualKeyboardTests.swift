@@ -53,7 +53,7 @@ final class MultilingualResourceTests: MultilingualTestCase {
 
     func testAllTwentyLayoutsHaveNoOverlapAndSymmetricSplitDuo() {
         for lang in KeyboardLanguage.allCases {
-            for width in [320.0, 390.0, 801.0] {
+            for width in [320.0, 390.0, 801.0, 1376.0] {
                 for numberRow in [false, true] {
                     let layout = KeyboardLayout(
                         size: CGSize(width: width, height: 260),
