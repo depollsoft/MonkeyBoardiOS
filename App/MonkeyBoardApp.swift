@@ -1,4 +1,5 @@
 import Contacts
+import ContactsUI
 import SwiftUI
 
 private enum UITestSupport {
@@ -31,7 +32,7 @@ private enum UITestSupport {
             "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
             "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",
             "keyHaptics", "keyClicks", "keyPreview", "symbolHold",
-            "settingsUpdatedAt"
+            "settingsUpdatedAt", "ownEmailEntriesState", "ownEmailsUpdatedAt"
         ] {
             defaults.removeObject(forKey: key)
         }
@@ -41,6 +42,8 @@ private enum UITestSupport {
             ?? KeyboardPreferences(defaults: defaults)
         clean.save(to: defaults, syncShared: true)
         UserDictionary.shared.removeAll()
+        OwnEmailsStore.shared.removeAll()
+        EmailUsageHistory.shared.clear()
         ThemeStore.shared.removeAllCustomThemes()
         AppThemeOverrideStore.shared.clearAll()
         try? ClipboardHistory().setEnabled(false)
@@ -457,7 +460,9 @@ private struct Playground: View {
             sample.reloadUserDictionary()
         case .themes:
             sample.reloadPreferences()
-        case .pro, .setup, nil:
+        case .setup:
+            sample.keyboard.reloadOwnEmails()
+        case .pro, nil:
             break
         }
         if let next = pendingSheet {
@@ -641,6 +646,7 @@ private struct SetupGuide: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var permissionIssue = DictationPermissions.issue
     @State private var contactsStatus = ContactEmails.status
+    private let ownEmails = OwnEmailsStore.shared
     @State private var showPro = false
     @State private var requesting = false
     private let appVersion = AppVersion.current
@@ -704,6 +710,7 @@ private struct SetupGuide: View {
                     if phase == .active {
                         permissionIssue = DictationPermissions.issue
                         contactsStatus = ContactEmails.status
+                        ownEmails.reload()
                     }
                 }
                 contactsSection
@@ -766,6 +773,17 @@ private struct SetupGuide: View {
 
     private var contactsSection: some View {
         Section {
+            NavigationLink {
+                OwnEmailsView(store: ownEmails)
+            } label: {
+                LabeledContent("My Emails") {
+                    Text(ownEmailsSummary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .accessibilityIdentifier("setup.myEmails")
             if contactsStatus == .notDetermined {
                 Button("Suggest Contact Emails", systemImage: "person.crop.circle") {
                     Task {
@@ -792,13 +810,266 @@ private struct SetupGuide: View {
         } header: {
             Text("Email suggestions")
         } footer: {
-            Text("In email fields, type a name or address to see matches from your contacts. Other apps also need Allow Full Access. Contacts stay on your device.")
+            Text("In email fields, your own emails rank ahead of matches from your contacts. Other apps also need Allow Full Access. Everything stays on your device.")
+        }
+    }
+
+    private var ownEmailsSummary: String {
+        switch ownEmails.entries.count {
+        case 0: "None"
+        case 1: ownEmails.entries[0].email
+        case let count: "\(count)"
         }
     }
 
     private func step(_ number: Int, _ text: String) -> some View {
         Label(text, systemImage: "\(number).circle.fill")
             .labelStyle(.titleAndIcon)
+    }
+}
+
+private struct OwnEmailsView: View {
+    let store: OwnEmailsStore
+    @State private var newEmail = ""
+    @State private var statusMessage: String?
+    @State private var statusIsError = false
+    @State private var showContactPicker = false
+    @State private var editingOriginal: OwnEmailsStore.Entry?
+    @State private var editingEmail = ""
+    @State private var isEditing = false
+    @State private var confirmClear = false
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 10) {
+                    TextField("Add an email address", text: $newEmail)
+                        .keyboardType(.emailAddress)
+                        .textContentType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .accessibilityIdentifier("myEmails.addField")
+                        .onSubmit(addEmail)
+                        .onChange(of: newEmail) { _, _ in
+                            if statusMessage != nil { statusMessage = nil }
+                        }
+                    Button("Add", action: addEmail)
+                        .font(.headline)
+                        .disabled(newEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("myEmails.addButton")
+                }
+                Button("Import from Contacts", systemImage: "person.crop.circle.badge.plus") {
+                    statusMessage = nil
+                    showContactPicker = true
+                }
+                .accessibilityIdentifier("myEmails.importContact")
+            } footer: {
+                if let statusMessage {
+                    Text(statusMessage)
+                        .foregroundStyle(statusIsError ? Color.red : Color.secondary)
+                } else {
+                    Text("Add your own addresses or pick your contact card. Picking a contact does not require full Contacts access.")
+                }
+            }
+
+            if store.entries.isEmpty {
+                Section {
+                    ContentUnavailableView(
+                        "No saved emails",
+                        systemImage: "envelope",
+                        description: Text("Add your email addresses above so MonkeyBoard prefers them over contacts when you type.")
+                    )
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section {
+                    ForEach(store.entries, id: \.email) { entry in
+                        Button {
+                            editingOriginal = entry
+                            editingEmail = entry.email
+                            isEditing = true
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.email)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    if !entry.name.isEmpty {
+                                        Text(entry.name)
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "pencil")
+                                    .font(.footnote)
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .accessibilityIdentifier("myEmails.entry.\(entry.email)")
+                        .accessibilityHint("Tap to edit")
+                    }
+                    .onDelete { offsets in
+                        store.remove(atOffsets: offsets)
+                    }
+                    .onMove { source, destination in
+                        store.move(fromOffsets: source, toOffset: destination)
+                    }
+                } header: {
+                    Text(store.entries.count == 1 ? "1 email address" : "\(store.entries.count) email addresses")
+                } footer: {
+                    Text("Your emails appear ahead of contacts when typing in email fields, preferring this order. They stay on this device and sync to the installed keyboard when Allow Full Access is on.")
+                }
+
+                Section {
+                    Button("Clear My Emails", role: .destructive) {
+                        confirmClear = true
+                    }
+                    .accessibilityIdentifier("myEmails.clearAll")
+                }
+            }
+        }
+        .navigationTitle("My Emails")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !store.entries.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    EditButton()
+                }
+            }
+        }
+        .background(
+            ContactPickerPresenter(isPresented: $showContactPicker) { name, emails in
+                let imported = store.importContact(name: name, emails: emails)
+                if emails.isEmpty {
+                    statusIsError = true
+                    statusMessage = "That contact has no email addresses."
+                } else if imported == 0 {
+                    statusIsError = false
+                    statusMessage = "Those email addresses are already saved."
+                } else {
+                    statusIsError = false
+                    statusMessage = imported == 1 ? "Added 1 email address." : "Added \(imported) email addresses."
+                }
+            }
+        )
+        .alert("Edit email", isPresented: $isEditing) {
+            TextField("Email address", text: $editingEmail)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                if let original = editingOriginal {
+                    if !store.update(oldEmail: original.email, to: editingEmail) {
+                        statusIsError = true
+                        statusMessage = "That email address is already saved."
+                    } else {
+                        statusMessage = nil
+                        statusIsError = false
+                    }
+                }
+            }
+            .disabled(OwnEmailsStore.normalize(editingEmail) == nil)
+        } message: {
+            Text("Update this email address.")
+        }
+        .confirmationDialog("Remove all saved email addresses?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Remove All Emails", role: .destructive) {
+                store.removeAll()
+            }
+        }
+        .onAppear {
+            store.reload()
+        }
+    }
+
+    private func addEmail() {
+        guard let normalized = OwnEmailsStore.normalize(newEmail) else {
+            statusIsError = true
+            statusMessage = "Enter a valid email address."
+            return
+        }
+        if store.contains(normalized) {
+            statusIsError = true
+            statusMessage = "That email address is already saved."
+            return
+        }
+        if store.add(email: normalized) {
+            newEmail = ""
+            statusMessage = nil
+            statusIsError = false
+        }
+    }
+}
+
+private struct ContactPickerPresenter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let onSelect: (String, [String]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isPresented: $isPresented, onSelect: onSelect)
+    }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let controller = UIViewController()
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        context.coordinator.onSelect = onSelect
+        guard isPresented, !context.coordinator.presenting, uiViewController.presentedViewController == nil else {
+            return
+        }
+        let picker = CNContactPickerViewController()
+        picker.delegate = context.coordinator
+        picker.presentationController?.delegate = context.coordinator
+        picker.displayedPropertyKeys = [CNContactEmailAddressesKey]
+        picker.predicateForEnablingContact = NSPredicate(format: "emailAddresses.@count > 0")
+        picker.predicateForSelectionOfContact = NSPredicate(value: true)
+        context.coordinator.presenting = true
+        uiViewController.present(picker, animated: true)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, CNContactPickerDelegate, UIAdaptivePresentationControllerDelegate {
+        @Binding var isPresented: Bool
+        var onSelect: (String, [String]) -> Void
+        var presenting = false
+
+        init(isPresented: Binding<Bool>, onSelect: @escaping (String, [String]) -> Void) {
+            _isPresented = isPresented
+            self.onSelect = onSelect
+        }
+
+        nonisolated func contactPicker(_ picker: CNContactPickerViewController, didSelect contact: CNContact) {
+            let name = ContactEmails.displayName(for: contact)
+            let emails = contact.emailAddresses.map { $0.value as String }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.presenting = false
+                self.isPresented = false
+                self.onSelect(name, emails)
+            }
+        }
+
+        nonisolated func contactPickerDidCancel(_ picker: CNContactPickerViewController) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.presenting = false
+                self.isPresented = false
+            }
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            presenting = false
+            isPresented = false
+        }
     }
 }
 
@@ -937,6 +1208,7 @@ private final class SampleDocument: NSObject, KeyboardHost, UITextViewDelegate {
     private var resetCopy: Task<Void, Never>?
     let keyboard = KeyboardView(
         frame: .zero, userDictionary: .shared, phraseLearning: .shared,
+        ownEmails: .shared, emailUsage: .shared,
         pasteboard: { UITestSupport.pasteboard }, pasteChangeCount: { UITestSupport.pasteboard.changeCount },
         pasteHasImageOnly: { KeyboardView.hasImageOnly(UITestSupport.pasteboard) }
     )

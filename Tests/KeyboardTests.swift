@@ -14532,8 +14532,17 @@ final class FieldLayoutTests: XCTestCase {
 
     @MainActor
     private func makeKeyboard(_ host: MockKeyboardHost, width: CGFloat = 390,
-                              contacts: [EmailSuggester.Contact] = []) -> KeyboardView {
-        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 271))
+                              contacts: [EmailSuggester.Contact] = [],
+                              ownEmails: OwnEmailsStore = OwnEmailsStore(),
+                              emailUsage: EmailUsageHistory = EmailUsageHistory(),
+                              phraseLearning: PhraseLearning = PhraseLearning()) -> KeyboardView {
+        let keyboard = KeyboardView(
+            frame: CGRect(x: 0, y: 0, width: width, height: 271),
+            userDictionary: .shared,
+            phraseLearning: phraseLearning,
+            ownEmails: ownEmails,
+            emailUsage: emailUsage
+        )
         keyboard.persistsPreferences = false
         keyboard.emailContacts = { contacts }
         keyboard.applyTheme(.classic)
@@ -14918,9 +14927,391 @@ final class FieldLayoutTests: XCTestCase {
         host.isPreview = false
         host.hasFullAccess = false
         host.beforeCursor = "nor"
-        let keyboard = makeKeyboard(host, contacts: [.init(name: "Nora", email: "nora@acme.example")])
+        let own = OwnEmailsStore(initialEntries: [.init(email: "nora@me.example", name: "Nora")])
+        let keyboard = makeKeyboard(host, contacts: [.init(name: "Nora", email: "nora@acme.example")], ownEmails: own)
         XCTAssertNil(keyboard.emailContactsTask)
         XCTAssertEqual(try titles(in: keyboard), [])
+    }
+
+    func testEmailSuggesterPrefersOwnEmailsOverContacts() {
+        let suggester = EmailSuggester(
+            ownEmails: [
+                .init(name: "", email: "dpoll@work.example"),
+                .init(name: "David Poll", email: "david@personal.example")
+            ],
+            contacts: [
+                .init(name: "Dan Adams", email: "dan@acme.example"),
+                .init(name: "David Allen", email: "david.allen@acme.example"),
+                .init(name: "David Poll", email: "dpoll@work.example"),
+                .init(name: "Dana White", email: "dana@acme.example")
+            ]
+        )
+        func addresses(_ text: String) -> [String] { suggester.suggestions(for: text).map(\.address) }
+
+        // Empty query stays empty even when own emails exist.
+        XCTAssertEqual(addresses(""), [])
+
+        // Own emails come before alphabetically earlier contacts, preserving own-email order on equal rank
+        // even if a lower-ordered own email was used more often.
+        let orderedWithUsage = EmailSuggester(
+            ownEmails: [
+                .init(name: "", email: "dpoll@work.example"),
+                .init(name: "David Poll", email: "david@personal.example")
+            ],
+            contacts: [
+                .init(name: "Dan Adams", email: "dan@acme.example")
+            ],
+            usageCounts: ["david@personal.example": 25],
+            usageRecency: ["david@personal.example": 999]
+        )
+        XCTAssertEqual(
+            orderedWithUsage.suggestions(for: "d").map(\.address),
+            ["dpoll@work.example", "david@personal.example", "dan@acme.example"]
+        )
+        XCTAssertEqual(
+            addresses("d"),
+            ["dpoll@work.example", "david@personal.example", "dan@acme.example", "dana@acme.example", "david.allen@acme.example"]
+        )
+
+        // Nameless own email inherits its Contacts name, and both own emails outrank a contact email-prefix match.
+        XCTAssertEqual(
+            addresses("david"),
+            ["david@personal.example", "dpoll@work.example", "david.allen@acme.example"]
+        )
+
+        // Own domains come ahead of shared contact domains and common domains.
+        XCTAssertEqual(
+            addresses("alias@").prefix(4),
+            ["alias@work.example", "alias@personal.example", "alias@acme.example", "alias@gmail.com"]
+        )
+    }
+
+    func testEmailSuggesterBoostsFrequentlyUsedEmails() {
+        let contacts: [EmailSuggester.Contact] = [
+            .init(name: "Dan Adams", email: "dan@acme.example"),
+            .init(name: "David Allen", email: "david.allen@acme.example"),
+            .init(name: "David Poll", email: "dpoll@me.example"),
+            .init(name: "Bob Jones", email: "bob@acme.example"),
+            .init(name: "Jane Doe", email: "jane@acme.example")
+        ]
+        let suggester = EmailSuggester(
+            ownEmails: [.init(name: "Owner", email: "owner@self.example")],
+            contacts: contacts,
+            usageCounts: [
+                "dpoll@me.example": 3,
+                "bob@acme.example": 5,
+                "dan@acme.example": 1,
+                "owner@self.example": 0,
+                "repeated@custom.example": 2,
+                "typo@custom.example": 1
+            ],
+            usageRecency: [
+                "dpoll@me.example": 200,
+                "dan@acme.example": 100
+            ]
+        )
+        func addresses(_ text: String) -> [String] { suggester.suggestions(for: text).map(\.address) }
+
+        // Frequently used contact rises ahead of unused contacts, including name vs email-prefix within primary matches.
+        XCTAssertEqual(addresses("david"), ["dpoll@me.example", "david.allen@acme.example"])
+        XCTAssertEqual(addresses("d").prefix(3), ["dpoll@me.example", "dan@acme.example", "david.allen@acme.example"])
+
+        // Last-name match on a heavily used contact does not hijack an email-prefix match.
+        XCTAssertEqual(addresses("j"), ["jane@acme.example", "bob@acme.example"])
+
+        // Non-contact address appears once used twice, but a one-off typo does not.
+        XCTAssertEqual(addresses("rep"), ["repeated@custom.example"])
+        XCTAssertEqual(addresses("typ"), [])
+
+        // Own emails still outrank heavily used contacts.
+        let ownVsHeavyContact = EmailSuggester(
+            ownEmails: [.init(name: "David Poll", email: "me@home.example")],
+            contacts: [.init(name: "David Allen", email: "david@acme.example")],
+            usageCounts: ["david@acme.example": 50]
+        )
+        XCTAssertEqual(
+            ownVsHeavyContact.suggestions(for: "david").map(\.address),
+            ["me@home.example", "david@acme.example"]
+        )
+
+        // Recency breaks ties when usage counts match.
+        let tiedRecency = EmailSuggester(
+            contacts: [
+                .init(name: "Alice", email: "alice@acme.example"),
+                .init(name: "Aaron", email: "aaron@acme.example")
+            ],
+            usageCounts: ["alice@acme.example": 2, "aaron@acme.example": 2],
+            usageRecency: ["alice@acme.example": 500, "aaron@acme.example": 100]
+        )
+        XCTAssertEqual(tiedRecency.suggestions(for: "a").map(\.address), ["alice@acme.example", "aaron@acme.example"])
+    }
+
+    @MainActor
+    func testOwnEmailsStoreValidationOrderingAndSync() throws {
+        final class MemorySharedStore: OwnEmailsSharedStore {
+            var state: OwnEmailsStore.StoredState?
+            func read() -> OwnEmailsStore.StoredState? { state }
+            func write(_ state: OwnEmailsStore.StoredState) { self.state = state }
+        }
+
+        XCTAssertEqual(OwnEmailsStore.normalize("  <Me@Example.COM> \n"), "Me@Example.COM")
+        XCTAssertEqual(OwnEmailsStore.normalize("me+tag@sub-domain.co.uk"), "me+tag@sub-domain.co.uk")
+        XCTAssertEqual(OwnEmailsStore.normalize("a@müller.example"), "a@müller.example")
+        XCTAssertNil(OwnEmailsStore.normalize("not-an-email"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@gmail."))
+        XCTAssertNil(OwnEmailsStore.normalize("me@.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@a..com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@a.c"))
+        XCTAssertNil(OwnEmailsStore.normalize("me @example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("first,last@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@exam_ple.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@example.com>"))
+        XCTAssertNil(OwnEmailsStore.normalize("<me@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize(".me@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me.@example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@-example.com"))
+        XCTAssertNil(OwnEmailsStore.normalize("me@example.12"))
+
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "first@example.com second@example.com"), "second@example.com")
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "Nora <nora@example.com>"), "nora@example.com")
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "new", after: "@example.com"), "new@example.com")
+        XCTAssertNil(EmailSuggester.usageCandidate(before: "first@example.com "))
+        XCTAssertNil(EmailSuggester.usageCandidate(before: "nora@example.com>"))
+        // Clipped 100-character context windows without a left boundary are ignored.
+        let clipped = String(repeating: "a", count: 63) + "@" + String(repeating: "b", count: 32) + ".com"
+        XCTAssertEqual(clipped.count, 100)
+        XCTAssertNil(EmailSuggester.usageCandidate(before: clipped))
+        XCTAssertEqual(EmailSuggester.usageCandidate(before: "Nora <nora@example.com", after: ">"), "nora@example.com")
+
+        let suiteA = "OwnEmailsA.\(UUID().uuidString)"
+        let suiteB = "OwnEmailsB.\(UUID().uuidString)"
+        let defaultsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+        let defaultsB = try XCTUnwrap(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+        let shared = MemorySharedStore()
+
+        let storeA = OwnEmailsStore(defaults: defaultsA, sharedStore: shared)
+        XCTAssertTrue(storeA.add(email: "work@example.com"))
+        XCTAssertFalse(storeA.add(email: "WORK@example.com"))
+        // Adding same email with a name enriches the existing nameless entry.
+        XCTAssertTrue(storeA.add(email: "work@example.com", name: "David Poll"))
+        XCTAssertEqual(storeA.entries, [.init(email: "work@example.com", name: "David Poll")])
+
+        XCTAssertEqual(storeA.importContact(name: "David Poll", emails: ["work@example.com", "home@example.com", "bad"]), 1)
+        XCTAssertEqual(storeA.entries.map(\.email), ["work@example.com", "home@example.com"])
+
+        // Reorder puts home first.
+        storeA.move(fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        XCTAssertEqual(storeA.entries.map(\.email), ["home@example.com", "work@example.com"])
+
+        // Update rejects collision and preserves order on valid edit.
+        XCTAssertFalse(storeA.update(oldEmail: "home@example.com", to: "work@example.com"))
+        XCTAssertTrue(storeA.update(oldEmail: "home@example.com", to: "personal@example.com"))
+        XCTAssertEqual(storeA.entries.map(\.email), ["personal@example.com", "work@example.com"])
+
+        // Second process reloads the synced state from the shared store.
+        let storeB = OwnEmailsStore(defaults: defaultsB, sharedStore: shared)
+        XCTAssertEqual(storeB.entries, storeA.entries)
+
+        storeA.remove(emails: ["work@example.com"])
+        storeB.reload()
+        XCTAssertEqual(storeB.entries.map(\.email), ["personal@example.com"])
+
+        storeA.removeAll()
+        storeB.reload()
+        XCTAssertTrue(storeB.entries.isEmpty)
+    }
+
+    @MainActor
+    func testEmailUsageHistoryPersistsPrunesAndClears() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "EmailUsageTest.\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "EmailUsage.plist")
+
+        let history = EmailUsageHistory(url: file)
+        history.record("Me@Example.com", at: 10)
+        history.record("me@example.com", at: 20)
+        history.record("invalid@", at: 30)
+        history.flush()
+
+        // Reload from disk.
+        let reloaded = EmailUsageHistory(url: file)
+        XCTAssertEqual(reloaded.counts["Me@Example.com"], 2)
+        XCTAssertEqual(reloaded.recency["Me@Example.com"], 20)
+
+        // Cap and prune cleanly beyond 128 entries.
+        for i in 0..<140 {
+            reloaded.record("user\(i)@example.com", at: Double(100 + i))
+        }
+        XCTAssertLessThanOrEqual(reloaded.counts.count, 128)
+
+        reloaded.clear()
+        XCTAssertTrue(reloaded.counts.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @MainActor
+    func testKeyboardPrefersOwnEmailsAndLearnsEmailUsage() async throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.allowsCorrection = false
+        host.beforeCursor = "da"
+
+        let own = OwnEmailsStore(initialEntries: [.init(email: "david@self.example", name: "David Poll")])
+        let usage = EmailUsageHistory()
+        let learning = PhraseLearning()
+        let contacts: [EmailSuggester.Contact] = [
+            .init(name: "Dan Adams", email: "dan@acme.example"),
+            .init(name: "Dana White", email: "dana@acme.example")
+        ]
+        let keyboard = makeKeyboard(host, width: 520, contacts: contacts, ownEmails: own, emailUsage: usage, phraseLearning: learning)
+
+        // Own email is available immediately before Contacts finishes, and stays first after Contacts loads.
+        XCTAssertEqual(try titles(in: keyboard).first, "david@self.example")
+        await keyboard.emailContactsTask?.value
+        XCTAssertEqual(try titles(in: keyboard).first, "david@self.example")
+
+        // Tapping a contact suggestion boosts it for the next recipient and does not double-count on Return.
+        host.beforeCursor = "dana"
+        keyboard.sync()
+        XCTAssertEqual(try titles(in: keyboard), ["dana@acme.example"])
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        bar.visibleButtons.first?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "dana@acme.example")
+        XCTAssertEqual(usage.counts["dana@acme.example"], 1)
+        try press(.enter, in: keyboard)
+        XCTAssertEqual(usage.counts["dana@acme.example"], 1)
+
+        // With own email removed, the boosted contact beats alphabetically earlier "dan@acme.example".
+        own.removeAll()
+        keyboard.reloadOwnEmails()
+        host.beforeCursor = "da"
+        keyboard.sync()
+        XCTAssertEqual(try titles(in: keyboard), ["dana@acme.example", "dan@acme.example"])
+
+        // Typing a new address and leaving for a sensitive password field records it once.
+        host.beforeCursor = "fresh@custom.examp"
+        keyboard.sync()
+        try press(.text("l"), in: keyboard)
+        try press(.text("e"), in: keyboard)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.isSensitiveField = true
+        host.beforeCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["fresh@custom.example"], 1)
+
+        // Focusing a pre-filled email field and leaving without editing does not record it,
+        // even after a no-op Backspace at the start of the field.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.isSensitiveField = false
+        host.beforeCursor = ""
+        host.afterCursor = "prefilled@other.example"
+        keyboard.sync()
+        try press(.backspace, in: keyboard)
+        host.beforeCursor = "prefilled@other.example"
+        host.afterCursor = ""
+        keyboard.sync(cursorMoved: true)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        keyboard.sync()
+        XCTAssertNil(usage.counts["prefilled@other.example"])
+
+        // Confirming with Space counts once (not again on Return or exit), and a second
+        // whitespace-separated address is also learned.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = "first@multi.examp"
+        keyboard.sync()
+        try press(.text("l"), in: keyboard)
+        try press(.text("e"), in: keyboard)
+        try press(.space, in: keyboard)
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+        try press(.enter, in: keyboard)
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+
+        host.beforeCursor = "first@multi.example second@multi.examp"
+        keyboard.sync()
+        try press(.text("l"), in: keyboard)
+        try press(.text("e"), in: keyboard)
+        try press(.enter, in: keyboard)
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+        XCTAssertEqual(usage.counts["second@multi.example"], 1)
+
+        // Moving the cursor back into an earlier confirmed recipient (or after the context window slides)
+        // and leaving the field does not count that address a second time.
+        host.beforeCursor = "first@multi"
+        host.afterCursor = ".example second@multi.example"
+        keyboard.sync(cursorMoved: true)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        host.afterCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["first@multi.example"], 1)
+        XCTAssertEqual(usage.counts["second@multi.example"], 1)
+
+        // Pasting an address via the Paste button marks the field edited and records on exit.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = ""
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        try button(.paste, in: keyboard).onPaste?("pasted@clip.example")
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["pasted@clip.example"], 1)
+
+        // Editing an address in the middle (cursor before `@`) and leaving records the completed address.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = "ol"
+        host.afterCursor = "@mid.example"
+        keyboard.sync()
+        try press(.text("d"), in: keyboard)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        host.afterCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["old@mid.example"], 1)
+
+        // Tapping a suggestion inside `Nora <nor>` and then moving past `>` does not double-count on exit.
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = "Dana <dan"
+        host.afterCursor = ">"
+        keyboard.sync()
+        await keyboard.emailContactsTask?.value
+        let beforeTapCount = usage.counts["dana@acme.example"] ?? 0
+        bar.visibleButtons.first?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(usage.counts["dana@acme.example"], beforeTapCount + 1)
+        host.beforeCursor = "Dana <dana@acme.example>"
+        host.afterCursor = ""
+        keyboard.sync(cursorMoved: true)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .default
+        host.beforeCursor = ""
+        keyboard.sync()
+        XCTAssertEqual(usage.counts["dana@acme.example"], beforeTapCount + 1)
+
+        // Turning off Learn phrases stops recording and boosting usage.
+        try learning.setEnabled(false)
+        host.documentIdentifier = UUID()
+        host.keyboardType = .emailAddress
+        host.beforeCursor = "da"
+        keyboard.sync()
+        await keyboard.emailContactsTask?.value
+        XCTAssertEqual(try titles(in: keyboard), ["dan@acme.example", "dana@acme.example"])
     }
 
     func testKeyBackgroundsPreferenceDefaultsPersistsOverridesAndDecodesLegacyJSON() throws {
