@@ -6377,6 +6377,7 @@ final class DictationTests: XCTestCase {
             ("He said “hello” semicolon", "He said “hello” semicolon."),
             ("He said “hello” semi colon", "He said “hello” semi colon."),
             ("He said “hello” semicolon let's go", "He said “hello”; let's go."),
+            ("We had a “difficult” period yesterday.", "We had a “difficult” period yesterday."),
             ("semicolon", ";"),
             ("I'll be there soon؛", "I'll be there soon."),
             ("Can we meet tomorrow؛", "Can we meet tomorrow?"),

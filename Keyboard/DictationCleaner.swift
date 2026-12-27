@@ -1471,13 +1471,15 @@ struct RuleBasedDictationCleaner: DictationTextRefining {
                 let next = tokens.dropFirst(i + count).first?.lowercased().trimmingCharacters(in: .punctuationCharacters)
                 let literalPeriod = phrase == "period" && isLiteralPeriod(after: output, before: next)
                 let literalColon = phrase == "colon" && isLiteralColon(after: output, before: next)
+                let isSemicolonPhrase = phrase == "semicolon" || phrase == "semi colon"
                 let hasPrecedingOnLine = !output.isEmpty || linePreceded
                 let isAtLineEnd = next == nil && !lineContinues
-                let literalSemicolon = (phrase == "semicolon" || phrase == "semi colon") && hasPrecedingOnLine && isAtLineEnd
+                let literalSemicolon = isSemicolonPhrase && hasPrecedingOnLine && isAtLineEnd
+                let canApplyHere = !output.isEmpty || i + count == tokens.count || (isSemicolonPhrase && linePreceded)
                 if let mark = commands[phrase], !literal.contains(previous), !literalPeriod, !literalColon, !literalSemicolon,
                    !DictationSpacing.isLiteralToken(token),
                    !token.hasPrefix("“"), !token.hasPrefix("\""),
-                   (hasPrecedingOnLine || i + count == tokens.count) {
+                   canApplyHere {
                     if !output.isEmpty && output[output.count - 1].last.map({ ",.!?".contains($0) }) == true {
                         output[output.count - 1].removeLast()
                     }
