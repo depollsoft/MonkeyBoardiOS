@@ -31,6 +31,12 @@ Longer words can have more than one slip. A wider automatic correction requires 
 
 The same first- and last-letter index used for swipes protects less common spellings against weak replacements. When a prefix has at least four letters and few common completions, the bar can offer longer matches from that index. After two letters it can also prioritize a matching content word mentioned nearby. This uses the text around the cursor and the bundled vocabulary. It adds no history or new dictionary entries.
 
+In English the installed keyboard also uses [UILexicon](https://developer.apple.com/documentation/uikit/uilexicon). It contains individual names, ordinary words and shortcuts without source labels. We keep capitalized words of 3–28 characters when the input matches the spelling, ignoring case and apostrophe style. The keyboard can boost one matching name after two letters in a greeting or after manual Shift, or three letters elsewhere. A close miss can earn a suggestion. The name index can restore case on Space when the system rejects the lowercase form. Changing the letters still requires an independent spelling correction. Saved words take priority.
+
+The system spelling dictionary varies between OS versions. For instance, one accepts lowercase “david” while another recommends “David”. The built-in display spellings include twelve common names as a fallback. We screened the first 2,000 English vocabulary entries using the Topical-Chat training split, counting each casing once per conversation after another word. We looked for at least 30 conversations using title case and at least 90% title case among title and lowercase occurrences, then selected personal names with little ambiguity in everyday text.
+
+A repeated or transposed key can also spell a real word (“thank you fro”). With an uninterrupted tap trace, a rare spelling can yield to a very common word when both the phrase and sentence models strongly prefer it. This rule skips competing edits, nearby repetitions, saved spellings and names.
+
 ## Misspellings and missing apostrophes
 
 A slip lands on a neighboring key. A misspelling doesn't: “seperately” and “definately” put E and A at opposite ends of the row, so tap distance rules out the right word. `Misspellings.swift` compares how two spellings sound instead. Swapping vowels, doubling a letter, leaving out a silent one or writing a letter that sounds alike costs little. Changing the first letter or a final consonant costs a lot. Each language has its own table of sounds, such as B and V in Spanish or “é”, “er” and “ez” in French.
@@ -109,6 +115,19 @@ Run the same harness against the checkout and an earlier commit on a Mac with Xc
 Scripts/benchmark-predictions.sh --revision f936ce0
 Scripts/benchmark-predictions.sh
 ```
+
+### Contact names
+
+Use `--contacts` with a message file or conversation split to supply the same 132 synthetic entries on every run. The harness never opens Contacts. [These 50 original messages](../Tests/TypingWithNames.txt) mix names, lowercase uses of the same words and ordinary conversation.
+
+```bash
+Scripts/benchmark-predictions.sh --revision e1bc0e3 Tests/TypingWithNames.txt --contacts --varied --taps --progressive
+Scripts/benchmark-predictions.sh Tests/TypingWithNames.txt --contacts --varied --taps --progressive
+```
+
+The additional probes keep the original case for scoring and type lowercase. A mid-sentence token matching a supplied name exactly counts as a name. This is an approximation in unlabelled conversation data. We check both strip slots for the full name, an unfinished three-letter prefix and a single slip from an independent edit stream. We also count how often Space supplies the correct case, respells the name or changes a lowercase word that matches a name. Revisions without name support get the same probes.
+
+On Xcode 27.3 the mixed sample went from 17 to 26 of 26 correctly cased full names in the strip, 0 to 22 of 25 after three letters and 8 to 16 of 24 after a slip. Space restored 19 names, up from 17, and stopped respelling “Noor” as “nor”. Both versions left all ten lowercase uses unchanged. These are development examples.
 
 ### Conversation samples
 
