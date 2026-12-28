@@ -2693,8 +2693,10 @@ final class Completions {
 
 final class SuggestionBar: UIView {
     var onChoose: ((WordContext, String, Bool) -> Void)?
+    var onChooseConversation: ((WordContext, TypingConversation.Offer, String) -> Void)?
     let completions: Completions
     private var context: WordContext?
+    private var conversation: TypingConversation.Offer?
     private var autoCorrect = false
     private var lastTapPoints: [CGPoint]?
     private var lastKeyMap: KeyboardKeyMap?
@@ -2821,6 +2823,7 @@ final class SuggestionBar: UIView {
     }
 
     func cancelPendingUpdate() {
+        clearConversation()
         clearHint()
         updateTask?.cancel()
         updateTask = nil
@@ -2881,6 +2884,7 @@ final class SuggestionBar: UIView {
     }
 
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
+        clearConversation()
         clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
@@ -2894,6 +2898,7 @@ final class SuggestionBar: UIView {
         selected: Int? = nil,
         choose: @escaping (Int) -> Void
     ) {
+        clearConversation()
         clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
@@ -2904,6 +2909,7 @@ final class SuggestionBar: UIView {
 
     /// Addresses are long, so show only as many as stay readable.
     func showEmails(_ items: [EmailSuggester.Suggestion], choose: @escaping (EmailSuggester.Suggestion) -> Void) {
+        clearConversation()
         guard let first = items.first else {
             update(nil)
             return
@@ -2917,12 +2923,35 @@ final class SuggestionBar: UIView {
         display(shown.map(\.title), accessibilityLabels: shown.map(\.accessibilityLabel)) { choose(shown[$0]) }
     }
 
+    /// Remove names and their actions immediately, even during the debounce
+    /// before ordinary predictions for a different field are ready.
+    func clearConversation() {
+        guard conversation != nil else { return }
+        conversation = nil
+        context = nil
+        updateTask?.cancel()
+        updateTask = nil
+        pendingDisplay = nil
+        cancelActiveTracking()
+        displayedTitles = []
+        stack.isHidden = true
+        for case let button as UIButton in stack.arrangedSubviews {
+            button.setTitle(nil, for: .normal)
+            button.accessibilityLabel = nil
+            button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
+        }
+    }
+
     func update(_ newContext: WordContext?, autoCorrect: Bool = false,
-                tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
+                tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
+                conversation offer: TypingConversation.Offer? = nil) {
         let dictVersion = completions.userDictionary.version
-        guard activeHint != nil || showingSwipe || newContext != context || autoCorrect != self.autoCorrect
+        guard offer != conversation || activeHint != nil || showingSwipe || newContext != context
+                || autoCorrect != self.autoCorrect
                 || tapPoints != lastTapPoints || keyMap != lastKeyMap
                 || dictVersion != lastDictionaryVersion else { return }
+        clearConversation()
+        conversation = offer
         clearHint()
         showingSwipe = false
         context = newContext
@@ -2943,6 +2972,12 @@ final class SuggestionBar: UIView {
             }
             return
         }
+        if let offer, offer.replyTo != nil, newContext.prefix.isEmpty {
+            display(offer.words) { [weak self] index in
+                self?.onChooseConversation?(newContext, offer, offer.words[index])
+            }
+            return
+        }
         updateTask = Task { [weak self] in
             // Coalesce typing bursts before consulting the system dictionary.
             try? await Task.sleep(for: .milliseconds(55))
@@ -2952,9 +2987,26 @@ final class SuggestionBar: UIView {
                   !Task.isCancelled else { return }
             let result = candidates.visible(in: newContext)
             let quoteFirst = !newContext.prefix.isEmpty
-            display(result.words, quoteFirst: quoteFirst,
+            var words = result.words
+            // Keep the literal and the pending automatic edit in their slots.
+            // This choice never participates in delimiter correction.
+            var conversationIndex: Int?
+            if let word = offer?.words.first {
+                let match = words.firstIndex { $0.lowercased() == word.lowercased() }
+                let lastFreeSlot = result.autoCorrectIndex == 2 ? 1 : 2
+                let index = match ?? (quoteFirst ? min(words.count, lastFreeSlot) : 0)
+                if index != result.autoCorrectIndex && !(quoteFirst && index == 0) {
+                    if index == words.count { words.append(word) } else { words[index] = word }
+                    conversationIndex = index
+                }
+            }
+            display(words, quoteFirst: quoteFirst,
                     autoCorrect: result.autoCorrectIndex) { [weak self] index in
-                self?.onChoose?(newContext, result.words[index], quoteFirst && index == 0)
+                if let offer, index == conversationIndex {
+                    self?.onChooseConversation?(newContext, offer, words[index])
+                } else {
+                    self?.onChoose?(newContext, words[index], quoteFirst && index == 0)
+                }
             }
         }
     }

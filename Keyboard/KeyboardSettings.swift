@@ -75,6 +75,7 @@ struct KeyboardPreferences: Equatable, Codable {
     var enabledLanguages: [KeyboardLanguage]
     var swipe: Bool
     var smartDictation: Bool
+    var conversationSuggestions: Bool
     var autoCorrect: Bool
     var autoCapitalize: Bool
     var doubleSpace: Bool
@@ -148,6 +149,7 @@ struct KeyboardPreferences: Equatable, Codable {
             : rawEnabled
         enabledLanguages = Self.normalizedEnabledLanguages(defaultEnabled, active: resolvedActive)
         swipe = enabled("swipeTyping")
+        conversationSuggestions = defaults.bool(forKey: "conversationSuggestions")
         smartDictation = enabled("smartDictation")
         autoCorrect = enabled("autoCorrect")
         autoCapitalize = enabled("autoCapitalize")
@@ -175,6 +177,7 @@ struct KeyboardPreferences: Equatable, Codable {
         let decodedEnabled = try container.decodeIfPresent([KeyboardLanguage].self, forKey: .enabledLanguages) ?? [decodedActive]
         enabledLanguages = Self.normalizedEnabledLanguages(decodedEnabled, active: decodedActive)
         swipe = try container.decodeIfPresent(Bool.self, forKey: .swipe) ?? true
+        conversationSuggestions = try container.decodeIfPresent(Bool.self, forKey: .conversationSuggestions) ?? false
         smartDictation = try container.decodeIfPresent(Bool.self, forKey: .smartDictation) ?? true
         autoCorrect = try container.decodeIfPresent(Bool.self, forKey: .autoCorrect) ?? true
         autoCapitalize = try container.decodeIfPresent(Bool.self, forKey: .autoCapitalize) ?? true
@@ -209,6 +212,7 @@ struct KeyboardPreferences: Equatable, Codable {
         defaults.set(activeLanguage.rawValue, forKey: "activeLanguage")
         defaults.set(enabledLanguages.map(\.rawValue), forKey: "enabledLanguages")
         defaults.set(swipe, forKey: "swipeTyping")
+        defaults.set(conversationSuggestions, forKey: "conversationSuggestions")
         defaults.set(smartDictation, forKey: "smartDictation")
         defaults.set(autoCorrect, forKey: "autoCorrect")
         defaults.set(autoCapitalize, forKey: "autoCapitalize")
@@ -277,6 +281,7 @@ struct KeyboardPreferences: Equatable, Codable {
             }
         }
         if let v = boolArg("swipeTyping") { swipe = v }
+        if let v = boolArg("conversationSuggestions") { conversationSuggestions = v }
         if let v = boolArg("smartDictation") { smartDictation = v }
         if let v = boolArg("autoCorrect") { autoCorrect = v }
         if let v = boolArg("autoCapitalize") { autoCapitalize = v }
@@ -685,6 +690,18 @@ final class KeyboardSettings: UIView {
             addLanguagePicker(first)
             toggle(second, "Swipe typing", \.swipe)
             toggle(second, "Double-space period", \.doubleSpace)
+            #if !targetEnvironment(macCatalyst)
+            if #available(iOS 18.4, *) {
+                toggle(second, "Conversation suggestions", \.conversationSuggestions)
+                let detail = UILabel()
+                detail.text = "Suggest names and replies using conversations shared by the app. Nothing is saved or sent."
+                detail.numberOfLines = 0
+                detail.font = .preferredFont(forTextStyle: .footnote)
+                detail.textColor = appearance.palette?.panelSecondaryText ?? .secondaryLabel
+                themedSecondaryLabels.append(detail)
+                second.addArrangedSubview(detail)
+            }
+            #endif
             addPhraseLearningControl()
         case 2:
             select(first, "Key haptics", KeyboardPreferences.Haptics.allCases, \.haptics)

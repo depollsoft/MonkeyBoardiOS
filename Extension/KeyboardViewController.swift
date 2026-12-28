@@ -290,6 +290,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         )
         cachedLanguageScope = (document, Self.languageScope(document: document, context: context))
         if isViewLoaded { keyboard.refreshLanguageSuggestion() }
+        if isViewLoaded { keyboard.conversationDidChange() }
     }
     #endif
 
@@ -322,6 +323,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         return (raw as? NSUUID) as UUID?
     }
     var beforeCursor: String? { textDocumentProxy.documentContextBeforeInput }
+    var hasText: Bool { textDocumentProxy.hasText }
     var afterCursor: String? { textDocumentProxy.documentContextAfterInput }
     var selectedText: String? { textDocumentProxy.selectedText }
     var hasSelection: Bool { textDocumentProxy.selectedText?.isEmpty == false }
@@ -382,6 +384,17 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
     #endif
 
+    // A composer may be reused across threads without a new document ID.
+    // Always consult the live proxy, including when accepting a suggestion.
+    var typingConversation: TypingConversation? {
+        #if !targetEnvironment(macCatalyst)
+        if #available(iOS 18.4, *), let live = textDocumentProxy.conversationContext ?? nil {
+            return Self.makeTypingConversation(from: live)
+        }
+        #endif
+        return nil
+    }
+
     var conversationContext: ConversationSnapshot? {
         guard !isSensitiveField, contentType == nil || contentType?.rawValue.isEmpty == true else { return nil }
         // Suppress stale conversation context on sub-fields (To:/Search/URL bars inside Mail or Messages).
@@ -407,7 +420,48 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     #if !targetEnvironment(macCatalyst)
     @available(iOS 18.4, *)
+    static func makeTypingConversation(from context: UIConversationContext) -> TypingConversation? {
+        guard !context.threadIdentifier.isEmpty, (context as? UIMessageConversationContext)?.isJunk != true else {
+            return nil
+        }
+        // Secondary recipients can include BCC. Never use identifiers as a
+        // fallback for missing names, or read a whole history on each key.
+        let selfIDs = context.selfIdentifiers
+        let recipients = context.responsePrimaryRecipientIdentifiers.subtracting(selfIDs)
+        let entries = context.entries
+        guard (1...16).contains(recipients.count), entries.count <= 128 else { return nil }
+        let names = context.participantNameByIdentifier
+        let givenNames = recipients.compactMap { names[$0]?.givenName }
+        let latest = entries.max { $0.sentDate < $1.sentDate }
+        if let mail = latest as? UIMailConversationContext.MailEntry,
+           mail.kind != .personal && mail.kind != .none { return nil }
+
+        func sentBySelf(_ entry: UIConversationContext.Entry) -> Bool {
+            selfIDs.contains(entry.senderIdentifier)
+                || (entry as? UIMessageConversationContext.MessageEntry)?.wasSentBySelf == true
+        }
+        func incoming() -> TypingConversation.Incoming? {
+            // Don't fall back past an attachment, self reply, or another
+            // participant's subthread to find a message we can answer.
+            guard context is UIMessageConversationContext, let latest = latest as? UIMessageConversationContext.MessageEntry,
+                  !sentBySelf(latest), recipients.contains(latest.senderIdentifier),
+                  latest.dataKind == .text,
+                  latest.primaryRecipientIdentifiers.isEmpty || !latest.primaryRecipientIdentifiers.isDisjoint(with: selfIDs),
+                  entries.filter({ $0.sentDate == latest.sentDate }).count == 1 else { return nil }
+            if let parent = latest.replyThreadIdentifier {
+                guard entries.contains(where: { $0.entryIdentifier == parent && sentBySelf($0) }) else { return nil }
+            } else if recipients.count != 1 {
+                return nil
+            }
+            return .init(id: latest.entryIdentifier, date: latest.sentDate, text: latest.text)
+        }
+        return TypingConversation(threadID: context.threadIdentifier, givenNames: givenNames,
+                                  incoming: incoming(), isGroup: recipients.count > 1)
+    }
+
+    @available(iOS 18.4, *)
     private static func makeConversationSnapshot(from context: UIConversationContext) -> ConversationSnapshot? {
+        guard (context as? UIMessageConversationContext)?.isJunk != true else { return nil }
         let nameFormatter = PersonNameComponentsFormatter()
         nameFormatter.style = .short
 

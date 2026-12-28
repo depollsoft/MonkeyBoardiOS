@@ -10,6 +10,7 @@ protocol KeyboardHost: AnyObject {
     var afterCursor: String? { get }
     var selectedText: String? { get }
     var hasSelection: Bool { get }
+    var hasText: Bool { get }
     var capitalization: UITextAutocapitalizationType { get }
     var smartPeriod: Bool { get }
     var mathCompletion: UITextMathExpressionCompletionType { get }
@@ -25,6 +26,7 @@ protocol KeyboardHost: AnyObject {
     var contentType: UITextContentType? { get }
     var isSensitiveField: Bool { get }
     var conversationContext: ConversationSnapshot? { get }
+    var typingConversation: TypingConversation? { get }
     var isPreview: Bool { get }
     var hasProAccess: Bool { get }
     var usesSystemKeyboardBackdrop: Bool { get }
@@ -54,10 +56,12 @@ extension KeyboardHost {
     func applyKeyboardLanguage(_ tag: String) {}
     var selectedText: String? { nil }
     var mathCompletion: UITextMathExpressionCompletionType { .default }
+    var hasText: Bool { beforeCursor != "" || afterCursor != "" || hasSelection }
     var keyboardType: UIKeyboardType { .default }
     var contentType: UITextContentType? { nil }
     var isSensitiveField: Bool { false }
     var conversationContext: ConversationSnapshot? { nil }
+    var typingConversation: TypingConversation? { nil }
     var hasProAccess: Bool { isPreview }
     var usesSystemKeyboardBackdrop: Bool { !isPreview }
     var allowsClipboardHistory: Bool { isPreview || hasFullAccess }
@@ -480,6 +484,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         addSubview(suggestions)
         suggestions.onChoose = { [weak self] context, word, isLiteral in
             self?.choose(context, word: word, isLiteral: isLiteral)
+        }
+        suggestions.onChooseConversation = { [weak self] context, offer, word in
+            self?.chooseConversation(context, offer: offer, word: word)
         }
         dictation.onStateChange = { [weak self] state in self?.handleDictationState(state) }
         dictation.onDeliver = { [weak self] delivery in self?.insertDictation(delivery) }
@@ -925,7 +932,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         rebuildHitTestGrid()
         if host != nil, currentSwipe == nil, dictationInsertion == nil {
-            refreshSuggestions()
+            refreshSuggestions(useTapPoints: false)
         }
     }
 
@@ -1945,7 +1952,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return MathCompletion.result(before: before).map { ($0, String(before.suffix(65))) }
     }
 
-    private func refreshSuggestions() {
+    func conversationDidChange() {
+        guard preferences.conversationSuggestions, currentSwipe == nil, dictationInsertion == nil else { return }
+        refreshSuggestions()
+    }
+
+    private func refreshSuggestions(useTapPoints: Bool = true) {
         if state.field == .email {
             showEmailSuggestions()
             return
@@ -1976,7 +1988,37 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         let context = wordContext
         suggestions.update(context, autoCorrect: canAutoCorrect,
-                           tapPoints: activeTapPoints(for: context), keyMap: keyMap)
+                           tapPoints: useTapPoints ? activeTapPoints(for: context) : nil, keyMap: keyMap,
+                           conversation: context.flatMap(conversationOffer))
+    }
+
+    private func conversationOffer(for context: WordContext) -> TypingConversation.Offer? {
+        // wordContext already requires an ordinary, non-sensitive field
+        // with correction enabled, no selection and the letters layer.
+        guard preferences.conversationSuggestions, let host, host.documentIdentifier != nil,
+              host.keyboardType == .default, host.contentType == nil,
+              [.default, .send].contains(host.returnType), context.atEnd,
+              context.phraseCorrection == nil, panel == nil else { return nil }
+        let before = host.beforeCursor ?? ""
+        if before.isEmpty && host.hasText { return nil }
+        return host.typingConversation?.offer(for: context, before: before)
+    }
+
+    private func chooseConversation(_ context: WordContext, offer: TypingConversation.Offer, word: String) {
+        guard let host, wordContext == context, conversationOffer(for: context) == offer,
+              currentSwipe == nil, dictationInsertion == nil else { return }
+        keyFeedback()
+        // Keep even explicitly accepted replies and names out of phrase
+        // learning. Never send, submit, or learn them as literal spellings.
+        phraseRun = nil
+        typedRun = nil
+        correction = nil
+        clearTapTrace()
+        let edit = context.edit(for: word)
+        for _ in 0..<edit.deletions { host.apply(.delete) }
+        host.apply(.insert(edit.text))
+        sync(cursorMoved: true)
+        autoSpaceContext = word + " "
     }
 
     private func shortcut(in host: KeyboardHost) -> (original: String, replacement: String, automatic: Bool)? {
@@ -3753,6 +3795,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// Releases transient caches when the keyboard goes off-screen or backgrounded.
     func releaseTransientMemory() {
+        suggestions.clearConversation()
         phraseLearning.flush()
         phraseRun = nil
         emailUsage.flush()

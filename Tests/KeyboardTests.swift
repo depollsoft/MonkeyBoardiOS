@@ -3300,6 +3300,7 @@ private final class MockKeyboardHost: KeyboardHost {
     var allowsGrammarChecking = true
     var isSensitiveField = false
     var conversationContext: ConversationSnapshot?
+    var typingConversation: TypingConversation?
     var isPreview = true
     var hasProAccess = true
     var hasFullAccess = true
@@ -3331,6 +3332,205 @@ private final class MockKeyboardHost: KeyboardHost {
     var cursorMoves = [Int]()
     func moveCursor(by offset: Int) { cursorMoves.append(offset) }
     func configureGlobe(_ button: UIControl) {}
+}
+
+@MainActor
+final class ConversationSuggestionTests: XCTestCase {
+    private func conversation(_ thread: String = "thread", date: Date = .now) -> TypingConversation {
+        TypingConversation(threadID: thread, givenNames: ["Priya"],
+                           incoming: .init(id: "entry", date: date, text: "Thanks!"))
+    }
+
+    private func makeKeyboard(_ host: MockKeyboardHost, enabled: Bool = true,
+                              learning: PhraseLearning = PhraseLearning()) throws -> (KeyboardView, SuggestionBar) {
+        var preferences = try JSONDecoder().decode(KeyboardPreferences.self, from: Data("{}".utf8))
+        XCTAssertFalse(preferences.conversationSuggestions)
+        preferences.conversationSuggestions = enabled
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 271),
+                                    userDictionary: .shared, phraseLearning: learning, loadPreferences: { preferences })
+        keyboard.host = host
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        return (keyboard, bar)
+    }
+
+    func testOptInAndFieldGates() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preferences = KeyboardPreferences(defaults: defaults)
+        XCTAssertFalse(preferences.conversationSuggestions)
+        preferences.conversationSuggestions = true
+        preferences.save(to: defaults)
+        XCTAssertTrue(KeyboardPreferences(defaults: defaults).conversationSuggestions)
+
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.typingConversation = conversation()
+        let (_, disabled) = try makeKeyboard(host, enabled: false)
+        XCTAssertFalse(disabled.visibleButtons.contains { $0.currentTitle == "No problem!" })
+
+        let changes: [(MockKeyboardHost) -> Void] = [
+            { $0.isSensitiveField = true }, { $0.keyboardType = .webSearch }, { $0.contentType = .username },
+            { $0.returnType = .search }, { $0.allowsCorrection = false }, { $0.hasSelection = true },
+            { $0.afterCursor = " later" }, { $0.documentIdentifier = nil }, { $0.beforeCursor = " " }
+        ]
+        for change in changes {
+            let host = MockKeyboardHost()
+            host.documentIdentifier = UUID()
+            host.typingConversation = conversation()
+            let (keyboard, bar) = try makeKeyboard(host)
+            let reply = try XCTUnwrap(bar.visibleButtons.last)
+            XCTAssertEqual(reply.currentTitle, "No problem!")
+            change(host)
+            let before = host.beforeCursor
+            reply.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, before)
+            keyboard.sync()
+            XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "No problem!" })
+        }
+    }
+
+    func testRepliesRequireAnExplicitTapOnTheSameConversationAndAreNeverLearned() throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        let learning = PhraseLearning()
+        let (keyboard, bar) = try makeKeyboard(host, learning: learning)
+        host.typingConversation = conversation()
+        keyboard.conversationDidChange()
+        XCTAssertEqual(bar.visibleButtons.compactMap(\.currentTitle), ["You’re welcome!", "No problem!"])
+        let reply = try XCTUnwrap(bar.visibleButtons.last)
+        host.typingConversation = conversation("different")
+        reply.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "")
+        keyboard.conversationDidChange()
+        host.documentIdentifier = UUID()
+        reply.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "")
+
+        for _ in 0..<2 {
+            host.beforeCursor = ""
+            keyboard.sync()
+            try XCTUnwrap(bar.visibleButtons.last).sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "No problem! ")
+        }
+        let probe = try XCTUnwrap(WordContext(before: "No ", after: "", selected: false, shift: .off))
+        XCTAssertTrue(learning.suggestions(for: probe).isEmpty)
+        host.beforeCursor = ""
+        keyboard.sync()
+        let space = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .space })
+        space.onPress?(.space, nil)
+        XCTAssertEqual(host.beforeCursor, " ")
+    }
+
+    func testNameAndReplyCompletionsKeepLiteralAndRecheckThread() async throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.typingConversation = conversation()
+        host.beforeCursor = "Hi pr"
+        let (keyboard, bar) = try makeKeyboard(host)
+        await bar.pendingUpdate()
+        XCTAssertEqual(bar.visibleButtons.first?.currentTitle, "“pr”")
+        let name = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "Priya" })
+        XCTAssertNil(name.accessibilityHint)
+        host.typingConversation = nil
+        name.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Hi pr")
+        keyboard.conversationDidChange()
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+        host.typingConversation = conversation()
+        host.beforeCursor = "Hi "
+        keyboard.sync()
+        await bar.pendingUpdate()
+        try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "Priya" }).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Hi Priya ")
+        host.beforeCursor = "Yo"
+        keyboard.sync()
+        await bar.pendingUpdate()
+        try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "You’re welcome!" }).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "You’re welcome! ")
+        host.beforeCursor = "You're w"
+        keyboard.sync()
+        await bar.pendingUpdate()
+        try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "welcome!" }).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "You're welcome! ")
+    }
+
+    func testNameDoesNotDisplaceOrChangeSpaceCorrection() async throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.typingConversation = TypingConversation(threadID: "t", givenNames: ["Tehani"], incoming: nil)
+        host.beforeCursor = "Teh"
+        let (keyboard, bar) = try makeKeyboard(host)
+        await bar.pendingUpdate()
+        XCTAssertEqual(bar.visibleButtons.compactMap(\.currentTitle), ["“Teh”", "The", "Tehani"])
+        XCTAssertEqual(bar.visibleButtons.first { $0.currentTitle == "The" }?.accessibilityHint, "Applied on space")
+        let space = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .space })
+        space.onPress?(.space, nil)
+        XCTAssertEqual(host.beforeCursor, "The ")
+    }
+
+    func testOnlyRecentRecognizedMessagesAndSafeNames() throws {
+        let context = try XCTUnwrap(WordContext(before: "", after: "", selected: false, shift: .once))
+        for offset in [-3601.0, 60.0] {
+            XCTAssertNil(conversation(date: Date(timeIntervalSinceNow: offset)).offer(for: context, before: ""))
+        }
+        for text in ["Thanks! Your code is 123456", "hello https://example.com", "Are you free?", ""] {
+            XCTAssertNil(TypingConversation.Incoming(id: "e", date: .now, text: text))
+        }
+        let greeting = try XCTUnwrap(WordContext(before: "Hello ", after: "", selected: false, shift: .off))
+        for name in ["person@example.com", "123456", "Jane\nSmith", "Hi\u{202E}there"] {
+            let thread = TypingConversation(threadID: "t", givenNames: [name], incoming: nil)
+            XCTAssertNil(thread.offer(for: greeting, before: "Hello "))
+        }
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    func testHostProjectionUsesOnlyPrimaryNamesAndLatestDirectedText() throws {
+        guard #available(iOS 18.4, *) else { throw XCTSkip("Conversation context requires iOS 18.4") }
+        let chat = UIMessageConversationContext()
+        chat.threadIdentifier = "thread"
+        chat.selfIdentifiers = ["me"]
+        chat.responsePrimaryRecipientIdentifiers = ["me", "them", "other"]
+        chat.participantNameByIdentifier = ["them": PersonNameComponents(givenName: "Priya"),
+                                            "me": PersonNameComponents(givenName: "Me")]
+        let first = UIMessageConversationContext.MessageEntry()
+        first.entryIdentifier = "1"
+        first.senderIdentifier = "me"
+        first.sentDate = Date(timeIntervalSinceNow: -120)
+        let last = UIMessageConversationContext.MessageEntry()
+        last.entryIdentifier = "2"
+        last.senderIdentifier = "them"
+        last.primaryRecipientIdentifiers = ["me"]
+        last.sentDate = .now
+        last.text = "Thanks!"
+        last.dataKind = .text
+        chat.entries = [last, first]
+        func snapshot() -> TypingConversation? { KeyboardViewController.makeTypingConversation(from: chat) }
+        XCTAssertNil(snapshot()?.incoming)
+        last.replyThreadIdentifier = "1"
+        XCTAssertEqual(snapshot()?.incoming?.id, "2")
+        last.primaryRecipientIdentifiers = ["other"]
+        XCTAssertNil(snapshot()?.incoming)
+        last.primaryRecipientIdentifiers = ["me"]
+        last.wasSentBySelf = true
+        XCTAssertNil(snapshot()?.incoming)
+        last.wasSentBySelf = false
+        last.dataKind = .attachment
+        XCTAssertNil(snapshot()?.incoming)
+        chat.isJunk = true
+        XCTAssertNil(snapshot())
+        let mail = UIMailConversationContext()
+        mail.threadIdentifier = "letter"
+        mail.entries = []
+        mail.selfIdentifiers = []
+        mail.participantNameByIdentifier = chat.participantNameByIdentifier
+        mail.responsePrimaryRecipientIdentifiers = ["them"]
+        mail.responseSecondaryRecipientIdentifiers = ["me"]
+        XCTAssertEqual(KeyboardViewController.makeTypingConversation(from: mail)?.givenNames, ["Priya"])
+    }
+    #endif
 }
 
 final class TouchDisambiguationTests: XCTestCase {

@@ -29,7 +29,7 @@ private enum UITestSupport {
         for key in [
             "keyboardHeight", "toolPlacement", "keyboardTheme", "keyBackgrounds", "lightColorTheme", "darkColorTheme", "oneHandedMode",
             "activeLanguage", "enabledLanguages",
-            "swipeTyping", "smartDictation", "autoCorrect", "autoCapitalize",
+            "swipeTyping", "smartDictation", "conversationSuggestions", "autoCorrect", "autoCapitalize",
             "doubleSpacePeriod", "numberRow", "symbolHints", "splitKeyboard",
             "keyHaptics", "keyClicks", "keyPreview", "symbolHold",
             "settingsUpdatedAt", "ownEmailEntriesState", "ownEmailsUpdatedAt"
