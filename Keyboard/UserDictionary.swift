@@ -225,7 +225,7 @@ final class UserDictionary {
     func containsSupplementaryWord(in text: String, language: KeyboardLanguage) -> Bool {
         guard supplementary != nil else { return false }
         return text.split(whereSeparator: \.isWhitespace).contains { token in
-            guard let canonical = canonicalWord(for: String(token), language: language) else { return false }
+            guard let canonical = suggestedSpelling(for: String(token), language: language) else { return false }
             return lowerToWord[canonical.lowercased()] == nil
         }
     }
@@ -235,11 +235,19 @@ final class UserDictionary {
     }
 
     func canonicalWord(for word: String, language: KeyboardLanguage = .english) -> String? {
+        guard let spelling = suggestedSpelling(for: word, language: language) else { return nil }
+        // Common words also appear in UIKit's list. "Will" should be available
+        // by tap without changing every swipe of "will" or blocking phrase fixes.
+        if lowerToWord[spelling.lowercased()] == nil,
+           SwipeLexicon.shared(for: language).commonWords[language.lowercased(spelling)] != nil { return nil }
+        return spelling
+    }
+
+    func suggestedSpelling(for word: String, language: KeyboardLanguage = .english) -> String? {
         let cleaned = word.replacingOccurrences(of: "’", with: "'")
-        if let direct = lowerToWord[cleaned.lowercased()] ?? supplementary?.words[cleaned.lowercased()] {
-            return direct
-        }
-        guard language.usesTurkishCase else { return nil }
+        let lower = cleaned.lowercased()
+        if let saved = lowerToWord[lower] { return saved }
+        guard language.usesTurkishCase else { return supplementary?.words[lower] }
         let target = language.lowercased(cleaned)
         return words.first { language.lowercased($0) == target }
             ?? supplementary?.words.values.first { language.lowercased($0) == target }
@@ -315,10 +323,13 @@ final class UserDictionary {
                 matches.append(word)
             }
         }
-        for word in supplementary?.candidates(for: clean, language: language) ?? [] {
-            let lower = language.lowercased(word)
-            if lower.hasPrefix(clean), lower != clean, lowerToWord[word.lowercased()] == nil {
-                matches.append(word)
+        if let supplementary {
+            let common = SwipeLexicon.shared(for: language).commonWords
+            for word in supplementary.candidates(for: clean, language: language) {
+                let lower = language.lowercased(word)
+                if lower.hasPrefix(clean), lower != clean, lowerToWord[word.lowercased()] == nil, common[lower] == nil {
+                    matches.append(word)
+                }
             }
         }
         matches.sort { lhs, rhs in
@@ -431,7 +442,8 @@ final class UserDictionary {
         var buckets = language == .english ? swipeBuckets : [:]
         var extra = language == .english ? [] : words
         if let supplementary {
-            for (lower, word) in supplementary.words where lowerToWord[lower] == nil {
+            let common = SwipeLexicon.shared(for: language).commonWords
+            for (lower, word) in supplementary.words where lowerToWord[lower] == nil && common[language.lowercased(word)] == nil {
                 extra.append(word)
             }
         }

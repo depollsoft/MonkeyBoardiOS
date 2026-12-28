@@ -1830,6 +1830,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         if let host, let match = shortcut(in: host), let runID = shortcutRun?.location.id {
+            // Even a declined shortcut must not join the phrase history.
+            phraseRun = nil
             suggestions.showReplacement(match.original, match.replacement, autoCorrect: canAutoCorrect && match.automatic) {
                 [weak self] expand in
                 guard let self, let host = self.host, self.shortcutRun?.location.id == runID,
@@ -1867,7 +1869,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         // UIKit does not indicate provenance. Leave common words, saved names
         // and ambiguous single keys for explicit acceptance.
         let language = preferences.activeLanguage
-        let automatic = match.original.count > 1 && !userDictionary.contains(match.original, language: language)
+        let automatic = match.original.count > 1 && match.replacement.count <= 64
+            && !match.replacement.contains(where: \.isNewline)
+            && !userDictionary.contains(match.original, language: language)
             && SwipeLexicon.shared(for: language).commonWords[language.lowercased(match.original)] == nil
         return (match.original, match.replacement, automatic)
     }
@@ -3000,8 +3004,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             autoSpaceContext = inserted
             state.recordSpace(at: ProcessInfo.processInfo.systemUptime)
         }
-        correction = WordCorrection(original: original, replacement: inserted, context: leading + inserted,
-                                    following: String(after.prefix(20)))
+        // Large snippets require a tap. Keep Delete character-by-character
+        // instead of sending hundreds of proxy deletes to undo a single edit.
+        correction = replacement.count <= 64
+            ? WordCorrection(original: original, replacement: inserted, context: leading + inserted,
+                             following: String(after.prefix(20)))
+            : nil
     }
 
     private func refreshKeys() {

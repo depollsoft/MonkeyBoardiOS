@@ -16118,6 +16118,34 @@ final class SupplementaryLexiconTests: XCTestCase {
         XCTAssertEqual(engine.correction(for: context), "the")
     }
 
+    func testCommonWordsRemainAvailableForContextualCorrectionAndOrdinarySwipeCase() throws {
+        let host = MockKeyboardHost()
+        let view = try keyboard(host)
+        view.setSupplementaryLexicon(SupplementaryLexicon([("go", "go"), ("will", "Will")]))
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        let dictionary = bar.completions.userDictionary
+        XCTAssertNil(dictionary.canonicalWord(for: "will"))
+        XCTAssertEqual(dictionary.suggestedSpelling(for: "will"), "Will")
+        XCTAssertFalse(dictionary.swipeBuckets(for: .english).values.flatMap { $0 }.contains { $0.word == "Will" })
+        try press(.text("i"), .text("d"), .space, .text("g"), .text("o"), .space, in: view)
+        XCTAssertEqual(host.beforeCursor, "I'd go ")
+    }
+
+    func testLongReplacementRequiresTapAndDeletesOneCharacter() throws {
+        let host = MockKeyboardHost()
+        let view = try keyboard(host)
+        let long = String(repeating: "x", count: 180)
+        view.setSupplementaryLexicon(SupplementaryLexicon([("zzq", long)]))
+        try press(.text("z"), .text("z"), .text("q"), .space, in: view)
+        XCTAssertEqual(host.beforeCursor, "Zzq ")
+        try press(.text("z"), .text("z"), .text("q"), in: view)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        let choice = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == long })
+        choice.sendActions(for: .touchUpInside)
+        try press(.backspace, in: view)
+        XCTAssertEqual(host.beforeCursor, "Zzq " + long)
+    }
+
     func testPunctuationExpansionAndUndoWithoutFullAccess() throws {
         let host = MockKeyboardHost()
         let view = try keyboard(host)
@@ -16141,6 +16169,18 @@ final class SupplementaryLexiconTests: XCTestCase {
         XCTAssertTrue(learning.suggestions(for: context).isEmpty)
         try press(.text("t"), .text("h"), .text("e"), .space, in: view)
         XCTAssertTrue(host.beforeCursor?.hasSuffix(" the ") == true)
+    }
+
+    func testRejectedReplacementIsNotLearnedWithAutoCorrectOff() throws {
+        let host = MockKeyboardHost()
+        let learning = PhraseLearning()
+        let view = try keyboard(host, learning: learning, autoCorrect: false)
+        for _ in 0..<3 {
+            try press(.text("h"), .text("i"), .space, .text("z"), .text("z"), .text("q"), .space, in: view)
+        }
+        XCTAssertTrue(host.beforeCursor?.hasSuffix("hi zzq ") == true)
+        let context = try XCTUnwrap(WordContext(before: "hi ", after: nil, selected: false, shift: .off))
+        XCTAssertTrue(learning.suggestions(for: context).isEmpty)
     }
 
     func testExplicitChoiceRechecksFieldAndDocument() throws {

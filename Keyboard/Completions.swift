@@ -2396,7 +2396,7 @@ final class Completions {
                                                       surrounding: context.surrounding) {
                 append(recovered)
             }
-            if let canonical = userDictionary.canonicalWord(for: raw) {
+            if let canonical = userDictionary.suggestedSpelling(for: raw) {
                 append(canonical, allowExcluded: true)
             }
             for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
@@ -2408,7 +2408,7 @@ final class Completions {
             }
             return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
         }
-        if let canonical = userDictionary.canonicalWord(for: raw) {
+        if let canonical = userDictionary.suggestedSpelling(for: raw) {
             append(canonical, allowExcluded: true)
         }
         for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
