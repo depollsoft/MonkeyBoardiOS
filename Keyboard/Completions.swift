@@ -67,6 +67,34 @@ struct KeyboardKeyMap: Equatable, Sendable {
     }
 }
 
+/// Experimental uncertainty for one landing. Discard the measurements immediately.
+enum TapContact: Sendable {
+    case small, standard, broad
+
+    #if TAP_CONTACT_SIZE
+    static let enabled = true
+    #else
+    static let enabled = false
+    #endif
+
+    init(majorRadius radius: CGFloat, tolerance: CGFloat, pitch: CGFloat) {
+        self = .standard
+        guard pitch.isFinite, pitch > 0, radius.isFinite, radius > 0, radius <= pitch,
+              tolerance >= 0, tolerance < radius else { return }
+        // Only adjust when the entire uncertainty interval clears the threshold.
+        if radius + tolerance <= 0.25 * pitch { self = .small }
+        if radius - tolerance >= 0.40 * pitch { self = .broad }
+    }
+
+    var squaredDistanceScale: Double {
+        switch self {
+        case .small: 1.2
+        case .standard: 1
+        case .broad: 0.8
+        }
+    }
+}
+
 /// Live cursor snapshot for ranking suggestions and revalidating a tap.
 struct WordContext: Equatable {
     let prefix: String
@@ -87,6 +115,7 @@ struct WordContext: Equatable {
     var allowsSpellChecking = true
     // Shared only by snapshots connected by this keyboard's own taps.
     var completionRunID: UUID?
+    var tapContacts: [TapContact]?
 
     struct PhraseCorrection: Equatable {
         let original: String
@@ -1947,14 +1976,16 @@ final class Completions {
         guard let tapPoints, let keyMap, request.context.atEnd, (2...20).contains(typed.count),
               tapPoints.count == typed.count, typed.allSatisfy({ (97...122).contains($0) }) else { return [] }
         var costs = [Float](repeating: 0, count: typed.count * 26)
+        let contacts = request.context.tapContacts.flatMap { $0.count == typed.count ? $0 : nil }
         var literal = 0.0
         for (i, point) in tapPoints.enumerated() {
+            let scale = contacts?[i].squaredDistanceScale ?? 1
             for letter in 0..<26 {
                 let key = Character(UnicodeScalar(UInt8(97 + letter)))
                 guard let distance = keyMap.normalizedDistanceSquared(from: point, to: key) else { return [] }
                 // The letters must describe these taps, not an earlier edit.
                 if letter + 97 == typed[i], distance > 0.85 { return [] }
-                costs[i * 26 + letter] = Float(Self.tapCost(distance))
+                costs[i * 26 + letter] = Float(Self.tapCost(distance * scale))
             }
             literal += Double(costs[i * 26 + Int(typed[i]) - 97])
         }

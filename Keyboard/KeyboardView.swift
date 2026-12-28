@@ -148,7 +148,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let trail = SwipeTrail()
     private var decoder: SwipeDecoder?
     private var keyMap: KeyboardKeyMap?
-    private var tapTrace = [(character: Character, point: CGPoint)]()
+    private let useTapContactSize: Bool
+    private var tapTrace = [(character: Character, point: CGPoint, contact: TapContact)]()
     private var tapTraceContext: (before: String, after: String)?
     private var swipeInsertion: SwipeInsertion?
     private struct DictationInsertion {
@@ -367,7 +368,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
          pasteMatches: @escaping @MainActor (PasteHint, UIPasteboard) async -> Bool = { await $0.matches($1) },
          pasteMonitorInterval: Duration = .milliseconds(600),
          pasteHintDuration: Duration = .seconds(3.2),
+         useTapContactSize: Bool = TapContact.enabled,
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
+        self.useTapContactSize = useTapContactSize
         self.pasteboard = pasteboard
         self.pasteChangeCount = pasteChangeCount
         self.pasteHasImageOnly = pasteHasImageOnly
@@ -849,6 +852,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     button.onClipboardHistory = showsHistory ? { [weak self] in self?.showClipboard() } : nil
                 }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
+                if useTapContactSize, activeLanguage == .english, placement.key.isLetter(in: activeLanguage) {
+                    button.onContactTap = { [weak self] key, point, contact in
+                        guard let self else { return }
+                        let eligible = self.host?.allowsCorrection == true && self.host?.isSensitiveField == false
+                        self.press(key, at: point, contact: eligible ? contact : .standard)
+                    }
+                } else {
+                    button.onContactTap = nil
+                }
                 button.onMoveCursor = { [weak self] offset in
                     if let search = self?.emojiSearch {
                         search.moveCursor(by: offset)
@@ -2679,6 +2691,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func makeWordContext(before: String?, after: String?, in host: KeyboardHost) -> WordContext? {
         guard var context = WordContext(before: before, after: after, selected: host.hasSelection,
                                         shift: state.shift, language: preferences.activeLanguage) else { return nil }
+        if useTapContactSize, tapTrace.contains(where: { $0.contact != .standard }) {
+            context.tapContacts = tapTrace.map(\.contact)
+        }
         context.allowsSpellChecking = host.allowsSpellChecking
         if host.allowsGrammarChecking, let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
            run.matches(before: before, document: host.documentIdentifier),
@@ -2752,7 +2767,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return probe.shift == .once ? word.lowercased() : word
     }
 
-    private func press(_ key: Key, at point: CGPoint? = nil) {
+    private func press(_ key: Key, at point: CGPoint? = nil, contact: TapContact = .standard) {
         if let search = emojiSearch {
             let previous = search.typingState
             search.press(key)
@@ -2917,7 +2932,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 typedRun = TypedRun(text: pendingRun.text, document: pendingRun.document,
                                     expectedBeforeHash: updatedBefore.hashValue)
             }
-            recordTap(key: key, edit: edit, at: point)
+            recordTap(edit: edit, at: point, contact: contact)
             state.updateCapitalization(before: updatedBefore, style: capitalization(in: host))
         } else if isLayerSwitch {
             // The letters come back with only the capital the text calls for.
@@ -3002,7 +3017,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                               generation: phraseLearning.generation)
     }
 
-    private func recordTap(key: Key, edit: TypingState.Edit, at point: CGPoint?) {
+    private func recordTap(edit: TypingState.Edit, at point: CGPoint?, contact: TapContact) {
         switch edit {
         case .delete:
             if !tapTrace.isEmpty { tapTrace.removeLast() }
@@ -3023,7 +3038,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 clearTapTrace()
                 return
             } else {
-                tapTrace.append((ch, point))
+                tapTrace.append((ch, point, contact))
             }
         }
         if tapTrace.isEmpty {

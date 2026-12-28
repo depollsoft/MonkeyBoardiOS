@@ -3187,6 +3187,9 @@ final class SwipeTests: XCTestCase {
 private final class StubTouch: UITouch {
     private let targetView: UIView
     var pointInReference: CGPoint
+    var stubRadius: CGFloat = 0
+    var stubTolerance: CGFloat = 0
+    var stubType: UITouch.TouchType = .direct
     var stubPhase: UITouch.Phase = .moved
     var stubTimestamp: TimeInterval = 0
 
@@ -3201,6 +3204,9 @@ private final class StubTouch: UITouch {
     }
 
     override var view: UIView? { owner }
+    override var type: UITouch.TouchType { stubType }
+    override var majorRadius: CGFloat { stubRadius }
+    override var majorRadiusTolerance: CGFloat { stubTolerance }
     override var phase: UITouch.Phase { stubPhase }
     override var timestamp: TimeInterval { stubTimestamp }
 
@@ -3344,6 +3350,50 @@ final class TouchDisambiguationTests: XCTestCase {
             .filter { $0.key == key }
             .sorted { $0.frame.minX < $1.frame.minX }
         return right ? matches.last! : matches.first!
+    }
+
+    @MainActor
+    func testTapContactUsesLandingForStripAndSpaceOnlyWhenEnabled() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let cases: [(Bool, UITouch.TouchType, CGFloat, Bool)] = [
+            (false, .direct, 2, false),
+            (true, .direct, 2, true),
+            (true, .direct, 8, false),
+            (true, .indirectPointer, 2, false)
+        ]
+        for (enabled, type, tolerance, correct) in cases {
+            let host = MockKeyboardHost()
+            host.beforeCursor = "I know "
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
+                                        userDictionary: UserDictionary(defaults: defaults, syncShared: false),
+                                        useTapContactSize: enabled,
+                                        loadPreferences: {
+                                            KeyboardPreferences(defaults: defaults, preferredLanguages: ["en"])
+                                        })
+            keyboard.host = host
+            keyboard.layoutIfNeeded()
+            keyboard.startEditing()
+            for letter in "thus" {
+                let key = button(.text(String(letter)), in: keyboard)
+                var point = CGPoint(x: key.frame.midX, y: key.frame.midY)
+                if letter == "u" { point.x += key.frame.width * 0.20 }
+                let touch = StubTouch(view: keyboard, point: point, owner: key)
+                touch.stubRadius = letter == "u" ? 20 : 0
+                touch.stubTolerance = tolerance
+                touch.stubType = type
+                touch.stubPhase = .began
+                key.touchesBegan([touch], with: nil)
+                touch.stubRadius = 0
+                touch.stubPhase = .ended
+                key.touchesEnded([touch], with: nil)
+            }
+            let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+            await bar.pendingUpdate()
+            let automatic = bar.visibleButtons.first { $0.accessibilityHint == "Applied on space" }
+            XCTAssertEqual(automatic?.title(for: .normal), correct ? "this" : nil)
+            button(.space, in: keyboard).onPress?(.space, nil)
+            XCTAssertEqual(host.beforeCursor, correct ? "I know this " : "I know thus ")
+        }
     }
 
     @MainActor
@@ -9290,6 +9340,46 @@ final class ContextualPredictionTests: XCTestCase {
             let points = try taps(context.prefix, toward: toward, on: map)
             XCTAssertNil(engine.correction(for: context, tapPoints: points, keyMap: map), text)
         }
+    }
+
+    func testTapContactRequiresReliableSizeRelativeToPitch() {
+        XCTAssertEqual(TapContact(majorRadius: 8, tolerance: 2, pitch: 40), .small)
+        XCTAssertEqual(TapContact(majorRadius: 8, tolerance: 3, pitch: 40), .standard)
+        XCTAssertEqual(TapContact(majorRadius: 18, tolerance: 2, pitch: 40), .broad)
+        XCTAssertEqual(TapContact(majorRadius: 18, tolerance: 3, pitch: 40), .standard)
+        XCTAssertEqual(TapContact(majorRadius: 18, tolerance: 2, pitch: 56), .standard)
+        for radius: CGFloat in [0, -1, .nan, .infinity, 100] {
+            XCTAssertEqual(TapContact(majorRadius: radius, tolerance: 0, pitch: 40), .standard)
+        }
+        for tolerance: CGFloat in [-1, .nan, .infinity, 4] {
+            XCTAssertEqual(TapContact(majorRadius: 4, tolerance: tolerance, pitch: 40), .standard)
+        }
+    }
+
+    @MainActor
+    func testTapContactSweep() throws {
+        let map = tapMap()
+        let engine = Completions()
+        var context = try XCTUnwrap(WordContext(before: "I know thus", after: "", selected: false, shift: .off))
+        let centered = try taps("thus", toward: "thus", on: map)
+        // Move only U toward I, from the center to the boundary in 2.5% steps.
+        func replacements(_ contacts: [TapContact]?) -> [Int] {
+            context.tapContacts = contacts
+            return (0...20).filter { step in
+                var points = centered
+                points[2].x += map.pitch * CGFloat(step) / 40
+                return engine.correction(for: context, tapPoints: points, keyMap: map) == "this"
+            }
+        }
+        let baseline = replacements(nil)
+        XCTAssertEqual(replacements([.standard, .standard, .standard, .broad]), baseline)
+        XCTAssertEqual(replacements([.broad, .broad, .broad]), baseline)
+        let small = replacements([.standard, .standard, .small, .standard])
+        let broad = replacements([.standard, .standard, .broad, .standard])
+        XCTAssertLessThan(small.count, baseline.count)
+        XCTAssertGreaterThan(broad.count, baseline.count)
+        XCTAssertFalse(broad.contains(0))
+        XCTAssertTrue(small.contains(20))
     }
 
     @MainActor
