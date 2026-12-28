@@ -78,6 +78,11 @@ final class KeyButton: UIControl {
     }
     private var pasteHold: UILongPressGestureRecognizer?
     private(set) var pasteControl: UIPasteControl?
+    var pasteHint: PasteHint? {
+        didSet {
+            if pasteHint != oldValue, let pasteControl { updatePasteHint(on: pasteControl) }
+        }
+    }
     private(set) var allowsPaste = true
     private(set) var hasImageOnlyClipboard = false
     private var pasteControlNeedsWindowRefresh = false
@@ -202,7 +207,16 @@ final class KeyButton: UIControl {
         control.accessibilityElementsHidden = !nativeActive
         control.accessibilityLabel = "Paste"
         control.accessibilityIdentifier = "pasteText"
+        control.layer.cornerRadius = config.cornerRadius
         return control
+    }
+
+    private func updatePasteHint(on control: UIPasteControl) {
+        let hint = routesPasteToNativeControl ? pasteHint : nil
+        control.accessibilityValue = hint?.rawValue
+        control.layer.borderWidth = hint == nil ? 0 : 2
+        let color = appearance.palette?.suggestionSelected ?? .monkeyTeal
+        control.layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
     }
 
     private func layoutPasteControl(_ control: UIPasteControl) {
@@ -221,6 +235,7 @@ final class KeyButton: UIControl {
 
     private func syncPasteAccessibility(for control: UIPasteControl) {
         let nativeActive = routesPasteToNativeControl
+        updatePasteHint(on: control)
         control.isUserInteractionEnabled = nativeActive
         control.isAccessibilityElement = nativeActive
         control.accessibilityElementsHidden = !nativeActive
@@ -255,6 +270,7 @@ final class KeyButton: UIControl {
         self.hasImageOnlyClipboard = nextImageOnly
         guard let existing = pasteControl else { return }
         if !routesPasteToNativeControl {
+            pasteHint = nil
             pasteControlNeedsWindowRefresh = false
             existing.target = nil
             existing.isEnabled = false
@@ -602,6 +618,7 @@ final class KeyButton: UIControl {
     }
 
     private func updateColor() {
+        if let pasteControl, pasteHint != nil { updatePasteHint(on: pasteControl) }
         let adaptive = appearance.usesAdaptiveMaterial
         let showsCapBackground = appearance.showsKeyBackgrounds || isAction
         let isBorderlessKey = !showsCapBackground && !inToolbar && key != .paste

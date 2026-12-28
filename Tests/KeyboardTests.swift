@@ -11468,6 +11468,128 @@ final class KeyboardToolsTests: XCTestCase {
         #endif
     }
 
+    func testPasteHintUsesOnlyThePatternRequestedByTheField() {
+        func pattern(_ keyboard: UIKeyboardType, _ content: UITextContentType? = nil,
+                     sensitive: Bool = false) -> PartialKeyPath<UIPasteboard.DetectedValues>? {
+            PasteHint(keyboardType: keyboard, contentType: content, isSensitive: sensitive)?.pattern
+        }
+        XCTAssertEqual(pattern(.URL), \.probableWebURL)
+        XCTAssertEqual(pattern(.default, .URL), \.probableWebURL)
+        XCTAssertEqual(pattern(.emailAddress), \.emailAddresses)
+        XCTAssertEqual(pattern(.default, .emailAddress), \.emailAddresses)
+        XCTAssertEqual(pattern(.default, .fullStreetAddress), \.postalAddresses)
+        XCTAssertEqual(pattern(.default, .streetAddressLine1), \.postalAddresses)
+        XCTAssertEqual(pattern(.default, .telephoneNumber), \.phoneNumbers)
+        XCTAssertEqual(pattern(.default, .shipmentTrackingNumber), \.shipmentTrackingNumbers)
+        XCTAssertEqual(pattern(.default, .flightNumber), \.flightNumbers)
+        XCTAssertNil(pattern(.default))
+        XCTAssertNil(pattern(.emailAddress, .username))
+        XCTAssertNil(pattern(.URL, .oneTimeCode))
+        XCTAssertNil(pattern(.emailAddress, .emailAddress, sensitive: true))
+    }
+
+    @MainActor
+    func testPasteHintKeepsSystemTargetAndHistoryAction() throws {
+        for toolbar in [true, false] {
+            let button = KeyButton(key: .paste, inToolbar: toolbar, appearance: .defaultAdaptive, hold: nil)
+            let control = try XCTUnwrap(button.pasteControl)
+            button.onClipboardHistory = {}
+            button.pasteHint = .email
+            XCTAssertTrue(control.target === button)
+            XCTAssertTrue(control.isAccessibilityElement)
+            XCTAssertEqual(control.accessibilityLabel, "Paste")
+            XCTAssertEqual(control.accessibilityValue, "Email address on clipboard")
+            XCTAssertEqual(control.accessibilityCustomActions?.first?.name, "Clipboard history")
+            XCTAssertGreaterThan(control.layer.borderWidth, 0)
+            button.onClipboardHistory = nil
+            XCTAssertNil(control.accessibilityCustomActions)
+            XCTAssertEqual(control.accessibilityValue, "Email address on clipboard")
+            button.refreshPasteControl(allowsPaste: true, hasImageOnlyClipboard: true)
+            XCTAssertNil(control.accessibilityValue)
+            XCTAssertEqual(control.layer.borderWidth, 0)
+            XCTAssertNil(button.pasteHint)
+        }
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @MainActor
+    func testPasteHintDetectsOnlyTheMatchingPattern() async {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        board.string = "https://example.com/"
+        let url = await PasteHint.url.matches(board)
+        let email = await PasteHint.email.matches(board)
+        XCTAssertTrue(url)
+        XCTAssertFalse(email)
+    }
+
+    @MainActor
+    func testPasteHintChecksOnceAndDiscardsStaleMatches() async throws {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        board.string = "test"
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasProAccess = false
+        host.hasFullAccess = false
+        host.contentType = .flightNumber
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 255))
+        var checks = [PasteHint]()
+        var count = 1
+        let flightChecked = expectation(description: "Flight check")
+        let trackingChecked = expectation(description: "Tracking check")
+        let history = ClipboardHistory(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        let keyboard = KeyboardView(
+            frame: window.bounds, userDictionary: .shared, clipboard: history, pasteboard: { board },
+            pasteChangeCount: { count }, pasteHasImageOnly: { false },
+            pasteMatches: { hint, _ in
+                checks.append(hint)
+                if hint == .tracking {
+                    count += 1 // A newer copy arrived during detection.
+                    trackingChecked.fulfill()
+                } else {
+                    flightChecked.fulfill()
+                }
+                return true
+            }, pasteMonitorInterval: .seconds(60)
+        )
+        keyboard.host = host
+        window.addSubview(keyboard)
+        keyboard.layoutIfNeeded()
+        let paste = try XCTUnwrap(findViews(of: KeyButton.self, in: keyboard).first { $0.key == .paste })
+        keyboard.setClipboardActive(true)
+        await Task.yield()
+        XCTAssertTrue(checks.isEmpty)
+        host.hasFullAccess = true
+        keyboard.sync()
+        await fulfillment(of: [flightChecked], timeout: 3)
+        XCTAssertEqual(paste.pasteHint, .flight)
+        XCTAssertNil(paste.onClipboardHistory)
+        keyboard.sync()
+        keyboard.sync(cursorMoved: true)
+        keyboard.refreshPasteButton(force: true)
+        await Task.yield()
+        XCTAssertEqual(checks, [.flight])
+        XCTAssertEqual(paste.pasteControl?.accessibilityValue, "Flight number on clipboard")
+
+        host.contentType = .shipmentTrackingNumber
+        keyboard.sync()
+        XCTAssertNil(paste.pasteHint)
+        await fulfillment(of: [trackingChecked], timeout: 3)
+        XCTAssertEqual(checks, [.flight, .tracking])
+        XCTAssertNil(paste.pasteHint)
+        host.isSensitiveField = true
+        keyboard.sync()
+        board.items = [["public.utf8-plain-text": "text"], ["org.nspasteboard.ConcealedType": Data()]]
+        XCTAssertTrue(KeyboardView.isConcealed(board))
+        host.isSensitiveField = false
+        keyboard.refreshPasteButton(force: true)
+        await Task.yield()
+        XCTAssertEqual(checks, [.flight, .tracking])
+        keyboard.setClipboardActive(false)
+    }
+    #endif
+
     @MainActor
     func testPasteFullAccessGatingHitTestingAndAccessibility() throws {
         let host = MockKeyboardHost()

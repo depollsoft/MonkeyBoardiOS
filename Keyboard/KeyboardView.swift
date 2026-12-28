@@ -60,6 +60,52 @@ extension KeyboardHost {
     func openURL(_ url: URL) -> Bool { false }
 }
 
+enum PasteHint: String {
+    case url = "Web address on clipboard"
+    case email = "Email address on clipboard"
+    case address = "Street address on clipboard"
+    case phone = "Phone number on clipboard"
+    case tracking = "Tracking number on clipboard"
+    case flight = "Flight number on clipboard"
+
+    init?(keyboardType: UIKeyboardType, contentType: UITextContentType?, isSensitive: Bool) {
+        guard !isSensitive else { return nil }
+        // Explicit field semantics take precedence, including a username using the email keyboard.
+        switch contentType {
+        case .URL: self = .url
+        case .emailAddress: self = .email
+        case .fullStreetAddress, .streetAddressLine1: self = .address
+        case .telephoneNumber: self = .phone
+        case .shipmentTrackingNumber: self = .tracking
+        case .flightNumber: self = .flight
+        default:
+            if let contentType, !contentType.rawValue.isEmpty { return nil }
+            switch keyboardType {
+            case .URL: self = .url
+            case .emailAddress: self = .email
+            case .phonePad, .namePhonePad: self = .phone
+            default: return nil
+            }
+        }
+    }
+
+    var pattern: PartialKeyPath<UIPasteboard.DetectedValues> {
+        switch self {
+        case .url: \.probableWebURL
+        case .email: \.emailAddresses
+        case .address: \.postalAddresses
+        case .phone: \.phoneNumbers
+        case .tracking: \.shipmentTrackingNumbers
+        case .flight: \.flightNumbers
+        }
+    }
+
+    func matches(_ board: UIPasteboard) async -> Bool {
+        let detected = try? await board.detectedPatterns(for: [pattern])
+        return detected?.contains(pattern) == true
+    }
+}
+
 final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
     weak var host: KeyboardHost? {
         didSet {
@@ -187,6 +233,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let pasteboard: () -> UIPasteboard
     private let pasteChangeCount: () -> Int
     private let pasteHasImageOnly: () -> Bool
+    private let pasteMatches: @MainActor (PasteHint, UIPasteboard) async -> Bool
+    private var pasteCheck: (hint: PasteHint, count: Int, task: Task<Void, Never>, matched: Bool)?
     private let pasteMonitorInterval: Duration
     private let pasteHintDuration: Duration
     private var clipboardActive = false
@@ -300,12 +348,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
          pasteboard: @escaping () -> UIPasteboard = { .general },
          pasteChangeCount: @escaping () -> Int = { UIPasteboard.general.changeCount },
          pasteHasImageOnly: @escaping () -> Bool = { KeyboardView.hasImageOnly(.general) },
+         pasteMatches: @escaping @MainActor (PasteHint, UIPasteboard) async -> Bool = { await $0.matches($1) },
          pasteMonitorInterval: Duration = .milliseconds(600),
          pasteHintDuration: Duration = .seconds(3.2),
          loadPreferences: @escaping () -> KeyboardPreferences = { KeyboardPreferences.load() }) {
         self.pasteboard = pasteboard
         self.pasteChangeCount = pasteChangeCount
         self.pasteHasImageOnly = pasteHasImageOnly
+        self.pasteMatches = pasteMatches
         self.pasteMonitorInterval = pasteMonitorInterval
         self.pasteHintDuration = pasteHintDuration
         self.clipboard = clipboard
@@ -789,6 +839,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             for leftovers in reusable.values {
                 leftovers.forEach { $0.removeFromSuperview() }
             }
+            refreshPasteHint()
             if let panel {
                 buttons.forEach { $0.isHidden = !layout.emojiSearch }
                 bringSubviewToFront(panel)
@@ -1769,6 +1820,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         if cursorMoved || buttons.contains(where: { $0.key == .paste && $0.allowsPaste != allowsPaste }) {
             refreshPasteButton(force: false)
+        } else if eligiblePasteHint != pasteCheck?.hint {
+            // Tracking and flight fields can share both a layout and a document ID.
+            refreshPasteHint()
         }
         validateTypedRun(in: host)
         if let run = phraseRun, !canLearn(in: host) ||
@@ -3115,6 +3169,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         panel?.removeFromSuperview()
         panel = nil
         buttons.forEach { $0.isHidden = false }
+        refreshPasteHint()
     }
 
     private func presentPanel(_ view: UIView) {
@@ -3143,11 +3198,52 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             oneHandedButtons.forEach { bringSubviewToFront($0) }
         }
         panel = view
+        refreshPasteHint()
         applyAppearanceToCurrentPanel(currentAppearance)
     }
 
     private var allowsPaste: Bool {
         host.map { $0.isPreview || $0.hasFullAccess } ?? true
+    }
+
+    private var pasteButton: KeyButton? { buttons.first { $0.key == .paste } }
+
+    private var eligiblePasteHint: PasteHint? {
+        guard clipboardActive, window != nil, panel == nil, let host, allowsPaste,
+              !hasImageOnlyClipboard else { return nil }
+        return PasteHint(keyboardType: host.keyboardType, contentType: host.contentType,
+                         isSensitive: host.isSensitiveField)
+    }
+
+    private func clearPasteHint() {
+        pasteCheck?.task.cancel()
+        pasteCheck = nil
+        pasteButton?.pasteHint = nil
+    }
+
+    /// Reuse positive and negative results across key rebuilds without retaining clipboard values.
+    private func refreshPasteHint() {
+        let hint = eligiblePasteHint
+        if let pasteCheck {
+            if pasteCheck.hint == hint, pasteCheck.count == lastPasteChangeCount {
+                pasteButton?.pasteHint = pasteCheck.matched ? hint : nil
+                return
+            }
+            clearPasteHint()
+        }
+        guard let hint, let count = lastPasteChangeCount else { return }
+        let task = Task { [weak self, pasteMatches] in
+            guard !Task.isCancelled, self?.eligiblePasteHint == hint,
+                  let board = self?.pasteboard(),
+                  board.contains(pasteboardTypes: KeyButton.pasteAcceptableTypeIdentifiers),
+                  !Self.isConcealed(board),
+                  self?.pasteChangeCount() == count else { return }
+            guard await pasteMatches(hint, board), !Task.isCancelled, let self,
+                  eligiblePasteHint == hint, pasteChangeCount() == count else { return }
+            pasteCheck?.matched = true
+            pasteButton?.pasteHint = hint
+        }
+        pasteCheck = (hint, count, task, false)
     }
 
     func setClipboardActive(_ active: Bool, coveredBySheet: Bool = false) {
@@ -3178,6 +3274,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if !permitted {
             lastPasteChangeCount = nil
             hasImageOnlyClipboard = false
+        } else if pasteTracking && changed {
+            // Clear the old hint now. The monitor rebuilds the control after the touch ends.
+            lastPasteChangeCount = nil
         } else if !pasteTracking {
             if force || changed || lastPasteChangeCount == nil {
                 hasImageOnlyClipboard = pasteHasImageOnly()
@@ -3192,6 +3291,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             )
         }
         if permitted && clipboardActive && window != nil {
+            refreshPasteHint()
             startPasteMonitorIfNeeded()
         } else {
             stopPasteMonitor()
@@ -3208,22 +3308,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                       self.clipboardActive, self.window != nil, self.allowsPaste else { break }
                 let current = self.pasteChangeCount()
                 if current != self.lastPasteChangeCount {
-                    guard !self.buttons.contains(where: { $0.key == .paste && $0.pasteControl?.isTracking == true }) else {
-                        continue
-                    }
-                    self.lastPasteChangeCount = current
-                    self.hasImageOnlyClipboard = self.pasteHasImageOnly()
-                    for button in self.buttons where button.key == .paste {
-                        button.refreshPasteControl(
-                            allowsPaste: true,
-                            hasImageOnlyClipboard: self.hasImageOnlyClipboard,
-                            rebuildControl: true
-                        )
-                    }
+                    self.refreshPasteButton(force: false)
                 }
             }
             if !Task.isCancelled, let self {
                 self.pasteMonitorTask = nil
+                self.clearPasteHint()
             }
         }
     }
@@ -3231,6 +3321,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func stopPasteMonitor() {
         pasteMonitorTask?.cancel()
         pasteMonitorTask = nil
+        clearPasteHint()
     }
 
     private var allowsClipboardHistory: Bool { hasProAccess && host?.allowsClipboardHistory == true }
@@ -3288,7 +3379,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private var pasteFocusTarget: UIView? {
-        buttons.first { $0.key == .paste }?.preferredToolbarHitTarget
+        pasteButton?.preferredToolbarHitTarget
     }
 
     private func showEmoji() {
