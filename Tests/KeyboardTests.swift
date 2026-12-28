@@ -1537,52 +1537,85 @@ final class KeyboardTests: XCTestCase {
     }
 
     @MainActor
-    func testKeyboardHeightPreferenceResizesKeyFrames() throws {
-        final class ResizingHost: KeyboardHost {
-            var beforeCursor: String? = ""
-            var afterCursor: String? = ""
-            var hasSelection = false
-            var capitalization: UITextAutocapitalizationType = .sentences
-            var smartPeriod = true
-            var allowsCorrection = true
-            var returnType: UIReturnKeyType = .default
-            let isPreview = true
-            let hasFullAccess = true
-            let containerHeight: CGFloat = 844
-            let width: CGFloat = 390
-            weak var keyboard: KeyboardView?
-            var appliedHeights = [KeyboardPreferences.Height]()
+    private final class ResizingHost: KeyboardHost {
+        var beforeCursor: String? = ""
+        var afterCursor: String? = ""
+        var hasSelection = false
+        var capitalization: UITextAutocapitalizationType = .sentences
+        var smartPeriod = true
+        var allowsCorrection = true
+        var returnType: UIReturnKeyType = .default
+        let isPreview = true
+        let hasFullAccess = true
+        let container: CGSize
+        let keyboard: KeyboardView
+        var appliedHeights = [KeyboardPreferences.Height]()
 
-            func applyKeyboardSize(_ preferences: KeyboardPreferences) {
-                appliedHeights.append(preferences.height)
-                let preferredHeight = KeyboardLayout.preferredHeight(
-                    width: width, compactHeight: false, height: preferences.height, numberRow: preferences.numbers
-                )
-                keyboard?.frame = CGRect(x: 0, y: containerHeight - preferredHeight, width: width, height: preferredHeight)
-            }
-            func dismissKeyboard() {}
-            func apply(_ edit: TypingState.Edit) {}
-            func moveCursor(by offset: Int) {}
-            func configureGlobe(_ button: UIControl) {}
+        init(container: CGSize, defaults: UserDefaults) {
+            self.container = container
+            keyboard = KeyboardView(frame: .zero, userDictionary: .shared,
+                                    loadPreferences: { KeyboardPreferences(defaults: defaults) })
+            keyboard.persistsPreferences = false
+            keyboard.applyTheme(.classic)
+            keyboard.host = self
+            keyboard.frame = frame(for: keyboard.preferences)
+            keyboard.layoutIfNeeded()
         }
 
+        private func frame(for preferences: KeyboardPreferences) -> CGRect {
+            let height = KeyboardLayout.preferredHeight(
+                width: container.width, compactHeight: false, height: preferences.height,
+                numberRow: preferences.numbers, oneHanded: preferences.oneHanded
+            )
+            return CGRect(x: 0, y: container.height - height, width: container.width, height: height)
+        }
+
+        func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+            appliedHeights.append(preferences.height)
+            keyboard.frame = frame(for: preferences)
+        }
+        func dismissKeyboard() {}
+        func apply(_ edit: TypingState.Edit) {}
+        func moveCursor(by offset: Int) {}
+        func configureGlobe(_ button: UIControl) {}
+    }
+
+    @MainActor
+    func testIPadKeyboardResizesWhenDockingAndExpanding() throws {
+        let suite = "DockResizeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let host = ResizingHost(container: CGSize(width: 1376, height: 1032), defaults: defaults)
+        let fullHeight = host.keyboard.bounds.height
+        host.keyboard.setOneHanded(.right)
+        host.keyboard.layoutIfNeeded()
+        let dockedHeight = host.keyboard.bounds.height
+        XCTAssertLessThan(dockedHeight, fullHeight)
+
+        host.keyboard.setOneHanded(.off)
+        host.keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.keyboard.bounds.height, fullHeight)
+
+        // A two-finger spread exits one-handed mode through a separate path.
+        host.keyboard.setOneHanded(.left)
+        host.keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.keyboard.bounds.height, dockedHeight)
+        XCTAssertTrue(host.keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        host.keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.keyboard.bounds.height, fullHeight)
+        XCTAssertEqual(host.keyboard.preferences.oneHanded, .off)
+        XCTAssertTrue(host.keyboard.preferences.split)
+    }
+
+    @MainActor
+    func testKeyboardHeightPreferenceResizesKeyFrames() throws {
         let suite = "HeightResizeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let host = ResizingHost()
-        let initialHeight = KeyboardLayout.preferredHeight(width: host.width, compactHeight: false, height: .standard, numberRow: true)
-        let keyboard = KeyboardView(
-            frame: CGRect(x: 0, y: host.containerHeight - initialHeight, width: host.width, height: initialHeight),
-            userDictionary: .shared,
-            loadPreferences: { KeyboardPreferences(defaults: defaults) }
-        )
-        keyboard.persistsPreferences = false
-        keyboard.applyTheme(.classic)
-        host.keyboard = keyboard
-        keyboard.host = host
-        keyboard.layoutIfNeeded()
-
+        let host = ResizingHost(container: CGSize(width: 390, height: 844), defaults: defaults)
+        let keyboard = host.keyboard
         var tops = [CGFloat]()
         var heights = [CGFloat]()
 
