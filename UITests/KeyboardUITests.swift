@@ -675,6 +675,20 @@ final class KeyboardFeaturesUITests: XCTestCase {
         return driver
     }
 
+    func testCalculationRequiresTappingTheResult() {
+        let keyboard = makeDriver()
+        keyboard.typeKeys(["2", "4"])
+        keyboard.holdKey("z")
+        keyboard.tapKey("7")
+        keyboard.holdKey("r")
+        keyboard.assertEditor("24*7=")
+        let result = keyboard.app.buttons["Insert result 168"]
+        XCTAssertTrue(waitFor(result))
+        result.tap()
+        keyboard.assertEditor("24*7=168")
+        XCTAssertFalse(result.exists)
+    }
+
     func testEmailAndNumberFieldsGetTheirOwnKeys() {
         let email = launchField(.emailAddress)
         email.typeKeys(["z", "e", "d", "@", "g"])

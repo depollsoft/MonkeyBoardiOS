@@ -2839,7 +2839,7 @@ final class SuggestionBar: UIView {
         display(insertion.choices, selected: insertion.index, choose: choose)
     }
 
-    func showDictationActions(
+    func showActions(
         _ items: [(title: String, accessibilityLabel: String)],
         selected: Int? = nil,
         choose: @escaping (Int) -> Void

@@ -10,6 +10,7 @@
 		0FD91C2AFFF4ACAC21FEA6A5 /* KeyButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E227CD36753A2D9438472498 /* KeyButton.swift */; };
 		0FF0F4507B673EFC4A17382A /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92863047F040D5CF0A8090AB /* KeyboardView.swift */; };
 		16FEA1D1CC7D6728706219D1 /* TypingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31206BC8659F1581951EF1E /* TypingState.swift */; };
+		A047F1C800DE000000000000 /* MathCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A047F1C800DE000000000001 /* MathCompletion.swift */; };
 		5C4EE75A0011002200330001 /* StoreScreenshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C4EE75A0011002200330002 /* StoreScreenshots.swift */; };
 		194777D3F29500D5C40BBE28 /* KeyboardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0BBA8E7B35D544FADF7521F /* KeyboardUITests.swift */; };
 		23226428BD2AED053A70E262 /* English.txt in Resources */ = {isa = PBXBuildFile; fileRef = B9942B123D5BCEB8C396785D /* English.txt */; };
@@ -167,6 +168,7 @@
 		5B842E058204EA6FAA93064B /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D377B68DC24BB871CFADFC07 /* Foundation.framework */; };
 		62137766058DCD9BBD1C9021 /* Completions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FE26E85B690EAF83E0F0281 /* Completions.swift */; };
 		64A4525F1C441654E0965A1F /* TypingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31206BC8659F1581951EF1E /* TypingState.swift */; };
+		A047F1C800DE000000000002 /* MathCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A047F1C800DE000000000001 /* MathCompletion.swift */; };
 		6B58DB8B08AB53604E24DE97 /* KeyboardExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 88EC9F769AD17D65B714BD98 /* KeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		6E43361759FAD7C989DD8D2A /* KeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFF45281CAE6ED14B450C3A9 /* KeyboardTests.swift */; };
 		D6A92AEAB15020BE970D898A /* MultilingualKeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF8642589CBB8AC231744D6E /* MultilingualKeyboardTests.swift */; };
@@ -187,6 +189,7 @@
 		370DB38600AE4075BA99C1DB /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64024907F49BBE2F24331868 /* KeyboardViewController.swift */; };
 		DA2E93840869165780153A02 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D377B68DC24BB871CFADFC07 /* Foundation.framework */; };
 		E84430D297CA43365D64C657 /* TypingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31206BC8659F1581951EF1E /* TypingState.swift */; };
+		A047F1C800DE000000000003 /* MathCompletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A047F1C800DE000000000001 /* MathCompletion.swift */; };
 		F64BD89E281A25A2B5CDF646 /* KeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */; };
 		F870B9029264CCAA0B49AC5C /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92863047F040D5CF0A8090AB /* KeyboardView.swift */; };
 		FB851B6466E128E23E26AA39 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 39B154558F403E2E4BF49261 /* Assets.xcassets */; };
@@ -468,6 +471,7 @@
 		D377B68DC24BB871CFADFC07 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		E227CD36753A2D9438472498 /* KeyButton.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyButton.swift; sourceTree = "<group>"; };
 		F31206BC8659F1581951EF1E /* TypingState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TypingState.swift; sourceTree = "<group>"; };
+		A047F1C800DE000000000001 /* MathCompletion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MathCompletion.swift; sourceTree = "<group>"; };
 		D1C7F0010000000000000001 /* DictationCleaner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationCleaner.swift; sourceTree = "<group>"; };
 		D1C7F00C0000000000000001 /* DictationPromptContext.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationPromptContext.swift; sourceTree = "<group>"; };
 		D1C7F0090000000000000001 /* DictationRepairs.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DictationRepairs.swift; sourceTree = "<group>"; };
@@ -601,6 +605,7 @@
 				16A1A7F0BA1E858DBD47566E /* KeyboardLayout.swift */,
 				92863047F040D5CF0A8090AB /* KeyboardView.swift */,
 				F31206BC8659F1581951EF1E /* TypingState.swift */,
+				A047F1C800DE000000000001 /* MathCompletion.swift */,
 				3FE26E85B690EAF83E0F0281 /* Completions.swift */,
 				575DA5DC1870B0FDFE9A8107 /* PrivacyInfo.xcprivacy */,
 				9097C823ED72147E384D0FEE /* SwipeDecoder.swift */,
@@ -1204,6 +1209,7 @@
 				810010D3E539D5FD25B804FB /* KeyboardLayout.swift in Sources */,
 				F870B9029264CCAA0B49AC5C /* KeyboardView.swift in Sources */,
 				16FEA1D1CC7D6728706219D1 /* TypingState.swift in Sources */,
+				A047F1C800DE000000000000 /* MathCompletion.swift in Sources */,
 				D75A8447775B503F96A7E535 /* Completions.swift in Sources */,
 				B6B64ABC1E73C9713D7CCB57 /* SwipeDecoder.swift in Sources */,
 				4DB82FFDAA48C8CAA58B7DDA /* SwipeInput.swift in Sources */,
@@ -1248,6 +1254,7 @@
 				48D3C87477B35C3330BFA039 /* KeyboardLayout.swift in Sources */,
 				0FF0F4507B673EFC4A17382A /* KeyboardView.swift in Sources */,
 				E84430D297CA43365D64C657 /* TypingState.swift in Sources */,
+				A047F1C800DE000000000003 /* MathCompletion.swift in Sources */,
 				6E43361759FAD7C989DD8D2A /* KeyboardTests.swift in Sources */,
 				D6A92AEAB15020BE970D898A /* MultilingualKeyboardTests.swift in Sources */,
 				370DB38600AE4075BA99C1DB /* KeyboardViewController.swift in Sources */,
@@ -1305,6 +1312,7 @@
 				F64BD89E281A25A2B5CDF646 /* KeyboardLayout.swift in Sources */,
 				AF4666A79A2B15DEA7F79214 /* KeyboardView.swift in Sources */,
 				64A4525F1C441654E0965A1F /* TypingState.swift in Sources */,
+				A047F1C800DE000000000002 /* MathCompletion.swift in Sources */,
 				D89365D29D6D4CDD3E199CB9 /* KeyboardViewController.swift in Sources */,
 				62137766058DCD9BBD1C9021 /* Completions.swift in Sources */,
 				59DAB7939CF375A71D6717F9 /* SwipeDecoder.swift in Sources */,

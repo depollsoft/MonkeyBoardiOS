@@ -400,6 +400,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
                                                             isSecure: textDocumentProxy.isSecureTextEntry == true)
     }
 
+    var mathCompletion: UITextMathExpressionCompletionType {
+        textDocumentProxy.mathExpressionCompletionType ?? .default
+    }
+
     var smartPeriod: Bool { allowsCorrection && !hasSelection }
 
     func apply(_ edit: TypingState.Edit) {

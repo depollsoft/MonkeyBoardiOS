@@ -10,6 +10,7 @@ protocol KeyboardHost: AnyObject {
     var hasSelection: Bool { get }
     var capitalization: UITextAutocapitalizationType { get }
     var smartPeriod: Bool { get }
+    var mathCompletion: UITextMathExpressionCompletionType { get }
     var allowsCorrection: Bool { get }
     var returnType: UIReturnKeyType { get }
     var keyboardType: UIKeyboardType { get }
@@ -34,6 +35,7 @@ protocol KeyboardHost: AnyObject {
 extension KeyboardHost {
     var documentIdentifier: UUID? { nil }
     var selectedText: String? { nil }
+    var mathCompletion: UITextMathExpressionCompletionType { .default }
     var keyboardType: UIKeyboardType { .default }
     var contentType: UITextContentType? { nil }
     var isSensitiveField: Bool { false }
@@ -799,11 +801,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         rebuildHitTestGrid()
         if host != nil, currentSwipe == nil, dictationInsertion == nil {
-            if state.field == .email {
-                refreshSuggestions()
-            } else {
-                suggestions.update(wordContext, autoCorrect: canAutoCorrect, tapPoints: nil, keyMap: keyMap)
-            }
+            refreshSuggestions()
         }
     }
 
@@ -1772,9 +1770,29 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    private func calculation(in host: KeyboardHost) -> (answer: String, source: String)? {
+        guard state.field == .standard, !host.isSensitiveField,
+              let before = host.beforeCursor, before.last == "=",
+              host.keyboardType == .default, host.contentType?.rawValue.isEmpty != false,
+              !host.hasSelection, host.afterCursor?.isEmpty != false else { return nil }
+        let mode = host.mathCompletion
+        guard mode != .no, mode == .yes || host.allowsCorrection else { return nil }
+        return MathCompletion.result(before: before).map { ($0, String(before.suffix(65))) }
+    }
+
     private func refreshSuggestions() {
         if state.field == .email {
             showEmailSuggestions()
+            return
+        }
+        if let host, let (result, source) = calculation(in: host) {
+            let document = host.documentIdentifier
+            suggestions.showActions([(result, "Insert result \(result)")]) { [weak self] _ in
+                guard let self, let host = self.host, host.documentIdentifier == document,
+                      let current = self.calculation(in: host), current == (result, source) else { return }
+                self.keyFeedback()
+                self.insertToolText(result)
+            }
             return
         }
         let context = wordContext
@@ -3701,7 +3719,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         actions.append(("Undo", "Undo dictation"))
         let undoIndex = actions.count - 1
-        suggestions.showDictationActions(actions) { [weak self] index in
+        suggestions.showActions(actions) { [weak self] index in
             guard let self, let host = self.host, let current = self.dictationInsertion else { return }
             self.keyFeedback()
             if index == undoIndex {

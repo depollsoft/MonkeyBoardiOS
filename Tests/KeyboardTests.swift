@@ -3270,6 +3270,7 @@ private final class MockKeyboardHost: KeyboardHost {
         set { fullBefore = newValue }
     }
     private var fullAfter: String? = ""
+    var mathCompletion: UITextMathExpressionCompletionType = .default
     var afterCursorReads = 0
     var afterCursor: String? {
         get {
@@ -11458,7 +11459,7 @@ final class KeyboardToolsTests: XCTestCase {
 
         // Preserving showingSwipe across a hint ensures startEditing() clears stale dictation actions
         // even in a field where corrections are disabled (context stays nil).
-        bar.showDictationActions([("Undo", "Undo dictation")]) { _ in }
+        bar.showActions([("Undo", "Undo dictation")]) { _ in }
         XCTAssertEqual(bar.visibleButtons.count, 1)
         _ = pasteButton.accessibilityActivate()
         XCTAssertEqual(bar.activeHint, "Tap text field to paste images")
@@ -14568,6 +14569,60 @@ final class FieldLayoutTests: XCTestCase {
     private func titles(in keyboard: KeyboardView) throws -> [String] {
         let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
         return bar.visibleButtons.compactMap { $0.title(for: .normal) }
+    }
+
+    func testExactArithmeticAfterEquals() {
+        func result(_ s: String) -> String? { MathCompletion.result(before: s, decimalSeparator: ".") }
+        XCTAssertEqual(result("Cost 24*7="), "168")
+        XCTAssertEqual(result("2+3*4="), "14")
+        XCTAssertEqual(result("−2 × (10 - 3) ÷ 4 ="), "-3.5")
+        XCTAssertEqual(result("0.1+0.2="), "0.3")
+        XCTAssertEqual(MathCompletion.result(before: "1,5+0,25=", decimalSeparator: ","), "1,75")
+        for s in ["", "=", "1=", "2+2", "2/0=", "1/3=", "2++2=", "2*=", "3..4-1=", "a1+2=",
+                  "1,000+1=", "1\u{202F}234+1=", "1\u{00A0}234+1=", "3 ^ 2 + 1=", "1e4+2=", "1+2=3", "(2+2=", "4+5)=", String(repeating: "1+", count: 40) + "2="] {
+            XCTAssertNil(result(s), s)
+        }
+    }
+
+    @MainActor
+    func testMathResultRequiresExplicitTapInSamePermittedField() throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "24*7="
+        let keyboard = makeKeyboard(host)
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        XCTAssertEqual(try titles(in: keyboard), ["168"])
+        let button = try XCTUnwrap(bar.visibleButtons.first)
+        host.beforeCursor = "21*8="
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "21*8=")
+        host.beforeCursor = "24*7="
+        host.keyboardType = .asciiCapable
+        host.mathCompletion = .yes
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "24*7=")
+        host.keyboardType = .default
+        host.documentIdentifier = UUID()
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "24*7=")
+        host.mathCompletion = .no
+        keyboard.sync()
+        XCTAssertFalse(try titles(in: keyboard).contains("168"))
+        host.mathCompletion = .yes
+        host.isSensitiveField = true
+        keyboard.sync()
+        XCTAssertFalse(try titles(in: keyboard).contains("168"))
+        host.isSensitiveField = false
+        host.hasSelection = true
+        keyboard.sync()
+        XCTAssertFalse(try titles(in: keyboard).contains("168"))
+        host.hasSelection = false
+        host.afterCursor = "9"
+        keyboard.sync()
+        XCTAssertFalse(try titles(in: keyboard).contains("168"))
+        host.afterCursor = ""
+        keyboard.sync()
+        try XCTUnwrap(bar.visibleButtons.first).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "24*7=168")
     }
 
     func testFieldTraitsChooseTheLayout() {
