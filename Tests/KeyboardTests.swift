@@ -5560,6 +5560,46 @@ final class DictationTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewTagsTargetOnlyTheirOwnAlternativesAndPreserveScrollPosition() throws {
+        let panel = DictationPanel(mode: .verbatim)
+        panel.frame = CGRect(x: 0, y: 0, width: 375, height: 230)
+        let text = try XCTUnwrap(findViews(of: UITextView.self, in: panel).first)
+        var piece = SpeechPiece(text: "🦊  meat and meat")
+        piece.addAlternatives(["🦊 meet and meat", "🦊 meat and neat", "🦊 meet and neat"])
+        var update = SpeechTranscriptUpdate(source: .continuous)
+        update.record(piece, isFinal: true)
+        update.record(String(repeating: "\nAnother line", count: 30), isFinal: true)
+        func tag(at offset: Int) -> String? {
+            text.attributedText.attribute(.textItemTag, at: offset, effectiveRange: nil) as? String
+        }
+        let first = "🦊 ".utf16.count
+        let second = "🦊 meat and ".utf16.count
+        panel.apply(state: .listening(update))
+        XCTAssertNil(tag(at: first))
+        panel.apply(state: .reviewing(update))
+        panel.layoutIfNeeded()
+        XCTAssertTrue(text.isSelectable)
+        XCTAssertTrue(text.isScrollEnabled)
+        XCTAssertTrue(text.delegate === panel)
+        let firstTag = try XCTUnwrap(tag(at: first))
+        let secondTag = try XCTUnwrap(tag(at: second))
+        XCTAssertEqual(panel.alternativesMenu(for: firstTag)?.children.map(\.title), ["meet"])
+        XCTAssertEqual(panel.alternativesMenu(for: secondTag)?.children.map(\.title), ["neat"])
+        let phrase = try XCTUnwrap(tag(at: "🦊 meat ".utf16.count))
+        XCTAssertEqual(panel.alternativesMenu(for: phrase)?.children.map(\.title), ["meet and neat"])
+        text.setContentOffset(.zero, animated: false)
+        let revised = try XCTUnwrap(update.replacing(piece.spans[0], with: "meet"))
+        panel.apply(state: .reviewing(revised))
+        panel.layoutIfNeeded()
+        XCTAssertEqual(text.contentOffset.y, 0, accuracy: 1)
+        XCTAssertNil(panel.alternativesMenu(for: firstTag))
+        XCTAssertEqual(panel.alternativesMenu(for: try XCTUnwrap(tag(at: first)))?.children.first?.title, "meat")
+        panel.apply(state: .idle)
+        XCTAssertFalse(text.isSelectable)
+        XCTAssertNil(panel.alternativesMenu(for: secondTag))
+    }
+
+    @MainActor
     func testReviewUsesFinalRecognitionExactlyOnceAndIgnoresLateResults() async throws {
         final class Engine: SpeechCaptureEngine {
             var onUpdate: ((SpeechTranscriptUpdate) -> Void)?

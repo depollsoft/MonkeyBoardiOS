@@ -228,6 +228,7 @@ final class DictationPanel: UIView {
         }
         refreshContextChip()
 
+        transcriptView.delegate = self
         transcriptView.backgroundColor = .clear
         transcriptView.isEditable = false
         transcriptView.isSelectable = false
@@ -489,6 +490,8 @@ final class DictationPanel: UIView {
     }
 
     func apply(state: DictationController.State) {
+        let reviewOffset: CGPoint?
+        if case .reviewing = lastState { reviewOffset = transcriptView.contentOffset } else { reviewOffset = nil }
         lastState = state
         switch state {
         case .starting, .listening:
@@ -517,6 +520,7 @@ final class DictationPanel: UIView {
                 return
             }
         } else {
+            transcriptView.isSelectable = false
             reviewButton.menu = nil
             reviewButton.isHidden = true
             displayedTranscript = nil
@@ -587,8 +591,9 @@ final class DictationPanel: UIView {
             waveform.isHidden = true
             spinner.stopAnimating()
             placeholderLabel.isHidden = true
-            displayTranscript(update.fullText, update: update)
-            configureAlternatives(update)
+            let tags = configureAlternatives(update)
+            transcriptView.isSelectable = !tags.isEmpty
+            displayTranscript(update.fullText, update: update, tags: tags, reviewOffset: reviewOffset)
             configurePrimaryButton(
                 title: mode == .prompt ? promptActionTitle() : "Insert",
                 symbol: mode == .prompt ? "sparkles" : "arrow.up.circle.fill",
@@ -672,7 +677,8 @@ final class DictationPanel: UIView {
         primaryButton.accessibilityLabel = title
     }
 
-    private func configureAlternatives(_ update: SpeechTranscriptUpdate) {
+    private func configureAlternatives(_ update: SpeechTranscriptUpdate) -> [NSRange: String] {
+        var tags = [NSRange: String]()
         let raw = update.rawText
         let groups: [UIMenu] = update.spans.compactMap { span in
             guard !span.alternatives.isEmpty, let range = Range(span.range, in: raw) else { return nil }
@@ -686,18 +692,23 @@ final class DictationPanel: UIView {
             }
             let prefix = raw[..<range.lowerBound].suffix(16)
             let suffix = raw[range.upperBound...].prefix(16)
-            return UIMenu(title: "\(prefix)“\(original)”\(suffix)", options: .displayInline, children: actions)
+            let tag = UUID().uuidString
+            tags[span.range] = tag
+            return UIMenu(title: "\(prefix)“\(original)”\(suffix)", identifier: .init(tag),
+                          options: .displayInline, children: actions)
         }
-        statusLabel.text = groups.isEmpty ? "No alternatives" : "Review dictation"
+        statusLabel.text = groups.isEmpty ? "No alternatives" : "Tap underlined text"
         reviewButton.isHidden = groups.isEmpty
         reviewButton.setTitle("Alternatives", for: .normal)
         reviewButton.accessibilityHint = "Choose a replacement for an underlined word or phrase"
         reviewButton.menu = UIMenu(children: groups)
         reviewButton.showsMenuAsPrimaryAction = true
+        return tags
     }
 
     private func displayTranscript(_ text: String, finalized: String? = nil, color: UIColor? = nil,
-                                   update: SpeechTranscriptUpdate? = nil) {
+                                   update: SpeechTranscriptUpdate? = nil, tags: [NSRange: String] = [:],
+                                   reviewOffset: CGPoint? = nil) {
         let resolvedColor = color ?? primaryInkColor
         let result = NSMutableAttributedString(
             string: text,
@@ -723,7 +734,10 @@ final class DictationPanel: UIView {
                     offsets[from.utf16Offset(in: raw)] = to.utf16Offset(in: text)
                     offsets[raw.index(after: from).utf16Offset(in: raw)] = text.index(after: to).utf16Offset(in: text)
                 }
-                for span in spans {
+                // When hypotheses overlap, tapping a word should favor the
+                // shortest edit. The full menu keeps every phrase available.
+                let ordered = tags.isEmpty ? spans : spans.sorted { $0.range.length > $1.range.length }
+                for span in ordered {
                     guard let range = Range(span.range, in: raw),
                           let first = raw[range].firstIndex(where: { !$0.isWhitespace }),
                           let last = raw[range].lastIndex(where: { !$0.isWhitespace }),
@@ -735,6 +749,9 @@ final class DictationPanel: UIView {
                     }
                     if !span.alternatives.isEmpty {
                         result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: visible)
+                        if let tag = tags[span.range] {
+                            result.addAttribute(.textItemTag, value: tag, range: visible)
+                        }
                     }
                 }
             }
@@ -742,7 +759,12 @@ final class DictationPanel: UIView {
         transcriptView.accessibilityHint = update?.spans.contains(where: \.uncertain) == true
             ? "Some words have low recognition confidence." : nil
         transcriptView.attributedText = result
-        scrollTranscriptToBottom()
+        if let reviewOffset {
+            transcriptView.layoutIfNeeded()
+            transcriptView.setContentOffset(reviewOffset, animated: false)
+        } else {
+            scrollTranscriptToBottom()
+        }
     }
 
     private func scrollTranscriptToBottom() {
@@ -766,6 +788,26 @@ final class DictationPanel: UIView {
     private func stopPulse() {
         statusDot.layer.removeAnimation(forKey: "pulse")
         statusDot.alpha = 1
+    }
+}
+
+extension DictationPanel: UITextViewDelegate {
+    // Native text items handle wrapping, scrolling and bidirectional layout.
+    // Returning nil asks UIKit to open the menu on a single tap.
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
+                  defaultAction: UIAction) -> UIAction? { nil }
+
+    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
+                  defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+        guard case .tag(let tag) = textItem.content, let menu = alternativesMenu(for: tag) else { return nil }
+        return .init(preview: nil, menu: menu)
+    }
+
+    func alternativesMenu(for tag: String) -> UIMenu? {
+        guard case .reviewing = lastState,
+              let group = reviewButton.menu?.children.compactMap({ $0 as? UIMenu })
+                .first(where: { $0.identifier.rawValue == tag }) else { return nil }
+        return UIMenu(children: group.children)
     }
 }
 
