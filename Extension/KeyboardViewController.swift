@@ -3,7 +3,7 @@ import UIKit
 final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private lazy var keyboard = KeyboardView(
         frame: .zero,
-        userDictionary: .shared,
+        userDictionary: UserDictionary(),
         phraseLearning: .shared,
         ownEmails: .shared,
         emailUsage: .shared
@@ -45,6 +45,35 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
             guard !Task.isCancelled else { return }
             self?.refreshProAccess()
         }
+    }
+
+    // Only an installed keyboard can ask UIKit for the supplementary lexicon.
+    lazy var lexiconProvider: (@MainActor () async -> [(input: String, text: String)])? = {
+        guard Bundle.main.bundleURL.pathExtension == "appex" else { return nil }
+        return { [weak self] in
+            guard let lexicon = await self?.requestSupplementaryLexicon(), !Task.isCancelled else { return [] }
+            return lexicon.entries.map { ($0.userInput, $0.documentText) }
+        }
+    }()
+    private(set) var lexiconTask: Task<Void, Never>?
+
+    private func loadSupplementaryLexicon() {
+        guard lexiconTask == nil, let lexiconProvider else { return }
+        lexiconTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let entries = await lexiconProvider()
+            guard !Task.isCancelled else { return }
+            let snapshot = await Task.detached(priority: .utility) { SupplementaryLexicon(entries) }.value
+            guard !Task.isCancelled else { return }
+            self?.keyboard.setSupplementaryLexicon(snapshot)
+        }
+    }
+
+    private func forgetSupplementaryLexicon() {
+        guard let lexiconTask else { return }
+        lexiconTask.cancel()
+        self.lexiconTask = nil
+        keyboard.setSupplementaryLexicon(nil)
     }
 
     private var applyingEdit = false
@@ -102,22 +131,26 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         hasAppeared = true
+        loadSupplementaryLexicon()
         remeasureInHost()
         keyboard.showsGlobe = needsInputModeSwitchKey
         keyboard.setClipboardActive(true)
     }
 
     @objc private func hostDidBecomeActive() {
-        guard viewIfLoaded?.window != nil else { return }
+        // The host can reactivate before a dismissed keyboard leaves its window.
+        guard hasAppeared, viewIfLoaded?.window != nil else { return }
         refreshProAccess()
         updateAppearance()
         keyboard.reloadPreferences()
+        loadSupplementaryLexicon()
         refreshInputSize(for: documentIdentifier)
         keyboard.setClipboardActive(true)
         keyboard.setNeedsLayout()
     }
 
     @objc private func hostWillResignActive() {
+        forgetSupplementaryLexicon()
         cachedConversation = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelActiveTouches()
@@ -134,6 +167,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        hasAppeared = false
+        forgetSupplementaryLexicon()
         remeasureTask?.cancel()
         remeasureTask = nil
         cachedConversation = nil

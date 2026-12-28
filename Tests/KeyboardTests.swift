@@ -16050,3 +16050,136 @@ final class MisspellingTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class SupplementaryLexiconTests: XCTestCase {
+    private let entries = SupplementaryLexicon([
+        ("teh", "Teh"), ("xelina", "Xelina"), ("@@", "me@example.com"),
+        ("zzq", "purple kayak"), ("the", "private phrase")
+    ])
+
+    private func keyboard(_ host: MockKeyboardHost, learning: PhraseLearning = PhraseLearning(),
+                          autoCorrect: Bool = true) throws -> KeyboardView {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+        var preferences = KeyboardPreferences()
+        preferences.autoCorrect = autoCorrect
+        let view = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266), userDictionary: dictionary,
+                                phraseLearning: learning, loadPreferences: { preferences })
+        host.isPreview = false
+        host.hasFullAccess = false
+        view.host = host
+        view.startEditing()
+        view.layoutIfNeeded()
+        view.setSupplementaryLexicon(entries)
+        return view
+    }
+
+    private func press(_ keys: Key..., in view: KeyboardView) throws {
+        for key in keys {
+            view.layoutIfNeeded()
+            let button = try XCTUnwrap(findViews(of: KeyButton.self, in: view).first { $0.key == key })
+            button.onPress?(key, nil)
+        }
+    }
+
+    func testWordsAreProtectedSuggestedAndSwipeableButNotSaved() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+        let engine = Completions(userDictionary: dictionary)
+        let context = try XCTUnwrap(WordContext(before: "try teh", after: nil, selected: false, shift: .off))
+        XCTAssertEqual(engine.correction(for: context), "the")
+        dictionary.supplementary = entries
+        XCTAssertNil(engine.correction(for: context))
+        XCTAssertTrue(engine.suggestions(for: context).contains("Teh"))
+        XCTAssertEqual(dictionary.completions(forPrefix: "xe"), ["Xelina"])
+        XCTAssertTrue(dictionary.completions(forPrefix: "pu").isEmpty)
+        let swipe = dictionary.swipeBuckets(for: .english).values.flatMap { $0 }.map(\.word)
+        XCTAssertTrue(swipe.contains("Xelina"))
+        XCTAssertTrue(dictionary.containsSupplementaryWord(in: "hi Xelina", language: .english))
+        XCTAssertFalse(swipe.contains("purple kayak"))
+        XCTAssertTrue(dictionary.words.isEmpty)
+        dictionary.add("XELINA")
+        XCTAssertEqual(dictionary.canonicalWord(for: "xelina"), "XELINA")
+        XCTAssertEqual(UserDictionary(defaults: defaults, syncShared: false).words, ["XELINA"])
+        dictionary.supplementary = nil
+        XCTAssertFalse(dictionary.contains("teh"))
+        XCTAssertEqual(engine.correction(for: context), "the")
+    }
+
+    func testPunctuationExpansionAndUndoWithoutFullAccess() throws {
+        let host = MockKeyboardHost()
+        let view = try keyboard(host)
+        try press(.symbols, .text("@"), .text("@"), .space, in: view)
+        XCTAssertEqual(host.beforeCursor, "me@example.com ")
+        try press(.backspace, .space, in: view)
+        XCTAssertEqual(host.beforeCursor, "@@ ")
+        XCTAssertNil(entries.replacement(before: "username@@", after: nil))
+        XCTAssertNil(entries.replacement(before: "@@", after: "tail"))
+        let ambiguous = SupplementaryLexicon([("xx", "one"), ("xx", "two")])
+        XCTAssertNil(ambiguous.replacement(before: "xx", after: nil))
+    }
+
+    func testExpansionIsNotLearnedAndCommonWordNeedsATap() throws {
+        let host = MockKeyboardHost()
+        let learning = PhraseLearning()
+        let view = try keyboard(host, learning: learning)
+        for _ in 0..<3 { try press(.text("z"), .text("z"), .text("q"), .space, in: view) }
+        XCTAssertEqual(host.beforeCursor, String(repeating: "purple kayak ", count: 3))
+        let context = try XCTUnwrap(WordContext(before: "purple ", after: nil, selected: false, shift: .off))
+        XCTAssertTrue(learning.suggestions(for: context).isEmpty)
+        try press(.text("t"), .text("h"), .text("e"), .space, in: view)
+        XCTAssertTrue(host.beforeCursor?.hasSuffix(" the ") == true)
+    }
+
+    func testExplicitChoiceRechecksFieldAndDocument() throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let view = try keyboard(host, autoCorrect: false)
+        try press(.text("z"), .text("z"), .text("q"), in: view)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        let choice = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "purple kayak" })
+        host.isSensitiveField = true
+        choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "zzq")
+        host.isSensitiveField = false
+        host.documentIdentifier = UUID()
+        choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "zzq")
+        host.documentIdentifier = nil
+        host.afterCursor = " new"
+        choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "zzq")
+        host.afterCursor = ""
+        choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "purple kayak ")
+        host.isSensitiveField = true
+        view.sync()
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+    }
+
+    func testDismissedKeyboardIgnoresDelayedSnapshot() async throws {
+        let controller = KeyboardViewController()
+        controller.remeasureDelays = []
+        let started = expectation(description: "requested")
+        var pending: CheckedContinuation<Void, Never>?
+        controller.lexiconProvider = {
+            await withCheckedContinuation {
+                pending = $0
+                started.fulfill()
+            }
+            return [("xelina", "Xelina")]
+        }
+        controller.loadViewIfNeeded()
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        let task = try XCTUnwrap(controller.lexiconTask)
+        await fulfillment(of: [started], timeout: 5)
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
+        pending?.resume()
+        await task.value
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: controller.view).first)
+        XCTAssertNil(bar.completions.userDictionary.supplementary)
+    }
+}

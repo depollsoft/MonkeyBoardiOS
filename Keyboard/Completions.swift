@@ -2830,6 +2830,12 @@ final class SuggestionBar: UIView {
         stackWasVisibleBeforeHint = false
     }
 
+    func showReplacement(_ token: String, _ text: String, autoCorrect: Bool, choose: @escaping (Bool) -> Void) {
+        cancelPendingUpdate()
+        showingSwipe = true
+        display([token, text], quoteFirst: true, autoCorrect: autoCorrect ? 1 : nil) { choose($0 == 1) }
+    }
+
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
         clearHint()
         updateTask?.cancel()
@@ -2885,6 +2891,12 @@ final class SuggestionBar: UIView {
         guard let newContext else {
             cancelActiveTracking()
             stack.isHidden = true
+            displayedTitles.removeAll()
+            for case let button as UIButton in stack.arrangedSubviews {
+                button.setTitle(nil, for: .normal)
+                button.accessibilityLabel = nil
+                button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
+            }
             return
         }
         updateTask = Task { [weak self] in
