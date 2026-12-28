@@ -15,6 +15,7 @@ Usage: Scripts/benchmark-predictions.sh [--revision COMMIT] [input] [options]
   No input    Replay Tests/TypingMessages.txt with --varied --taps --progressive
   Input       Topical-Chat JSON, one message per line (.txt), or replay JSON
   Options     --varied --taps --progressive --show-changes --show-misses
+  Contacts    --contacts adds a fixed synthetic name list and case-sensitive probes
   Replay      --recorded [--show-misses]
 See Keyboard/Words.md for dataset preparation and metrics.
 USAGE
@@ -57,7 +58,15 @@ done
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 (
     cd "$source_dir"
-    "$root/Scripts/benchmark-swiftc.sh" -j 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
+    # The same case-sensitive scoring works on revisions without a name index.
+    if [[ -f Keyboard/SupplementaryNames.swift ]] && grep -q 'struct SupplementaryLexicon:' Keyboard/UserDictionary.swift; then
+        set -- -D HAS_SUPPLEMENTARY_LEXICON
+    elif [[ -f Keyboard/SupplementaryNames.swift ]]; then
+        set -- -D HAS_SUPPLEMENTARY_NAMES
+    else
+        set --
+    fi
+    "$root/Scripts/benchmark-swiftc.sh" "$@" -j 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
         -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
         Keyboard/*.swift "$root/Scripts/benchmark-predictions.swift" -o "$work/benchmark"
 )

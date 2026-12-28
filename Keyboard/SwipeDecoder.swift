@@ -212,6 +212,12 @@ struct SwipeLexicon: Sendable {
         "november": "November", "december": "December",
         "christmas": "Christmas", "thanksgiving": "Thanksgiving",
         "halloween": "Halloween", "easter": "Easter",
+        // Some iOS dictionaries accept lowercase names such as "david".
+        // Keep a small fallback for consistently capitalized, unambiguous
+        // names in the training conversations (selection in Words.md).
+        "michael": "Michael", "george": "George", "david": "David", "danny": "Danny",
+        "alex": "Alex", "jim": "Jim", "richard": "Richard", "robert": "Robert",
+        "kevin": "Kevin", "daniel": "Daniel", "dave": "Dave", "larry": "Larry",
         "english": "English", "america": "America",
         "american": "American", "americans": "Americans"
     ]

@@ -12,11 +12,13 @@ protocol UserDictionarySharedStore: AnyObject {
 /// Only same-spelling entries are words. Shortcut targets can be private phrases and
 /// must never appear in prefix matches, spelling guesses or swipe candidates.
 struct SupplementaryLexicon: Sendable {
+    let names: SupplementaryNames
     private(set) var words = [String: String]()
     private var prefixes = [String: [String]]()
     private var replacements = [String: String]()
 
     init(_ entries: [(input: String, text: String)]) {
+        names = SupplementaryNames(entries)
         var ambiguous = Set<String>()
         for (input, document) in entries {
             guard !document.isEmpty, !document.allSatisfy(\.isWhitespace) else { continue }
@@ -238,8 +240,12 @@ final class UserDictionary {
         guard let spelling = suggestedSpelling(for: word, language: language) else { return nil }
         // Common words also appear in UIKit's list. "Will" should be available
         // by tap without changing every swipe of "will" or blocking phrase fixes.
-        if lowerToWord[spelling.lowercased()] == nil,
-           SwipeLexicon.shared(for: language).commonWords[language.lowercased(spelling)] != nil { return nil }
+        if lowerToWord[spelling.lowercased()] == nil {
+            // English name ranking handles ambiguity, possessives and explicit
+            // corrections. A name supplied by iOS isn't a user-confirmed word.
+            if language == .english, supplementary?.names.exact(spelling) != nil { return nil }
+            if SwipeLexicon.shared(for: language).commonWords[language.lowercased(spelling)] != nil { return nil }
+        }
         return spelling
     }
 
@@ -312,7 +318,8 @@ final class UserDictionary {
         }
     }
 
-    func completions(forPrefix prefix: String, language: KeyboardLanguage = .english, limit: Int = 3) -> [String] {
+    func completions(forPrefix prefix: String, language: KeyboardLanguage = .english, limit: Int = 3,
+                     includeNames: Bool = true) -> [String] {
         guard limit > 0 else { return [] }
         let clean = language.lowercased(prefix.replacingOccurrences(of: "’", with: "'"))
         guard !clean.isEmpty else { return [] }
@@ -326,6 +333,7 @@ final class UserDictionary {
         if let supplementary {
             let common = SwipeLexicon.shared(for: language).commonWords
             for word in supplementary.candidates(for: clean, language: language) {
+                if !includeNames, supplementary.names.exact(word) != nil { continue }
                 let lower = language.lowercased(word)
                 if lower.hasPrefix(clean), lower != clean, lowerToWord[word.lowercased()] == nil, common[lower] == nil {
                     matches.append(word)

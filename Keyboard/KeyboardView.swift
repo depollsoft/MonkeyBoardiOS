@@ -1779,6 +1779,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func setSupplementaryLexicon(_ lexicon: SupplementaryLexicon?) {
         userDictionary.supplementary = lexicon
+        suggestions.completions.supplementaryNames = lexicon?.names ?? SupplementaryNames()
         completionRun = nil
         if lexicon == nil {
             correction = nil
@@ -1786,7 +1787,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             autoSpaceContext = nil
             shortcutRun = nil
             suggestions.update(nil)
-        } else if currentSwipe == nil, dictationInsertion == nil {
+        } else if currentSwipe == nil, dictationInsertion == nil, suggestions.activeHint == nil {
             refreshSuggestions()
         }
     }
@@ -2099,6 +2100,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let language = preferences.activeLanguage
         let automatic = match.original.count > 1 && match.replacement.count <= 64
             && !match.replacement.contains(where: \.isNewline)
+            && lexicon.names.exact(match.original) == nil
             && !userDictionary.contains(match.original, language: language)
             && SwipeLexicon.shared(for: language).commonWords[language.lowercased(match.original)] == nil
         return (match.original, match.replacement, automatic)
@@ -3176,7 +3178,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// The change that finishing the word before the cursor would make.
     private func pendingCorrection(in host: KeyboardHost) -> (original: String, replacement: String)? {
-        guard !host.hasSelection, let before = host.beforeCursor,
+        guard !host.isSensitiveField, !host.hasSelection, let before = host.beforeCursor,
               let last = before.last, last.isLetter || last.isNumber else { return nil }
         let after = host.afterCursor ?? ""
         let spelling = suggestions.completions

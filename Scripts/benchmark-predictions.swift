@@ -134,6 +134,21 @@ struct PredictionBenchmark {
         }
     }
 
+    // Fixed independently of the messages. Includes common-word collisions,
+    // distractors with shared prefixes and names outside the bundled vocabulary.
+    static let contacts = """
+        David Daniel Danielle Dana James Jordan Joseph Jay Mark Martin Mary Maria Matthew Michael
+        Priya Peter Paul Patricia Samantha Sarah Samuel Sofia Sebastian Stephanie Steve Summer
+        Nguyen Noor Nikhil Nina Nathan Natalie Ayesha Amara Amelia Amit Andrew Angela Anthony
+        Kieran Kira Kim Kelly Kimani Karen Kevin Lee Lily Luis Laura Elena Emma Ellen Emily Evan
+        Fatima Francis Faith Gabriela George Grace Henry Hope Isabel Ivan Jason John Jennifer
+        Mateo McKenzie McCarthy Morgan Oliver Omar Oscar Rachel Rose Robert Ryan Rebecca
+        Taylor Tom Thomas Tina Victor Will William Wendy Yasmin Zahra Zoe Aaron Ben Betty Bill
+        Brian Bruce Brown Carter Carol Charles Chase Christian Chris Claire Cooper Dylan Eric
+        April Autumn Baker Bell Cole Cook Drew Hall King Little Long Love May Miles Park Ray
+        Read Reed Rich Rob Scott Stone White Young
+        """.split(whereSeparator: \.isWhitespace).map(String.init)
+
     struct Timing {
         var samples = [UInt64]()
 
@@ -251,7 +266,7 @@ struct PredictionBenchmark {
         let flags = Set(CommandLine.arguments.dropFirst(2))
         let allowed: Set<String> = flags.contains("--recorded")
             ? ["--recorded", "--show-misses"]
-            : ["--varied", "--taps", "--progressive", "--show-changes", "--show-misses"]
+            : ["--varied", "--taps", "--progressive", "--show-changes", "--show-misses", "--contacts"]
         guard CommandLine.arguments.count >= 2, flags.isSubset(of: allowed) else {
             print("Pass a Topical-Chat JSON, text messages or a recorded replay. See Keyboard/Words.md for flags.")
             exit(2)
@@ -263,6 +278,17 @@ struct PredictionBenchmark {
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let engine = Completions(userDictionary: UserDictionary(defaults: defaults, syncShared: false))
+        let names = Set(flags.contains("--contacts") ? contacts : [])
+        let nameKeys = Set(names.map { $0.lowercased() })
+        #if HAS_SUPPLEMENTARY_LEXICON
+        if !names.isEmpty {
+            let snapshot = SupplementaryLexicon(names.map { ($0.lowercased(), $0) })
+            engine.userDictionary.supplementary = snapshot
+            engine.supplementaryNames = snapshot.names
+        }
+        #elseif HAS_SUPPLEMENTARY_NAMES
+        engine.supplementaryNames = SupplementaryNames(names.map { ($0.lowercased(), $0) })
+        #endif
         let known = SwipeLexicon.shared.commonWords
         guard !known.isEmpty, SwipeLexicon.shared.predictor != nil, engine.contextModel.isLoaded else {
             print("Missing keyboard resources. Run Scripts/benchmark-predictions.sh.")
@@ -294,11 +320,15 @@ struct PredictionBenchmark {
         var edits = Edits(), doubleEdits = Edits(), prefixEdits = Edits(seed: 0x4142_4344)
         var stripTime = Timing(), correctionTime = Timing()
 
+        var fullNames = Hits(), partialNames = Hits(), slippedNames = Hits()
+        var nameFixes = 0, nameRewrites = 0, collisions = 0, collisionChanges = 0
+        var nameEdits = Edits(seed: 0x4e41_4d45)
         for message in messages {
-            let message = message.lowercased().replacingOccurrences(of: "’", with: "'")
-            for match in message.matches(of: /[a-z]+(?:'[a-z]+)*/) {
-                let word = String(match.output)
-                let leading = String(message[..<match.range.lowerBound])
+            let source = message.replacingOccurrences(of: "’", with: "'")
+            for match in source.matches(of: /[a-zA-Z]+(?:'[a-zA-Z]+)*/) {
+                let original = String(match.output)
+                let word = original.lowercased()
+                let leading = source[..<match.range.lowerBound].lowercased()
                 guard leading.last == " " || (varied && leading.isEmpty) else { continue }
                 position += 1
                 guard position.isMultiple(of: stride) else { continue }
@@ -306,12 +336,15 @@ struct PredictionBenchmark {
                 func context(_ typed: String) -> WordContext {
                     WordContext(before: leading + typed, after: "", selected: false, shift: .off)!
                 }
-                func suggestions(_ typed: String, points: [CGPoint]? = nil) -> [String] {
+                func displayed(_ typed: String, points: [CGPoint]? = nil) -> [String] {
                     let snapshot = context(typed)
                     let points = points ?? taps?.points(for: typed, sample: position)
                     return stripTime.measure {
                         engine.suggestions(for: snapshot, autoCorrect: true, tapPoints: points, keyMap: taps?.map)
-                    }.words.map { $0.lowercased() }
+                    }.words
+                }
+                func suggestions(_ typed: String, points: [CGPoint]? = nil) -> [String] {
+                    displayed(typed, points: points).map { $0.lowercased() }
                 }
                 func correction(_ typed: String, points: [CGPoint]? = nil) -> String? {
                     let snapshot = context(typed)
@@ -361,7 +394,29 @@ struct PredictionBenchmark {
                 guard word.count <= 24 else { continue }
                 let common = known[word] != nil
                 if common { knownWords += 1 } else { uncommonWords += 1 }
-                if let fix = correction(word), fix.lowercased() != word {
+                let cleanFix = correction(word)
+                if names.contains(original), !context(word).surrounding.atSentenceStart {
+                    let strip = displayed(word).dropFirst()
+                    fullNames.record(original, in: strip)
+                    if cleanFix == original { nameFixes += 1 }
+                    if let cleanFix, cleanFix.lowercased() != word { nameRewrites += 1 }
+                    if word.count > 3 {
+                        partialNames.record(original, in: displayed(String(word.prefix(3))).dropFirst())
+                    }
+                    var typo = Array(word)
+                    if nameEdits.vary(&typo) != nil, String(typo) != word {
+                        let choices = displayed(String(typo)).dropFirst()
+                        slippedNames.record(original, in: choices)
+                        if verbose, !choices.contains(original) {
+                            print("Name slip \(String(typo)) → \(original) got \(choices)")
+                        }
+                    }
+                    if verbose { print("Name \(original) → \(cleanFix ?? "-") \(strip)") }
+                } else if original == word, nameKeys.contains(word) {
+                    collisions += 1
+                    if let cleanFix, cleanFix != word { collisionChanges += 1 }
+                }
+                if let fix = cleanFix, fix.lowercased() != word {
                     if common { changed += 1 } else { uncommonChanged += 1 }
                     if flags.contains("--show-changes") { print("Changed sample \(sample) \(word) → \(fix)") }
                 }
@@ -422,6 +477,11 @@ struct PredictionBenchmark {
         guard words > 0 else {
             print("No eligible samples")
             exit(1)
+        }
+        if !names.isEmpty {
+            print("Name case \(fullNames.summary), Space \(nameFixes), respelled \(nameRewrites)")
+            print("Name prefix (3) \(partialNames.summary), single slip \(slippedNames.summary)")
+            print("Changed lowercase collisions \(collisionChanges)/\(collisions)")
         }
         print("Changed known \(changed)/\(knownWords), uncommon \(uncommonChanged)/\(uncommonWords)")
         print("Single slip \(typos.summary)")

@@ -69,6 +69,10 @@ On the unfolded Duo, the digit pad sits under the right thumb. Left-handed mode 
 
 In email and web address fields the keyboard doesn’t capitalize the first letter or add spaces between swiped words. iOS uses its own keyboard for passwords and phone number pads.
 
+### Name suggestions
+
+When you type in English with the installed keyboard, try **text pri** to see **Priya** if iOS supplies that name. You can tap a capitalized name even with Auto-Correction off. If a name is also an ordinary word, like **Will** or **Rose**, you decide when to capitalize it. The practice keyboard uses the built-in spelling dictionary and your saved words.
+
 ### Email suggestions
 
 In an email field, type **@** to complete common domains. Add your own addresses under **Set Up → My Emails** (or import them from your contact card) so they rank ahead of contacts when you type. To see addresses from your contacts too, open **Set Up → Suggest Contact Emails** in the app and allow access. Frequently used addresses also move up as you use them (stored on device and cleared when you turn off **Learn phrases**). In other apps this needs **Allow Full Access**. Your Contacts list stays in memory while an email field is open (only addresses you import into **My Emails** or enter while **Learn phrases** is on are cached on device) and nothing is ever sent off device.

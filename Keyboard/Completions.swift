@@ -194,6 +194,7 @@ final class Completions {
     let phraseLearning: PhraseLearning?
     let injectedContextModel: ContextLanguageModel?
     var contextModel: ContextLanguageModel { injectedContextModel ?? .shared }
+    var supplementaryNames = SupplementaryNames()
     private var cachedChecker: UITextChecker?
     var checker: UITextChecker {
         if let cachedChecker { return cachedChecker }
@@ -418,6 +419,12 @@ final class Completions {
         let lower: String
         lazy var prediction = Completions.prediction(for: context, model: engine.contextModel)
         lazy var guesses = engine.checkedGuesses(for: lower)
+        lazy var name = engine.supplementaryNames.exact(lower)
+        lazy var nameOnly = name != nil && engine.needsNameCase(lower)
+        var expectsName: Bool {
+            (context.prefix.first?.isUppercase == true && !context.surrounding.atSentenceStart)
+                || Completions.nameCues.contains(context.surrounding.previous1 ?? "")
+        }
         // The rare end of the swipe list has fragments such as "iw", so
         // short spellings also need the system dictionary's approval.
         lazy var isValidWord = SwipeLexicon.shared.commonWords[lower] != nil || guesses == nil
@@ -487,6 +494,15 @@ final class Completions {
         let word = context.prefix
         guard context.canCorrect else { return nil }
         if word == "i" { return "I" }
+        // A matching contact protects an unusual spelling from corrections
+        // like "Noor" → "nor". If lowercase is a word too, leave it to a tap.
+        if let name = request.name, !Self.protectedTerms.contains(request.lower),
+           substitutions[request.lower] == nil, suggestedContractions[request.lower] == nil,
+           !userDictionary.contains(word), KeyboardLanguage.english.everydayMisspellings[request.lower] == nil {
+            guard word != name, word.dropFirst().allSatisfy({ !$0.isUppercase }),
+                  request.nameOnly else { return nil }
+            return context.styled(name)
+        }
         if word.contains("'") || word.contains("’") {
             guard !userDictionary.contains(word) else { return nil }
             if let capitalized = capitalizationFix(for: word) {
@@ -545,6 +561,9 @@ final class Completions {
         }
         guard !Self.protectedTerms.contains(lower) else { return nil }
         let ranks = SwipeLexicon.shared.commonWords
+        if activeTaps != nil, keyMap != nil, let fix = repeatedOrSwappedKey(for: request, ranks: ranks) {
+            return context.styled(fix)
+        }
         if ranks[lower] != nil {
             if let contextualFix = contextualRealWordFix(for: context, lower: lower, ranks: ranks,
                                                          tapPoints: activeTaps, keyMap: keyMap) {
@@ -587,8 +606,32 @@ final class Completions {
             request.manualChoices = [best]
             return nil
         }
-        let styled = context.styled(best)
+        let styled = context.styled(unambiguousName(best) ?? best)
         return styled == word ? nil : styled
+    }
+
+    // A repeated or transposed key can produce a valid but unlikely spelling
+    // ("on thee", "thank you fro"). Only override it with a clear favorite
+    // from both sentence models, while typing uninterrupted at the cursor.
+    private func repeatedOrSwappedKey(for request: Request, ranks: [String: Int]) -> String? {
+        let typed = request.lower
+        let context = request.context
+        let surrounding = context.surrounding
+        guard context.atEnd, context.prefix == typed, (3...8).contains(typed.count),
+              (ranks[typed] ?? .max) >= 1_500, surrounding.previous1 != nil,
+              !surrounding.afterClauseBreak, !surrounding.recentWords.contains(typed),
+              !request.expectsName, request.isValidWord, let prediction = request.prediction else { return nil }
+        let literal = prediction.languageScore(typed, rank: ranks[typed],
+                                              fit: contextModel.contextualFit(for: typed, in: surrounding))
+        // "thee" can also be a missing letter in "there". Leave competing
+        // one-edit predictions on the strip when both are likely.
+        let nearby = prediction.mostLikely(limit: 3).filter { (Self.typoCost(typed, $0) ?? .infinity) <= 1.15 }
+        guard nearby.count == 1, let word = nearby.first, word.count >= 3,
+              let rank = ranks[word], rank < 200, let cost = Self.typoCost(typed, word), cost <= 0.44 else { return nil }
+        let fit = contextModel.contextualFit(for: word, in: surrounding)
+        let score = prediction.languageScore(word, rank: rank, fit: fit)
+        guard fit >= 7, score >= -3, score >= literal + 8 else { return nil }
+        return SwipeLexicon.displayWord(word)
     }
 
     // A two-letter spelling needs two independent signals. First
@@ -935,18 +978,63 @@ final class Completions {
     /// Returns the canonical capitalized form for an already-lowercase word (used for swipe and spelling output).
     func capitalizedForm(for word: String) -> String {
         guard !word.isEmpty else { return word }
+        if let name = unambiguousName(word) { return name }
         if let fixed = capitalizationFix(for: word) { return fixed }
         return word
+    }
+
+    // "Will" and "Rose" are names and words. Require a tap if the lowercase
+    // spelling works on its own, including before a possessive suffix.
+    private func needsNameCase(_ lower: String) -> Bool {
+        let base = lower.hasSuffix("'s") || lower.hasSuffix("’s") ? String(lower.dropLast(2)) : lower
+        return !Self.protectedTerms.contains(base) && isMisspelled(base)
+    }
+
+    private func unambiguousName(_ word: String) -> String? {
+        guard let name = supplementaryNames.exact(word), !userDictionary.contains(word),
+              needsNameCase(word.lowercased()) else { return nil }
+        return name
+    }
+
+    private func isMisspelled(_ word: String) -> Bool {
+        checker.rangeOfMisspelledWord(in: word, range: NSRange(location: 0, length: word.utf16.count),
+                                      startingAt: 0, wrap: false, language: "en_US").location != NSNotFound
     }
 
     // nil means that the system accepts the spelling. An empty list
     // indicates a misspelling for which it has no guesses.
     private func checkedGuesses(for lower: String) -> [String]? {
         let range = NSRange(location: 0, length: lower.utf16.count)
-        guard checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0,
-                                            wrap: false, language: "en_US").location != NSNotFound else { return nil }
+        guard isMisspelled(lower) else { return nil }
         guard lower.count <= 24 else { return [] }
         return checker.guesses(forWordRange: range, in: lower, language: "en_US") ?? []
+    }
+
+    private static let nameCues: Set<String> = [
+        "hi", "hello", "hey", "dear", "thanks", "ask", "call", "tell", "text", "email",
+        "invite", "meet", "contact", "ping", "mr", "mrs", "ms", "dr"
+    ]
+
+    // Only the best matching name gets a boost. Outside a direct address
+    // require more letters, and let ordinary words compete at their own rank.
+    private func nameCompletion(for request: Request, prefix: String) -> (key: String, name: String, score: Double)? {
+        guard !supplementaryNames.isEmpty, prefix.count >= (request.expectsName ? 2 : 3),
+              request.name == nil else { return nil }
+        let exact = supplementaryNames.matches(prefix)
+        let repair = exact.isEmpty && prefix.count >= 4
+            && (request.expectsName || prefix.count >= 5)
+        let candidates = repair ? supplementaryNames.matches(String(prefix.prefix(2))) : exact
+        var best: (key: String, name: String, score: Double)?
+        for (key, name) in candidates where !userDictionary.contains(key) {
+            let cost = repair ? Self.typoCost(prefix, key) : 0
+            guard let cost, cost <= 1.15, !repair || request.expectsName || !request.isValidWord else { continue }
+            let rank = SwipeLexicon.shared.commonWords[key] ?? 20_000
+            let score = (request.expectsName ? 4.0 : 7.5) + 0.1 * log(Double(rank + 1)) + cost
+            if let best, best.score <= score { continue }
+            guard request.expectsName || needsNameCase(key) else { continue }
+            best = (key, name, score)
+        }
+        return best
     }
 
     // A proper-name guess should not hide a much more plausible word.
@@ -2377,11 +2465,11 @@ final class Completions {
         let context = request.context
         let raw = context.prefix
         let prediction = request.prediction
-        // Only change the visible choices. Space and hit testing still use
-        // the bundled models and the explicitly saved dictionary.
+        // Learned phrases only change the visible choices, never the correction.
         let learned = (phraseLearning?.suggestions(for: context) ?? []).map { phrase in
-            phrase.split(separator: " ").map {
-                userDictionary.canonicalWord(for: String($0)) ?? SwipeLexicon.displayWord(String($0))
+            phrase.split(separator: " ").map { part in
+                let word = String(part)
+                return userDictionary.canonicalWord(for: word) ?? unambiguousName(word) ?? SwipeLexicon.displayWord(word)
             }.joined(separator: " ")
         }
         if raw.isEmpty {
@@ -2393,7 +2481,7 @@ final class Completions {
             func add(_ words: [String]) {
                 for word in words where predicted.count < 3 {
                     if !predicted.contains(where: { SwipeLexicon.lexicalKey($0) == SwipeLexicon.lexicalKey(word) }) {
-                        predicted.append(word)
+                        predicted.append(unambiguousName(word) ?? word)
                     }
                 }
             }
@@ -2412,8 +2500,9 @@ final class Completions {
             : nil
         var words = [raw]
         func append(_ value: String, allowExcluded: Bool = false) {
-            let word = context.styled(value)
-            guard words.count < 3, !word.isEmpty else { return }
+            guard words.count < 3, !value.isEmpty else { return }
+            let name = allowExcluded ? nil : unambiguousName(value)
+            let word = context.styled(name ?? value)
             if !allowExcluded && Self.isExcludedPhrase(word) { return }
             let key = SwipeLexicon.lexicalKey(word)
             guard word != raw, !words.dropFirst().contains(where: { SwipeLexicon.lexicalKey($0) == key }) else {
@@ -2439,16 +2528,27 @@ final class Completions {
             }
             return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
         }
-        if let canonical = userDictionary.suggestedSpelling(for: raw) {
+        if let canonical = userDictionary.canonicalWord(for: raw) {
             append(canonical, allowExcluded: true)
         }
-        for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
+        for match in userDictionary.completions(forPrefix: prefix, limit: 2, includeNames: false) {
             append(match, allowExcluded: true)
         }
         if !userDictionary.contains(prefix),
            let value = substitutions[prefix] ?? suggestedContractions[prefix]
                 ?? Self.openingPronoun(prefix, in: context.surrounding) ?? Self.contractionPrefixes[prefix] {
             append(value)
+        }
+        var optionalName: String?
+        if let name = request.name, !userDictionary.contains(prefix) {
+            if request.expectsName || request.nameOnly {
+                append(name)
+            } else if (["with", "to", "from"].contains(context.previous)
+                       || (SwipeLexicon.shared.commonWords[prefix] ?? .max) > 300),
+                      contextModel.contextualFit(for: prefix, in: context.surrounding) < 3 {
+                // An ambiguous name should not displace the best ordinary completion.
+                optionalName = name
+            }
         }
         for match in learned { append(match) }
         for choice in request.manualChoices { append(choice) }
@@ -2631,9 +2731,14 @@ final class Completions {
                     addCompletion(display, penalty: penalty)
                 }
             }
+            if let match = nameCompletion(for: request, prefix: normalizedPrefix) {
+                pool[match.key] = (match.name, min(pool[match.key]?.score ?? .infinity, match.score))
+            }
             for item in pool.values.sorted(by: { ($0.score, $0.display) < ($1.score, $1.display) }) {
+                if words.count == 2, let optionalName { append(optionalName) }
                 append(item.display)
             }
+            if let optionalName { append(optionalName) }
         } else if words.count < 3 {
             for word in following[context.previous] ?? [] where word.lowercased().hasPrefix(prefix) { append(word) }
             for match in lexiconMatches { append(match.word) }
