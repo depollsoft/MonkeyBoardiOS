@@ -235,7 +235,12 @@ final class DictationController {
            let simulated = ProcessInfo.processInfo.environment["MONKEY_DICTATION_TEST_TRANSCRIPT"],
            !simulated.isEmpty {
             testTranscript = simulated
-            state = .listening(SpeechTranscriptUpdate(volatileText: simulated, audioLevel: 0.45))
+            var piece = SpeechPiece(text: simulated)
+            if let other = ProcessInfo.processInfo.environment["MONKEY_DICTATION_TEST_ALTERNATIVE"] {
+                piece.addAlternatives([other])
+            }
+            state = .listening(SpeechTranscriptUpdate(volatileText: simulated, audioLevel: 0.45,
+                                                       volatileSpans: piece.spans))
             return
         }
 

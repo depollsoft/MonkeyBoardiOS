@@ -854,6 +854,38 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.assertEditor("CatDog")
     }
 
+    func testReviewDictationAlternativeBeforeInserting() {
+        SharedAppSession.app?.terminate()
+        SharedAppSession.app = nil
+        let app = XCUIApplication()
+        app.launchArguments = SharedAppSession.defaultLaunchArguments
+        app.launchEnvironment = [
+            "MONKEY_DICTATION_TEST_TRANSCRIPT": "Send it to Sean today.",
+            "MONKEY_DICTATION_TEST_ALTERNATIVE": "Send it to Shawn today."
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let keyboard = KeyboardDriver(app: app)
+        let microphone = app.keys["key.dictate"]
+        XCTAssertTrue(waitFor(microphone, timeout: 12))
+        microphone.tap()
+        app.segmentedControls["dictation.mode"].buttons["Raw"].tap()
+        let review = app.buttons["dictation.review"]
+        XCTAssertTrue(waitFor(review))
+        review.tap()
+        XCTAssertTrue(waitFor(app.staticTexts["Review dictation"]))
+        review.tap()
+        let replacement = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == 'Replace Sean with Shawn' OR label == 'Shawn'")
+        ).firstMatch
+        XCTAssertTrue(waitFor(replacement))
+        replacement.tap()
+        XCTAssertEqual(app.textViews["dictation.transcript"].value as? String, "Send it to Shawn today.")
+        keyboard.assertEditor("")
+        app.buttons["dictation.action"].tap()
+        keyboard.assertEditor("Send it to Shawn today.")
+    }
+
     func testOnDeviceDictationCleanupRawToggleAndUndo() {
         let kb = makeDriver()
         let app = kb.app
