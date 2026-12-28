@@ -3,8 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+revision=""
+if [[ "${1:-}" == --revision ]]; then
+    revision="$(git rev-parse --verify --end-of-options "${2:?Supply a Git revision}^{commit}")"
+    shift 2
+fi
 if [[ $# -lt 2 ]]; then
-    echo "Usage: Scripts/benchmark-multilingual.sh <lang> <sentences.txt> [options...]" >&2
+    echo "Usage: Scripts/benchmark-multilingual.sh [--revision COMMIT] <lang|all|comma-list> <splits-dir-or-file> [options...]" >&2
     exit 2
 fi
 lang="$1"
@@ -17,14 +22,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Copy all bundled resources for the requested language (plus English baseline if needed)
-for f in Keyboard/*.txt Keyboard/*.bin; do
+source_dir=Keyboard
+if [[ -n "$revision" ]]; then
+    git archive "$revision" Keyboard | tar -xf - -C "$work"
+    source_dir="$work/Keyboard"
+fi
+for f in "$source_dir"/*.txt "$source_dir"/*.bin; do
     [[ -f "$f" ]] && cp "$f" "$work/"
 done
 
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
-Scripts/benchmark-swiftc.sh -j 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
+set_flags=()
+if grep -q 'func calibratedMultilingual' "$source_dir/MultilingualCompletions.swift"; then
+    set_flags=(-D HAS_MULTILINGUAL_CALIBRATION)
+fi
+Scripts/benchmark-swiftc.sh ${set_flags[@]+"${set_flags[@]}"} -j 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
     -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \
-    Keyboard/*.swift Scripts/benchmark-multilingual.swift -o "$work/benchmark"
+    "$source_dir"/*.swift Scripts/benchmark-multilingual.swift -o "$work/benchmark"
 
 "$work/benchmark" "$lang" "$input" "$@" 2> >(grep -vF 'com.apple.TextInput.rdt' >&2)
