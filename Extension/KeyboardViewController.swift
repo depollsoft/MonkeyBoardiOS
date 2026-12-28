@@ -78,6 +78,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     private var applyingEdit = false
     private var cachedConversation: (docID: UUID?, snapshot: ConversationSnapshot?)?
+    private var cachedLanguageScope: (docID: UUID?, scope: KeyboardLanguageHistory.Scope?)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -152,6 +153,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     @objc private func hostWillResignActive() {
         forgetSupplementaryLexicon()
         cachedConversation = nil
+        cachedLanguageScope = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelActiveTouches()
         keyboard.cancelDictation()
@@ -172,6 +174,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         remeasureTask?.cancel()
         remeasureTask = nil
         cachedConversation = nil
+        cachedLanguageScope = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelActiveTouches()
         keyboard.cancelDictation()
@@ -261,6 +264,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         if cachedConversation?.docID != documentID || isSensitiveField {
             cachedConversation = nil
         }
+        if cachedLanguageScope?.docID != documentID {
+            cachedLanguageScope = nil
+        }
         updateAppearance()
         keyboard.sync()
     }
@@ -274,12 +280,16 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {
         guard !isSensitiveField else {
             cachedConversation = nil
+            cachedLanguageScope = nil
             return
         }
+        let document = documentIdentifier
         cachedConversation = (
-            docID: documentIdentifier,
+            docID: document,
             snapshot: context.flatMap(Self.makeConversationSnapshot(from:))
         )
+        cachedLanguageScope = (document, Self.languageScope(document: document, context: context))
+        if isViewLoaded { keyboard.refreshLanguageSuggestion() }
     }
     #endif
 
@@ -340,6 +350,37 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var allowsSmartSpacing: Bool { textDocumentProxy.smartInsertDeleteType != .no }
     var smartQuotes: Bool { textDocumentProxy.smartQuotesType == .yes }
     var smartDashes: Bool { textDocumentProxy.smartDashesType == .yes }
+
+    var documentLanguage: String? { textDocumentProxy.documentInputMode?.primaryLanguage }
+
+    func applyKeyboardLanguage(_ tag: String) {
+        if primaryLanguage != tag { primaryLanguage = tag }
+    }
+
+    var languageScope: KeyboardLanguageHistory.Scope? {
+        let document = documentIdentifier
+        #if !targetEnvironment(macCatalyst)
+        if #available(iOS 18.4, *) {
+            if let cachedLanguageScope, cachedLanguageScope.docID == document {
+                return cachedLanguageScope.scope
+            }
+            let scope = Self.languageScope(document: document, context: textDocumentProxy.conversationContext ?? nil)
+            if let document { cachedLanguageScope = (document, scope) }
+            return scope
+        }
+        #endif
+        return document.map(KeyboardLanguageHistory.Scope.document)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @available(iOS 18.4, *)
+    private static func languageScope(document: UUID?, context: UIConversationContext?) -> KeyboardLanguageHistory.Scope? {
+        KeyboardLanguageHistory.Scope.resolve(
+            document: document, thread: context?.threadIdentifier,
+            isJunk: (context as? UIMessageConversationContext)?.isJunk == true
+        )
+    }
+    #endif
 
     var conversationContext: ConversationSnapshot? {
         guard !isSensitiveField, contentType == nil || contentType?.rawValue.isEmpty == true else { return nil }

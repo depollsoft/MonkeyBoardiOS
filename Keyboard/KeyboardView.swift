@@ -4,6 +4,8 @@ import UIKit.UIGestureRecognizerSubclass
 @MainActor
 protocol KeyboardHost: AnyObject {
     var documentIdentifier: UUID? { get }
+    var documentLanguage: String? { get }
+    var languageScope: KeyboardLanguageHistory.Scope? { get }
     var beforeCursor: String? { get }
     var afterCursor: String? { get }
     var selectedText: String? { get }
@@ -29,6 +31,7 @@ protocol KeyboardHost: AnyObject {
     var hasFullAccess: Bool { get }
     var allowsClipboardHistory: Bool { get }
     func applyKeyboardSize(_ preferences: KeyboardPreferences)
+    func applyKeyboardLanguage(_ tag: String)
     func applyKeyboardAppearance(_ appearance: KeyboardAppearance)
     func refreshProAccess()
     func openURL(_ url: URL) -> Bool
@@ -46,6 +49,9 @@ extension KeyboardHost {
     var smartQuotes: Bool { false }
     var smartDashes: Bool { false }
     var documentIdentifier: UUID? { nil }
+    var documentLanguage: String? { nil }
+    var languageScope: KeyboardLanguageHistory.Scope? { documentIdentifier.map(KeyboardLanguageHistory.Scope.document) }
+    func applyKeyboardLanguage(_ tag: String) {}
     var selectedText: String? { nil }
     var mathCompletion: UITextMathExpressionCompletionType { .default }
     var keyboardType: UIKeyboardType { .default }
@@ -111,6 +117,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         didSet {
             lastSyncedDocumentID = host?.documentIdentifier
             fieldDocumentID = lastSyncedDocumentID
+            host?.applyKeyboardLanguage(preferences.activeLanguage.languageTag)
             hasPausedHistory = !hasProAccess && clipboard.enabled
             phraseRun = nil
             applyTheme()
@@ -228,6 +235,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
     private let suggestions: SuggestionBar
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
+    private let languageButton = ToolbarActionButton(systemImage: nil, label: "", identifier: "key.languageSuggestion")
+    private let languageLabel = UILabel()
+    private var languageHistory = KeyboardLanguageHistory()
+    private var checkedPack: KeyboardLanguage?
+    private struct LanguageOffer: Equatable {
+        let scope: KeyboardLanguageHistory.Scope
+        let language: KeyboardLanguage
+    }
+    private var languageOffer: LanguageOffer?
     private let emojiButton = ToolbarActionButton(systemImage: "face.smiling", label: "Emoji", identifier: "key.emoji")
     private let clipboard: ClipboardHistory
     private let pasteboard: () -> UIPasteboard
@@ -244,7 +260,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var pasteMonitorTask: Task<Void, Never>?
     private var clipboardPanelAllowed = false
     private var toolDocumentID: UUID?
-    private var toolbarButtons: [ToolbarActionButton] { [settingsButton, emojiButton, dismissButton] }
+    private var toolbarButtons: [ToolbarActionButton] { [settingsButton, emojiButton, languageButton, dismissButton] }
     private let dismissButton = ToolbarActionButton(systemImage: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key.dismiss")
     private let oneHandedExpandButton = ToolbarActionButton(
         systemImage: "arrow.left.and.right",
@@ -381,6 +397,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         oneHandedButtons.forEach { $0.isHidden = true }
         settingsButton.onTap = { [weak self] in self?.showSettings() }
         settingsButton.onHold = { [weak self] in self?.showLanguagePicker() }
+        languageButton.isHidden = true
+        languageButton.onTap = { [weak self] in self?.acceptLanguageSuggestion() }
+        languageLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        languageLabel.textAlignment = .center
+        languageLabel.isUserInteractionEnabled = false
+        languageLabel.layer.cornerRadius = 7
+        languageLabel.clipsToBounds = true
+        languageButton.addSubview(languageLabel)
         emojiButton.onTap = { [weak self] in self?.showEmoji() }
         dismissButton.onTap = { [weak self] in self?.host?.dismissKeyboard() }
         oneHandedExpandButton.onTap = { [weak self] in self?.setOneHanded(.off, animated: true) }
@@ -532,6 +556,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             backgroundColor = palette?.canvas ?? Self.classicBackgroundColor
         }
         tintColor = palette?.accent ?? .monkeyTeal
+        languageLabel.textColor = tintColor
+        languageLabel.backgroundColor = tintColor.withAlphaComponent(0.12)
         trail.applyAppearance(appearance)
         if buttons.contains(where: { $0.key == .paste && $0.appearance != appearance }) {
             needsPasteRebuild = true
@@ -664,7 +690,27 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         emojiButton.frame = layout.emojiFrame
         settingsButton.frame = layout.settingsFrame
         dismissButton.frame = layout.dismissFrame
-        suggestions.frame = layout.suggestionFrame
+        languageButton.isHidden = panel != nil || languageOffer == nil
+        var words = layout.suggestionFrame
+        if let rail = layout.oneHandedRailFrames {
+            // Keep all three word slots even on the narrowest docked keyboard.
+            languageButton.frame = CGRect(x: rail.expand.minX, y: words.minY,
+                                          width: rail.expand.width, height: words.height)
+        } else if !languageButton.isHidden {
+            // Use the open space on wide keyboards. On compact layouts share
+            // the toolbar with Emoji, leaving the completion slots intact.
+            let width = layout.settingsFrame.width
+            let shortage = max(0, layout.emojiFrame.maxX + width + 108 - words.maxX)
+            emojiButton.frame.size.width = max(32, layout.emojiFrame.width - shortage)
+            languageButton.frame = CGRect(x: emojiButton.frame.maxX, y: words.minY, width: width, height: words.height)
+            let offset = max(0, languageButton.frame.maxX - words.minX)
+            words.origin.x += offset
+            words.size.width = max(0, words.width - offset)
+        }
+        if !languageButton.isHidden {
+            languageLabel.frame = languageButton.bounds.insetBy(dx: 3, dy: 8)
+        }
+        suggestions.frame = words
         let rebuild = buttons.isEmpty || needsPasteRebuild
             || lastLayout?.size.width != bounds.width || lastLayout?.safeInset != layout.safeInset
             || lastLayout?.leftSafeInset != layout.leftSafeInset || lastLayout?.rightSafeInset != layout.rightSafeInset
@@ -933,8 +979,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     @objc private func languagePackStateDidChange(_ notification: Notification) {
-        guard let language = notification.object as? KeyboardLanguage,
-              language == preferences.activeLanguage else { return }
+        guard let language = notification.object as? KeyboardLanguage else { return }
+        if language != preferences.activeLanguage {
+            if preferences.enabledLanguages.contains(language) { refreshLanguageSuggestion() }
+            return
+        }
         let packState = LanguagePackManager.shared.state(for: language)
         switch packState {
         case .bundled, .installed:
@@ -1655,6 +1704,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func reloadPreferences() {
         reloadStoresAndPreferences()
+        checkedPack = nil
+        refreshLanguageSuggestion()
         if currentSwipe == nil, dictationInsertion == nil {
             refreshSuggestions()
         }
@@ -1723,6 +1774,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func startEditing() {
+        checkedPack = nil
         commitPendingEmailUsage()
         emailFieldEdited = false
         pendingEmailCandidate = nil
@@ -1732,6 +1784,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         dismissPanel()
         // Let sync refresh suggestions once the new field and cursor are known.
         reloadStoresAndPreferences()
+        // UIKit may have attached a new input mode since viewDidLoad.
+        host?.applyKeyboardLanguage(preferences.activeLanguage.languageTag)
         prepareHaptics()
         resetStrokes()
         pinchHandled = false
@@ -1783,6 +1837,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func sync(cursorMoved: Bool = false) {
         guard let host else { return }
+        refreshLanguageSuggestion()
         let changedSensitivity = lastSensitiveField != host.isSensitiveField
         lastSensitiveField = host.isSensitiveField
         if changedSensitivity {
@@ -3091,11 +3146,59 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    private var eligibleLanguageScope: KeyboardLanguageHistory.Scope? {
+        guard let host, !host.isPreview, !host.isSensitiveField,
+              ![.search, .go, .next].contains(host.returnType), host.keyboardType != .webSearch,
+              TypingState.allowsCorrection(keyboardType: host.keyboardType, contentType: host.contentType)
+        else { return nil }
+        return host.languageScope
+    }
+
+    private func currentLanguageOffer() -> LanguageOffer? {
+        guard preferences.enabledLanguages.count > 1, let scope = eligibleLanguageScope,
+              let language = languageHistory.candidate(
+                for: scope, documentLanguage: host?.documentLanguage, active: preferences.activeLanguage,
+                enabled: preferences.enabledLanguages
+              ) else { return nil }
+        let state = LanguagePackManager.shared.state(for: language)
+        // A pack downloaded in the app may only be visible in the local ODR cache.
+        if state == .notDownloaded, checkedPack != language {
+            checkedPack = language
+            Task { _ = await LanguagePackManager.shared.refreshAvailability(for: language) }
+        }
+        return state.isReady ? LanguageOffer(scope: scope, language: language) : nil
+    }
+
+    func refreshLanguageSuggestion() {
+        let offer = currentLanguageOffer()
+        guard languageOffer != offer else { return }
+        languageButton.cancelTracking(with: nil)
+        languageOffer = offer
+        languageLabel.text = offer?.language.rawValue.uppercased()
+        languageButton.accessibilityLabel = offer.map { "Switch to \($0.language.nativeName)" }
+        languageButton.isHidden = panel != nil || offer == nil
+        setNeedsLayout()
+    }
+
+    private func acceptLanguageSuggestion() {
+        guard panel == nil, let offer = languageOffer else { return }
+        refreshLanguageSuggestion()
+        guard offer == languageOffer else { return }
+        setActiveLanguage(offer.language)
+    }
+
+    private func rememberLanguage(_ language: KeyboardLanguage) {
+        guard let scope = eligibleLanguageScope else { return }
+        languageHistory.remember(language, for: scope)
+    }
+
     /// Switches the active keyboard language cleanly, evicting the previous language's models
     /// and warming up the new language off the main thread. Re-selecting an active language
     /// whose on-demand pack is not yet ready retries its download.
     func setActiveLanguage(_ language: KeyboardLanguage) {
+        rememberLanguage(language)
         if preferences.activeLanguage == language {
+            refreshLanguageSuggestion()
             if !LanguagePackManager.shared.state(for: language).isReady {
                 applyActiveLanguage(language)
             }
@@ -3117,6 +3220,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func applyActiveLanguage(_ language: KeyboardLanguage) {
         state.language = language
+        host?.applyKeyboardLanguage(language.languageTag)
         warmupTask?.cancel()
         warmupTask = nil
         SwipeLexicon.setActiveLanguage(language)
@@ -3165,6 +3269,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         toolDocumentID = nil
         suggestions.isHidden = false
         toolbarButtons.forEach { $0.isHidden = false }
+        languageButton.isHidden = languageOffer == nil
         setNeedsLayout()
         panel?.removeFromSuperview()
         panel = nil
@@ -3570,6 +3675,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 }
             }
         }
+        settings.onLanguageSelection = { [weak self] language in self?.rememberLanguage(language) }
         settings.onChange = { [weak self] newValue in
             guard let self else { return }
             let old = self.preferences
@@ -4108,7 +4214,7 @@ private final class ToolbarActionButton: UIControl {
     private var holdTask: Task<Void, Never>?
     private var cancelled = false
 
-    init(systemImage: String, label: String, identifier: String? = nil, maxIconPointSize: CGFloat = 15.5) {
+    init(systemImage: String?, label: String, identifier: String? = nil, maxIconPointSize: CGFloat = 15.5) {
         self.maxIconPointSize = maxIconPointSize
         super.init(frame: .zero)
         isAccessibilityElement = true
@@ -4118,7 +4224,7 @@ private final class ToolbarActionButton: UIControl {
         highlightView.isUserInteractionEnabled = false
         highlightView.layer.cornerCurve = .continuous
         addSubview(highlightView)
-        iconView.image = UIImage(systemName: systemImage)
+        if let systemImage { iconView.image = UIImage(systemName: systemImage) }
         iconView.tintColor = .secondaryLabel
         iconView.contentMode = .center
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)

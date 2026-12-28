@@ -1043,3 +1043,156 @@ final class MultilingualKeyboardTests: MultilingualTestCase {
         XCTAssertEqual(emojiPanel.typingState.language, .turkish)
     }
 }
+
+final class LanguageSuggestionTests: MultilingualTestCase {
+    typealias Scope = KeyboardLanguageHistory.Scope
+
+    func testHintRequiresSupportedEnabledDifferentLanguageAndRespectsOverride() {
+        var history = KeyboardLanguageHistory()
+        let scope = Scope.document(UUID())
+        func candidate(_ tag: String?, active: KeyboardLanguage = .english) -> KeyboardLanguage? {
+            history.candidate(for: scope, documentLanguage: tag, active: active, enabled: [.english, .spanish, .hebrew])
+        }
+        XCTAssertNil(candidate(nil))
+        XCTAssertNil(candidate("und"))
+        XCTAssertNil(candidate("de-DE"))
+        XCTAssertNil(candidate("en-GB"))
+        XCTAssertEqual(candidate("es_MX"), .spanish)
+        XCTAssertEqual(candidate("iw-IL"), .hebrew)
+        history.remember(.english, for: scope)
+        XCTAssertNil(candidate("es-MX"))
+        XCTAssertEqual(candidate(nil, active: .spanish), .english)
+        history.remember(.hebrew, for: scope)
+        XCTAssertEqual(candidate("es-MX"), .hebrew)
+        XCTAssertNil(history.candidate(for: scope, documentLanguage: "es", active: .english, enabled: [.english, .spanish]))
+    }
+
+    func testHistoryIsBoundedAndSeparatesReusedDocumentsFromThreads() throws {
+        var history = KeyboardLanguageHistory()
+        let document = UUID()
+        let field = Scope.document(document)
+        let chat = try XCTUnwrap(Scope.resolve(document: document, thread: "one", isJunk: false))
+        let secondChat = try XCTUnwrap(Scope.resolve(document: document, thread: "two", isJunk: false))
+        let reopened = try XCTUnwrap(Scope.resolve(document: UUID(), thread: "one", isJunk: false))
+        XCTAssertNil(Scope.resolve(document: document, thread: "one", isJunk: true))
+        XCTAssertNil(Scope.resolve(document: nil, thread: nil, isJunk: false))
+        XCTAssertEqual(Scope.resolve(document: document, thread: " ", isJunk: false), field)
+        func preference(_ scope: Scope) -> KeyboardLanguage? {
+            history.candidate(for: scope, documentLanguage: nil, active: .english, enabled: [.english, .spanish, .french])
+        }
+        history.remember(.spanish, for: field)
+        history.remember(.french, for: chat)
+        XCTAssertEqual(preference(field), .spanish)
+        XCTAssertEqual(preference(reopened), .french)
+        XCTAssertNil(preference(secondChat))
+        XCTAssertNil(preference(.document(UUID())))
+        for _ in 0..<31 { history.remember(.spanish, for: .document(UUID())) }
+        XCTAssertNil(preference(field))
+        XCTAssertEqual(preference(chat), .french)
+    }
+
+    @MainActor
+    private final class Host: KeyboardHost {
+        var documentIdentifier: UUID? = UUID()
+        var documentLanguage: String? = "en-GB"
+        var appliedLanguage: String?
+        var isSensitiveField = false
+        var contentType: UITextContentType?
+        var keyboardType: UIKeyboardType = .default
+        var beforeCursor: String? = "hel"
+        let afterCursor: String? = nil
+        let hasSelection = false
+        let capitalization: UITextAutocapitalizationType = .none
+        let smartPeriod = true
+        let allowsCorrection = true
+        let returnType: UIReturnKeyType = .default
+        let isPreview = false
+        let hasFullAccess = false
+        func applyKeyboardLanguage(_ tag: String) { appliedLanguage = tag }
+        func applyKeyboardSize(_ preferences: KeyboardPreferences) {}
+        func dismissKeyboard() {}
+        func apply(_ edit: TypingState.Edit) { XCTFail("Language suggestions should not edit text") }
+        func moveCursor(by offset: Int) {}
+        func configureGlobe(_ button: UIControl) {}
+    }
+
+    @MainActor
+    func testToolbarSwitchIsExplicitAndRevalidatesScopeBeforeApplying() throws {
+        let host = Host()
+        var preferences = KeyboardPreferences()
+        preferences.activeLanguage = .spanish
+        preferences.enabledLanguages = [.english, .spanish]
+        preferences.tools = .toolbar
+        preferences.oneHanded = .off
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 320, height: 266), userDictionary: .shared,
+                                    loadPreferences: { preferences })
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.startEditing()
+        let button = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.languageSuggestion" })
+        let words = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        for (width, mode) in [(320.0, KeyboardPreferences.OneHanded.off), (390, .off), (801, .off),
+                              (375, .left), (375, .right)] {
+            keyboard.setOneHanded(mode)
+            keyboard.frame.size.width = width
+            keyboard.layoutIfNeeded()
+            XCTAssertFalse(button.isHidden)
+            XCTAssertEqual(button.accessibilityLabel, "Switch to English")
+            XCTAssertGreaterThanOrEqual(words.frame.width, 108)
+            XCTAssertFalse(button.frame.intersects(words.frame))
+            XCTAssertTrue(keyboard.hitTest(CGPoint(x: button.frame.midX, y: button.frame.midY), with: nil) === button)
+        }
+        XCTAssertEqual(keyboard.preferences.activeLanguage, .spanish)
+        XCTAssertEqual(host.appliedLanguage, "es-ES")
+        host.documentIdentifier = UUID()
+        XCTAssertTrue(button.accessibilityActivate())
+        XCTAssertEqual(host.appliedLanguage, "es-ES", "Do not accept a stale offer in a different field")
+        host.isSensitiveField = true
+        XCTAssertTrue(button.accessibilityActivate())
+        XCTAssertTrue(button.isHidden)
+        XCTAssertEqual(host.appliedLanguage, "es-ES")
+        host.isSensitiveField = false
+        host.contentType = .oneTimeCode
+        keyboard.sync()
+        XCTAssertTrue(button.isHidden)
+        host.contentType = nil
+        host.keyboardType = .URL
+        keyboard.sync()
+        XCTAssertTrue(button.isHidden)
+        host.keyboardType = .default
+        keyboard.sync()
+        XCTAssertFalse(button.isHidden)
+        keyboard.setActiveLanguage(.spanish)
+        XCTAssertTrue(button.isHidden, "Re-selecting the current language declines the suggestion")
+        host.documentIdentifier = UUID()
+        keyboard.sync()
+        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(button.accessibilityActivate())
+        XCTAssertEqual(host.appliedLanguage, "en-US")
+        XCTAssertEqual(keyboard.preferences.activeLanguage, .english)
+        XCTAssertTrue(button.isHidden)
+        host.documentLanguage = "es"
+        keyboard.sync()
+        XCTAssertTrue(button.isHidden)
+    }
+
+    @MainActor
+    func testReloadReportsBCP47WithoutRecordingAChangeForTheCurrentDocument() throws {
+        let host = Host()
+        var preferences = KeyboardPreferences()
+        preferences.activeLanguage = .english
+        preferences.enabledLanguages = [.english, .portuguese]
+        let keyboard = KeyboardView(frame: .zero, userDictionary: .shared, loadPreferences: { preferences })
+        keyboard.persistsPreferences = false
+        keyboard.host = host
+        keyboard.startEditing()
+        XCTAssertEqual(host.appliedLanguage, "en-US")
+        let button = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.languageSuggestion" })
+        XCTAssertTrue(button.isHidden)
+        preferences.activeLanguage = .portuguese
+        keyboard.reloadPreferences()
+        XCTAssertEqual(host.appliedLanguage, "pt-BR")
+        XCTAssertFalse(button.isHidden)
+        XCTAssertEqual(button.accessibilityLabel, "Switch to English")
+    }
+}

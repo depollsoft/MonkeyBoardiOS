@@ -376,6 +376,7 @@ extension UIColor {
 /// Lives in the keyboard itself so installed settings work without Full Access.
 final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
+    var onLanguageSelection: ((KeyboardLanguage) -> Void)?
     var onDone: (() -> Void)?
     var onOpenThemeBrowser: (() -> Void)?
     var onOverrideChange: (() -> Void)?
@@ -948,6 +949,7 @@ final class KeyboardSettings: UIView {
                     button.addAction(UIAction { [weak self] _ in
                         guard let self else { return }
                         self.preferences.activeLanguage = lang
+                        self.onLanguageSelection?(lang)
                         if !self.preferences.enabledLanguages.contains(lang) {
                             self.preferences.enabledLanguages.append(lang)
                         }
