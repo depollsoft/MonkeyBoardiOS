@@ -1,10 +1,7 @@
-The banana stand now takes orders in 20 languages.
+The banana stand sold 24 bunches a day for a week. Type 24*7= in a message and tap 168 to settle the books.
 
-Hold the settings gear to switch languages as you type. English is built in. Download any of the other 19 languages for free in MonkeyBoard under Set Up → Languages.
-
-• Add your addresses under Set Up → My Emails to see them ahead of matching contacts in email fields. With Learn phrases on, addresses you use often move up, too. In other apps, these suggestions need Allow Full Access.
-• Type “Ill be” and press Space. MonkeyBoard can now use the next word to spot a missing apostrophe, so you get “I’ll be” but keep “I feel ill.”
-• Tap out a word, then swipe the next one. The swipe can fix a typo in the first word, just like pressing Space. Tap Delete to remove the swiped word and keep the space.
-• Hold Delete to erase a few letters, then whole words.
-• Prefer bare keys? Turn off Key backgrounds under Layout.
-• Dictation handles short spoken corrections more reliably and stops adding stray semicolons at the end.
+• Your iOS Text Replacement shortcuts now work in the installed keyboard. When iOS shares a shortcut, tap its expansion in the suggestion bar. This works with Allow Full Access off.
+• Auto-Correction adjusts to where each thumb lands in all 20 languages. It starts fresh when you change fields or languages. If you tap a letter and then Space with different thumbs, you can lift off Space first and still get them in order.
+• The split keyboard on iPad has bigger keys. In apps that label their fields, MonkeyBoard opens on symbols for dates and leaves usernames alone.
+• Tap Review to stop dictation and check what MonkeyBoard heard. Tap an underlined word to choose another spelling when one is available. Raw dictation is free and needs Allow Full Access in other apps.
+• On iOS 18.4 or later, turn on Conversation suggestions under Typing for names and short English replies in participating apps. Tap a reply to edit it before you send it.
