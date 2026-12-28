@@ -107,6 +107,8 @@ It also fixes words spelled the way they sound. “Seperately” becomes “sepa
 
 When typing quickly, two slips in the same word can still be recoverable. For example, a swap and a repeated key in “I made a misatkee” can give you “I made a mistake” on Space. The bold suggestion shows what Space will insert. The keyboard also looks at where your fingers landed, so several near misses in a word, or a tap on the edge of the wrong key that spells another word, can be fixed. If you hit U right beside I in “I know thus”, Space gives you “I know this”.
 
+If you tap the last letter of a word and Space with different thumbs, the keyboard can keep them in the order they landed even if you lift off Space first. With Auto-Correction on, a tap just above Space can finish a word. After a space, a low tap on the first letter of the next word can still reach that letter. In English, the keyboard also checks for a stray letter beside Space, so “I need some vwater” can become “I need some water” if you clipped the bottom of V. Tap Delete immediately to undo it.
+
 ## Learn phrases
 
 **Learn phrases** is on by default. To change it, tap the gear on the keyboard and choose **Typing**. The practice keyboard and installed keyboard have separate switches and learn independently.

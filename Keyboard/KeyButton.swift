@@ -1222,6 +1222,12 @@ final class KeyButton: UIControl {
         }
     }
 
+    /// A second thumb may finish tapping before this one lifts.
+    func isAwaitingTap(_ touch: UITouch) -> Bool {
+        primaryTouch === touch && touchOrigin != nil && !cancelled && !swiping
+            && !dragging && !deferredSpaceDrag && preview == nil && punctuationPicker == nil
+    }
+
     func cancelAllTracking() {
         cancelAllSecondaryStrokes()
         cancelTracking(with: nil)

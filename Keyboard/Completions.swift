@@ -42,6 +42,15 @@ struct KeyboardKeyMap: Equatable, Sendable {
         return best
     }
 
+    /// The bottom fifth of a letter key, directly above either space bar.
+    func isNearSpace(_ point: CGPoint, on letter: Character) -> Bool {
+        guard !spaceFrames.isEmpty,
+              let distance = normalizedDistanceSquared(from: point, to: letter), distance <= 0.5 else { return false }
+        return spaceFrames.contains { bar in
+            (bar.minX...bar.maxX).contains(point.x) && (0...0.2 * rowHeight).contains(bar.minY - point.y)
+        }
+    }
+
     private static let qwertyCoordinates: [Character: (x: Double, y: Double)] = {
         let rows: [(String, Double)] = [
             ("1234567890", 0.0),
@@ -548,7 +557,21 @@ final class Completions {
             let styled = context.styled(replacement)
             return styled == word ? nil : styled
         }
-        if Self.contractionPrefixes[lower] != nil || Self.openingPronoun(lower, in: context.surrounding) != nil {
+        if Self.contractionPrefixes[lower] != nil {
+            // A low V in "that wev" can be a stray tap. Keep "we've" on
+            // the strip and leave an ordinary unfinished contraction alone.
+            if let activeTaps, let keyMap, let last = lower.last, let point = activeTaps.last,
+               keyMap.isNearSpace(point, on: last), context.atEnd, word == lower,
+               !context.surrounding.recentWords.contains(lower), !request.isValidWord {
+                let stem = String(lower.dropLast())
+                if let rank = SwipeLexicon.shared.commonWords[stem], rank < 200,
+                   contextModel.contextualFit(for: stem, in: context.surrounding) >= 5 {
+                    return stem
+                }
+            }
+            return nil
+        }
+        if Self.openingPronoun(lower, in: context.surrounding) != nil {
             return nil
         }
         if let capitalized = capitalizationFix(for: word, request: request) {
@@ -1953,6 +1976,18 @@ final class Completions {
                 candidate.swapAt(i, i + 1)
             }
 
+            // A tap beside Space can be far from its neighbor in the
+            // word ("vwater", "typev"). Rank it like a repeated key.
+            if (i == 0 || i == bytes.count - 1), let activeTaps, let keyMap,
+               keyMap.isNearSpace(activeTaps[i], on: typedChar),
+               ranks[word] == nil, !surrounding.recentWords.contains(word) {
+                let shorter = String(i == 0 ? word.dropFirst() : word.dropLast())
+                if let rank = ranks[shorter], rank < 4_000,
+                   shorter.count > 2 || (shorter.count == 2 && rank < 200 && useContext
+                       && contextModel.contextualFit(for: shorter, in: surrounding) >= 5) {
+                    record(shorter, spatialCost: 0.44)
+                }
+            }
             // Duplicate or adjacent fat-finger extra character deletion (e.g. "helllo" -> "hello", "tghis" -> "this").
             if bytes.count >= 4 {
                 let isDuplicate = (i > 0 && bytes[i] == bytes[i - 1])
@@ -2197,6 +2232,62 @@ final class Completions {
         let paths = neighbors(of: prefix, taps: taps, map: map, edits: 1...(count >= 3 ? 2 : 1))
         return Array(paths.filter { $0.cost < (count == 1 ? 0.24 : 0.7) }
             .sorted { ($0.cost, $0.word) < ($1.cost, $1.word) }.prefix(5))
+    }
+
+    // A last resort for the strip, never for Space. Look for a word
+    // under several neighboring keys, including a tap one position
+    // early or late. Short words need strong sentence evidence too.
+    private func nearbyAlternatives(for request: Request, taps: [CGPoint], map: KeyboardKeyMap,
+                                    add: (String, Double) -> Void) {
+        let typed = Array(request.lower)
+        let context = request.context
+        guard (5...16).contains(typed.count), taps.count == typed.count, context.atEnd,
+              !context.surrounding.recentWords.contains(request.lower),
+              let prediction = request.prediction else { return }
+        let lexicon = SwipeLexicon.shared
+        if request.isValidWord {
+            // A single slip can produce a real word ("do fetter").
+            // Offer strong sentence predictions even for a distant key.
+            for word in prediction.mostLikely(limit: 16) where word.count == typed.count {
+                if Self.isSingleTypo(request.lower, word),
+                   contextModel.contextualFit(for: word, in: context.surrounding) >= 4 {
+                    add(SwipeLexicon.displayWord(word), 2.5)
+                }
+            }
+            return
+        }
+        var costs = [Float](repeating: .infinity, count: typed.count * 26)
+        for (i, point) in taps.enumerated() {
+            guard let distance = map.normalizedDistanceSquared(from: point, to: typed[i]), distance <= 0.85 else { return }
+            for letter in 0..<26 {
+                let key = Character(UnicodeScalar(UInt8(97 + letter)))
+                guard (map.normalizedDistanceSquared(from: point, to: key) ?? .infinity) <= 2.1 else { continue }
+                costs[26 * i + letter] = key == typed[i] ? 0 : 1
+            }
+        }
+        // Search once even if two thumbs crossed in time. Verify that
+        // every tap can be used exactly once before offering a match.
+        var possible = costs
+        for i in costs.indices where !costs[i].isFinite {
+            if (i >= 26 && costs[i - 26].isFinite) || (i + 26 < costs.count && costs[i + 26].isFinite) {
+                possible[i] = 1
+            }
+        }
+        lexicon.forEachSpelling(nearTaps: possible, limit: 4) { word, rank, changes in
+            guard rank < 6_000, changes >= 2, word.utf8.count == typed.count,
+                  changes <= Double(typed.count) / 3 || (rank < 500
+                    && contextModel.contextualFit(for: word, in: context.surrounding) >= 5) else { return }
+            let letters = word.utf8.map { Int($0) - 97 }
+            func near(_ i: Int, _ j: Int) -> Bool { costs[26 * i + letters[j]].isFinite }
+            let distant = letters.indices.filter { !near($0, $0) }
+            if let i = distant.first, let last = distant.last {
+                // Only one adjacent pair may be out of order.
+                let swapRight = i + 1 < typed.count && last <= i + 1 && near(i, i + 1) && near(i + 1, i)
+                let swapLeft = i > 0 && distant.count == 1 && near(i, i - 1) && near(i - 1, i)
+                guard swapRight || swapLeft else { return }
+            }
+            add(SwipeLexicon.displayWord(word), changes + 1)
+        }
     }
 
     // Fallback for a misspelling with no single-edit or split candidate.
@@ -2725,6 +2816,12 @@ final class Completions {
                     if pool[key] == nil || pool[key]!.score > score {
                         pool[key] = (SwipeLexicon.displayWord(key), score)
                     }
+                }
+                // Keep stronger matches ahead of speculative ones. An empty
+                // cached search also confirms the trace passed validation.
+                if pending == nil, request.tapMatches?.isEmpty == true, let activeTaps, let keyMap,
+                   lexicon.commonWords[prefix] == nil, pool.isEmpty || request.isValidWord {
+                    nearbyAlternatives(for: request, taps: activeTaps, map: keyMap) { addCompletion($0, penalty: $1) }
                 }
             } else if words.count < 3 {
                 spellingAlternatives(for: context, hasExactMatches: !pool.isEmpty) { display, penalty in

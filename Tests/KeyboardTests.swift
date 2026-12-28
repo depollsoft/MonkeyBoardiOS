@@ -3913,6 +3913,151 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testLetterSpaceBoundaryFollowsTheWordOnBothLayouts() throws {
+        _ = SwipeLexicon.shared
+        _ = ContextLanguageModel.shared
+        for width: CGFloat in [390, 801] {
+            let host = MockKeyboardHost()
+            let keyboard = makeKeyboard(width: width, height: 271, host: host)
+            for letter in ["c", "b"] {
+                let key = button(.text(letter), in: keyboard)
+                let space = button(.space, in: keyboard, right: letter == "b")
+                func hit(_ rowsAboveSpace: CGFloat) -> Key? {
+                    let point = CGPoint(x: key.frame.midX, y: space.frame.minY - rowsAboveSpace * key.frame.height)
+                    return (keyboard.hitTest(point, with: nil) as? KeyButton)?.key
+                }
+                host.beforeCursor = "When I get going"
+                XCTAssertEqual(hit(0.14), .space, "above Space at \(letter) on \(width)")
+                XCTAssertEqual(hit(0.5), key.key)
+                host.beforeCursor = "extra "
+                XCTAssertEqual(hit(-0.07), key.key, "low first \(letter) on \(width)")
+                XCTAssertEqual(hit(-0.5), .space)
+                host.beforeCursor = letter == "c" ? "the musi" : "the clu"
+                XCTAssertEqual(hit(0.14), key.key)
+                host.allowsCorrection = false
+                host.beforeCursor = "When I get going"
+                XCTAssertEqual(hit(0.14), key.key)
+                host.beforeCursor = "extra "
+                XCTAssertEqual(hit(-0.07), .space)
+                host.allowsCorrection = true
+            }
+        }
+    }
+
+    @MainActor
+    func testFastLetterAndSpaceKeepLandingOrderWhenTheSecondThumbLiftsFirst() {
+        let host = MockKeyboardHost()
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        for (before, first, second, expected) in [
+            ("that w", Key.text("e"), Key.space, "that we "),
+            ("that we", .space, .text("c"), "that we c"),
+            ("we can d", .text("o"), .space, "we can do ")
+        ] {
+            host.beforeCursor = before
+            keyboard.startEditing()
+            let one = button(first, in: keyboard)
+            let two = button(second, in: keyboard)
+            let a = CGPoint(x: one.frame.midX, y: one.frame.midY)
+            let b = CGPoint(x: two.frame.midX, y: two.frame.midY)
+            let older = StubTouch(view: keyboard, point: a, owner: one)
+            let newer = StubTouch(view: keyboard, point: b, owner: two)
+            send(older, .began, to: one, at: a, time: 1)
+            send(newer, .began, to: two, at: b, time: 1.04, alongside: [older])
+            send(newer, .ended, to: two, at: b, time: 1.08, alongside: [older])
+            send(older, .ended, to: one, at: a, time: 1.09)
+            XCTAssertEqual(host.beforeCursor, expected)
+        }
+    }
+
+    @MainActor
+    func testOverlappingTapDoesNotWaitForALostLiftOrFollowTheCursor() async throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let space = button(.space, in: keyboard)
+        let e = button(.text("e"), in: keyboard)
+        let a = CGPoint(x: e.frame.midX, y: e.frame.midY)
+        let b = CGPoint(x: space.frame.midX, y: space.frame.midY)
+        func overlap(at time: TimeInterval) -> StubTouch {
+            host.beforeCursor = "that w"
+            keyboard.startEditing()
+            keyboard.layoutIfNeeded()
+            let older = StubTouch(view: keyboard, point: a, owner: e)
+            let newer = StubTouch(view: keyboard, point: b, owner: space)
+            send(older, .began, to: e, at: a, time: 1)
+            send(newer, .began, to: space, at: b, time: time, alongside: [older])
+            send(newer, .ended, to: space, at: b, time: time + 0.04, alongside: [older])
+            return older
+        }
+        let lost = overlap(at: 1.04)
+        XCTAssertEqual(host.beforeCursor, "that w")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(host.beforeCursor, "that w ")
+        e.touchesCancelled([lost], with: nil)
+        XCTAssertEqual(host.beforeCursor, "that w ")
+
+        let cancelled = overlap(at: 1.04)
+        e.touchesCancelled([cancelled], with: nil)
+        XCTAssertEqual(host.beforeCursor, "that w ")
+
+        let moved = overlap(at: 1.04)
+        host.beforeCursor = "different field"
+        keyboard.cursorDidMove()
+        e.touchesCancelled([moved], with: nil)
+        XCTAssertEqual(host.beforeCursor, "different field")
+
+        // A conversation can reuse the document ID and draft before
+        // UIKit reports the change to the keyboard.
+        host.documentIdentifier = UUID()
+        host.thread = "first"
+        let switched = overlap(at: 1.04)
+        host.thread = "second"
+        e.touchesCancelled([switched], with: nil)
+        XCTAssertEqual(host.beforeCursor, "that w")
+
+        let held = overlap(at: 1.3)
+        XCTAssertEqual(host.beforeCursor, "that w ")
+        e.touchesCancelled([held], with: nil)
+    }
+
+    @MainActor
+    func testSpaceEdgeCorrectionAndUndoThroughRealTaps() throws {
+        _ = SwipeLexicon.shared
+        _ = ContextLanguageModel.shared
+        let host = MockKeyboardHost()
+        for width: CGFloat in [390, 801] {
+            let keyboard = makeKeyboard(width: width, height: 271, host: host)
+            func tap(_ key: Key, offset: CGFloat = 0) throws {
+                let target = button(key, in: keyboard)
+                let point = CGPoint(x: target.frame.midX, y: target.frame.midY + offset * target.frame.height)
+                let owner = try XCTUnwrap(keyboard.hitTest(point, with: nil))
+                let touch = StubTouch(view: keyboard, point: point, owner: owner)
+                send(touch, .began, to: owner, at: point, time: 1)
+                send(touch, .ended, to: owner, at: point, time: 1.05)
+            }
+            host.beforeCursor = "I will "
+            keyboard.startEditing()
+            for letter in "type" { try tap(.text(String(letter))) }
+            try tap(.text("v"), offset: 0.32)
+            XCTAssertEqual(host.beforeCursor, "I will typev")
+            try tap(.space)
+            XCTAssertEqual(host.beforeCursor, "I will type ")
+            try tap(.backspace)
+            XCTAssertEqual(host.beforeCursor, "I will typev")
+            try tap(.space)
+            XCTAssertEqual(host.beforeCursor, "I will typev ")
+
+            host.beforeCursor = "extra"
+            keyboard.startEditing()
+            try tap(.space)
+            try tap(.text("c"), offset: 0.57)
+            for letter in "haracters" { try tap(.text(String(letter))) }
+            try tap(.space)
+            try tap(.space)
+            XCTAssertEqual(host.beforeCursor, "extra characters. ")
+        }
+    }
+
+    @MainActor
     func testTapTimeDisambiguationUsesTypingContext() {
         let host = MockKeyboardHost()
         let keyboard = makeKeyboard(width: 801, height: 271, host: host)
@@ -11255,6 +11400,56 @@ final class ContextualPredictionTests: XCTestCase {
         let withContPred = SwipeLexicon.shared.nextKeyPrediction(for: "to", in: SurroundingContext.extract(before: "I want ", after: ""))
         let contMass = withContPred.letterProbabilities.reduce(0, +) + withContPred.endOfWordProbability
         XCTAssertEqual(contMass, 1.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testSuggestionsForSeveralNearbySlips() throws {
+        let map = tapMap()
+        let engine = Completions()
+        for (before, target) in [
+            ("When I get fiicn", "going"), ("end up with extra xbaraxters", "characters"),
+            ("that we can do fetter", "better")
+        ] {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let points = try taps(context.prefix, toward: context.prefix, on: map)
+            let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: points, keyMap: map)
+            XCTAssertTrue(strip.words.dropFirst().contains(target), "\(before) → \(strip.words)")
+            XCTAssertNil(strip.autoCorrectIndex)
+        }
+    }
+
+    @MainActor
+    func testExtraKeyAtSpaceNeedsTouchEvidenceAndKeepsLiteralWords() throws {
+        let map = tapMap()
+        let keys = map.centers.flatMap { key, centers in centers.map { (key, $0) } }
+        let layout = KeyboardKeyMap(pitch: map.pitch, rowHeight: map.rowHeight, keys: keys,
+                                    spaceFrames: [CGRect(x: 85, y: 112.5, width: 190, height: 45)])
+        let engine = Completions()
+        for (before, target, leading) in [
+            ("I will typev", "type", false), ("I need some vwater", "water", true),
+            ("that wev", "we", false), ("we can vdo", "do", true),
+            ("I like bcoffee", "coffee", true), ("it is sov", "so", false)
+        ] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let center = try taps(ctx.prefix, toward: ctx.prefix, on: map)
+            var edge = center
+            edge[leading ? 0 : edge.count - 1].y += 0.32 * map.rowHeight
+            XCTAssertNil(engine.correction(for: ctx, tapPoints: center, keyMap: layout), before)
+            XCTAssertNil(engine.correction(for: ctx, tapPoints: edge, keyMap: map), before)
+            XCTAssertNil(engine.correction(for: ctx, tapPoints: Array(edge.dropLast()), keyMap: layout), before)
+            XCTAssertEqual(engine.correction(for: ctx, tapPoints: edge, keyMap: layout), target, before)
+            let strip = engine.suggestions(for: ctx, autoCorrect: true, tapPoints: edge, keyMap: layout)
+            XCTAssertEqual(strip.words.first, ctx.prefix)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, target)
+            XCTAssertNil(engine.suggestions(for: ctx, autoCorrect: false, tapPoints: edge, keyMap: layout).autoCorrectIndex)
+        }
+        for before in ["the web", "please bother", "I like brown", "a new env", "that wev and that wev"] {
+            let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            var edge = try taps(ctx.prefix, toward: ctx.prefix, on: map)
+            edge[0].y += 0.32 * map.rowHeight
+            edge[edge.count - 1].y += 0.32 * map.rowHeight
+            XCTAssertNil(engine.correction(for: ctx, tapPoints: edge, keyMap: layout), before)
+        }
     }
 
     @MainActor
