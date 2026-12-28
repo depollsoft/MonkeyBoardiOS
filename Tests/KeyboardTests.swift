@@ -3948,11 +3948,14 @@ final class TouchDisambiguationTests: XCTestCase {
     func testFastLetterAndSpaceKeepLandingOrderWhenTheSecondThumbLiftsFirst() {
         let host = MockKeyboardHost()
         let keyboard = makeKeyboard(width: 390, height: 271, host: host)
-        for (before, first, second, expected) in [
-            ("that w", Key.text("e"), Key.space, "that we "),
-            ("that we", .space, .text("c"), "that we c"),
-            ("we can d", .text("o"), .space, "we can do ")
+        for (before, first, second, expected, allowsCorrection) in [
+            ("that w", Key.text("e"), Key.space, "that we ", true),
+            ("that we", .space, .text("c"), "that we c", true),
+            ("we can d", .text("o"), .space, "we can do ", true),
+            ("that w", .text("e"), .space, "that we ", false),
+            ("that we", .space, .text("c"), "that we c", false)
         ] {
+            host.allowsCorrection = allowsCorrection
             host.beforeCursor = before
             keyboard.startEditing()
             let one = button(first, in: keyboard)
@@ -3966,6 +3969,42 @@ final class TouchDisambiguationTests: XCTestCase {
             send(newer, .ended, to: two, at: b, time: 1.08, alongside: [older])
             send(older, .ended, to: one, at: a, time: 1.09)
             XCTAssertEqual(host.beforeCursor, expected)
+        }
+    }
+
+    @MainActor
+    func testThirdTapCannotOvertakePendingSpace() {
+        let host = MockKeyboardHost()
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let e = button(.text("e"), in: keyboard)
+        let space = button(.space, in: keyboard)
+        let c = button(.text("c"), in: keyboard)
+        func tap(_ owner: KeyButton, _ phase: UITouch.Phase, _ touch: StubTouch, _ time: TimeInterval,
+                 _ others: Set<UITouch> = []) {
+            let point = CGPoint(x: owner.frame.midX, y: owner.frame.midY)
+            send(touch, phase, to: owner, at: point, time: time, alongside: others)
+        }
+        for thirdLiftsFirst in [false, true] {
+            host.beforeCursor = "that w"
+            keyboard.startEditing()
+            let first = StubTouch(view: keyboard, point: .zero, owner: e)
+            let second = StubTouch(view: keyboard, point: .zero, owner: space)
+            let third = StubTouch(view: keyboard, point: .zero, owner: c)
+            tap(e, .began, first, 1)
+            tap(space, .began, second, 1.03, [first])
+            tap(space, .ended, second, 1.06, [first])
+            tap(c, .began, third, 1.07, [first])
+            XCTAssertEqual(host.beforeCursor, "that w")
+            if thirdLiftsFirst {
+                tap(c, .ended, third, 1.08, [first])
+                XCTAssertEqual(host.beforeCursor, "that w")
+                tap(e, .ended, first, 1.09)
+            } else {
+                tap(e, .ended, first, 1.08, [third])
+                XCTAssertEqual(host.beforeCursor, "that we ")
+                tap(c, .ended, third, 1.09)
+            }
+            XCTAssertEqual(host.beforeCursor, "that we c")
         }
     }
 
