@@ -182,7 +182,7 @@ Compare timings on the same idle Mac and OS version. Median and p95 cover synchr
 
 ### Calibrating tap positions
 
-The keyboard keeps a horizontal and vertical average on each half of the English layout. The nearest copy of G or V supplies the reference center on a split keyboard. Space updates the averages only after the host accepts an eligible, completely tapped word. It uses the spelling inserted by the keyboard, skips edits that change the length or introduce nonletters, and ignores observations more than 0.75 key pitches from the inferred center. Delete immediately after correction restores the previous estimates. Neither tap coordinates nor time intervals go to disk.
+The keyboard keeps a horizontal and vertical average on each half of the active letter layout. When a letter appears twice on a split keyboard, the nearest copy supplies the reference center. Space updates the averages only after the host accepts an eligible, completely tapped word. It uses the spelling inserted by the keyboard, skips edits that change the length or introduce nonletters, and ignores observations more than 0.75 key pitches from the inferred center. Delete immediately after correction restores the previous estimates. Neither tap coordinates nor time intervals go to disk.
 
 For each side, 16 centered observations shrink the initial estimate toward zero. After 150 accepted taps on that side, each new sample replaces 1/150 of its accumulated weight. The adjustment is limited to 0.28 of the key spacing on each axis. Changing the field, conversation, language or letter geometry resets calibration. The keyboard can use it after 16 usable taps across both sides. It only takes effect when the existing correction would leave the spelling alone. A valid word needs a close boundary tap and a clear lead over the literal spelling. The suggestion bar can offer a less certain match for an explicit tap.
 
@@ -200,7 +200,7 @@ Scripts/benchmark-predictions.sh --cold
 
 The normal correction benchmark includes Space after a suggestion has been scored. The keyboard can reuse the latest decision while the cursor context, layout, dictionary generation, calibration and taps match. `--cold` clears this one decision before each timed correction. It leaves the system dictionary and the language models warm. Neither timing includes drawing the keyboard or communicating with the host.
 
-#### Results against `70e63bf`
+#### English results against `70e63bf`
 
 On the 50 development messages with simulated taps, Space corrected **74/117** two-slip errors, up from **36/117**, with eight wrong replacements in each run. Space now accepts more of the existing two-edit candidates when there is no competing single edit or split. This fallback requires at least six letters in both the typed token and the candidate. More expensive edits need a five-point score lead. A pair of substitutions still needs physical evidence at key boundaries. The 307 single slips, 424 unmodified words and 65 two-letter boundary slips had unchanged correction counts.
 
@@ -241,6 +241,54 @@ We also ran both Topical-Chat evaluation splits with `--contacts --varied --taps
 | Potential taps saved out of 113,477 | 56,052 | 56,034 |
 
 The name fixture still showed the correct spelling for all 26 complete names. On the larger conversation sample, one fewer mistyped name appeared in the strip (38 of 73).
+
+After integrating the overlapping-tap changes from #116, we replayed the same English recordings against `6e55cd6`. The baseline now showed 1,286 correct suggestions. Recovery and wrong replacement counts were unchanged from the earlier comparison. The integrated branch still recovered 1,264 mistakes and showed 1,324 correct suggestions. The median correction p95 over three paired Mac runs was 2.269 ms with `--cold` and 0.183 ms with a matching preview.
+
+### Adaptive tap correction in all language packs
+
+All 20 languages use the same in-memory calibration, timing categories, preview validation and undo behavior. The non-English decoder maps each spelling through the active keyboard alphabet, including Turkish case, Cyrillic, Greek and right-to-left scripts. An accented letter normally uses its base key. A dedicated key such as Spanish ñ remains distinct from n. Spellings that cannot be aligned one letter per tap, including multi-key ligatures, are skipped for calibration. Even languages with identical letter layouts start fresh on a switch.
+
+The usual language-specific correction, including diacritics and German capitalization, gets the first choice. If it leaves the word alone, the adjusted positions can support a different key at a boundary. Replacing a valid word this way requires positive evidence from the phrase model. Another common spelling that uses the same keys blocks the replacement, so tap position alone cannot choose between tones. Recovering two structural edits uses the same vocabulary scan as the existing substitution search. To avoid changing an inflection, the edits must have at least one unchanged key between them, or two for higher-cost edits. The winner must beat the runner-up by more than five points. The repair requires a matching, complete tap trace at the end of the text. Saved words, unfinished prefixes and competing single edits are excluded from this fallback.
+
+#### Reproducing the multilingual tap comparison
+
+Use the Tatoeba split directory described below. The existing benchmark without `--tap-sessions` still evaluates single slips, accents, completion, prediction and swipes. The session mode uses deterministic simulated taps. It resets after each 12 sentences and alternates the horizontal offset on each side between inward and outward by 0.18 key widths. It samples intervals from 60 to 360 ms, with more horizontal noise below 120 ms. The scorer assigns the nearest key and retains accents on a hit. Only the result of pressing Space on this stream updates calibration. Separate probes introduce an edit in each half of a common word of at least six letters and never update calibration.
+
+```bash
+Scripts/benchmark-multilingual.sh --revision 70e63bf all "$SPLITS" --split test --max-sentences 350 --tap-sessions
+Scripts/benchmark-multilingual.sh all "$SPLITS" --split test --max-sentences 350 --tap-sessions
+Scripts/benchmark-multilingual.sh all "$SPLITS" --split test --max-sentences 350 --tap-sessions --no-timing
+```
+
+We started on development sentences, then examined the first 350 test sentences per language and a separate window of 200 (lines 351 through 550). We used examples from both windows to tighten the rules for ambiguous tones, inflections and valid words. These comparisons measure regressions. The table uses the first window. Counts include uncommon words in the tap stream. A clean change means the spelling changed on a token that already matched the source. It can include intended restoration of accents and existing source errors. These are simulations using each language's vocabulary and layout. Only the English replay above uses recorded timing.
+
+| Language | Near-key fixes before → after / cases | Two-slip fixes before → after / cases |
+| --- | ---: | ---: |
+| Spanish | 459 → 460 / 499 | 282 → 427 / 561 |
+| French | 469 → 471 / 519 | 271 → 376 / 491 |
+| German | 471 → 477 / 538 | 216 → 339 / 473 |
+| Portuguese | 444 → 446 / 475 | 214 → 344 / 453 |
+| Italian | 414 → 419 / 451 | 233 → 394 / 493 |
+| Russian | 463 → 464 / 526 | 207 → 345 / 481 |
+| Arabic | 285 → 288 / 399 | 10 → 74 / 173 |
+| Turkish | 396 → 397 / 456 | 175 → 253 / 437 |
+| Indonesian | 434 → 440 / 479 | 56 → 491 / 648 |
+| Vietnamese | 380 → 380 / 494 | 10 → 14 / 27 |
+| Dutch | 464 → 472 / 502 | 193 → 311 / 413 |
+| Polish | 370 → 373 / 438 | 43 → 307 / 479 |
+| Persian | 416 → 419 / 494 | 10 → 81 / 146 |
+| Ukrainian | 360 → 360 / 419 | 31 → 231 / 313 |
+| Swedish | 356 → 361 / 403 | 132 → 211 / 284 |
+| Hebrew | 294 → 296 / 367 | 8 → 43 / 89 |
+| Greek | 354 → 354 / 384 | 38 → 254 / 405 |
+| Czech | 317 → 320 / 379 | 6 → 161 / 302 |
+| Romanian | 386 → 388 / 433 | 40 → 221 / 424 |
+
+Across 19 language packs and 350 sentences each, every language recovered more two-slip cases. The total rose from 2,175 to 4,877 of 7,092 (30.67% → 68.77%). Near-key fixes rose from 7,532 to 7,585 of 8,655. Wrong replacements stayed at 439 for two slips and 452 for near misses. The same count of clean words changed in both builds (378 of 31,236). Disabling timing gave 7,584 near-key fixes, compared with 7,585 with timing enabled. The English replay gained one fix from timing. The evidence for timing alone is weak.
+
+The next 200 sentences per language had 2,701 two-slip recoveries out of 3,918, up from 1,261. Near-key recovery rose from 4,225 to 4,246 out of 4,853. Wrong replacements stayed at 252 and 263 respectively. Both engines changed 209 of 17,376 clean words. To reproduce that window, copy lines 351 through 550 of each test file to a new split directory with the same structure, then use the same commands with that directory and a limit of 200.
+
+The original benchmark on the first 100 test sentences per language showed no changes to reported single-slip, accent, clean-word, completion, prediction or swipe accuracy. It recovered 3,570 of 3,810 single slips and restored accents or case in 2,228 of 2,466 probes.
 
 ### Contact size experiment
 
