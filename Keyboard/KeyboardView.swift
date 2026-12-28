@@ -122,7 +122,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     weak var host: KeyboardHost? {
         didSet {
             if oldValue !== host {
-                cancelEditingTouches()
+                invalidateTypingContext()
                 resetCalibration()
             }
             lastSyncedDocumentID = host?.documentIdentifier

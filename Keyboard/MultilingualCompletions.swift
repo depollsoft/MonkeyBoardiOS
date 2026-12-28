@@ -51,9 +51,9 @@ extension Completions {
         return (lexicon, model)
     }
 
-    private func computeMultilingualPrediction(for context: WordContext,
-                                               lexicon: SwipeLexicon,
-                                               model: ContextLanguageModel) -> EnglishPredictor.Prediction? {
+    nonisolated static func computeMultilingualPrediction(
+        for context: WordContext, lexicon: SwipeLexicon, model: ContextLanguageModel
+    ) -> EnglishPredictor.Prediction? {
         let surrounding = context.surrounding
         guard model.isLoaded, surrounding.next1 == nil, !surrounding.beforeClauseBreak,
               let predictor = lexicon.predictor else { return nil }
@@ -270,6 +270,16 @@ extension Completions {
                   let to = map.normalizedDistanceSquared(from: taps[i], to: alphabet.keys[Int(target[i])]),
                   to - from < (valid ? 0.32 : 0.55) else { return nil }
         }
+        // A landing cannot distinguish tones on the same key (cho vs
+        // chó). Leave those choices to the strip and restoration rules.
+        let folded = alphabet.fold(best.word)
+        let alternatives = (lexicon.foldedSpellings[folded] ?? []) + [folded]
+        for spelling in alternatives {
+            let other = language.lowercased(spelling)
+            guard other != best.word, lexicon.commonWords[other] != nil,
+                  alphabet.keyIndices(for: other) == target else { continue }
+            return nil
+        }
         if valid {
             let literal = Self.wordLanguageScore(lower, lexicon: lexicon, model: model,
                                                  surrounding: context.surrounding, prediction: prediction)
@@ -283,21 +293,22 @@ extension Completions {
     // Compare structural repairs on physical keys, independent of UTF-8 width.
     // Require a complete trace, no unfinished prefix and no single-edit rival.
     private func structuralRepair(
-        _ lower: String, context: WordContext, lexicon: SwipeLexicon, model: ContextLanguageModel,
+        _ lower: String, candidates: [String], context: WordContext, lexicon: SwipeLexicon, model: ContextLanguageModel,
         prediction: EnglishPredictor.Prediction?, taps: [CGPoint]?, map: KeyboardKeyMap?
     ) -> String? {
         let alphabet = lexicon.alphabet
         guard let taps, let map, context.atEnd, (5...18).contains(taps.count),
               let keys = TapCalibration.keys(for: lower, language: context.language),
-              keys.count == taps.count, zip(lower, keys).allSatisfy({ $0 == alphabet.keys[Int($1)] }),
-              zip(lower, taps).allSatisfy({ (map.normalizedDistanceSquared(from: $1, to: $0) ?? .infinity) <= 0.85 }),
+              keys.count == taps.count, zip(keys, taps).allSatisfy({ code, point in
+                  (map.normalizedDistanceSquared(from: point, to: alphabet.keys[Int(code)]) ?? .infinity) <= 0.85
+              }),
               lexicon.completions(forPrefix: lower, limit: 1).isEmpty else { return nil }
         var matches = [(word: String, score: Double, cost: Double)]()
-        lexicon.forEachSimilarSpelling(to: lower) { word in
+        for word in candidates {
             guard let target = TapCalibration.keys(for: word, language: context.language),
                   let cost = Self.twoSlipCost(keys, target: target, distance: {
                       alphabet.keyDistance(Int($0), Int($1))
-                  }) else { return }
+                  }) else { continue }
             let score = Self.wordLanguageScore(word, lexicon: lexicon, model: model,
                                                 surrounding: context.surrounding, prediction: prediction)
             matches.append((word, score - 1.8 * cost, cost))
@@ -305,7 +316,18 @@ extension Completions {
         matches.sort { $0.score > $1.score }
         guard let best = matches.first, best.cost <= 1.45, best.score >= -12.5,
               best.score - (matches.dropFirst().first?.score ?? -.infinity) > 5 else { return nil }
+        // Preserve explicitly typed variants, including Vietnamese tones.
+        let variants = lower.filter { !alphabet.keys.contains($0) }
+        guard variants.isEmpty || variants == best.word.filter({ !alphabet.keys.contains($0) }) else { return nil }
         let target = alphabet.keyIndices(for: best.word)
+        // Don't invent an accented ending with no corresponding tap.
+        if target.count > keys.count, let last = best.word.last, last != lower.last,
+           !alphabet.keys.contains(last) { return nil }
+        // Prefixes and endings often carry meaning. Without sentence
+        // context, don't discard them to make a rare word fit.
+        if best.cost > 1.05, !context.surrounding.hasNeighborWords,
+           keys.first != target.first || keys.last != target.last,
+           (lexicon.commonWords[best.word] ?? .max) >= 2_500 { return nil }
         // Two edits clustered in one ending can be a legitimate inflection.
         // Recheck only the winner, keeping close rivals in the margin above.
         guard let separated = Self.twoSlipCost(keys, target: target, minimumGap: best.cost > 1.05 ? 2 : 1,
@@ -625,7 +647,7 @@ extension Completions {
 
         let (lexicon, model) = activeModels(for: language)
         let tuning = MultilingualTuning.forLanguage(language)
-        let prediction = precomputedPrediction ?? computeMultilingualPrediction(for: context, lexicon: lexicon, model: model)
+        let prediction = precomputedPrediction ?? Self.computeMultilingualPrediction(for: context, lexicon: lexicon, model: model)
         let activeTaps = tapPoints?.count == raw.count ? tapPoints : nil
 
         let deliberate = language.hasCase && raw != lower && !context.surrounding.atSentenceStart
@@ -761,11 +783,14 @@ extension Completions {
             return styled == raw ? nil : styled
         }
 
-        // 7. Two-slip recovery on longer misspellings (>= 5 chars).
+        // 7. Reuse the vocabulary scan for both kinds of two-slip repair.
+        let tryStructural = !deliberate && edits.isEmpty && context.atEnd && activeTaps != nil && keyMap != nil
+        var candidates = [String]()
         if (5...18).contains(lower.count) {
             var bestTwo: (display: String, score: Double)?
             var secondTwo = -Double.infinity
             lexicon.forEachSimilarSpelling(to: lower) { candidate in
+                if tryStructural { candidates.append(candidate) }
                 guard let cost = Self.twoEditCost(lower, candidate, alphabet: lexicon.alphabet),
                       cost <= tuning.maxTwoSlipCost else { return }
                 let score = Self.wordLanguageScore(
@@ -790,8 +815,8 @@ extension Completions {
                                                        prediction: prediction, taps: activeTaps, map: keyMap, valid: false) {
             return adjusted
         }
-        guard edits.isEmpty else { return nil }
-        return structuralRepair(lower, context: context, lexicon: lexicon, model: model,
+        guard !candidates.isEmpty else { return nil }
+        return structuralRepair(lower, candidates: candidates, context: context, lexicon: lexicon, model: model,
                                 prediction: prediction, taps: activeTaps, map: keyMap)
     }
 
@@ -806,7 +831,7 @@ extension Completions {
         let language = context.language
         let (lexicon, model) = activeModels(for: language)
         let tuning = MultilingualTuning.forLanguage(language)
-        let prediction = precomputedPrediction ?? computeMultilingualPrediction(for: context, lexicon: lexicon, model: model)
+        let prediction = precomputedPrediction ?? Self.computeMultilingualPrediction(for: context, lexicon: lexicon, model: model)
         let raw = context.prefix
 
         let learned = (phraseLearning?.suggestions(for: context) ?? []).map { phrase in

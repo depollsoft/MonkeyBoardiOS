@@ -2774,10 +2774,13 @@ final class Completions {
         let lang = context.language
         let task = Task.detached(priority: .userInitiated) { () -> EnglishPredictor.Prediction? in
             guard !Task.isCancelled else { return nil }
-            _ = SwipeLexicon.shared(for: lang)
+            let lexicon = SwipeLexicon.shared(for: lang)
             guard !Task.isCancelled else { return nil }
             let model = injected ?? ContextLanguageModel.shared(for: lang)
             guard !Task.isCancelled else { return nil }
+            if lang != .english {
+                return Self.computeMultilingualPrediction(for: context, lexicon: lexicon, model: model)
+            }
             return Self.prediction(for: context, model: model)
         }
         let prediction = await withTaskCancellationHandler {

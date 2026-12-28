@@ -1410,6 +1410,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.invalidateFrames()
         kb.tapKey("ñ")
         kb.assertEditor("Ñ")
+        kb.tapKey("delete")
+        kb.typeWord("para ser perrfetca")
+        XCTAssertTrue(waitFor(app.buttons["Insert perfecta"]))
+        kb.tapKey("space")
+        kb.assertEditor("Para ser perfecta ")
+        kb.tapKey("delete")
+        kb.assertEditor("Para ser perrfetca")
 
         // Switch back to English via Settings -> Typing -> Languages.
         app.buttons["Keyboard settings"].tap()

@@ -231,12 +231,15 @@ struct MultilingualBenchmark {
                 }
                 let typed = String(letters)
                 guard letters.count == expected.count,
-                      var context = WordContext(before: before + typed, after: "", selected: false,
+                      let snapshot = WordContext(before: before + typed, after: "", selected: false,
                                                 shift: .off, language: language) else { continue }
                 #if HAS_MULTILINGUAL_CALIBRATION
+                var context = snapshot
                 if timing {
                     context.tapPaces = [.neutral] + intervals.dropFirst().map { TapPace(interval: $0) }
                 }
+                #else
+                let context = snapshot
                 #endif
                 let fix = engine.correction(for: context, tapPoints: points, keyMap: map).map(language.lowercased)
                 if typed == expected { clean.score(fix, expected: expected) }
@@ -331,7 +334,7 @@ struct MultilingualBenchmark {
         let sentences = content.split(separator: "\n").map(String.init).prefix(maxSentences)
 
         SwipeLexicon.setActiveLanguage(language)
-        let lexicon = SwipeLexicon.shared(for: language)
+        _ = SwipeLexicon.shared(for: language)
         let contextModel = ContextLanguageModel.shared(for: language)
         if dropModels {
             SwipeLexicon.dropPredictor()
@@ -511,6 +514,5 @@ struct MultilingualBenchmark {
         print("  Completions (1/2/3 ch)  : \(pct(comp1Hit, comp1Total)) / \(pct(comp2Hit, comp2Total)) / \(pct(comp3Hit, comp3Total))")
         print("  Swipe continuous (1/3)  : \(pct(swipeCont1, swipeContTotal)) / \(pct(swipeCont3, swipeContTotal)) (\(swipeContTotal) strokes, med \(swipeMed) µs)")
         print("  Swipe split Duo  (1/3)  : \(pct(swipeSplit1, swipeSplitTotal)) / \(pct(swipeSplit3, swipeSplitTotal)) (\(swipeSplitTotal) strokes, corr med \(corrMed) µs)")
-        _ = lexicon
     }
 }

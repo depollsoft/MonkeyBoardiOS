@@ -237,16 +237,60 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
     }
 
     @MainActor
-    func testTwoNearbyEditsDoNotRewriteInflections() throws {
+    func testDutchBoundaryUsesCurrentLayoutAndPaceOnlyAfterCalibration() throws {
+        let language = KeyboardLanguage.dutch
+        SwipeLexicon.setActiveLanguage(language)
+        let engine = Completions()
+        let layout = map(for: language)
+        var context = try XCTUnwrap(WordContext(before: "et", after: "", selected: false,
+                                                shift: .off, language: language))
+        context.tapPaces = [.neutral, .slow]
+        let e = try XCTUnwrap(layout.centers["e"]?.first)
+        let r = try XCTUnwrap(layout.centers["r"]?.first)
+        let t = try XCTUnwrap(layout.centers["t"]?.first)
+        let near = [e, CGPoint(x: t.x - layout.pitch * 0.39, y: t.y)]
+        XCTAssertNil(engine.correction(for: context, tapPoints: near, keyMap: layout))
+        let bias = [e, r].map { CGPoint(x: $0.x + layout.pitch * 0.25, y: $0.y) }
+        for _ in 0..<30 { engine.calibration.observe("er", taps: bias, map: layout, language: language) }
+        let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: near, keyMap: layout)
+        XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, "er")
+        XCTAssertEqual(engine.correction(for: context, tapPoints: near, keyMap: layout), "er")
+        XCTAssertNil(engine.correction(for: context, tapPoints: [e, t], keyMap: layout))
+        engine.calibration = TapCalibration()
+        XCTAssertNil(engine.correction(for: context, tapPoints: near, keyMap: layout))
+    }
+
+    @MainActor
+    func testCalibratedTapCannotChooseBetweenVietnameseTones() throws {
+        let language = KeyboardLanguage.vietnamese
+        SwipeLexicon.setActiveLanguage(language)
+        let engine = Completions()
+        let layout = map(for: language)
+        let train = try "oi".map { try XCTUnwrap(layout.centers[$0]?.first) }
+        let bias = train.map { CGPoint(x: $0.x - layout.pitch * 0.25, y: $0.y) }
+        for _ in 0..<30 { engine.calibration.observe("oi", taps: bias, map: layout, language: language) }
+        let context = try XCTUnwrap(WordContext(before: "chi", after: "", selected: false,
+                                                shift: .off, language: language))
+        var points = try "chi".map { try XCTUnwrap(layout.centers[$0]?.first) }
+        points[2].x += layout.pitch * 0.42
+        XCTAssertNil(engine.correction(for: context, tapPoints: points, keyMap: layout))
+    }
+
+    @MainActor
+    func testTwoSlipFallbackDoesNotGuessInflections() throws {
         for (language, before, typed, unwanted) in [
             (KeyboardLanguage.polish, "losowi nie ", "umkniesz", "umiesz"),
-            (.ukrainian, "Америки було ", "випадковим", "випадково")
+            (.ukrainian, "Америки було ", "випадковим", "випадково"),
+            (.polish, "Nie ", "obiexuj", "obiecuję"),
+            (.polish, "", "pobydził", "obudził")
         ] {
             SwipeLexicon.setActiveLanguage(language)
             let layout = map(for: language)
             let context = try XCTUnwrap(WordContext(before: before + typed, after: "", selected: false,
                                                     shift: .off, language: language))
-            let points = try typed.map { try XCTUnwrap(layout.centers[$0]?.first) }
+            let points = try language.alphabet.keyIndices(for: typed).map {
+                try XCTUnwrap(layout.centers[language.alphabet.keys[Int($0)]]?.first)
+            }
             XCTAssertNotEqual(Completions().correction(for: context, tapPoints: points, keyMap: layout), unwanted)
         }
     }
