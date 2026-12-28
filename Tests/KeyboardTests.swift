@@ -14112,6 +14112,42 @@ final class KeyboardToolsTests: XCTestCase {
     }
 
     @MainActor
+    func testImageClipboardAllowsOneLateHostRemeasureAfterTyping() async throws {
+        guard #available(iOS 27, *) else { throw XCTSkip("iOS 27 paste suggestions") }
+        let controller = KeyboardViewController()
+        controller.remeasureDelays = [10, 10, 10, 10]
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 801, height: 255)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        let target = controller.preferredContentSize.height
+
+        let startup = try XCTUnwrap(controller.remeasureTask)
+        controller.retryPasteLayout(hasImageOnlyClipboard: true, hasText: true)
+        XCTAssertEqual(controller.remeasureTask, startup)
+        await startup.value
+
+        controller.retryPasteLayout(hasImageOnlyClipboard: false, hasText: true)
+        controller.retryPasteLayout(hasImageOnlyClipboard: true, hasText: false)
+        XCTAssertEqual(controller.remeasureTask, startup)
+
+        controller.retryPasteLayout(hasImageOnlyClipboard: true, hasText: true)
+        let retry = try XCTUnwrap(controller.remeasureTask)
+        XCTAssertNotEqual(retry, startup)
+        controller.retryPasteLayout(hasImageOnlyClipboard: true, hasText: true)
+        XCTAssertEqual(controller.remeasureTask, retry)
+        await retry.value
+        XCTAssertEqual(controller.preferredContentSize.height, target)
+        controller.retryPasteLayout(hasImageOnlyClipboard: true, hasText: true)
+        XCTAssertEqual(controller.remeasureTask, retry)
+
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
+        controller.retryPasteLayout(hasImageOnlyClipboard: true, hasText: true)
+        XCTAssertNil(controller.remeasureTask)
+    }
+
+    @MainActor
     func testKeyboardViewControllerStartupAndTextDidChangeHandleNilDocumentIdentifier() {
         let controller = KeyboardViewController()
         controller.loadViewIfNeeded()

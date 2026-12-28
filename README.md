@@ -177,6 +177,8 @@ The clock shows the last 30 emoji you chose on this device. Tap the trash can in
 
 When iOS detects a matching kind of text on the clipboard, such as a web address in a URL field or a flight number in a flight field, **Paste** gets an outline. VoiceOver describes the match when you focus the button. The hint only checks the kind of data. Tap **Paste** to insert the copied text as usual. This works independently of clipboard history.
 
+On iOS 27, a freshly copied image can leave a blank strip above the toolbar. Once the field contains text, tap in the field to move the cursor. With Full Access, MonkeyBoard can ask the app to refresh the layout when it sees an image-only clipboard. If the strip stays, tap **Hide keyboard** at the right of the toolbar and tap back into the field. You can leave the image on the clipboard.
+
 ### Clipboard history
 
 Hold **Paste** and turn on **Clipboard history** to keep up to 20 recent text clips. The installed keyboard needs **Allow Full Access** for this. The practice keyboard has its own switch and history. Both start off.

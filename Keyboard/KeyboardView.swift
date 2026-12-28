@@ -276,7 +276,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var clipboardActive = false
     private var coveredChangeCount: Int?
     private var lastPasteChangeCount: Int?
-    private var hasImageOnlyClipboard = false
+    private(set) var hasImageOnlyClipboard = false
     private var pasteMonitorTask: Task<Void, Never>?
     private var clipboardPanelAllowed = false
     private var toolDocumentID: UUID?
