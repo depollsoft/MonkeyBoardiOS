@@ -8,9 +8,13 @@ MonkeyBoard keeps the numbers above the letters and a symbol in the corner of ev
 
 Hold the settings gear to switch languages without leaving your conversation. Type or swipe in 20 languages, including Spanish, French, Arabic and Hebrew. English comes with the app. Download other languages for free from Apple under Set Up → Languages in MonkeyBoard, even with Allow Full Access off.
 
+A week’s worth of bananas.
+
+“We need 24 bunches a day.” Type 24*7= in a message and tap 168 to insert the weekly order. On the English keyboard, hold Z for * and R for =.
+
 Nice misatkee.
 
-You ordered 600 bananas instead of 6. We can’t help with that. But when you type “I made a misatkee,” the bold suggestion shows what Space will fix. Tap Delete right away to get your spelling back.
+You ordered 600 bananas instead of 6. We can’t help with that. But when you type “I made a misatkee,” the bold suggestion shows what Space will fix. Auto-Correction adapts to where your thumbs land as you type. Tap Delete right away to get your spelling back.
 
 One coffee. One swipe.
 
@@ -32,9 +36,9 @@ The banana bread came from the store. Your secret’s safe with us. Suggestions,
 
 Give it a spin
 
-Open MonkeyBoard and try every tool for free in the practice editor. Tap Set Up to add the keyboard to other apps. Ordinary typing works with Allow Full Access off.
+Try all the Pro tools for free in the practice editor. Tap Set Up to add MonkeyBoard to other apps. The installed keyboard can expand Text Replacement shortcuts that iOS shares with it. Ordinary typing and shortcuts work with Allow Full Access off.
 
-Typing, swipe, autocorrection, the dictionary, emoji, split and one-handed layouts, and raw dictation are free in other apps.
+Typing, swipe, autocorrection, the dictionary, emoji, split and one-handed layouts, and raw dictation are free in other apps. Tap Review to check a transcript and choose alternate spellings when available.
 
 MonkeyBoard Pro
 
