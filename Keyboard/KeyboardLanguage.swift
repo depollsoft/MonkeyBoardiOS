@@ -3,6 +3,41 @@ import Foundation
 import UIKit
 #endif
 
+/// A compose field may be reused for different conversations, and a thread may
+/// reopen in a new field. Use the thread instead of the document when available.
+struct KeyboardLanguageHistory {
+    enum Scope: Equatable {
+        case document(UUID)
+        case thread(Int)
+
+        static func resolve(document: UUID?, thread: String?, isJunk: Bool) -> Self? {
+            guard !isJunk else { return nil }
+            if let thread, !thread.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // Process-local only. Never keep host identifiers or message contents.
+                return .thread(thread.hashValue)
+            }
+            return document.map(Self.document)
+        }
+    }
+
+    private var choices: [(scope: Scope, language: KeyboardLanguage)] = []
+
+    mutating func remember(_ language: KeyboardLanguage, for scope: Scope) {
+        choices.removeAll { $0.scope == scope }
+        choices.append((scope, language))
+        if choices.count > 32 { choices.removeFirst() }
+    }
+
+    func candidate(for scope: Scope, documentLanguage: String?, active: KeyboardLanguage,
+                   enabled: [KeyboardLanguage]) -> KeyboardLanguage? {
+        // An explicit choice of the current language also declines a conflicting host hint.
+        let preferred = choices.first { $0.scope == scope }?.language
+            ?? documentLanguage.flatMap(KeyboardLanguage.matching(languageIdentifier:))
+        guard let preferred, preferred != active, enabled.contains(preferred) else { return nil }
+        return preferred
+    }
+}
+
 /// Supported keyboard languages across Latin, Cyrillic, Arabic/Persian, Hebrew, and Greek scripts.
 /// English remains the default and retains its exact legacy resource names and behavior.
 enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
@@ -161,7 +196,10 @@ enum KeyboardLanguage: String, CaseIterable, Codable, Hashable, Identifiable, Se
         }
     }
 
-    var speechLocaleIdentifier: String {
+    var speechLocaleIdentifier: String { languageTag }
+
+    /// BCP 47 identifier used by UIKit and speech recognition.
+    var languageTag: String {
         switch self {
         case .english: "en-US"
         case .spanish: "es-ES"

@@ -784,7 +784,7 @@ extension Completions {
         } else if let pending, pending != raw {
             append(pending)
         }
-        if let canonical = userDictionary.canonicalWord(for: raw, language: language), canonical != raw {
+        if let canonical = userDictionary.suggestedSpelling(for: raw, language: language), canonical != raw {
             append(canonical)
         }
         for match in userDictionary.completions(forPrefix: lower, language: language, limit: 2) {

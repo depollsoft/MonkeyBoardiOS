@@ -180,6 +180,22 @@ A correction counts as recovered only if pressing Space would produce the intend
 
 Compare timings on the same idle Mac and OS version. Median and p95 cover synchronous suggestion and correction calls after dropping the first call, excluding cursor extraction, the display delay and UIKit rendering. System dictionary results and timing can vary by OS. The keyboard tests separately exercise field restrictions, letter case, delayed corrections, accepting a suggestion while typing and undo.
 
+### Contact size experiment
+
+To try this on an iPhone, add `TAP_CONTACT_SIZE` to **Active Compilation Conditions** for Debug in Xcode and rebuild the practice app or keyboard extension. Leave it unset for the baseline. The experiment is off by default.
+
+On English letter keys, the experiment uses the first direct touch sample at the same point as the tap. It immediately reduces `majorRadius` and `majorRadiusTolerance` to one of three categories. A radius plus tolerance at most 25% of the column pitch counts as small. A radius minus tolerance at least 40% counts as broad. Other readings, invalid measurements and pointer input use the usual model. The category travels with the current word's tap trace. The keyboard saves no measurements or categories and builds no finger or user profile.
+
+In the English same-length word search, a small contact multiplies squared distance by 1.2 and a broad contact by 0.8 before the usual tap cost calculation. This tests whether the point predicts the intended letter more precisely for small contacts. The check that each tap belongs to the typed key still uses the original distance. Hit testing, swipe decoding and edit costs are unchanged.
+
+The phone replay above has no UIKit contact sizes. To isolate the effect, we moved the tap on U in “I know thus” from its center toward I in steps of 2.5% of the pitch, stopping at the boundary. All other letters stayed centered. On Mac Catalyst with Xcode 27.3, Space changed “thus” to “this” at 10 of 21 positions for small contacts, 11 without size information and 14 for broad contacts. All three kept a centered U. Run the synthetic comparison with this command.
+
+```bash
+Scripts/ci.sh --unit-catalyst --only-testing KeyboardTests/ContextualPredictionTests/testTapContactSweep
+```
+
+Each extra change recovers a slip if the writer meant “this” and introduces an error if they meant “thus”. These thresholds are experimental. We need real iPhone trials with both deliberate taps and slips to judge accuracy. With the experiment off, `Scripts/benchmark-predictions.sh` recovered 279 of 307 single slips and changed 0 of 398 known words on the offline messages.
+
 ### Reference results for tap typing
 
 All versions ran on an M4 Pro with Xcode 27.3, the same English vocabulary and the same bundled weights. The original build is `f936ce0`. The previous one is [#62](https://github.com/depollsoft/MonkeyBoardiOS/pull/62) (`3ed03f9`). Use the current harness and change `--revision` to repeat either comparison. This round adds decoding from tap positions.

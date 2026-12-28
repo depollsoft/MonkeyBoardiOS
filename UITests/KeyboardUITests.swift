@@ -675,6 +675,20 @@ final class KeyboardFeaturesUITests: XCTestCase {
         return driver
     }
 
+    func testCalculationRequiresTappingTheResult() {
+        let keyboard = makeDriver()
+        keyboard.typeKeys(["2", "4"])
+        keyboard.holdKey("z")
+        keyboard.tapKey("7")
+        keyboard.holdKey("r")
+        keyboard.assertEditor("24*7=")
+        let result = keyboard.app.buttons["Insert result 168"]
+        XCTAssertTrue(waitFor(result))
+        result.tap()
+        keyboard.assertEditor("24*7=168")
+        XCTAssertFalse(result.exists)
+    }
+
     func testEmailAndNumberFieldsGetTheirOwnKeys() {
         let email = launchField(.emailAddress)
         email.typeKeys(["z", "e", "d", "@", "g"])
@@ -838,6 +852,40 @@ final class KeyboardFeaturesUITests: XCTestCase {
         app.buttons["Back to keyboard"].tap()
         kb.tapKey("pasteText")
         kb.assertEditor("CatDog")
+    }
+
+    func testReviewDictationAlternativeBeforeInserting() {
+        SharedAppSession.app?.terminate()
+        SharedAppSession.app = nil
+        let app = XCUIApplication()
+        app.launchArguments = SharedAppSession.defaultLaunchArguments
+        app.launchEnvironment = [
+            "MONKEY_DICTATION_TEST_TRANSCRIPT": "Sean called today.",
+            "MONKEY_DICTATION_TEST_ALTERNATIVE": "Shawn called today."
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let keyboard = KeyboardDriver(app: app)
+        let microphone = app.keys["key.dictate"]
+        XCTAssertTrue(waitFor(microphone, timeout: 12))
+        microphone.tap()
+        app.segmentedControls["dictation.mode"].buttons["Raw"].tap()
+        let review = app.buttons["dictation.review"]
+        XCTAssertTrue(waitFor(review))
+        review.tap()
+        XCTAssertTrue(waitFor(app.staticTexts["Tap underlined text"]))
+        let transcript = app.textViews["dictation.transcript"]
+        // The first word is underlined. Tap inside it, just past the text inset.
+        transcript.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 24, dy: 14)).tap()
+        let replacement = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == 'Replace Sean with Shawn' OR label == 'Shawn'")
+        ).firstMatch
+        XCTAssertTrue(waitFor(replacement))
+        replacement.tap()
+        XCTAssertEqual(app.textViews["dictation.transcript"].value as? String, "Shawn called today.")
+        keyboard.assertEditor("")
+        app.buttons["dictation.action"].tap()
+        keyboard.assertEditor("Shawn called today.")
     }
 
     func testOnDeviceDictationCleanupRawToggleAndUndo() {

@@ -67,6 +67,34 @@ struct KeyboardKeyMap: Equatable, Sendable {
     }
 }
 
+/// Experimental uncertainty for one landing. Discard the measurements immediately.
+enum TapContact: Sendable {
+    case small, standard, broad
+
+    #if TAP_CONTACT_SIZE
+    static let enabled = true
+    #else
+    static let enabled = false
+    #endif
+
+    init(majorRadius radius: CGFloat, tolerance: CGFloat, pitch: CGFloat) {
+        self = .standard
+        guard pitch.isFinite, pitch > 0, radius.isFinite, radius > 0, radius <= pitch,
+              tolerance >= 0, tolerance < radius else { return }
+        // Only adjust when the entire uncertainty interval clears the threshold.
+        if radius + tolerance <= 0.25 * pitch { self = .small }
+        if radius - tolerance >= 0.40 * pitch { self = .broad }
+    }
+
+    var squaredDistanceScale: Double {
+        switch self {
+        case .small: 1.2
+        case .standard: 1
+        case .broad: 0.8
+        }
+    }
+}
+
 /// Live cursor snapshot for ranking suggestions and revalidating a tap.
 struct WordContext: Equatable {
     let prefix: String
@@ -84,8 +112,10 @@ struct WordContext: Equatable {
     var predictionHistory: [String] {
         timeSuggestions.isEmpty ? history : Array(history.suffix(2))
     }
+    var allowsSpellChecking = true
     // Shared only by snapshots connected by this keyboard's own taps.
     var completionRunID: UUID?
+    var tapContacts: [TapContact]?
 
     struct PhraseCorrection: Equatable {
         let original: String
@@ -2034,14 +2064,16 @@ final class Completions {
         guard let tapPoints, let keyMap, request.context.atEnd, (2...20).contains(typed.count),
               tapPoints.count == typed.count, typed.allSatisfy({ (97...122).contains($0) }) else { return [] }
         var costs = [Float](repeating: 0, count: typed.count * 26)
+        let contacts = request.context.tapContacts.flatMap { $0.count == typed.count ? $0 : nil }
         var literal = 0.0
         for (i, point) in tapPoints.enumerated() {
+            let scale = contacts?[i].squaredDistanceScale ?? 1
             for letter in 0..<26 {
                 let key = Character(UnicodeScalar(UInt8(97 + letter)))
                 guard let distance = keyMap.normalizedDistanceSquared(from: point, to: key) else { return [] }
                 // The letters must describe these taps, not an earlier edit.
                 if letter + 97 == typed[i], distance > 0.85 { return [] }
-                costs[i * 26 + letter] = Float(Self.tapCost(distance))
+                costs[i * 26 + letter] = Float(Self.tapCost(distance * scale))
             }
             literal += Double(costs[i * 26 + Int(typed[i]) - 97])
         }
@@ -2370,6 +2402,18 @@ final class Completions {
     struct Suggestions: Equatable {
         let words: [String]
         let autoCorrectIndex: Int?
+
+        // Spell checking controls optional spelling alternatives independently of
+        // the correction that Space will commit. Keep literal prefix completions.
+        func visible(in context: WordContext) -> Suggestions {
+            guard !context.allowsSpellChecking, !context.prefix.isEmpty else { return self }
+            let prefix = context.language.lowercased(context.prefix)
+            let indices = words.indices.filter {
+                $0 == 0 || $0 == autoCorrectIndex || context.language.lowercased(words[$0]).hasPrefix(prefix)
+            }
+            return Suggestions(words: indices.map { words[$0] },
+                               autoCorrectIndex: autoCorrectIndex.flatMap { indices.firstIndex(of: $0) })
+        }
     }
 
     func suggestions(for context: WordContext) -> [String] {
@@ -2472,7 +2516,7 @@ final class Completions {
                                                       surrounding: context.surrounding) {
                 append(recovered)
             }
-            if let canonical = userDictionary.canonicalWord(for: raw) {
+            if let canonical = userDictionary.suggestedSpelling(for: raw) {
                 append(canonical, allowExcluded: true)
             }
             for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
@@ -2487,7 +2531,7 @@ final class Completions {
         if let canonical = userDictionary.canonicalWord(for: raw) {
             append(canonical, allowExcluded: true)
         }
-        for match in userDictionary.completions(forPrefix: prefix, limit: 2) {
+        for match in userDictionary.completions(forPrefix: prefix, limit: 2, includeNames: false) {
             append(match, allowExcluded: true)
         }
         if !userDictionary.contains(prefix),
@@ -2754,13 +2798,15 @@ final class Completions {
 
 final class SuggestionBar: UIView {
     var onChoose: ((WordContext, String, Bool) -> Void)?
+    var onChooseConversation: ((WordContext, TypingConversation.Offer, String) -> Void)?
     let completions: Completions
     private var context: WordContext?
+    private var conversation: TypingConversation.Offer?
     private var autoCorrect = false
     private var lastTapPoints: [CGPoint]?
     private var lastKeyMap: KeyboardKeyMap?
     private var lastDictionaryVersion = -1
-    private var showingSwipe = false
+    private var showingActions = false
     private var stackWasVisibleBeforeHint = false
     private var updateTask: Task<Void, Never>?
     private var hintTask: Task<Void, Never>?
@@ -2882,6 +2928,7 @@ final class SuggestionBar: UIView {
     }
 
     func cancelPendingUpdate() {
+        clearConversation()
         clearHint()
         updateTask?.cancel()
         updateTask = nil
@@ -2935,30 +2982,39 @@ final class SuggestionBar: UIView {
         stackWasVisibleBeforeHint = false
     }
 
+    func showReplacement(_ token: String, _ text: String, autoCorrect: Bool, choose: @escaping (Bool) -> Void) {
+        cancelPendingUpdate()
+        showingActions = true
+        display([token, text], quoteFirst: true, autoCorrect: autoCorrect ? 1 : nil) { choose($0 == 1) }
+    }
+
     func showSwipe(_ insertion: SwipeInsertion, choose: @escaping (Int) -> Void) {
+        clearConversation()
         clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
         cancelActiveTracking()
-        showingSwipe = true
+        showingActions = true
         display(insertion.choices, selected: insertion.index, choose: choose)
     }
 
-    func showDictationActions(
+    func showActions(
         _ items: [(title: String, accessibilityLabel: String)],
         selected: Int? = nil,
         choose: @escaping (Int) -> Void
     ) {
+        clearConversation()
         clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
         cancelActiveTracking()
-        showingSwipe = true
+        showingActions = true
         display(items.map(\.title), selected: selected, accessibilityLabels: items.map(\.accessibilityLabel), choose: choose)
     }
 
     /// Addresses are long, so show only as many as stay readable.
     func showEmails(_ items: [EmailSuggester.Suggestion], choose: @escaping (EmailSuggester.Suggestion) -> Void) {
+        clearConversation()
         guard let first = items.first else {
             update(nil)
             return
@@ -2966,31 +3022,53 @@ final class SuggestionBar: UIView {
         clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
-        showingSwipe = true
+        showingActions = true
         let count = max(1, Int(bounds.width / (first.isDomain ? 88 : 150)))
         let shown = Array(items.prefix(min(3, count)))
         display(shown.map(\.title), accessibilityLabels: shown.map(\.accessibilityLabel)) { choose(shown[$0]) }
     }
 
-    func setSupplementaryNames(_ names: SupplementaryNames?) {
-        completions.supplementaryNames = names ?? SupplementaryNames()
-        guard !showingSwipe, activeHint == nil, let context, context.language == .english else { return }
-        guard names != nil else {
-            update(nil)
-            return
+    /// Remove names and their actions immediately, even during the debounce
+    /// before ordinary predictions for a different field are ready.
+    func clearConversation() {
+        guard conversation != nil else { return }
+        conversation = nil
+        context = nil
+        updateTask?.cancel()
+        updateTask = nil
+        pendingDisplay = nil
+        clearChoices()
+    }
+
+    private func clearChoices() {
+        cancelActiveTracking()
+        displayedTitles = []
+        stack.isHidden = true
+        for case let button as UIButton in stack.arrangedSubviews {
+            button.setTitle(nil, for: .normal)
+            button.accessibilityLabel = nil
+            button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
         }
-        self.context = nil
-        update(context, autoCorrect: autoCorrect, tapPoints: lastTapPoints, keyMap: lastKeyMap)
     }
 
     func update(_ newContext: WordContext?, autoCorrect: Bool = false,
-                tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil) {
+                tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
+                conversation offer: TypingConversation.Offer? = nil) {
         let dictVersion = completions.userDictionary.version
-        guard activeHint != nil || showingSwipe || newContext != context || autoCorrect != self.autoCorrect
+        guard offer != conversation || activeHint != nil || showingActions || newContext != context
+                || autoCorrect != self.autoCorrect
                 || tapPoints != lastTapPoints || keyMap != lastKeyMap
                 || dictVersion != lastDictionaryVersion else { return }
+        clearConversation()
+        conversation = offer
         clearHint()
-        showingSwipe = false
+        // An old shortcut, address or calculation must disappear immediately
+        // while ordinary word suggestions are still waiting to refresh.
+        if showingActions && newContext != nil {
+            pendingDisplay = nil
+            clearChoices()
+        }
+        showingActions = false
         context = newContext
         self.autoCorrect = autoCorrect
         lastTapPoints = tapPoints
@@ -2999,21 +3077,44 @@ final class SuggestionBar: UIView {
         updateTask?.cancel()
         pendingDisplay = nil
         guard let newContext else {
-            cancelActiveTracking()
-            stack.isHidden = true
+            clearChoices()
+            return
+        }
+        if let offer, offer.replyTo != nil, newContext.prefix.isEmpty {
+            display(offer.words) { [weak self] index in
+                self?.onChooseConversation?(newContext, offer, offer.words[index])
+            }
             return
         }
         updateTask = Task { [weak self] in
             // Coalesce typing bursts before consulting the system dictionary.
             try? await Task.sleep(for: .milliseconds(55))
             guard !Task.isCancelled, let self else { return }
-            guard let result = await completions.suggestionsForDisplay(newContext, autoCorrect: autoCorrect,
+            guard let candidates = await completions.suggestionsForDisplay(newContext, autoCorrect: autoCorrect,
                                                                         tapPoints: tapPoints, keyMap: keyMap),
                   !Task.isCancelled else { return }
+            let result = candidates.visible(in: newContext)
             let quoteFirst = !newContext.prefix.isEmpty
-            display(result.words, quoteFirst: quoteFirst,
+            var words = result.words
+            // Keep the literal and the pending automatic edit in their slots.
+            // This choice never participates in delimiter correction.
+            var conversationIndex: Int?
+            if let word = offer?.words.first {
+                let match = words.firstIndex { $0.lowercased() == word.lowercased() }
+                let lastFreeSlot = result.autoCorrectIndex == 2 ? 1 : 2
+                let index = match ?? (quoteFirst ? min(words.count, lastFreeSlot) : 0)
+                if index != result.autoCorrectIndex && !(quoteFirst && index == 0) {
+                    if index == words.count { words.append(word) } else { words[index] = word }
+                    conversationIndex = index
+                }
+            }
+            display(words, quoteFirst: quoteFirst,
                     autoCorrect: result.autoCorrectIndex) { [weak self] index in
-                self?.onChoose?(newContext, result.words[index], quoteFirst && index == 0)
+                if let offer, index == conversationIndex {
+                    self?.onChooseConversation?(newContext, offer, words[index])
+                } else {
+                    self?.onChoose?(newContext, words[index], quoteFirst && index == 0)
+                }
             }
         }
     }

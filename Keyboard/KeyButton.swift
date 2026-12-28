@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 final class KeyButton: UIControl {
     let key: Key
     var onPress: ((Key, CGPoint?) -> Void)?
+    var onContactTap: ((Key, CGPoint, TapContact) -> Void)?
     enum Stroke {
         case drawing([CGPoint], touch: UITouch? = nil)
         case ended([CGPoint], fallback: Key? = nil, originFrame: CGRect? = nil, touch: UITouch? = nil)
@@ -34,11 +35,13 @@ final class KeyButton: UIControl {
     private var deferredSpaceDrag = false
     private var primaryTouch: UITouch?
     private var primaryStart: TimeInterval = 0
+    private var primaryContact = TapContact.standard
     /// Where a finger landed when UIKit reports it through an older touch, which may have moved on since.
     private var landing: UITouch?
     private struct SecondaryStroke {
         weak var touch: UITouch?
         let start: TimeInterval
+        let contact: TapContact
         var points: [CGPoint]
         var swiping: Bool
         var canSwipe: Bool
@@ -79,6 +82,11 @@ final class KeyButton: UIControl {
     }
     private var pasteHold: UILongPressGestureRecognizer?
     private(set) var pasteControl: UIPasteControl?
+    var pasteHint: PasteHint? {
+        didSet {
+            if pasteHint != oldValue, let pasteControl { updatePasteHint(on: pasteControl) }
+        }
+    }
     private(set) var allowsPaste = true
     private(set) var hasImageOnlyClipboard = false
     private var pasteControlNeedsWindowRefresh = false
@@ -203,7 +211,16 @@ final class KeyButton: UIControl {
         control.accessibilityElementsHidden = !nativeActive
         control.accessibilityLabel = "Paste"
         control.accessibilityIdentifier = "pasteText"
+        control.layer.cornerRadius = config.cornerRadius
         return control
+    }
+
+    private func updatePasteHint(on control: UIPasteControl) {
+        let hint = routesPasteToNativeControl ? pasteHint : nil
+        control.accessibilityValue = hint?.rawValue
+        control.layer.borderWidth = hint == nil ? 0 : 2
+        let color = appearance.palette?.suggestionSelected ?? .monkeyTeal
+        control.layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
     }
 
     private func layoutPasteControl(_ control: UIPasteControl) {
@@ -222,6 +239,7 @@ final class KeyButton: UIControl {
 
     private func syncPasteAccessibility(for control: UIPasteControl) {
         let nativeActive = routesPasteToNativeControl
+        updatePasteHint(on: control)
         control.isUserInteractionEnabled = nativeActive
         control.isAccessibilityElement = nativeActive
         control.accessibilityElementsHidden = !nativeActive
@@ -256,6 +274,7 @@ final class KeyButton: UIControl {
         self.hasImageOnlyClipboard = nextImageOnly
         guard let existing = pasteControl else { return }
         if !routesPasteToNativeControl {
+            pasteHint = nil
             pasteControlNeedsWindowRefresh = false
             existing.target = nil
             existing.isEnabled = false
@@ -604,6 +623,7 @@ final class KeyButton: UIControl {
     }
 
     private func updateColor() {
+        if let pasteControl, pasteHint != nil { updatePasteHint(on: pasteControl) }
         let adaptive = appearance.usesAdaptiveMaterial
         let showsCapBackground = appearance.showsKeyBackgrounds || isAction
         let isBorderlessKey = !showsCapBackground && !inToolbar && key != .paste
@@ -1234,6 +1254,20 @@ final class KeyButton: UIControl {
         return travel > crossKeySwipeThreshold() && hasEnteredOtherLetterKey?(start, point) == true
     }
 
+    // Sample the same landing as the tap point, before UIKit moves or reuses the touch.
+    private func contact(at sample: UITouch) -> TapContact {
+        guard onContactTap != nil, let columnPitch, sample.type == .direct else { return .standard }
+        return TapContact(majorRadius: sample.majorRadius, tolerance: sample.majorRadiusTolerance, pitch: columnPitch)
+    }
+
+    private func press(_ output: Key, at point: CGPoint?, contact: TapContact) {
+        if let point, contact != .standard, let onContactTap {
+            onContactTap(output, point, contact)
+        } else {
+            onPress?(output, point)
+        }
+    }
+
     private func beginSecondaryTouch(_ touch: UITouch) {
         guard key != .globe, key != .paste, !inToolbar else { return }
         let first = landing ?? touch
@@ -1260,6 +1294,7 @@ final class KeyButton: UIControl {
         secondaryStrokes[id] = SecondaryStroke(
             touch: touch,
             start: first.timestamp,
+            contact: contact(at: first),
             points: [location],
             swiping: false,
             canSwipe: canSwipe,
@@ -1347,7 +1382,7 @@ final class KeyButton: UIControl {
         }
         guard key != .globe, key != .backspace || state.isRescue else { return }
         if isSecondaryTap(endingAt: touch.location(in: self), start: state.points.first) {
-            onPress?(key, state.points.first)
+            press(key, at: state.points.first, contact: state.contact)
         }
     }
 
@@ -1397,6 +1432,7 @@ final class KeyButton: UIControl {
         primaryTouch = touch
         let first = landing ?? touch
         primaryStart = first.timestamp
+        primaryContact = contact(at: first)
         onTouchStarted?(ObjectIdentifier(self))
         dismissPressPopup(immediate: true)
         cancelled = false
@@ -1692,6 +1728,7 @@ final class KeyButton: UIControl {
         let usedAlternate = preview != nil
         let output = preview?.text.map(Key.text) ?? key
         let tapPoint = usedAlternate ? nil : touchOrigin
+        let contact = primaryContact
         let withinReleaseBounds: Bool
         if inToolbar, let touch {
             withinReleaseBounds = Self.isWithinTrackingBounds(
@@ -1704,7 +1741,7 @@ final class KeyButton: UIControl {
         let lingerPopup = shouldInsert && preview == nil && pressPopup != nil
         resetTracking(keepPressPopup: lingerPopup)
         if lingerPopup { dismissPressPopup(immediate: false) }
-        if shouldInsert { onPress?(output, tapPoint) }
+        if shouldInsert { press(output, at: tapPoint, contact: contact) }
     }
 
     override func cancelTracking(with event: UIEvent?) {
@@ -1772,6 +1809,7 @@ final class KeyButton: UIControl {
         pickerAnchorPoint = nil
         pickerMoved = false
         touchOrigin = nil
+        primaryContact = .standard
         localTouchOrigin = nil
         layer.zPosition = 0
     }

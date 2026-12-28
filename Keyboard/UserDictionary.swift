@@ -8,6 +8,54 @@ protocol UserDictionarySharedStore: AnyObject {
     func write(_ state: UserDictionary.StoredState)
 }
 
+/// A snapshot of UIKit's personal vocabulary. Never merge these entries into StoredState.
+/// Only same-spelling entries are words. Shortcut targets can be private phrases and
+/// must never appear in prefix matches, spelling guesses or swipe candidates.
+struct SupplementaryLexicon: Sendable {
+    let names: SupplementaryNames
+    private(set) var words = [String: String]()
+    private var prefixes = [String: [String]]()
+    private var replacements = [String: String]()
+
+    init(_ entries: [(input: String, text: String)]) {
+        names = SupplementaryNames(entries)
+        var ambiguous = Set<String>()
+        for (input, document) in entries {
+            guard !document.isEmpty, !document.allSatisfy(\.isWhitespace) else { continue }
+            if input.isEmpty || input.lowercased().replacingOccurrences(of: "’", with: "'")
+                == document.lowercased().replacingOccurrences(of: "’", with: "'") {
+                guard let word = UserDictionary.normalize(document), !SwipeLexicon.isExcludedCompletion(word) else { continue }
+                let lower = word.lowercased()
+                if words[lower] == nil || word != lower { words[lower] = word }
+            } else if input.count <= 64, !input.contains(where: \.isWhitespace) {
+                if let previous = replacements[input], previous != document { ambiguous.insert(input) }
+                replacements[input] = document
+            }
+        }
+        for key in ambiguous { replacements[key] = nil }
+        for (lower, word) in words {
+            prefixes[String(lower.prefix(2)), default: []].append(word)
+        }
+    }
+
+    func candidates(for prefix: String, language: KeyboardLanguage) -> [String] {
+        guard prefix.count >= 2 else { return [] }
+        if language.usesTurkishCase { return Array(words.values) }
+        return prefixes[String(prefix.prefix(2))] ?? []
+    }
+
+    func replacement(before: String?, after: String?) -> (original: String, replacement: String)? {
+        guard !replacements.isEmpty, let before, after?.first?.isWhitespace != false else { return nil }
+        let token = String(before.suffix(65).reversed().prefix { !$0.isWhitespace }.reversed())
+        guard !token.isEmpty else { return nil }
+        // Sentence capitalization can uppercase the first key of a lowercase shortcut.
+        let lower = token.lowercased()
+        let capitalized = token == lower.prefix(1).uppercased() + lower.dropFirst()
+        guard let value = replacements[token] ?? (capitalized ? replacements[lower] : nil) else { return nil }
+        return (token, value)
+    }
+}
+
 /// Stores user-confirmed words locally and syncs them between the companion app
 /// and keyboard extension via the shared keychain access group using per-word merge metadata.
 @MainActor
@@ -133,6 +181,13 @@ final class UserDictionary {
     private let defaults: UserDefaults
     private let sharedStore: UserDictionarySharedStore?
 
+    @ObservationIgnored var supplementary: SupplementaryLexicon? {
+        didSet {
+            supplementarySwipe = nil
+            version &+= 1
+        }
+    }
+    @ObservationIgnored private var supplementarySwipe: (language: KeyboardLanguage, buckets: [Int: [SwipeLexicon.Entry]])?
     private(set) var words: [String] = []
     private(set) var version: Int = 0
     @ObservationIgnored private var state = StoredState.empty
@@ -168,18 +223,40 @@ final class UserDictionary {
         return trimmed
     }
 
+    /// A generated edit can include a preceding spelling fix as well as the chosen word.
+    func containsSupplementaryWord(in text: String, language: KeyboardLanguage) -> Bool {
+        guard supplementary != nil else { return false }
+        return text.split(whereSeparator: \.isWhitespace).contains { token in
+            guard let canonical = suggestedSpelling(for: String(token), language: language) else { return false }
+            return lowerToWord[canonical.lowercased()] == nil
+        }
+    }
+
     func contains(_ word: String, language: KeyboardLanguage = .english) -> Bool {
         canonicalWord(for: word, language: language) != nil
     }
 
     func canonicalWord(for word: String, language: KeyboardLanguage = .english) -> String? {
-        let cleaned = word.replacingOccurrences(of: "’", with: "'")
-        if let direct = lowerToWord[cleaned.lowercased()] {
-            return direct
+        guard let spelling = suggestedSpelling(for: word, language: language) else { return nil }
+        // Common words also appear in UIKit's list. "Will" should be available
+        // by tap without changing every swipe of "will" or blocking phrase fixes.
+        if lowerToWord[spelling.lowercased()] == nil {
+            // English name ranking handles ambiguity, possessives and explicit
+            // corrections. A name supplied by iOS isn't a user-confirmed word.
+            if language == .english, supplementary?.names.exact(spelling) != nil { return nil }
+            if SwipeLexicon.shared(for: language).commonWords[language.lowercased(spelling)] != nil { return nil }
         }
-        guard language.usesTurkishCase else { return nil }
+        return spelling
+    }
+
+    func suggestedSpelling(for word: String, language: KeyboardLanguage = .english) -> String? {
+        let cleaned = word.replacingOccurrences(of: "’", with: "'")
+        let lower = cleaned.lowercased()
+        if let saved = lowerToWord[lower] { return saved }
+        guard language.usesTurkishCase else { return supplementary?.words[lower] }
         let target = language.lowercased(cleaned)
         return words.first { language.lowercased($0) == target }
+            ?? supplementary?.words.values.first { language.lowercased($0) == target }
     }
 
     @discardableResult
@@ -241,7 +318,8 @@ final class UserDictionary {
         }
     }
 
-    func completions(forPrefix prefix: String, language: KeyboardLanguage = .english, limit: Int = 3) -> [String] {
+    func completions(forPrefix prefix: String, language: KeyboardLanguage = .english, limit: Int = 3,
+                     includeNames: Bool = true) -> [String] {
         guard limit > 0 else { return [] }
         let clean = language.lowercased(prefix.replacingOccurrences(of: "’", with: "'"))
         guard !clean.isEmpty else { return [] }
@@ -250,6 +328,16 @@ final class UserDictionary {
             let lower = language.lowercased(word)
             if lower.hasPrefix(clean) && lower != clean {
                 matches.append(word)
+            }
+        }
+        if let supplementary {
+            let common = SwipeLexicon.shared(for: language).commonWords
+            for word in supplementary.candidates(for: clean, language: language) {
+                if !includeNames, supplementary.names.exact(word) != nil { continue }
+                let lower = language.lowercased(word)
+                if lower.hasPrefix(clean), lower != clean, lowerToWord[word.lowercased()] == nil, common[lower] == nil {
+                    matches.append(word)
+                }
             }
         }
         matches.sort { lhs, rhs in
@@ -337,6 +425,7 @@ final class UserDictionary {
     }
 
     private func apply(_ newState: StoredState) {
+        supplementarySwipe = nil
         state = newState
         let sorted = newState.liveWords
         words = sorted
@@ -354,16 +443,25 @@ final class UserDictionary {
     }
 
     func swipeBuckets(for language: KeyboardLanguage) -> [Int: [SwipeLexicon.Entry]] {
-        if language == .english { return swipeBuckets }
+        if let cache = supplementarySwipe, cache.language == language { return cache.buckets }
+        if language == .english && supplementary == nil { return swipeBuckets }
         let alphabet = language.alphabet
         let alphaCount = alphabet.count
-        var buckets = [Int: [SwipeLexicon.Entry]]()
-        for word in words {
+        var buckets = language == .english ? swipeBuckets : [:]
+        var extra = language == .english ? [] : words
+        if let supplementary {
+            let common = SwipeLexicon.shared(for: language).commonWords
+            for (lower, word) in supplementary.words where lowerToWord[lower] == nil && common[language.lowercased(word)] == nil {
+                extra.append(word)
+            }
+        }
+        for word in extra {
             let keys = alphabet.swipeKeys(for: word)
             guard keys.count >= 2, let start = keys.first, let end = keys.last else { continue }
             let bucket = Int(start) * alphaCount + Int(end)
             buckets[bucket, default: []].append(SwipeLexicon.Entry(word: word, keys: keys, prior: 0.25))
         }
+        supplementarySwipe = (language, buckets)
         return buckets
     }
 

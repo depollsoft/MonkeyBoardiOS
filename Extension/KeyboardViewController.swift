@@ -3,7 +3,7 @@ import UIKit
 final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private lazy var keyboard = KeyboardView(
         frame: .zero,
-        userDictionary: .shared,
+        userDictionary: UserDictionary(),
         phraseLearning: .shared,
         ownEmails: .shared,
         emailUsage: .shared
@@ -57,27 +57,28 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }()
     private(set) var lexiconTask: Task<Void, Never>?
 
-    private func loadSupplementaryNames() {
+    private func loadSupplementaryLexicon() {
         guard lexiconTask == nil, let lexiconProvider else { return }
         lexiconTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let entries = await lexiconProvider()
             guard !Task.isCancelled else { return }
-            let names = await Task.detached(priority: .utility) { SupplementaryNames(entries) }.value
+            let snapshot = await Task.detached(priority: .utility) { SupplementaryLexicon(entries) }.value
             guard !Task.isCancelled else { return }
-            self?.keyboard.setSupplementaryNames(names)
+            self?.keyboard.setSupplementaryLexicon(snapshot)
         }
     }
 
-    private func forgetSupplementaryNames() {
+    private func forgetSupplementaryLexicon() {
         guard let lexiconTask else { return }
         lexiconTask.cancel()
         self.lexiconTask = nil
-        keyboard.setSupplementaryNames(nil)
+        keyboard.setSupplementaryLexicon(nil)
     }
 
     private var applyingEdit = false
-    private var cachedConversation: (docID: UUID?, snapshot: ConversationSnapshot?)?
+    private var hostIsActive = false
+    private var cachedLanguageScope: (docID: UUID?, scope: KeyboardLanguageHistory.Scope?)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -124,6 +125,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         super.viewWillAppear(animated)
         refreshProAccess()
         updateAppearance()
+        hostIsActive = true
         keyboard.startEditing()
         refreshInputSize(for: documentIdentifier)
     }
@@ -131,7 +133,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         hasAppeared = true
-        loadSupplementaryNames()
+        loadSupplementaryLexicon()
         remeasureInHost()
         keyboard.showsGlobe = needsInputModeSwitchKey
         keyboard.setClipboardActive(true)
@@ -142,16 +144,18 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         guard hasAppeared, viewIfLoaded?.window != nil else { return }
         refreshProAccess()
         updateAppearance()
+        hostIsActive = true
         keyboard.reloadPreferences()
-        loadSupplementaryNames()
+        loadSupplementaryLexicon()
         refreshInputSize(for: documentIdentifier)
         keyboard.setClipboardActive(true)
         keyboard.setNeedsLayout()
     }
 
     @objc private func hostWillResignActive() {
-        forgetSupplementaryNames()
-        cachedConversation = nil
+        hostIsActive = false
+        forgetSupplementaryLexicon()
+        cachedLanguageScope = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelActiveTouches()
         keyboard.cancelDictation()
@@ -168,10 +172,11 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     override func viewWillDisappear(_ animated: Bool) {
         hasAppeared = false
-        forgetSupplementaryNames()
+        hostIsActive = false
+        forgetSupplementaryLexicon()
         remeasureTask?.cancel()
         remeasureTask = nil
-        cachedConversation = nil
+        cachedLanguageScope = nil
         keyboard.setClipboardActive(false)
         keyboard.cancelActiveTouches()
         keyboard.cancelDictation()
@@ -258,8 +263,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         if sizedDocumentID != documentID {
             refreshInputSize(for: documentID)
         }
-        if cachedConversation?.docID != documentID {
-            cachedConversation = nil
+        if cachedLanguageScope?.docID != documentID || isSensitiveField {
+            cachedLanguageScope = nil
         }
         updateAppearance()
         keyboard.sync()
@@ -272,10 +277,11 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     #if !targetEnvironment(macCatalyst)
     @available(iOS 18.4, *)
     override func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {
-        cachedConversation = (
-            docID: documentIdentifier,
-            snapshot: context.flatMap(Self.makeConversationSnapshot(from:))
-        )
+        guard hostIsActive, isViewLoaded else { return }
+        let document = documentIdentifier
+        cachedLanguageScope = isSensitiveField ? nil : (document, Self.languageScope(document: document, context: context))
+        keyboard.refreshLanguageSuggestion()
+        keyboard.conversationDidChange()
     }
     #endif
 
@@ -308,6 +314,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         return (raw as? NSUUID) as UUID?
     }
     var beforeCursor: String? { textDocumentProxy.documentContextBeforeInput }
+    var hasText: Bool { textDocumentProxy.hasText }
     var afterCursor: String? { textDocumentProxy.documentContextAfterInput }
     var selectedText: String? { textDocumentProxy.selectedText }
     var hasSelection: Bool { textDocumentProxy.selectedText?.isEmpty == false }
@@ -319,16 +326,75 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var keyboardType: UIKeyboardType { textDocumentProxy.keyboardType ?? .default }
     var contentType: UITextContentType? { textDocumentProxy.textContentType ?? nil }
     var isSensitiveField: Bool {
-        if textDocumentProxy.isSecureTextEntry == true { return true }
-        guard let contentType = textDocumentProxy.textContentType else { return false }
-        return contentType == .password
-            || contentType == .newPassword
-            || contentType == .oneTimeCode
-            || contentType == .creditCardNumber
+        TypingState.isSensitive(contentType: contentType, isSecure: textDocumentProxy.isSecureTextEntry == true)
+    }
+    var returnEnabled: Bool {
+        textDocumentProxy.enablesReturnKeyAutomatically != true || textDocumentProxy.hasText
+    }
+    var allowsSpellChecking: Bool { textDocumentProxy.spellCheckingType != .no }
+    var allowsGrammarChecking: Bool {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macCatalyst 27.0, *) {
+            return textDocumentProxy.grammarCheckingType != .no
+        }
+        #endif
+        return true
+    }
+    var allowsSmartSpacing: Bool { textDocumentProxy.smartInsertDeleteType != .no }
+    var smartQuotes: Bool { textDocumentProxy.smartQuotesType == .yes }
+    var smartDashes: Bool { textDocumentProxy.smartDashesType == .yes }
+
+    var documentLanguage: String? { textDocumentProxy.documentInputMode?.primaryLanguage }
+
+    func applyKeyboardLanguage(_ tag: String) {
+        if primaryLanguage != tag { primaryLanguage = tag }
+    }
+
+    func refreshLanguageScope() -> KeyboardLanguageHistory.Scope? {
+        cachedLanguageScope = nil
+        return languageScope
+    }
+
+    var languageScope: KeyboardLanguageHistory.Scope? {
+        guard hostIsActive, !isSensitiveField else { return nil }
+        let document = documentIdentifier
+        #if !targetEnvironment(macCatalyst)
+        if #available(iOS 18.4, *) {
+            if let cachedLanguageScope, cachedLanguageScope.docID == document {
+                return cachedLanguageScope.scope
+            }
+            let scope = Self.languageScope(document: document, context: textDocumentProxy.conversationContext ?? nil)
+            if let document { cachedLanguageScope = (document, scope) }
+            return scope
+        }
+        #endif
+        return document.map(KeyboardLanguageHistory.Scope.document)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @available(iOS 18.4, *)
+    private static func languageScope(document: UUID?, context: UIConversationContext?) -> KeyboardLanguageHistory.Scope? {
+        KeyboardLanguageHistory.Scope.resolve(
+            document: document, thread: context?.threadIdentifier,
+            isJunk: (context as? UIMessageConversationContext)?.isJunk == true
+        )
+    }
+    #endif
+
+    // A composer may be reused across threads without a new document ID.
+    // Always consult the live proxy, including when accepting a suggestion.
+    var typingConversation: TypingConversation? {
+        guard hostIsActive, !isSensitiveField else { return nil }
+        #if !targetEnvironment(macCatalyst)
+        if #available(iOS 18.4, *), let live = textDocumentProxy.conversationContext ?? nil {
+            return Self.makeTypingConversation(from: live)
+        }
+        #endif
+        return nil
     }
 
     var conversationContext: ConversationSnapshot? {
-        guard !isSensitiveField else { return nil }
+        guard hostIsActive, !isSensitiveField, contentType?.rawValue.isEmpty != false else { return nil }
         // Suppress stale conversation context on sub-fields (To:/Search/URL bars inside Mail or Messages).
         if [.emailAddress, .webSearch, .URL].contains(keyboardType)
             || [.search, .go, .next].contains(returnType) {
@@ -336,14 +402,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
         #if !targetEnvironment(macCatalyst)
         if #available(iOS 18.4, *) {
-            let currentDocID = documentIdentifier
-            if let cached = cachedConversation, cached.docID == currentDocID {
-                return cached.snapshot
-            }
+            // Only project message text on demand. A composer can change
+            // threads without its document identifier changing.
             if let live = textDocumentProxy.conversationContext ?? nil {
-                let snapshot = Self.makeConversationSnapshot(from: live)
-                cachedConversation = (docID: currentDocID, snapshot: snapshot)
-                return snapshot
+                return Self.makeConversationSnapshot(from: live)
             }
         }
         #endif
@@ -352,7 +414,48 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
 
     #if !targetEnvironment(macCatalyst)
     @available(iOS 18.4, *)
+    static func makeTypingConversation(from context: UIConversationContext) -> TypingConversation? {
+        guard !context.threadIdentifier.isEmpty, (context as? UIMessageConversationContext)?.isJunk != true else {
+            return nil
+        }
+        // Secondary recipients can include BCC. Never use identifiers as a
+        // fallback for missing names, or read a whole history on each key.
+        let selfIDs = context.selfIdentifiers
+        let recipients = context.responsePrimaryRecipientIdentifiers.subtracting(selfIDs)
+        let entries = context.entries
+        guard (1...16).contains(recipients.count), entries.count <= 128 else { return nil }
+        let names = context.participantNameByIdentifier
+        let givenNames = recipients.compactMap { names[$0]?.givenName }
+        let latest = entries.max { $0.sentDate < $1.sentDate }
+        if let mail = latest as? UIMailConversationContext.MailEntry,
+           mail.kind != .personal && mail.kind != .none { return nil }
+
+        func sentBySelf(_ entry: UIConversationContext.Entry) -> Bool {
+            selfIDs.contains(entry.senderIdentifier)
+                || (entry as? UIMessageConversationContext.MessageEntry)?.wasSentBySelf == true
+        }
+        func incoming() -> TypingConversation.Incoming? {
+            // Don't fall back past an attachment, self reply, or another
+            // participant's subthread to find a message we can answer.
+            guard context is UIMessageConversationContext, let latest = latest as? UIMessageConversationContext.MessageEntry,
+                  !sentBySelf(latest), recipients.contains(latest.senderIdentifier),
+                  latest.dataKind == .text,
+                  latest.primaryRecipientIdentifiers.isEmpty || !latest.primaryRecipientIdentifiers.isDisjoint(with: selfIDs),
+                  !entries.contains(where: { $0 !== latest && $0.sentDate == latest.sentDate }) else { return nil }
+            if let parent = latest.replyThreadIdentifier {
+                guard entries.contains(where: { $0.entryIdentifier == parent && sentBySelf($0) }) else { return nil }
+            } else if recipients.count != 1 {
+                return nil
+            }
+            return .init(id: latest.entryIdentifier, date: latest.sentDate, text: latest.text)
+        }
+        return TypingConversation(threadID: context.threadIdentifier, givenNames: givenNames,
+                                  incoming: incoming(), isGroup: recipients.count > 1)
+    }
+
+    @available(iOS 18.4, *)
     private static func makeConversationSnapshot(from context: UIConversationContext) -> ConversationSnapshot? {
+        guard (context as? UIMessageConversationContext)?.isJunk != true else { return nil }
         let nameFormatter = PersonNameComponentsFormatter()
         nameFormatter.style = .short
 
@@ -367,6 +470,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         let selfIDs = context.selfIdentifiers
         let recipientIDs = context.responsePrimaryRecipientIdentifiers.subtracting(selfIDs)
         let recipients = recipientIDs.map(displayName(for:)).sorted()
+        // Do not use the identifier fallback (which can be an address or account ID) for speech.
+        let recipientNames = recipientIDs.compactMap { context.participantNameByIdentifier[$0] }
+            .map { nameFormatter.string(from: $0) }.sorted()
 
         let sortedEntries = context.entries.sorted { $0.sentDate < $1.sentDate }
 
@@ -386,7 +492,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
                 kind: .mail,
                 subject: subject.isEmpty ? nil : subject,
                 hasCustomSignature: mail.responseHasCustomSignature,
-                recipients: recipients,
+                recipients: recipients, recipientNames: recipientNames,
                 recentEntries: entries
             )
         }
@@ -416,7 +522,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
             kind: .message,
             subject: nil,
             hasCustomSignature: false,
-            recipients: recipients,
+            recipients: recipients, recipientNames: recipientNames,
             recentEntries: entries
         )
     }
@@ -433,6 +539,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var allowsClipboardHistory: Bool {
         hasFullAccess && TypingState.allowsClipboardHistory(contentType: textDocumentProxy.textContentType,
                                                             isSecure: textDocumentProxy.isSecureTextEntry == true)
+    }
+
+    var mathCompletion: UITextMathExpressionCompletionType {
+        textDocumentProxy.mathExpressionCompletionType ?? .default
     }
 
     var smartPeriod: Bool { allowsCorrection && !hasSelection }

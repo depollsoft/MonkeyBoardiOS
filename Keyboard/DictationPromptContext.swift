@@ -67,6 +67,7 @@ struct ConversationSnapshot: Equatable, Sendable {
     let subject: String?
     let hasCustomSignature: Bool
     let recipients: [String]
+    let recipientNames: [String]
     let recentEntries: [Entry]
 
     init(
@@ -74,13 +75,93 @@ struct ConversationSnapshot: Equatable, Sendable {
         subject: String? = nil,
         hasCustomSignature: Bool = false,
         recipients: [String] = [],
+        recipientNames: [String] = [],
         recentEntries: [Entry] = []
     ) {
         self.kind = kind
         self.subject = subject
         self.hasCustomSignature = hasCustomSignature
         self.recipients = recipients
+        self.recipientNames = recipientNames
         self.recentEntries = recentEntries
+    }
+}
+
+/// A narrower projection for ordinary typing. Keep message bodies and raw
+/// participant identifiers out of the suggestion strip and prediction models.
+struct TypingConversation {
+    let threadID: String
+    let givenNames: [String]
+    let incoming: Incoming?
+    var isGroup = false
+
+    struct Incoming {
+        let id: String
+        let date: Date
+        let replies: [String]
+
+        init?(id: String, date: Date, text: String) {
+            guard !id.isEmpty, text.utf8.count <= 100 else { return nil }
+            self.id = id
+            self.date = date
+            // Match whole utterances only. Never quote the sender or guess
+            // answers about availability, identity, payments or commitments.
+            let punctuation = CharacterSet(charactersIn: " .!?")
+            switch text.trimmingCharacters(in: punctuation).lowercased() {
+            case "thank you", "thanks", "thanks so much", "thank you so much", "thanks a lot":
+                replies = ["You’re welcome!", "No problem!"]
+            case "hi", "hey", "hello":
+                replies = ["Hi!", "Hey there!"]
+            case "good morning": replies = ["Good morning!"]
+            case "good night", "goodnight": replies = ["Good night!", "Sleep well!"]
+            case "see you soon", "see you later", "see you tomorrow":
+                replies = ["See you!", "Sounds good!"]
+            case "how are you", "how's it going", "how’s it going":
+                replies = ["Good, thanks!", "How about you?"]
+            default: return nil
+            }
+        }
+    }
+
+    struct Offer: Equatable {
+        let threadID: String
+        let replyTo: String?
+        let words: [String]
+    }
+
+    private static func afterGreeting(_ context: WordContext) -> Bool {
+        context.language == .english && ["hi", "hey", "hello", "dear", "thanks"].contains(context.previous)
+    }
+
+    /// Rule out most interword gaps before querying the remote conversation.
+    static func canOffer(for context: WordContext, before: String) -> Bool {
+        context.prefix.count >= 2 || afterGreeting(context)
+            || (context.language == .english && before.utf8.count <= 32)
+    }
+
+    func offer(for context: WordContext, before: String, now: Date = .now) -> Offer? {
+        guard !threadID.isEmpty, context.atEnd, context.shift != .locked, before.hasSuffix(context.prefix) else { return nil }
+        let prefix = context.language.lowercased(context.prefix)
+        if context.language == .english, before.utf8.count <= 32, let incoming,
+           (0...3600).contains(now.timeIntervalSince(incoming.date)) {
+            // Only complete from the start of a matching reply. For example,
+            // after "You're w" offer "welcome!" and leave "You're " alone.
+            let typed = before.lowercased().replacingOccurrences(of: "'", with: "’")
+            let leading = before.count - context.prefix.count
+            let replies = incoming.replies.compactMap { reply -> String? in
+                guard reply.lowercased().hasPrefix(typed) else { return nil }
+                return String(reply.dropFirst(leading))
+            }
+            if !replies.isEmpty { return Offer(threadID: threadID, replyTo: incoming.id, words: replies) }
+        }
+        guard Self.afterGreeting(context) || prefix.count >= 2 else { return nil }
+        let names = givenNames.filter { name in
+            (2...32).contains(name.utf8.count) && name.first?.isLetter == true && name.last?.isLetter == true
+                && name.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) || "-'’".unicodeScalars.contains($0) }
+                && context.language.lowercased(name).hasPrefix(prefix) && context.language.lowercased(name) != prefix
+        }
+        guard let name = names.sorted().first, !prefix.isEmpty || (!isGroup && names.count == 1) else { return nil }
+        return Offer(threadID: threadID, replyTo: nil, words: [name])
     }
 }
 

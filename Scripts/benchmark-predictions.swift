@@ -280,7 +280,13 @@ struct PredictionBenchmark {
         let engine = Completions(userDictionary: UserDictionary(defaults: defaults, syncShared: false))
         let names = Set(flags.contains("--contacts") ? contacts : [])
         let nameKeys = Set(names.map { $0.lowercased() })
-        #if HAS_SUPPLEMENTARY_NAMES
+        #if HAS_SUPPLEMENTARY_LEXICON
+        if !names.isEmpty {
+            let snapshot = SupplementaryLexicon(names.map { ($0.lowercased(), $0) })
+            engine.userDictionary.supplementary = snapshot
+            engine.supplementaryNames = snapshot.names
+        }
+        #elseif HAS_SUPPLEMENTARY_NAMES
         engine.supplementaryNames = SupplementaryNames(names.map { ($0.lowercased(), $0) })
         #endif
         let known = SwipeLexicon.shared.commonWords

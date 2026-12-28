@@ -59,7 +59,9 @@ sdk="$(xcrun --sdk macosx --show-sdk-path)"
 (
     cd "$source_dir"
     # The same case-sensitive scoring works on revisions without a name index.
-    if [[ -f Keyboard/SupplementaryNames.swift ]]; then
+    if [[ -f Keyboard/SupplementaryNames.swift ]] && grep -q 'struct SupplementaryLexicon:' Keyboard/UserDictionary.swift; then
+        set -- -D HAS_SUPPLEMENTARY_LEXICON
+    elif [[ -f Keyboard/SupplementaryNames.swift ]]; then
         set -- -D HAS_SUPPLEMENTARY_NAMES
     else
         set --
