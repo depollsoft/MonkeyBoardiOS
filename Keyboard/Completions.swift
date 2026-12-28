@@ -7,6 +7,7 @@ struct KeyboardKeyMap: Equatable, Sendable {
     let rowHeight: CGFloat
     let centers: [Character: [CGPoint]]
     let spaceFrames: [CGRect]
+    let midpoint: CGFloat
 
     init(pitch: CGFloat, rowHeight: CGFloat, keys: [(Character, CGPoint)], spaceFrames: [CGRect] = []) {
         self.pitch = max(1, pitch)
@@ -16,16 +17,19 @@ struct KeyboardKeyMap: Equatable, Sendable {
             map[char, default: []].append(center)
         }
         self.centers = map
+        let xs = keys.compactMap { $0.0.isLetter ? $0.1.x : nil }
+        midpoint = ((xs.min() ?? 0) + (xs.max() ?? 0)) / 2
         self.spaceFrames = spaceFrames
     }
 
-    func normalizedDistanceSquared(from point: CGPoint, to character: Character) -> Double? {
+    func normalizedDistanceSquared(from point: CGPoint, to character: Character,
+                                   verticalWeight: Double = 1) -> Double? {
         guard let locations = centers[character], !locations.isEmpty else { return nil }
         var best = Double.infinity
         for center in locations {
             let dx = Double(point.x - center.x) / Double(pitch)
             let dy = Double(point.y - center.y) / Double(rowHeight)
-            best = min(best, dx * dx + dy * dy)
+            best = min(best, dx * dx + verticalWeight * dy * dy)
         }
         return best
     }
@@ -64,6 +68,81 @@ struct KeyboardKeyMap: Equatable, Sendable {
         let dx = pa.x - pb.x
         let dy = pa.y - pb.y
         return dx * dx + dy * dy
+    }
+}
+
+/// Mean landing error on each half of one layout. Only numeric sums
+/// survive a word. No spelling, touch sequence or user identifier is stored.
+struct TapCalibration {
+    private struct Side {
+        var total = CGPoint.zero
+        var count = 0
+
+        mutating func add(x: CGFloat, y: CGFloat) {
+            // Bound the influence of old taps as grip changes.
+            if count == 150 {
+                total.x *= 149.0 / 150
+                total.y *= 149.0 / 150
+            } else {
+                count += 1
+            }
+            total.x += x
+            total.y += y
+        }
+
+        var offset: CGPoint {
+            // Start with 16 centered observations, and never shift by a third of a key.
+            func mean(_ v: CGFloat) -> CGFloat { min(0.28, max(-0.28, v / CGFloat(count + 16))) }
+            return CGPoint(x: mean(total.x), y: mean(total.y))
+        }
+    }
+
+    private var left = Side()
+    private var right = Side()
+    private(set) var layout: KeyboardKeyMap?
+    var samples: Int { left.count + right.count }
+
+    func offset(at point: CGPoint, in map: KeyboardKeyMap) -> CGPoint {
+        point.x > map.midpoint ? right.offset : left.offset
+    }
+
+    mutating func observe(_ resolved: String, taps: [CGPoint], map: KeyboardKeyMap) {
+        guard resolved.utf8.count == taps.count, !taps.isEmpty, taps.count <= 20,
+              resolved.utf8.allSatisfy({ (97...122).contains($0) }) else { return }
+        if layout != map {
+            self = TapCalibration()
+            layout = map
+        }
+        for (letter, point) in zip(resolved, taps) {
+            // In a split layout G and V each have two centers.
+            guard let center = map.centers[letter]?.min(by: {
+                abs($0.x - point.x) < abs($1.x - point.x)
+            }) else { continue }
+            let dx = (point.x - center.x) / map.pitch
+            let dy = (point.y - center.y) / map.rowHeight
+            guard dx * dx + dy * dy <= 0.75 * 0.75 else { continue }
+            if point.x > map.midpoint { right.add(x: dx, y: dy) }
+            else { left.add(x: dx, y: dy) }
+        }
+    }
+}
+
+/// Coarse inter-tap evidence for the calibrated pass. Overlapping thumbs can
+/// lift out of order, so a reversed or missing timestamp carries no evidence.
+enum TapPace: Int, Sendable {
+    case neutral, fast, slow
+
+    init(interval: TimeInterval) {
+        guard interval.isFinite, interval > 0 else { self = .neutral; return }
+        self = interval < 0.12 ? .fast : interval >= 0.30 ? .slow : .neutral
+    }
+
+    var distanceScale: Double {
+        switch self {
+        case .fast: 0.8
+        case .slow: 1.2
+        case .neutral: 1
+        }
     }
 }
 
@@ -116,6 +195,7 @@ struct WordContext: Equatable {
     // Shared only by snapshots connected by this keyboard's own taps.
     var completionRunID: UUID?
     var tapContacts: [TapContact]?
+    var tapPaces: [TapPace]?
 
     struct PhraseCorrection: Equatable {
         let original: String
@@ -194,8 +274,24 @@ final class Completions {
     let phraseLearning: PhraseLearning?
     let injectedContextModel: ContextLanguageModel?
     var contextModel: ContextLanguageModel { injectedContextModel ?? .shared }
-    var supplementaryNames = SupplementaryNames()
+    var supplementaryNames = SupplementaryNames() { didSet { clearPreview() } }
     private var cachedChecker: UITextChecker?
+    var calibration = TapCalibration() {
+        didSet { clearPreview() }
+    }
+
+    // Space often follows an already-scored strip. Only reuse the decision
+    // for exactly the same text, taps, layout and dictionary generation.
+    private struct Preview {
+        let context: WordContext
+        let points: [CGPoint]
+        let map: KeyboardKeyMap
+        let version: Int
+        let correction: String?
+    }
+    private var preview: Preview?
+    func clearPreview() { preview = nil }
+
     var checker: UITextChecker {
         if let cachedChecker { return cachedChecker }
         let created = UITextChecker()
@@ -204,6 +300,7 @@ final class Completions {
     }
 
     func releaseMemory() {
+        calibration = TapCalibration()
         cachedChecker = nil
     }
 
@@ -440,6 +537,7 @@ final class Completions {
         var slippedWord: String?
         var misspelledWord: String?
         var tapMatches: [TapMatch]?
+        var adjustedMatches: [TapMatch]?
         // Share the bounded two-edit search across the correction and
         // the strip. Only a much narrower subset qualifies for Space.
         lazy var twoSlipMatches: [(word: String, score: Double, cost: Double)] = {
@@ -486,10 +584,20 @@ final class Completions {
         if context.language != .english {
             return multilingualCorrection(for: context, tapPoints: tapPoints, keyMap: keyMap)
         }
+        if let preview, preview.version == userDictionary.version, preview.context == context,
+           preview.points == tapPoints, preview.map == keyMap {
+            return preview.correction
+        }
         return correction(for: Request(self, context), tapPoints: tapPoints, keyMap: keyMap)
     }
 
     private func correction(for request: Request, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
+        if let existing = primaryCorrection(for: request, tapPoints: tapPoints, keyMap: keyMap) { return existing }
+        guard let best = adjustedCandidate(request, taps: tapPoints, map: keyMap, automatic: true) else { return nil }
+        return request.context.styled(SwipeLexicon.displayWord(best))
+    }
+
+    private func primaryCorrection(for request: Request, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
         let context = request.context
         let word = context.prefix
         guard context.canCorrect else { return nil }
@@ -550,6 +658,14 @@ final class Completions {
         }
         if Self.contractionPrefixes[lower] != nil || Self.openingPronoun(lower, in: context.surrounding) != nil {
             return nil
+        }
+        if let activeTaps, let keyMap, context.atEnd, (7...18).contains(lower.utf8.count),
+           !request.expectsName, request.name == nil, !Self.protectedTerms.contains(lower),
+           KeyboardLanguage.english.everydayMisspellings[lower] == nil,
+           canUseLocalGuesses(lower, taps: activeTaps, map: keyMap) {
+            // Still require iOS to reject both spellings. Generating its full
+            // list of guesses is the expensive part on long misspellings.
+            request.guesses = []
         }
         if let capitalized = capitalizationFix(for: word, request: request) {
             if let alternative = nameAlternative(for: request) {
@@ -994,6 +1110,27 @@ final class Completions {
         guard let name = supplementaryNames.exact(word), !userDictionary.contains(word),
               needsNameCase(word.lowercased()) else { return nil }
         return name
+    }
+
+    private func canUseLocalGuesses(_ typed: String, taps: [CGPoint], map: KeyboardKeyMap) -> Bool {
+        let lexicon = SwipeLexicon.shared
+        guard lexicon.commonWords[typed] == nil, !lexicon.containsSpelling(typed),
+              lexicon.completions(forPrefix: typed, limit: 1).isEmpty,
+              zip(typed, taps).allSatisfy({ (map.normalizedDistanceSquared(from: $1, to: $0) ?? .infinity) <= 0.85 })
+        else { return false }
+        let bytes = Array(typed.utf8)
+        // A substitution can make an uncommon spelling compete with a
+        // frequent neighbor. Keep the system candidates in that case.
+        var structuralEdit = false
+        var substitution = false
+        lexicon.forEachSimilarSpelling(to: typed) { candidate in
+            guard !substitution, let cost = Self.typoCost(typed, candidate) ?? Self.twoSlipCost(bytes, candidate),
+                  cost <= 1.45 else { return }
+            if candidate.utf8.count == bytes.count && cost != 0.30 { substitution = true }
+            else { structuralEdit = true }
+        }
+        return structuralEdit && !substitution && isMisspelled(typed)
+            && isMisspelled(typed.prefix(1).uppercased() + typed.dropFirst())
     }
 
     private func isMisspelled(_ word: String) -> Bool {
@@ -2058,36 +2195,44 @@ final class Completions {
     /// Finds vocabulary words from the tap positions instead of editing the
     /// typed letters, so any number of near misses can be recovered. Assumes
     /// one tap per letter.
-    private func tapMatches(for request: Request, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> [TapMatch] {
-        if let matches = request.tapMatches { return matches }
+    private func tapMatches(for request: Request, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?,
+                            adjusted: Bool = false) -> [TapMatch] {
+        if let matches = adjusted ? request.adjustedMatches : request.tapMatches { return matches }
         let typed = Array(request.lower.utf8)
         guard let tapPoints, let keyMap, request.context.atEnd, (2...20).contains(typed.count),
               tapPoints.count == typed.count, typed.allSatisfy({ (97...122).contains($0) }) else { return [] }
         var costs = [Float](repeating: 0, count: typed.count * 26)
         let contacts = request.context.tapContacts.flatMap { $0.count == typed.count ? $0 : nil }
+        let paces = request.context.tapPaces.flatMap { adjusted && $0.count == typed.count ? $0 : nil }
         var literal = 0.0
         for (i, point) in tapPoints.enumerated() {
-            let scale = contacts?[i].squaredDistanceScale ?? 1
+            let scale = contacts?[i].squaredDistanceScale ?? paces?[i].distanceScale ?? 1
+            let bias = adjusted ? calibration.offset(at: point, in: keyMap) : .zero
+            let aim = CGPoint(x: point.x - bias.x * keyMap.pitch, y: point.y - bias.y * keyMap.rowHeight)
             for letter in 0..<26 {
                 let key = Character(UnicodeScalar(UInt8(97 + letter)))
-                guard let distance = keyMap.normalizedDistanceSquared(from: point, to: key) else { return [] }
-                // The letters must describe these taps, not an earlier edit.
-                if letter + 97 == typed[i], distance > 0.85 { return [] }
-                costs[i * 26 + letter] = Float(Self.tapCost(distance * scale))
+                // Always validate the raw trace, even when adjusting its score.
+                if letter + 97 == typed[i],
+                   (keyMap.normalizedDistanceSquared(from: point, to: key) ?? .infinity) > 0.85 { return [] }
+                // Recorded vertical errors are tighter as a fraction of row
+                // height than horizontal errors as a fraction of key pitch.
+                guard let distance = keyMap.normalizedDistanceSquared(from: aim, to: key,
+                                                                     verticalWeight: adjusted ? 1.6 : 1) else { return [] }
+                costs[i * 26 + letter] = Float(Self.tapCost(distance * scale * (adjusted ? 1.2 : 1)))
             }
             literal += Double(costs[i * 26 + Int(typed[i]) - 97])
         }
-        // Replacing a real or two-letter word takes taps that nearly hit the
-        // new one. In longer nonwords a tap can land squarely on the wrong
-        // key, but two such taps look deliberate.
-        let limit = typed.count == 2 || request.isValidWord ? 3.0 : 7.0
+        // Start narrowly for real and short words. The calibrated second
+        // pass must also compare runners-up outside that original window.
+        let limit = adjusted ? 9.0 : (typed.count == 2 || request.isValidWord ? 3.0 : 7.0)
         var spellings = [(word: String, rank: Int, cost: Double)]()
         SwipeLexicon.shared.forEachSpelling(nearTaps: costs, limit: Float(literal + limit)) { word, rank, cost in
             guard word != request.lower, !SwipeLexicon.isExcludedCompletion(word) else { return }
             spellings.append((word, rank, cost - literal))
         }
-        guard !spellings.isEmpty, let prediction = request.prediction else {
-            request.tapMatches = []
+        guard !spellings.isEmpty,
+              let prediction = request.prediction ?? (adjusted ? SwipeLexicon.shared.predictor?.unconditioned : nil) else {
+            if adjusted { request.adjustedMatches = [] } else { request.tapMatches = [] }
             return []
         }
         // Phrase lookups cost more. Limit them to plausible words.
@@ -2101,8 +2246,72 @@ final class Completions {
             return TapMatch(word: item.word, score: language - item.cost, cost: item.cost)
         }
         matches.sort { ($1.score, $0.word) < ($0.score, $1.word) }
-        request.tapMatches = matches
+        if adjusted { request.adjustedMatches = matches } else { request.tapMatches = matches }
         return matches
+    }
+
+    /// A second opinion only when the regular correction abstains. Real
+    /// words need both a boundary tap and a clear lead over the literal.
+    private func adjustedCandidate(_ request: Request, taps: [CGPoint]?, map: KeyboardKeyMap?,
+                                   automatic: Bool, excluding: [String] = []) -> String? {
+        let typed = request.lower
+        let context = request.context
+        guard let taps, let map, calibration.samples >= 16, calibration.layout == map,
+              context.atEnd, context.prefix == typed || (context.surrounding.atSentenceStart
+                    && context.prefix.dropFirst().allSatisfy(\.isLowercase)),
+              (2...20).contains(typed.utf8.count), taps.count == typed.utf8.count,
+              request.name == nil, !Self.protectedTerms.contains(typed), !userDictionary.contains(typed),
+              !context.surrounding.recentWords.contains(typed), !request.expectsName,
+              !automatic || (context.canCorrect && suggestedContractions[typed] == nil
+                    && Self.contractionPrefixes[typed] == nil && request.manualChoices.isEmpty) else { return nil }
+        let ranked = tapMatches(for: request, tapPoints: taps, keyMap: map, adjusted: true)
+        guard let best = ranked.prefix(2).first(where: { match in
+            !excluding.contains { $0.lowercased() == match.word }
+        }) else { return nil }
+        let letters = best.word.filter { $0 != "'" }
+        guard letters.count == taps.count, letters != typed else { return nil }
+        var worst = 0.0
+        for (point, pair) in zip(taps, zip(typed, letters)) where pair.0 != pair.1 {
+            guard let from = map.normalizedDistanceSquared(from: point, to: pair.0),
+                  let to = map.normalizedDistanceSquared(from: point, to: pair.1) else { return nil }
+            worst = max(worst, to - from)
+        }
+        if !automatic {
+            // Require a close border tap or a better physical fit. A weak
+            // whole-word alternative can hide a valuable longer completion.
+            guard worst <= 1.25, best.cost < 1.5 || worst < 0.3 || !request.isValidWord
+                    || (typed.count == 2 && best.score > -8) else { return nil }
+            if best.word != ranked.first?.word {
+                // Two close alternatives can differ only in their ending.
+                // A second option must still be a plausible full word.
+                guard !request.isValidWord, typed.count >= 3, best.cost < 8,
+                      best.score >= ranked[0].score - 4 else { return nil }
+            }
+            return best.word
+        }
+        // Do not reinterpret a contraction or insert an apostrophe as a
+        // consequence of aim calibration. These have separate language rules.
+        guard !best.word.contains("'") else { return nil }
+        let lead = best.score - (ranked.dropFirst().first?.score ?? -.infinity)
+        guard lead > (best.cost < 0 ? 1 : 2) else { return nil }
+        let lexicon = SwipeLexicon.shared
+        if request.isValidWord {
+            guard let prediction = request.prediction else { return nil }
+            let fit = contextModel.contextualFit(for: typed, in: context.surrounding)
+            let literal = prediction.languageScore(typed, rank: lexicon.commonWords[typed], fit: fit)
+            let margin = best.cost < 0 ? 1.8 : 2.5
+            guard worst < 0.5, best.cost < 1.5, best.score > literal + margin else { return nil }
+        } else if request.prediction == nil {
+            // With no sentence history only rescue a strong two-key match.
+            guard taps.count == 2, worst < 0.55, lead > 3, best.cost < 2.6, best.score > -7.5 else { return nil }
+        } else {
+            let floor = taps.count == 2 ? -8 : -9.5 - Double(taps.count)
+            guard worst < 1, best.cost < 5.0, best.score > floor else { return nil }
+            if best.cost > 3 || worst > 0.7 {
+                guard lead > 4 else { return nil }
+            }
+        }
+        return best.word
     }
 
     // Compare the best nearby word with the chance that the letters were
@@ -2225,16 +2434,18 @@ final class Completions {
         }
         candidates.sort { $0.score == $1.score ? $0.word < $1.word : $0.score > $1.score }
         guard let first = candidates.first else {
-            // Transpositions and repeated keys can leave well-centered
-            // touches. Require a long word, cheap edits, and a clear lead
-            // over competing spellings. The cost cap permits e.g. a
-            // swap plus one adjacent extra key (0.30 + 0.72), but not
-            // two arbitrary substitutions or missing letters.
-            guard typed.count >= 6, let best = request.twoSlipMatches.first,
-                  best.word.count >= 6, best.word.count <= typed.count + 1,
-                  best.cost <= 1.05, best.score >= -11.5 else { return nil }
-            if let runnerUp = request.twoSlipMatches.dropFirst().first, best.score - runnerUp.score <= 2 {
-                return nil
+            // Two well-separated slips can include omissions and neighboring
+            // insertions. The caller has already ruled out every single edit,
+            // valid spelling, split, and unfinished prefix.
+            guard typed.count >= 6, let best = request.twoSlipMatches.first, best.word.count >= 6 else { return nil }
+            let lead = best.score - (request.twoSlipMatches.dropFirst().first?.score ?? -.infinity)
+            let cheap = best.word.count <= typed.count + 1 && best.cost <= 1.05 && best.score >= -11.5 && lead > 2
+            if !cheap {
+                guard best.cost <= 1.45, best.score >= -12.5, lead > 5 else { return nil }
+                // Two substitutions need edge evidence. The physical search
+                // above already considered them. Don't override centered taps.
+                if best.word.utf8.count == typed.utf8.count,
+                   zip(best.word.utf8, typed.utf8).count(where: { $0 != $1 }) == 2 { return nil }
             }
             return best.word
         }
@@ -2431,7 +2642,7 @@ final class Completions {
 
     /// The mapped model may fault pages back in after a memory warning.
     /// Read them off the UI thread. Only the local dictionary and UI work
-    /// require the main actor. Space still evaluates its own live snapshot.
+    /// require the main actor. Space revalidates the live snapshot before reuse.
     fileprivate func suggestionsForDisplay(_ context: WordContext, autoCorrect: Bool,
                                            tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) async -> Suggestions? {
         let injected = injectedContextModel
@@ -2463,6 +2674,7 @@ final class Completions {
     private func suggestions(for request: Request, autoCorrect: Bool,
                              tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> Suggestions {
         let context = request.context
+        clearPreview()
         let raw = context.prefix
         let prediction = request.prediction
         // Learned phrases only change the visible choices, never the correction.
@@ -2498,6 +2710,12 @@ final class Completions {
         let pending = autoCorrect
             ? context.phraseCorrection?.replacement ?? correction(for: request, tapPoints: activeTaps, keyMap: keyMap)
             : nil
+        if autoCorrect, context.phraseCorrection == nil, let activeTaps, let keyMap {
+            var snapshot = context
+            snapshot.completionRunID = nil
+            preview = Preview(context: snapshot, points: activeTaps, map: keyMap, version: userDictionary.version,
+                              correction: pending)
+        }
         var words = [raw]
         func append(_ value: String, allowExcluded: Bool = false) {
             guard words.count < 3, !value.isEmpty else { return }
@@ -2788,6 +3006,31 @@ final class Completions {
                 for word in sorted.prefix(5) { append(word) }
             }
         }
+        if let activeTaps, let keyMap, context.atEnd, context.allowsSpellChecking,
+           !userDictionary.contains(prefix), request.name == nil, request.manualChoices.isEmpty,
+           learned.isEmpty, context.phraseCorrection == nil, words.count < 3 || words[2] != pending {
+            var alternative: String?
+            if prefix.count == 1, let tap = activeTaps.first, let key = prefix.first,
+               let from = keyMap.normalizedDistanceSquared(from: tap, to: key), (0.1...0.9).contains(from) {
+                // A lone near miss may be a complete one-letter word. Only offer it by tap.
+                for letter: Character in ["a", "i"] where letter != key {
+                    if let to = keyMap.normalizedDistanceSquared(from: tap, to: letter), to - from < 0.45 {
+                        alternative = letter == "i" ? "I" : "a"
+                    }
+                }
+            } else if prefix.count > 1, pending == nil || pending?.count != prefix.count || words.count < 3 {
+                alternative = adjustedCandidate(request, taps: activeTaps, map: keyMap, automatic: false, excluding: words)
+            }
+            if let alternative, !words.contains(where: { $0.lowercased() == alternative.lowercased() }) {
+                let display = context.styled(SwipeLexicon.displayWord(alternative))
+                if words.count < 3 {
+                    words.append(display)
+                } else if !words[2].lowercased().hasPrefix(prefix) || prefix.count <= 2 ||
+                            (request.adjustedMatches?.first(where: { $0.word == alternative })?.cost ?? .infinity) < 0.5 {
+                    words[2] = display
+                }
+            }
+        }
         let autoCorrectIndex = pending.flatMap { word in
             words.dropFirst().firstIndex(of: word)
                 ?? words.dropFirst().firstIndex(where: { $0.lowercased() == word.lowercased() })
@@ -2928,6 +3171,7 @@ final class SuggestionBar: UIView {
     }
 
     func cancelPendingUpdate() {
+        completions.clearPreview()
         clearConversation()
         clearHint()
         updateTask?.cancel()
@@ -3059,6 +3303,7 @@ final class SuggestionBar: UIView {
                 || autoCorrect != self.autoCorrect
                 || tapPoints != lastTapPoints || keyMap != lastKeyMap
                 || dictVersion != lastDictionaryVersion else { return }
+        completions.clearPreview()
         clearConversation()
         conversation = offer
         clearHint()

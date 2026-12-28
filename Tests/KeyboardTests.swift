@@ -3784,6 +3784,25 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testLetterTimingComesFromLandingInsteadOfLift() {
+        let host = MockKeyboardHost()
+        let view = makeKeyboard(width: 390, height: 266, host: host)
+        let key = button(.text("t"), in: view)
+        let point = CGPoint(x: key.frame.midX, y: key.frame.midY)
+        let touch = StubTouch(view: view, point: point, owner: key)
+        var starts = [TimeInterval]()
+        key.onLetterTap = { _, _, _, time in starts.append(time) }
+        touch.stubType = .direct
+        touch.stubTimestamp = 12
+        touch.stubPhase = .began
+        key.touchesBegan([touch], with: nil)
+        touch.stubTimestamp = 12.14
+        touch.stubPhase = .ended
+        key.touchesEnded([touch], with: nil)
+        XCTAssertEqual(starts, [12])
+    }
+
+    @MainActor
     func testTapContactUsesLandingForStripAndSpaceOnlyWhenEnabled() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         enum Transition { case same, newDocument, sensitive }
@@ -9890,6 +9909,119 @@ final class ContextualPredictionTests: XCTestCase {
             let points = try taps(context.prefix, toward: toward, on: map)
             XCTAssertNil(engine.correction(for: context, tapPoints: points, keyMap: map), text)
         }
+    }
+
+    @MainActor
+    func testKeepSystemAlternativesWhenTheLocalVocabularyHasACompetingSubstitution() throws {
+        let engine = Completions()
+        let map = tapMap()
+        for (typed, wrong) in [("dictoon", "fiction"), ("siction", "suction")] {
+            let context = try XCTUnwrap(WordContext(before: "correct your " + typed, after: "", selected: false, shift: .off))
+            var points = try taps(typed, toward: typed, on: map)
+            points[0].x += map.pitch * 0.35
+            if typed == "dictoon" { points[4].x -= map.pitch * 0.48 }
+            XCTAssertNotEqual(engine.correction(for: context, tapPoints: points, keyMap: map), wrong)
+        }
+    }
+
+    func testTapPaceIgnoresMissingAndReversedLandings() {
+        XCTAssertEqual(TapPace(interval: 0.08), .fast)
+        XCTAssertEqual(TapPace(interval: 0.12), .neutral)
+        XCTAssertEqual(TapPace(interval: 0.20), .neutral)
+        XCTAssertEqual(TapPace(interval: 0.30), .slow)
+        for gap in [0.0, -0.03, Double.infinity, Double.nan] {
+            XCTAssertEqual(TapPace(interval: gap), .neutral)
+        }
+    }
+
+    func testCalibrationSeparatesSidesAndUsesTheNearestSplitCopy() {
+        let left = CGPoint(x: 50, y: 100), right = CGPoint(x: 350, y: 100)
+        let map = KeyboardKeyMap(pitch: 40, rowHeight: 50, keys: [("g", left), ("g", right)])
+        var calibration = TapCalibration()
+        calibration.observe("g", taps: [.zero], map: map)
+        calibration.observe("go", taps: [left], map: map)
+        calibration.observe("g", taps: [CGPoint(x: CGFloat.nan, y: 100)], map: map)
+        XCTAssertEqual(calibration.samples, 0)
+        for _ in 0..<40 {
+            calibration.observe("gg", taps: [CGPoint(x: 42, y: 105), CGPoint(x: 358, y: 95)], map: map)
+        }
+        let a = calibration.offset(at: left, in: map)
+        let b = calibration.offset(at: right, in: map)
+        XCTAssertLessThan(a.x, -0.1)
+        XCTAssertGreaterThan(a.y, 0)
+        XCTAssertEqual(a.x, -b.x, accuracy: 0.0001)
+        XCTAssertEqual(a.y, -b.y, accuracy: 0.0001)
+        for _ in 0..<400 { calibration.observe("g", taps: [CGPoint(x: 70, y: 100)], map: map) }
+        XCTAssertLessThanOrEqual(calibration.offset(at: left, in: map).x, 0.28)
+        XCTAssertLessThanOrEqual(calibration.samples, 300)
+        let narrow = KeyboardKeyMap(pitch: 33, rowHeight: 44, keys: [("g", left)])
+        calibration.observe("g", taps: [left], map: narrow)
+        XCTAssertEqual(calibration.samples, 1)
+        XCTAssertEqual(calibration.offset(at: left, in: narrow), .zero)
+    }
+
+    @MainActor
+    func testIndependentTwoSlipRepairNeedsAnIntactTraceAndAClearWinner() throws {
+        let map = tapMap()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+        let engine = Completions(userDictionary: dictionary)
+        let context = try XCTUnwrap(WordContext(before: "Have a wonerfl", after: "", selected: false, shift: .off))
+        let points = try taps("wonerfl", toward: "wonerfl", on: map)
+        let choices = engine.suggestions(for: context, autoCorrect: true, tapPoints: points, keyMap: map)
+        XCTAssertEqual(choices.autoCorrectIndex.map { choices.words[$0] }, "wonderful")
+        XCTAssertEqual(engine.correction(for: context, tapPoints: points, keyMap: map), "wonderful")
+        XCTAssertNil(engine.correction(for: context))
+        XCTAssertNil(engine.correction(for: context, tapPoints: Array(points.dropLast()), keyMap: map))
+        XCTAssertNil(engine.correction(for: context, tapPoints: points.reversed(), keyMap: map))
+        let mid = try XCTUnwrap(WordContext(before: "Have a wonerfl", after: " day", selected: false, shift: .off))
+        XCTAssertNil(engine.correction(for: mid, tapPoints: points, keyMap: map))
+        dictionary.add("wonerfl")
+        XCTAssertNil(engine.correction(for: context, tapPoints: points, keyMap: map))
+        let competing = try XCTUnwrap(WordContext(before: "she sftartd", after: "", selected: false, shift: .off))
+        let centered = try taps("sftartd", toward: "sftartd", on: map)
+        XCTAssertNil(engine.correction(for: competing, tapPoints: centered, keyMap: map))
+    }
+
+    @MainActor
+    func testCalibratedBoundaryOffersTheSameWordOnSpaceAndInTheStrip() throws {
+        let engine = Completions()
+        let map = tapMap()
+        let context = try XCTUnwrap(WordContext(before: "wr", after: "", selected: false, shift: .off))
+        let centered = try taps("wr", toward: "wr", on: map)
+        var landed = centered
+        landed[1].x -= map.pitch * 0.37
+        XCTAssertNil(engine.correction(for: context, tapPoints: landed, keyMap: map))
+        // The left thumb consistently lands to the right of key centers.
+        for _ in 0..<25 {
+            let training = try taps("we", toward: "we", on: map).map { CGPoint(x: $0.x + map.pitch * 0.25, y: $0.y) }
+            engine.calibration.observe("we", taps: training, map: map)
+        }
+        XCTAssertEqual(engine.correction(for: context, tapPoints: landed, keyMap: map), "we")
+        let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: landed, keyMap: map)
+        XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, "we")
+        XCTAssertNil(engine.correction(for: context, tapPoints: centered, keyMap: map))
+        let off = engine.suggestions(for: context, autoCorrect: false, tapPoints: landed, keyMap: map)
+        XCTAssertNil(off.autoCorrectIndex)
+        let capitals = try XCTUnwrap(WordContext(before: "WR", after: "", selected: false, shift: .off))
+        XCTAssertNil(engine.correction(for: capitals, tapPoints: landed, keyMap: map))
+        engine.releaseMemory()
+        XCTAssertNil(engine.correction(for: context, tapPoints: landed, keyMap: map))
+    }
+
+    @MainActor
+    func testSpaceRechecksChangedTapsAndSpellingsAfterPreview() throws {
+        let map = tapMap()
+        let engine = Completions()
+        let context = try XCTUnwrap(WordContext(before: "I know thus", after: "", selected: false, shift: .off))
+        let edge = try taps("thus", toward: "this", on: map)
+        let center = try taps("thus", toward: "thus", on: map)
+        let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: edge, keyMap: map)
+        XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, "this")
+        XCTAssertNil(engine.correction(for: context, tapPoints: center, keyMap: map))
+        XCTAssertEqual(engine.correction(for: context, tapPoints: edge, keyMap: map), "this")
+        engine.supplementaryNames = SupplementaryNames([("thus", "Thus")])
+        XCTAssertNil(engine.correction(for: context, tapPoints: edge, keyMap: map))
     }
 
     func testTapContactRequiresReliableSizeRelativeToPitch() {
@@ -17149,6 +17281,55 @@ final class SupplementaryLexiconTests: XCTestCase {
         host.thread = "two"
         try press(.backspace, .text("w"), in: view)
         XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "On my way" })
+    }
+
+    func testCalibrationUsesCompletedTapsOnlyAndResetsWithTheField() throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.capitalization = .none
+        let view = try keyboard(host)
+        let engine = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first).completions
+        func type(_ text: String) throws {
+            for character in text {
+                view.layoutIfNeeded()
+                let key: Key = character == " " ? .space : .text(String(character))
+                let button = try XCTUnwrap(findViews(of: KeyButton.self, in: view).first { $0.key == key })
+                button.onPress?(key, CGPoint(x: button.frame.midX, y: button.frame.midY))
+            }
+        }
+        host.beforeCursor = "host"
+        try type(" ")
+        XCTAssertEqual(engine.calibration.samples, 0)
+        try type("this")
+        XCTAssertEqual(engine.calibration.samples, 0)
+        try type(" ")
+        XCTAssertEqual(engine.calibration.samples, 4)
+        try type("zzq ")
+        XCTAssertEqual(engine.calibration.samples, 4)
+        try type("teh ")
+        XCTAssertTrue(host.beforeCursor?.hasSuffix("the ") == true)
+        XCTAssertGreaterThan(engine.calibration.samples, 4)
+        try press(.backspace, in: view)
+        XCTAssertEqual(engine.calibration.samples, 4)
+        host.isSensitiveField = true
+        view.sync()
+        try type(" hello ")
+        XCTAssertEqual(engine.calibration.samples, 0)
+        host.isSensitiveField = false
+        host.allowsCorrection = false
+        view.sync()
+        try type("hello ")
+        XCTAssertEqual(engine.calibration.samples, 0)
+        host.allowsCorrection = true
+        try type("hello ")
+        XCTAssertGreaterThan(engine.calibration.samples, 0)
+        host.documentIdentifier = UUID()
+        view.sync()
+        XCTAssertEqual(engine.calibration.samples, 0)
+        try type("home ")
+        XCTAssertGreaterThan(engine.calibration.samples, 0)
+        view.releaseTransientMemory()
+        XCTAssertEqual(engine.calibration.samples, 0)
     }
 
     func testShortcutAndUndoCannotCrossThreadsSharingTheSameDocument() throws {

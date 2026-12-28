@@ -362,6 +362,18 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("I want to go. I want tp ")
     }
 
+    func testTwoMissedLettersOnSpaceAndImmediateUndo() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("have a wonerfl")
+        XCTAssertTrue(waitFor(kb.app.buttons["Insert wonderful"]))
+        kb.tapKey("space")
+        kb.assertEditor("Have a wonderful ")
+        kb.tapKey("delete")
+        kb.assertEditor("Have a wonerfl")
+        kb.tapKey("space")
+        kb.assertEditor("Have a wonerfl ")
+    }
+
     func testDoubleSlipCorrectionAndUndo() {
         let kb = makeDriver(waitForLexicon: true)
         kb.typeWord("i made a misatkee")

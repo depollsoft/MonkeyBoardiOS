@@ -155,8 +155,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private let trail = SwipeTrail()
     private var decoder: SwipeDecoder?
     private var keyMap: KeyboardKeyMap?
+    private var calibrationBeforeCorrection: TapCalibration?
     private let useTapContactSize: Bool
-    private var tapTrace = [(character: Character, point: CGPoint, contact: TapContact)]()
+    private var tapTrace = [(character: Character, point: CGPoint, contact: TapContact, pace: TapPace)]()
+    private var lastTapTime: TimeInterval?
     private var tapTraceContext: (before: String, after: String)?
     private var swipeInsertion: SwipeInsertion?
     private struct DictationInsertion {
@@ -783,6 +785,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             let spaceFrames = placements.filter { $0.key == .space }.map(\.frame)
             keyMap = KeyboardKeyMap(pitch: pitch, rowHeight: rowHeight, keys: mapKeys, spaceFrames: spaceFrames)
+            if let layout = suggestions.completions.calibration.layout, layout != keyMap {
+                resetCalibration()
+            }
         } else {
             decoder = nil
             keyMap = nil
@@ -876,14 +881,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     button.onClipboardHistory = showsHistory ? { [weak self] in self?.showClipboard() } : nil
                 }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
-                if useTapContactSize, activeLanguage == .english, placement.key.isLetter(in: activeLanguage) {
-                    button.onContactTap = { [weak self] key, point, contact in
-                        guard let self else { return }
-                        let eligible = self.host?.allowsCorrection == true && self.host?.isSensitiveField == false
-                        self.press(key, at: point, contact: eligible ? contact : .standard)
+                let tracksTaps = activeLanguage == .english && placement.key.isLetter(in: activeLanguage)
+                button.measureContactSize = tracksTaps && useTapContactSize
+                if tracksTaps {
+                    button.onLetterTap = { [weak self] key, point, contact, began in
+                        self?.press(key, at: point, contact: contact, began: began)
                     }
                 } else {
-                    button.onContactTap = nil
+                    button.onLetterTap = nil
                 }
                 button.onMoveCursor = { [weak self] offset in
                     if let search = self?.emojiSearch {
@@ -1817,6 +1822,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func startEditing() {
+        resetCalibration()
         checkedPack = nil
         commitPendingEmailUsage()
         emailFieldEdited = false
@@ -1902,6 +1908,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let changedTarget = lastSyncedDocumentID != document || scope != typingScope
         typingScope = scope
         if changedField || changedTarget || changedSensitivity {
+            resetCalibration()
             swipeInsertion = nil
             invalidateTypingContext()
             if changedTarget {
@@ -2251,6 +2258,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func clearTapTrace() {
+        suggestions.completions.clearPreview()
+        lastTapTime = nil
         tapTrace.removeAll()
         tapTraceContext = nil
     }
@@ -2843,6 +2852,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                                         shift: state.shift, language: preferences.activeLanguage) else { return nil }
         if useTapContactSize, tapTrace.contains(where: { $0.contact != .standard }) {
             context.tapContacts = tapTrace.map(\.contact)
+        } else if tapTrace.contains(where: { $0.pace != .neutral }) {
+            context.tapPaces = tapTrace.map(\.pace)
         }
         context.allowsSpellChecking = host.allowsSpellChecking
         if host.allowsGrammarChecking, let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
@@ -2947,7 +2958,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return (String(opens ? opening : closing), false)
     }
 
-    private func press(_ key: Key, at point: CGPoint? = nil, contact: TapContact = .standard) {
+    private func press(_ key: Key, at point: CGPoint? = nil, contact: TapContact = .standard,
+                       began: TimeInterval? = nil) {
         if let search = emojiSearch {
             let previous = search.typingState
             search.press(key)
@@ -2992,13 +3004,18 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         // Undo action removes the whole insertion.
         if !isLayerSwitch { dictationInsertion = nil }
         let undo = correction
-        if !isLayerSwitch { correction = nil }
+        let priorAim = calibrationBeforeCorrection
+        if !isLayerSwitch {
+            correction = nil
+            calibrationBeforeCorrection = nil
+        }
         let skipCorrection = keepSpelling
         if skipCorrection || !preferences.autoCorrect { typedRun = nil }
         if !isLayerSwitch { keepSpellingContext = nil }
         if key == .backspace, let undo, !host.hasSelection,
            (host.afterCursor ?? "").prefix(20) == undo.following,
            host.beforeCursor?.hasSuffix(undo.context) == true {
+            if let priorAim { suggestions.completions.calibration = priorAim }
             replaceTypedText(undo.replacement.count, with: undo.original, in: host)
             keepSpellingContext = (
                 before: String((host.beforeCursor ?? "").suffix(20)),
@@ -3007,6 +3024,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             sync(cursorMoved: true)
             return
         }
+        // Capture only the current run before Space clears it. Validate the
+        // actual insertion before adjusting either side of the keyboard.
+        let record = key == .space && sameTarget && canAutoCorrect && !skipCorrection
+            ? pendingCalibration(in: host) : nil
+        defer { record?() }
         let activeLanguage = preferences.activeLanguage
         let swipe = currentSwipe
         let quote = smartQuote(for: key, in: host, afterSwipe: swipe != nil)
@@ -3129,7 +3151,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 typedRun = TypedRun(text: pendingRun.text, document: pendingRun.document,
                                     expectedBeforeHash: updatedBefore.hashValue)
             }
-            recordTap(edit: edit, at: point, contact: contact)
+            recordTap(edit: edit, at: point, contact: contact, began: began)
             state.updateCapitalization(before: updatedBefore, style: capitalization(in: host))
         } else if isLayerSwitch {
             // The letters come back with only the capital the text calls for.
@@ -3216,6 +3238,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// Identical text in a different field or language isn't a continuation of the same gestures.
     private func invalidateTypingContext() {
+        calibrationBeforeCorrection = nil
         typedRun = nil
         phraseRun = nil
         shortcutRun = nil
@@ -3226,13 +3249,44 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         clearTapTrace()
     }
 
-    private func recordTap(edit: TypingState.Edit, at point: CGPoint?, contact: TapContact) {
+    private func resetCalibration() {
+        calibrationBeforeCorrection = nil
+        suggestions.completions.calibration = TapCalibration()
+    }
+
+    // No samples from host text, pasted strings, shortcuts, swipes or selections.
+    // This closure is called synchronously at the end of the Space press.
+    private func pendingCalibration(in host: KeyboardHost) -> (() -> Void)? {
+        guard preferences.activeLanguage == .english, !tapTrace.isEmpty, let map = keyMap,
+              !host.hasSelection, host.afterCursor?.isEmpty != false, let before = host.beforeCursor,
+              let trace = tapTraceContext, trace.after.isEmpty, before.suffix(40) == trace.before,
+              shortcut(in: host) == nil, currentSwipe == nil,
+              let context = WordContext(before: before, after: nil, selected: false, shift: state.shift),
+              let points = activeTapPoints(for: context) else { return nil }
+        let document = host.documentIdentifier
+        let scope = typingScope
+        let typed = context.prefix
+        return { [self] in
+            guard document == host.documentIdentifier, scope == host.languageScope,
+                  host.allowsCorrection, !host.isSensitiveField,
+                  !host.hasSelection, host.afterCursor?.isEmpty != false, let after = host.beforeCursor else { return }
+            let inserted = correction?.replacement ?? (typed + " ")
+            guard inserted.last == " ", inserted.count == typed.count + 1,
+                  after.hasSuffix(inserted), (before.dropLast(typed.count) + inserted).hasSuffix(after) else { return }
+            let engine = suggestions.completions
+            if correction != nil { calibrationBeforeCorrection = engine.calibration }
+            engine.calibration.observe(inserted.dropLast().lowercased(), taps: points, map: map)
+        }
+    }
+
+    private func recordTap(edit: TypingState.Edit, at point: CGPoint?, contact: TapContact, began: TimeInterval?) {
         guard host?.allowsCorrection == true, host?.isSensitiveField == false else {
             clearTapTrace()
             return
         }
         switch edit {
         case .delete:
+            lastTapTime = nil
             if !tapTrace.isEmpty { tapTrace.removeLast() }
         case .replaceSpaceWithPeriod:
             clearTapTrace()
@@ -3251,7 +3305,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 clearTapTrace()
                 return
             } else {
-                tapTrace.append((ch, point, contact))
+                let pace: TapPace
+                if let began, let lastTapTime { pace = TapPace(interval: began - lastTapTime) }
+                else { pace = .neutral }
+                lastTapTime = began
+                tapTrace.append((ch, point, contact, pace))
             }
         }
         if tapTrace.isEmpty {
@@ -3449,7 +3507,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func applyActiveLanguage(_ language: KeyboardLanguage) {
-        if state.language != language { invalidateTypingContext() }
+        if state.language != language {
+            resetCalibration()
+            invalidateTypingContext()
+        }
         state.language = language
         host?.applyKeyboardLanguage(language.languageTag)
         warmupTask?.cancel()
@@ -3969,7 +4030,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// Releases transient caches when the keyboard goes off-screen or backgrounded.
     func releaseTransientMemory() {
-        suggestions.clearConversation()
+        suggestions.cancelPendingUpdate()
+        resetCalibration()
         invalidateTypingContext()
         phraseLearning.flush()
         emailUsage.flush()
@@ -3982,7 +4044,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func releaseCachedMemory() {
         warmupTask?.cancel()
         warmupTask = nil
-        suggestions.cancelPendingUpdate()
         releaseTransientMemory()
         suggestions.completions.releaseMemory()
         if window == nil {
