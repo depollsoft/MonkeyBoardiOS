@@ -47,7 +47,7 @@ Toolbar is the default for new installs. Existing choices are preserved. Outer e
 
 ## Keys for each kind of field
 
-The keyboard follows what the text field asks for.
+The keyboard follows the layout the app requests. When the app keeps the default layout and tells iOS what the field is for, MonkeyBoard adapts the keys to that field.
 
 | Field | What changes |
 | --- | --- |
@@ -57,6 +57,13 @@ The keyboard follows what the text field asks for.
 | Social post | Adds **@** beside period when there is room. Hold it for #. |
 | Numbers and punctuation | Opens on the symbols page and stays there after a space. |
 | Whole or decimal number | A large digit pad. **ABC** opens the letters and **123** returns. |
+| Username | Tap **@** or hold it for an underscore. |
+| Name | Tap the apostrophe or hold it for a hyphen. Type at least two letters to see matching names from the iOS dictionary. |
+| Street address | Tap **#** or hold it for a comma. |
+| Date or time | Opens on symbols for easy access to digits, slash, hyphen and colon. |
+| Tracking, flight or postal code | Tap the hyphen or hold it for a slash. Letters start in uppercase when the field uses default capitalization. |
+
+If a field asks for Return to stay disabled until you type, its action key dims when the field is empty. In ordinary prose, an app can request curly quotes and automatic dashes. Type two hyphens after a word for an en dash and three for an em dash.
 
 On the unfolded Duo, the digit pad sits under the right thumb. Left-handed mode moves it to the other side.
 
@@ -65,6 +72,20 @@ In email and web address fields the keyboard doesn’t capitalize the first lett
 ### Email suggestions
 
 In an email field, type **@** to complete common domains. Add your own addresses under **Set Up → My Emails** (or import them from your contact card) so they rank ahead of contacts when you type. To see addresses from your contacts too, open **Set Up → Suggest Contact Emails** in the app and allow access. Frequently used addresses also move up as you use them (stored on device and cleared when you turn off **Learn phrases**). In other apps this needs **Allow Full Access**. Your Contacts list stays in memory while an email field is open (only addresses you import into **My Emails** or enter while **Learn phrases** is on are cached on device) and nothing is ever sent off device.
+
+### Text Replacement and calculations
+
+In the installed keyboard, type a shortcut from **Settings → General → Keyboard → Text Replacement**. When iOS supplies a matching entry, tap its expansion in the suggestion bar. This also works for punctuation shortcuts such as `@@`. With Auto-Correction on, Space accepts a bold expansion. Press Delete right away to undo it. Shortcuts that are also common words and long or multiline expansions need a tap. Return never expands a shortcut automatically. The practice keyboard doesn't have access to the system list.
+
+The same iOS dictionary can help MonkeyBoard recognize names and suggest their spelling as you type or swipe. The keyboard only receives the entries iOS chooses to share. Text Replacement works with Allow Full Access off.
+
+In an ordinary text field, type `24*7=` and tap **168** to insert the answer. Hold **Z** for `*` and **R** for `=` on the English layout. Short calculations can include parentheses, decimals, addition, subtraction, multiplication and division. MonkeyBoard skips incomplete calculations, results that would need rounding and fields that turn off math completion.
+
+### Language and conversation suggestions
+
+If a document uses another language you've enabled and installed, the keyboard can offer its language code in the toolbar. Tap the code to switch. Choosing a language yourself takes priority for that document or conversation while the keyboard stays in memory.
+
+On iOS 18.4 or later, turn on **Keyboard settings → Typing → Conversation suggestions** to try names and short replies in participating apps. For example, type “Hi ” to suggest the recipient's first name, or tap **You’re welcome!** after a recent “Thank you”. Replies are in English. Tapping a suggestion inserts it so you can edit it before sending. Apps decide whether to share this context.
 
 ## Swipe typing
 
@@ -101,6 +122,12 @@ The keyboard learns from completed words you tap, swipe or accept at the end of 
 - Tap **Paste** to insert plain text. Hold it for [clipboard history](#clipboard-history). The app also lets you copy your practice text.
 - Tap the microphone for on-device dictation. The preview shows what the keyboard heard. Lighter words can still change as you speak. Tap **Insert** to finish.
 
+### Review a transcript
+
+Tap **Review** to stop the microphone and check the final words before inserting. A highlight marks words the recognizer is unsure of. Tap an underlined word or phrase to choose another spelling, or tap **Alternatives** to see all the choices. You can change the word back before you tap **Insert** or **Write**. iOS sometimes returns just one transcription.
+
+The recognizer can use saved dictionary words and names of primary recipients as hints. For sensitive fields that allow the keyboard, dictation uses Raw without personal hints, cleanup, rewriting or a saved Undo action.
+
 ### Fix a mistake while dictating
 
 With **Clean** on, you can correct yourself as you speak.
@@ -136,6 +163,10 @@ While searching, Delete and space-bar cursor gestures edit only the query. When 
 
 The clock shows the last 30 emoji you chose on this device. Tap the trash can in Recents to clear them. Emoji work with Full Access off.
 
+### Paste hints
+
+When iOS detects a matching kind of text on the clipboard, such as a web address in a URL field or a flight number in a flight field, **Paste** gets an outline. VoiceOver describes the match when you focus the button. The hint only checks the kind of data. Tap **Paste** to insert the copied text as usual. This works independently of clipboard history.
+
 ### Clipboard history
 
 Hold **Paste** and turn on **Clipboard history** to keep up to 20 recent text clips. The installed keyboard needs **Allow Full Access** for this. The practice keyboard has its own switch and history. Both start off.
@@ -165,7 +196,7 @@ Typing works with **Allow Full Access** off. The extension declares optional [Fu
 
 The keyboard uses WebKit for microphone input during dictation. A bundled, local document renders the mic icon and passes mono audio buffers to the on-device speech recognizer. The document cannot load remote resources. This approach is experimental and may stop working in future iOS versions. The companion app’s practice keyboard uses native audio capture. Neither path keeps a background recording session or saves transcripts to the shared keychain. Speech recognition prefers Apple’s on-device `SpeechAnalyzer` / `DictationTranscriber` on iOS 26+ with an on-device `SFSpeechRecognizer` fallback.
 
-iOS switches to Apple’s keyboard in secure fields, password and username login forms, credit card fields, phone number fields and apps that disallow keyboard extensions, so Password AutoFill works automatically and returns to MonkeyBoard afterward. On standalone email fields and one-time code fields where MonkeyBoard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. MonkeyBoard turns off auto-correction, double-space period and word suggestions on those literal fields.
+iOS uses Apple’s keyboard in secure fields, phone pads and apps that disallow keyboard extensions. Some login and payment forms also switch to Apple’s keyboard for AutoFill. On standalone email fields and one-time code fields where MonkeyBoard stays active, iOS does not show its QuickType AutoFill or SMS code bar above a custom keyboard. Use the text field’s AutoFill menu or switch briefly to Apple’s keyboard with the globe key. MonkeyBoard turns off auto-correction, double-space period and word suggestions on those literal fields.
 
 This build targets English QWERTY. Suggestions combine the iOS English spelling dictionary, two bundled prediction models and any words you explicitly save to your local dictionary in the app. The English word predictor considers up to eight tokens from the current sentence. When two spellings are close, the keyboard can offer both and keep what you typed when you press Space. Both bundled models use the live text around the cursor. Optional phrase learning ranks suggestions separately.
 
