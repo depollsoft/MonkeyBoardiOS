@@ -860,8 +860,8 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = SharedAppSession.defaultLaunchArguments
         app.launchEnvironment = [
-            "MONKEY_DICTATION_TEST_TRANSCRIPT": "Send it to Sean today.",
-            "MONKEY_DICTATION_TEST_ALTERNATIVE": "Send it to Shawn today."
+            "MONKEY_DICTATION_TEST_TRANSCRIPT": "Sean called today.",
+            "MONKEY_DICTATION_TEST_ALTERNATIVE": "Shawn called today."
         ]
         app.launch()
         defer { app.terminate() }
@@ -873,17 +873,19 @@ final class KeyboardFeaturesUITests: XCTestCase {
         let review = app.buttons["dictation.review"]
         XCTAssertTrue(waitFor(review))
         review.tap()
-        XCTAssertTrue(waitFor(app.staticTexts["Review dictation"]))
-        review.tap()
+        XCTAssertTrue(waitFor(app.staticTexts["Tap underlined text"]))
+        let transcript = app.textViews["dictation.transcript"]
+        // The first word is underlined. Tap inside it, just past the text inset.
+        transcript.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 24, dy: 14)).tap()
         let replacement = app.descendants(matching: .any).matching(
             NSPredicate(format: "label == 'Replace Sean with Shawn' OR label == 'Shawn'")
         ).firstMatch
         XCTAssertTrue(waitFor(replacement))
         replacement.tap()
-        XCTAssertEqual(app.textViews["dictation.transcript"].value as? String, "Send it to Shawn today.")
+        XCTAssertEqual(app.textViews["dictation.transcript"].value as? String, "Shawn called today.")
         keyboard.assertEditor("")
         app.buttons["dictation.action"].tap()
-        keyboard.assertEditor("Send it to Shawn today.")
+        keyboard.assertEditor("Shawn called today.")
     }
 
     func testOnDeviceDictationCleanupRawToggleAndUndo() {
