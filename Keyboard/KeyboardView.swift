@@ -121,6 +121,10 @@ enum PasteHint: String {
 final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
     weak var host: KeyboardHost? {
         didSet {
+            if oldValue !== host {
+                cancelEditingTouches()
+                resetCalibration()
+            }
             lastSyncedDocumentID = host?.documentIdentifier
             fieldDocumentID = lastSyncedDocumentID
             typingScope = host?.languageScope
@@ -370,6 +374,32 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
     private var contacts = [ObjectIdentifier: Contact]()
     private var nextContactOrder = 0
+    private var endingContact: Contact?
+    private struct PendingTap {
+        enum Action {
+            case press(Key, CGPoint?, TapContact)
+            case swipe(PendingSwipeEnding)
+        }
+        let landing: (start: TimeInterval, order: Int)
+        let action: Action
+    }
+    // The editing target is independent of suggestions. A plain text
+    // field can disable correction and still receive overlapping taps.
+    private struct PendingTaps {
+        let document: UUID?
+        let scope: KeyboardLanguageHistory.Scope?
+        let beforeHash: Int?
+        let afterHash: Int?
+        var taps: [PendingTap]
+
+        @MainActor
+        func matches(_ host: KeyboardHost) -> Bool {
+            !host.hasSelection && !host.isSensitiveField && host.documentIdentifier == document
+                && host.refreshLanguageScope() == scope
+                && host.beforeCursor?.hashValue == beforeHash && host.afterCursor?.hashValue == afterHash
+        }
+    }
+    private var pendingTaps: PendingTaps?
 
     init(frame: CGRect, userDictionary: UserDictionary, dictation: DictationController = DictationController(),
          clipboard: ClipboardHistory = ClipboardHistory(), phraseLearning: PhraseLearning = PhraseLearning(),
@@ -872,6 +902,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.onFeedback = { [weak self] in self?.keyFeedback() }
                 button.onSettings = { [weak self] in self?.showSettings() }
                 button.onDeleteWord = { [weak self] in self?.deleteWord() }
+                if placement.key == .backspace {
+                    button.deferBackspace = { [weak self] touch in
+                        guard let self, let landing = self.contacts[ObjectIdentifier(touch)] else { return false }
+                        return self.appendPending(.press(.backspace, nil, .standard), from: landing)
+                    }
+                }
                 if placement.key == .voice {
                     button.onPromptDictation = hasProAccess ? { [weak self] in self?.startDictation(mode: .prompt) } : nil
                 }
@@ -961,6 +997,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
+            cancelEditingTouches()
             warmupTask?.cancel()
             warmupTask = nil
             stopPasteMonitor()
@@ -1378,6 +1415,24 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let isNumberSequence = prefix.last?.isNumber == true
         let letterMaxBonus = prefix.isEmpty ? 0.10 : 0.28
 
+        // Move only the seam directly between a letter and Space. After
+        // a space a low first letter can otherwise trigger smart period.
+        if let prediction, let context, context.atEnd, currentSwipe == nil,
+           let space = candidates.first(where: {
+               $0.key == .space && ($0.frame.minX...$0.frame.maxX).contains(point.x)
+           }) {
+            let above = (space.frame.minY - point.y) / rowHeight
+            if (-0.08...0.15).contains(above),
+               let letter = candidates.first(where: {
+                   $0.key.isLetter(in: activeLanguage) && abs($0.frame.maxY - space.frame.minY) < 1
+                       && abs($0.frame.midX - point.x) <= pitch * 0.30
+               }), case let .text(value) = letter.key, let ch = activeLanguage.lowercased(value).first {
+                if prefix.isEmpty, !context.previous.isEmpty { return letter }
+                if isMidWordLetters, prediction.endOfWordProbability >= 0.4,
+                   prediction.probability(for: ch) < 0.02 { return space }
+            }
+        }
+
         var bestButton: KeyButton?
         var bestScore = Double.infinity
 
@@ -1608,6 +1663,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 hypot($0.x - first.x, $0.y - first.y) >= minSwipeTravel
             }
         }
+    }
+
+    // UIKit can deliver releases long after a composer changes targets.
+    // Forget both the routing records and the individual button trackers.
+    private func cancelEditingTouches() {
+        guard pendingTaps != nil || !contacts.isEmpty else { return }
+        contacts.removeAll()
+        cancelActiveTouches()
     }
 
     func cancelActiveTouches() {
@@ -1941,6 +2004,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         let previous = state.shift
         if cursorMoved {
+            if pendingTaps != nil { cancelEditingTouches() }
             shortcutRun = nil
             completionRun = nil
             state.movedCursor()
@@ -2397,6 +2461,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func resetStrokes() {
+        pendingTaps = nil
         activeGapStrokes.removeAll()
         strokeStartSequences.removeAll()
         activeSwipeStrokes.removeAll()
@@ -2405,12 +2470,97 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func beginContacts(_ touches: Set<UITouch>, on view: UIView?, event: UIEvent?) {
+        // A new landing may be the first event in another conversation,
+        // even before UIKit sends the selection or conversation callback.
+        if let host {
+            let sameTarget = pendingTaps?.matches(host)
+                ?? (host.refreshLanguageScope() == typingScope && host.documentIdentifier == lastSyncedDocumentID)
+            if !sameTarget {
+                cancelEditingTouches()
+                sync(cursorMoved: true)
+            }
+        }
         dropLostTouches(began: touches, event: event)
         for touch in touches {
             contacts[ObjectIdentifier(touch)] = Contact(touch: touch, owner: view, start: touch.timestamp,
                                                         order: nextContactOrder,
                                                         activity: TouchActivity(touch, in: self))
             nextContactOrder += 1
+        }
+        flushPendingTapsIfReady()
+    }
+
+    // A landing in a new target already discarded the old contacts in
+    // beginContacts. A change during a press invalidates its release too.
+    private func appendPending(_ action: PendingTap.Action, from contact: Contact) -> Bool {
+        guard let batch = pendingTaps else { return false }
+        guard let host, batch.matches(host) else {
+            cancelEditingTouches()
+            return true
+        }
+        pendingTaps?.taps.append(PendingTap(landing: (contact.start, contact.order), action: action))
+        return true
+    }
+
+    // UIKit delivers lifts to separate buttons independently. Space can
+    // finish "w" before the E under the other thumb lifts. A third tap
+    // can also finish in that interval. Give them all one deadline.
+    private func deferOverlappingTap(_ key: Key, at point: CGPoint?, contact: TapContact) -> Bool {
+        guard let ending = endingContact, panel == nil, state.layer == .letters else { return false }
+        let action = PendingTap.Action.press(key, point, contact)
+        if appendPending(action, from: ending) { return true }
+        guard point != nil else { return false }
+        let tap = PendingTap(landing: (ending.start, ending.order), action: action)
+        let language = preferences.activeLanguage
+        guard contacts.count >= 2, key == .space || key.isLetter(in: language),
+              let touch = ending.touch, let host, !host.hasSelection, !host.isSensitiveField,
+              contacts.values.contains(where: { earlier in
+                  guard (earlier.start, earlier.order) < tap.landing, touch.timestamp - earlier.start <= 0.12,
+                        let button = earlier.owner as? KeyButton, let finger = earlier.touch,
+                        button.isAwaitingTap(finger) else { return false }
+                  return key == .space ? button.key.isLetter(in: language) : button.key == .space
+              }) else { return false }
+        pendingTaps = PendingTaps(document: host.documentIdentifier, scope: typingScope,
+                                  beforeHash: host.beforeCursor?.hashValue, afterHash: host.afterCursor?.hashValue,
+                                  taps: [tap])
+        // A resting thumb or a lost lift must not stall the keyboard.
+        let order = ending.order
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            if self?.pendingTaps?.taps.first?.landing.order == order { self?.flushPendingTapsIfReady(expired: true) }
+        }
+        return true
+    }
+
+    private func flushPendingTapsIfReady(expired: Bool = false) {
+        guard let batch = pendingTaps else { return }
+        if !expired, let last = batch.taps.max(by: { $0.landing < $1.landing }),
+           contacts.values.contains(where: { earlier in
+            guard (earlier.start, earlier.order) < last.landing,
+                  let button = earlier.owner as? KeyButton, let finger = earlier.touch,
+                  button.key == .space || button.key.isLetter(in: preferences.activeLanguage) else { return false }
+            return button.isAwaitingTap(finger) || activeSwipeStrokes.values.contains { $0.touch === finger }
+        }) { return }
+
+        // Take the entire sequence before committing anything. Our own
+        // Space correction or swipe can legitimately reset the cursor.
+        guard let host, panel == nil, batch.matches(host) else {
+            cancelEditingTouches()
+            return
+        }
+        pendingTaps = nil
+        for tap in batch.taps.sorted(by: { $0.landing < $1.landing }) {
+            guard self.host === host, host.documentIdentifier == batch.document,
+                  !host.hasSelection, !host.isSensitiveField, host.refreshLanguageScope() == batch.scope else {
+                cancelEditingTouches()
+                return
+            }
+            switch tap.action {
+            case let .press(key, point, contact):
+                press(key, at: point, contact: contact, began: tap.landing.start)
+            case let .swipe(stroke):
+                commitSwipeOrFallback(stroke.points, fallbackKey: stroke.fallbackKey, originFrame: stroke.originFrame)
+            }
         }
     }
 
@@ -2435,6 +2585,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     /// the key now under it. `handle` gets the touches that still belong to `view`.
     private func route(_ touches: Set<UITouch>, _ phase: UITouch.Phase, event: UIEvent?, from view: UIView,
                        handle: (UITouch) -> Void) {
+        // A finger can outlive a successfully flushed batch too. A late
+        // lift still belongs to the conversation where it landed.
+        if phase == .ended, pendingTaps == nil, let host,
+           touches.contains(where: { contacts[ObjectIdentifier($0)] != nil }),
+           !revalidateTypingScope(in: host) { return }
         func landed(_ touch: UITouch) -> (TimeInterval, Int) {
             contacts[ObjectIdentifier(touch)].map { ($0.start, $0.order) } ?? (0, 0)
         }
@@ -2456,18 +2611,26 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 default: contact.owner?.touchesMoved([touch], with: event)
                 }
             } else {
+                endingContact = phase == .ended ? contacts[id] : nil
                 handle(touch)
+                endingContact = nil
             }
-            if phase == .ended || phase == .cancelled { contacts.removeValue(forKey: id) }
+            if phase == .ended || phase == .cancelled {
+                contacts.removeValue(forKey: id)
+                flushPendingTapsIfReady()
+            }
         }
     }
 
     private func press(_ landing: TouchActivity.Landing, of touch: UITouch, event: UIEvent?) {
         let id = ObjectIdentifier(touch)
         guard let old = contacts[id] else { return }
+        endingContact = old
         (old.owner as? KeyButton)?.endLostTouch(touch, before: landing, event: event)
+        endingContact = nil
         cancelGapStrokes([id])
         contacts[id]?.owner = nil
+        flushPendingTapsIfReady()
         // Typing the old key can switch layers, so look for the new one afterwards. Globe and
         // toolbar buttons such as Dictate need a touch of their own.
         let target = hitTest(landing.sample.location(in: self), with: event)
@@ -2665,12 +2828,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let sequence = active?.startSequence ?? consumeStrokeSequence(for: source)
         strokeStartSequences.removeValue(forKey: source)
         refreshTrail(animated: true)
-        pendingSwipeEndings.append(PendingSwipeEnding(
-            startSequence: sequence,
-            points: points,
-            fallbackKey: fallbackKey,
-            originFrame: originFrame
-        ))
+        let stroke = PendingSwipeEnding(startSequence: sequence, points: points,
+                                        fallbackKey: fallbackKey, originFrame: originFrame)
+        // A finger still over a letter when Space lifted may have
+        // become a swipe. It keeps the same place in landing order.
+        if let endingContact, appendPending(.swipe(stroke), from: endingContact) { return }
+        pendingSwipeEndings.append(stroke)
         flushPendingSwipeEndingsIfReady()
     }
 
@@ -2967,6 +3130,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             else if previous.shift != search.typingState.shift { refreshKeys() }
             return
         }
+        if deferOverlappingTap(key, at: point, contact: contact) { return }
         guard let host else { return }
         if key == .enter && !host.returnEnabled { return }
         if key == .voice {
@@ -3239,6 +3403,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     /// Identical text in a different field or language isn't a continuation of the same gestures.
     private func invalidateTypingContext() {
         calibrationBeforeCorrection = nil
+        cancelEditingTouches()
         typedRun = nil
         phraseRun = nil
         shortcutRun = nil
