@@ -11579,6 +11579,14 @@ final class ContextualPredictionTests: XCTestCase {
             XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, target)
             XCTAssertNil(engine.suggestions(for: ctx, autoCorrect: false, tapPoints: edge, keyMap: layout).autoCorrectIndex)
         }
+        // Locking Shift just before Space should agree with the bold suggestion.
+        let locked = try XCTUnwrap(WordContext(before: "that wev", after: "", selected: false, shift: .locked))
+        var lowV = try taps(locked.prefix, toward: locked.prefix, on: map)
+        lowV[2].y += 0.32 * map.rowHeight
+        let strip = engine.suggestions(for: locked, autoCorrect: true, tapPoints: lowV, keyMap: layout)
+        XCTAssertEqual(engine.correction(for: locked, tapPoints: lowV, keyMap: layout), "WE")
+        XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, "WE")
+
         for before in ["the web", "please bother", "I like brown", "a new env", "that wev and that wev"] {
             let ctx = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
             var edge = try taps(ctx.prefix, toward: ctx.prefix, on: map)

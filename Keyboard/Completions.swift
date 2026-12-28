@@ -566,7 +566,7 @@ final class Completions {
                 let stem = String(lower.dropLast())
                 if let rank = SwipeLexicon.shared.commonWords[stem], rank < 200,
                    contextModel.contextualFit(for: stem, in: context.surrounding) >= 5 {
-                    return stem
+                    return context.styled(stem)
                 }
             }
             return nil
