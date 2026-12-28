@@ -6,6 +6,8 @@ final class DictationPanel: UIView {
 
     var onCancel: (() -> Void)?
     var onInsert: (() -> Void)?
+    var onReview: (() -> Void)?
+    var onChooseAlternative: ((SpeechSpan, String) -> Void)?
     var onSelectMode: ((DictationCleanupMode) -> Void)?
     var onSelectPreset: ((PromptContextPreset) -> Void)?
     var onErrorAction: ((DictationController.ErrorAction) -> Void)?
@@ -60,6 +62,7 @@ final class DictationPanel: UIView {
     let microphoneView = UIView()
     private let waveform = AudioWaveformView()
     private let spinner = UIActivityIndicatorView(style: .medium)
+    private let reviewButton = UIButton(type: .system)
     private let primaryButton = UIButton(type: .system)
 
     init(mode: DictationCleanupMode, hasProAccess: Bool = true, language: KeyboardLanguage = .english) {
@@ -279,6 +282,13 @@ final class DictationPanel: UIView {
         microphoneView.heightAnchor.constraint(equalToConstant: 30).isActive = true
         bottomRow.addArrangedSubview(microphoneView)
         bottomRow.addArrangedSubview(waveform)
+        reviewButton.accessibilityIdentifier = "dictation.review"
+        reviewButton.addAction(UIAction { [weak self] _ in
+            guard let self, case .listening = self.lastState else { return }
+            self.onReview?()
+        }, for: .touchUpInside)
+        reviewButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        bottomRow.addArrangedSubview(reviewButton)
         bottomRow.addArrangedSubview(spinner)
         bottomRow.addArrangedSubview(primaryButton)
 
@@ -360,7 +370,7 @@ final class DictationPanel: UIView {
     private var canShowContextChip: Bool {
         guard mode == .prompt else { return false }
         switch lastState {
-        case .starting, .listening: return true
+        case .starting, .listening, .reviewing: return true
         default: return false
         }
     }
@@ -460,6 +470,8 @@ final class DictationPanel: UIView {
                 enabled: false,
                 prominent: true
             )
+        case .reviewing:
+            apply(state: lastState)
         case let .listening(update):
             statusLabel.text = listeningStatusText()
             let hasText = !update.fullText.isEmpty
@@ -481,6 +493,9 @@ final class DictationPanel: UIView {
         switch state {
         case .starting, .listening:
             modeControl.isEnabled = true
+        case .reviewing:
+            modeControl.isEnabled = true
+            microphoneView.isHidden = true
         case .error:
             modeControl.isEnabled = true
             microphoneView.isHidden = true
@@ -492,9 +507,23 @@ final class DictationPanel: UIView {
         }
         refreshContextChip()
         currentErrorAction = nil
+        if case .listening(let update) = state {
+            waveform.push(level: update.audioLevel)
+            // Avoid laying out text or rebuilding buttons on every audio buffer.
+            if let displayedTranscript, displayedTranscript.finalizedText == update.finalizedText,
+               displayedTranscript.volatileText == update.volatileText, displayedTranscript.source == update.source,
+               displayedTranscript.finalizedSpans == update.finalizedSpans,
+               displayedTranscript.volatileSpans == update.volatileSpans {
+                return
+            }
+        } else {
+            reviewButton.menu = nil
+            reviewButton.isHidden = true
+            displayedTranscript = nil
+        }
         switch state {
         case .idle:
-            displayedTranscript = nil
+            transcriptView.attributedText = nil
             stopPulse()
             spinner.stopAnimating()
             waveform.reset()
@@ -519,12 +548,6 @@ final class DictationPanel: UIView {
             )
 
         case let .listening(update):
-            waveform.push(level: update.audioLevel)
-            // Avoid laying out text or rebuilding buttons on every audio buffer.
-            if let displayedTranscript, displayedTranscript.finalizedText == update.finalizedText,
-               displayedTranscript.volatileText == update.volatileText, displayedTranscript.source == update.source {
-                return
-            }
             displayedTranscript = update
             statusLabel.text = listeningStatusText()
             statusDot.backgroundColor = cardAccentColor
@@ -537,10 +560,38 @@ final class DictationPanel: UIView {
             let hasText = !text.isEmpty
             placeholderLabel.text = placeholderText(for: mode)
             placeholderLabel.isHidden = hasText
-            displayTranscript(text, finalized: update.finalizedText)
+            displayTranscript(text, finalized: update.finalizedText, update: update)
+            reviewButton.isHidden = !hasText
+            reviewButton.showsMenuAsPrimaryAction = false
+            reviewButton.setTitle("Review", for: .normal)
+            reviewButton.accessibilityHint = "Stop recording and review recognition alternatives"
             configurePrimaryButton(
                 title: hasText ? (mode == .prompt ? promptActionTitle() : "Insert") : "Done",
                 symbol: hasText ? (mode == .prompt ? "sparkles" : "arrow.up.circle.fill") : "stop.fill",
+                enabled: true,
+                prominent: true
+            )
+
+        case let .stoppingForReview(update):
+            statusLabel.text = "Finishing…"
+            stopPulse()
+            statusDot.isHidden = true
+            waveform.isHidden = true
+            spinner.startAnimating()
+            displayTranscript(update.fullText)
+            configurePrimaryButton(title: "Review", symbol: "pause.fill", enabled: false, prominent: false)
+
+        case let .reviewing(update):
+            stopPulse()
+            statusDot.isHidden = true
+            waveform.isHidden = true
+            spinner.stopAnimating()
+            placeholderLabel.isHidden = true
+            displayTranscript(update.fullText, update: update)
+            configureAlternatives(update)
+            configurePrimaryButton(
+                title: mode == .prompt ? promptActionTitle() : "Insert",
+                symbol: mode == .prompt ? "sparkles" : "arrow.up.circle.fill",
                 enabled: true,
                 prominent: true
             )
@@ -621,7 +672,32 @@ final class DictationPanel: UIView {
         primaryButton.accessibilityLabel = title
     }
 
-    private func displayTranscript(_ text: String, finalized: String? = nil, color: UIColor? = nil) {
+    private func configureAlternatives(_ update: SpeechTranscriptUpdate) {
+        let raw = update.rawText
+        let groups: [UIMenu] = update.spans.compactMap { span in
+            guard !span.alternatives.isEmpty, let range = Range(span.range, in: raw) else { return nil }
+            let original = String(raw[range])
+            let actions = span.alternatives.map { choice in
+                let action = UIAction(title: choice) { [weak self] _ in
+                    self?.onChooseAlternative?(span, choice)
+                }
+                action.accessibilityLabel = "Replace \(original) with \(choice)"
+                return action
+            }
+            let prefix = raw[..<range.lowerBound].suffix(16)
+            let suffix = raw[range.upperBound...].prefix(16)
+            return UIMenu(title: "\(prefix)“\(original)”\(suffix)", options: .displayInline, children: actions)
+        }
+        statusLabel.text = groups.isEmpty ? "No alternatives" : "Review dictation"
+        reviewButton.isHidden = groups.isEmpty
+        reviewButton.setTitle("Alternatives", for: .normal)
+        reviewButton.accessibilityHint = "Choose a replacement for an underlined word or phrase"
+        reviewButton.menu = UIMenu(children: groups)
+        reviewButton.showsMenuAsPrimaryAction = true
+    }
+
+    private func displayTranscript(_ text: String, finalized: String? = nil, color: UIColor? = nil,
+                                   update: SpeechTranscriptUpdate? = nil) {
         let resolvedColor = color ?? primaryInkColor
         let result = NSMutableAttributedString(
             string: text,
@@ -634,6 +710,37 @@ final class DictationPanel: UIView {
             result.addAttribute(.foregroundColor, value: secondaryInkColor,
                                 range: NSRange(location: start, length: result.length - start))
         }
+        if let update {
+            let spans = update.spans.filter { $0.uncertain || !$0.alternatives.isEmpty }
+            if !spans.isEmpty {
+                // Normalization only changes whitespace. Map the visible UTF-16
+                // boundaries once, including repeated words and surrogate pairs.
+                let raw = update.rawText
+                var offsets = [Int: Int]()
+                let source = raw.indices.lazy.filter { !raw[$0].isWhitespace }
+                let target = text.indices.lazy.filter { !text[$0].isWhitespace }
+                for (from, to) in zip(source, target) {
+                    offsets[from.utf16Offset(in: raw)] = to.utf16Offset(in: text)
+                    offsets[raw.index(after: from).utf16Offset(in: raw)] = text.index(after: to).utf16Offset(in: text)
+                }
+                for span in spans {
+                    guard let range = Range(span.range, in: raw),
+                          let first = raw[range].firstIndex(where: { !$0.isWhitespace }),
+                          let last = raw[range].lastIndex(where: { !$0.isWhitespace }),
+                          let start = offsets[first.utf16Offset(in: raw)],
+                          let end = offsets[raw.index(after: last).utf16Offset(in: raw)], start < end else { continue }
+                    let visible = NSRange(location: start, length: end - start)
+                    if span.uncertain {
+                        result.addAttribute(.backgroundColor, value: UIColor.systemOrange.withAlphaComponent(0.22), range: visible)
+                    }
+                    if !span.alternatives.isEmpty {
+                        result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: visible)
+                    }
+                }
+            }
+        }
+        transcriptView.accessibilityHint = update?.spans.contains(where: \.uncertain) == true
+            ? "Some words have low recognition confidence." : nil
         transcriptView.attributedText = result
         scrollTranscriptToBottom()
     }

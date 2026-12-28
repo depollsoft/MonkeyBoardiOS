@@ -332,6 +332,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         let selfIDs = context.selfIdentifiers
         let recipientIDs = context.responsePrimaryRecipientIdentifiers.subtracting(selfIDs)
         let recipients = recipientIDs.map(displayName(for:)).sorted()
+        // Do not use the identifier fallback (which can be an address or account ID) for speech.
+        let recipientNames = recipientIDs.compactMap { context.participantNameByIdentifier[$0] }
+            .map { nameFormatter.string(from: $0) }.sorted()
 
         let sortedEntries = context.entries.sorted { $0.sentDate < $1.sentDate }
 
@@ -351,7 +354,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
                 kind: .mail,
                 subject: subject.isEmpty ? nil : subject,
                 hasCustomSignature: mail.responseHasCustomSignature,
-                recipients: recipients,
+                recipients: recipients, recipientNames: recipientNames,
                 recentEntries: entries
             )
         }
@@ -381,7 +384,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
             kind: .message,
             subject: nil,
             hasCustomSignature: false,
-            recipients: recipients,
+            recipients: recipients, recipientNames: recipientNames,
             recentEntries: entries
         )
     }

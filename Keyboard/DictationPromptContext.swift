@@ -67,6 +67,7 @@ struct ConversationSnapshot: Equatable, Sendable {
     let subject: String?
     let hasCustomSignature: Bool
     let recipients: [String]
+    let recipientNames: [String]
     let recentEntries: [Entry]
 
     init(
@@ -74,12 +75,14 @@ struct ConversationSnapshot: Equatable, Sendable {
         subject: String? = nil,
         hasCustomSignature: Bool = false,
         recipients: [String] = [],
+        recipientNames: [String] = [],
         recentEntries: [Entry] = []
     ) {
         self.kind = kind
         self.subject = subject
         self.hasCustomSignature = hasCustomSignature
         self.recipients = recipients
+        self.recipientNames = recipientNames
         self.recentEntries = recentEntries
     }
 }

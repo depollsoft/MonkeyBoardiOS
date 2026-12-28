@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import XCTest
 import NaturalLanguage
+import Speech
 import UIKit
 import UniformTypeIdentifiers
 import WebKit
@@ -5482,6 +5483,126 @@ final class UserDictionaryTests: XCTestCase {
 }
 
 final class DictationTests: XCTestCase {
+    @MainActor
+    func testSpeechVocabularyIncludesOnlyExplicitNamesAndSavedWords() {
+        let conversation = ConversationSnapshot(
+            kind: .message, recipients: ["fallbackID", "user@example.org"],
+            recipientNames: ["Sofía", "Ari Lee", "O’Neill", "name@example.org", "+14150000000", "Sofía"],
+            recentEntries: [.init(sender: "Someone", isSelf: false, text: "Private message")]
+        )
+        let context = DictationCleanupContext(beforeCursor: "Private text", conversation: conversation)
+        let words = ["sofía", "MonkeyBoard", "monkeyboard", "two words", "token@example.org", "12345"]
+        XCTAssertEqual(DictationController.vocabulary(context: context, savedWords: words),
+                       ["Sofía", "Ari Lee", "O’Neill", "MonkeyBoard"])
+        let sensitive = DictationCleanupContext(fieldTraits: .init(isSensitive: true), conversation: conversation)
+        XCTAssertTrue(DictationController.vocabulary(context: sensitive, savedWords: words).isEmpty)
+        let many = (0..<100).map { "Project\($0)" }
+        XCTAssertEqual(DictationController.vocabulary(context: context, savedWords: many).count, 64)
+    }
+
+    func testSpeechChoicesSurviveOnlyMatchingRevisionsAndShiftAfterEdits() throws {
+        var update = SpeechTranscriptUpdate()
+        update.record("🦊 meat", isFinal: true)
+        var piece = SpeechPiece(text: "meat at four")
+        piece.addAlternatives(["meeting at four", "meeting at four", "meat at five", "meet at five"])
+        update.record(piece, isFinal: false)
+        XCTAssertEqual(update.volatileSpans.count, 3)
+        update.record("", isFinal: true)
+        let first = try XCTUnwrap(update.finalizedSpans.first)
+        XCTAssertEqual(first.alternatives, ["meeting"])
+        let edited = try XCTUnwrap(update.replacing(first, with: "meeting"))
+        XCTAssertEqual(edited.fullText, "🦊 meat meeting at four")
+        XCTAssertNil(edited.replacing(first, with: "meeting"))
+        XCTAssertFalse(edited.spans.contains { $0.alternatives.contains("meet at five") })
+        let second = try XCTUnwrap(edited.spans.last)
+        XCTAssertEqual(edited.replacing(second, with: "five")?.fullText, "🦊 meat meeting at five")
+        var continuous = SpeechTranscriptUpdate(source: .continuous)
+        continuous.record(piece, isFinal: false)
+        continuous.record("different text", isFinal: false)
+        XCTAssertTrue(continuous.spans.isEmpty)
+        continuous.record(piece, isFinal: false)
+        continuous.record("", isFinal: false)
+        XCTAssertTrue(continuous.spans.isEmpty)
+        continuous.record(piece, isFinal: false)
+        continuous.record("meat at four.", isFinal: true)
+        let retained = try XCTUnwrap(continuous.spans.first)
+        XCTAssertEqual(continuous.replacing(retained, with: "meeting")?.fullText, "meeting at four.")
+    }
+
+    @MainActor
+    func testSpeechMetadataAndPanelReview() throws {
+        guard #available(iOS 26, *) else { return }
+        var best = AttributedString("🦊  meat")
+        let word = try XCTUnwrap(best.range(of: "meat"))
+        best[word].transcriptionConfidence = 0.32
+        let piece = SpeechPiece.modern(best, alternatives: ["🦊  meet"])
+        var update = SpeechTranscriptUpdate(source: .continuous)
+        update.record(piece, isFinal: false)
+        XCTAssertEqual(update.spans.first?.confidence, 0.32)
+        let panel = DictationPanel(mode: .verbatim)
+        panel.apply(state: .listening(update))
+        let button = try XCTUnwrap(findControl(UIButton.self, id: "dictation.review", in: panel))
+        XCTAssertFalse(button.isHidden)
+        let text = try XCTUnwrap(findViews(of: UITextView.self, in: panel).first)
+        let attributes = text.attributedText.attributes(at: "🦊 ".utf16.count, effectiveRange: nil)
+        XCTAssertNotNil(attributes[.underlineStyle])
+        XCTAssertNotNil(attributes[.backgroundColor])
+        panel.apply(state: .reviewing(update))
+        let group = try XCTUnwrap(button.menu?.children.first as? UIMenu)
+        XCTAssertEqual(group.children.first?.title, "meet")
+        panel.apply(state: .idle)
+        XCTAssertNil(button.menu)
+    }
+
+    @MainActor
+    func testReviewUsesFinalRecognitionExactlyOnceAndIgnoresLateResults() async throws {
+        final class Engine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            var finishCount = 0
+            var hints = [String]()
+            func start(input: SpeechInput) async throws { XCTFail("Missing vocabulary") }
+            func start(input: SpeechInput, vocabulary: [String]) async throws {
+                hints = vocabulary
+                onUpdate?(.init(volatileText: "Call"))
+            }
+            func finish() async -> String {
+                finishCount += 1
+                var result = SpeechPiece(text: "Call Jon")
+                result.addAlternatives(["Call John"])
+                var update = SpeechTranscriptUpdate()
+                update.record(result, isFinal: true)
+                onUpdate?(update)
+                return result.text
+            }
+            func cancel() {}
+        }
+        let engine = Engine()
+        let controller = DictationController(engine: engine, cleaner: RuleBasedDictationCleaner())
+        let listening = expectation(description: "listening")
+        let reviewing = expectation(description: "reviewing")
+        let delivered = expectation(description: "inserted")
+        controller.onStateChange = { state in
+            if case .listening = state { listening.fulfill() }
+            if case .reviewing(let update) = state, update.fullText == "Call Jon" { reviewing.fulfill() }
+        }
+        controller.onDeliver = {
+            XCTAssertEqual($0.rawText, "Call John")
+            delivered.fulfill()
+        }
+        controller.start(input: .app, mode: .verbatim, context: .init(), savedWords: ["John"])
+        await fulfillment(of: [listening], timeout: 3)
+        XCTAssertEqual(engine.hints, ["John"])
+        controller.review()
+        await fulfillment(of: [reviewing], timeout: 3)
+        guard case .reviewing(let update) = controller.state else { return XCTFail("Expected review") }
+        controller.choose(try XCTUnwrap(update.spans.first), replacement: "John")
+        engine.onUpdate?(.init(finalizedText: "stale"))
+        controller.finish()
+        await fulfillment(of: [delivered], timeout: 3)
+        XCTAssertEqual(engine.finishCount, 1)
+    }
+
     @MainActor
     func testDictationPreviewAndFinishingUseTheSameSpacing() throws {
         let panel = DictationPanel(mode: .smart)

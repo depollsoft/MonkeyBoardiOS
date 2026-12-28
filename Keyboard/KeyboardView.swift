@@ -3449,7 +3449,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         dictation.start(
             input: host.isPreview ? .app : .keyboard(microphoneView: view.microphoneView, hasFullAccess: host.hasFullAccess),
             mode: initialMode,
-            context: context
+            context: context,
+            savedWords: userDictionary.words
         )
     }
 
@@ -3514,6 +3515,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             self.keyFeedback()
             self.dictation.cancel()
             self.cancelPendingRewrite()
+        }
+        view.onReview = { [weak self] in self?.dictation.review() }
+        view.onChooseAlternative = { [weak self] span, choice in
+            self?.dictation.choose(span, replacement: choice)
         }
         view.onInsert = { [weak self] in
             guard let self else { return }

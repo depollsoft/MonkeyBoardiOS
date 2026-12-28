@@ -29,6 +29,75 @@ enum SpeechCaptureError: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Locations are UTF-16 offsets in the unformatted recognition result. Speech may
+/// supply confidence without alternatives, or alternatives without confidence.
+struct SpeechSpan: Equatable, Sendable {
+    var range: NSRange
+    var confidence: Double?
+    var alternatives: [String] = []
+
+    var uncertain: Bool { confidence.map { $0 < 0.7 } ?? false }
+}
+
+struct SpeechPiece: Sendable {
+    let text: String
+    var spans: [SpeechSpan] = []
+
+    @available(iOS 26.0, *)
+    static func modern(_ best: AttributedString, alternatives: [AttributedString]) -> Self {
+        var piece = Self(text: String(best.characters))
+        for run in best.runs {
+            guard let confidence = run.transcriptionConfidence,
+                  let range = Range(run.range, in: piece.text),
+                  piece.text[range].contains(where: { !$0.isWhitespace }) else { continue }
+            piece.spans.append(SpeechSpan(range: NSRange(range, in: piece.text), confidence: confidence))
+        }
+        piece.addAlternatives(alternatives.prefix(6).map { String($0.characters) })
+        return piece
+    }
+
+    static func legacy(_ result: SFSpeechRecognitionResult) -> Self {
+        let best = result.bestTranscription
+        var piece = Self(text: best.formattedString)
+        for segment in best.segments {
+            guard let range = Range(segment.substringRange, in: piece.text) else { continue }
+            let alternatives = segment.alternativeSubstrings.filter { !$0.isEmpty && $0 != piece.text[range] }
+            // Legacy partials often use zero until a confidence is available.
+            let score = segment.confidence
+            piece.spans.append(SpeechSpan(range: segment.substringRange,
+                confidence: score > 0 || result.isFinal ? Double(score) : nil,
+                alternatives: Array(alternatives.prefix(5))))
+        }
+        if !piece.spans.contains(where: { !$0.alternatives.isEmpty }) {
+            piece.addAlternatives(result.transcriptions.prefix(6).map(\.formattedString))
+        }
+        return piece
+    }
+
+    /// Whole-phrase hypotheses often differ by just one word. Keep common
+    /// boundaries out of the edit so independent choices can coexist.
+    mutating func addAlternatives(_ hypotheses: [String]) {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        for hypothesis in hypotheses {
+            let other = hypothesis.split(whereSeparator: \.isWhitespace)
+            guard !other.isEmpty, !words.isEmpty, !words.elementsEqual(other) else { continue }
+            // Keep one common word as an anchor for an insertion or deletion.
+            let limit = min(words.count, other.count) - 1
+            let start = min(limit, zip(words, other).prefix(while: ==).count)
+            let tail = min(limit - start, zip(words.reversed(), other.reversed()).prefix(while: ==).count)
+            let range = NSRange(words[start].startIndex..<words[words.count - tail - 1].endIndex, in: text)
+            let replacement = String(hypothesis[other[start].startIndex..<other[other.count - tail - 1].endIndex])
+            if let index = spans.firstIndex(where: { $0.range == range }) {
+                if !spans[index].alternatives.contains(replacement) {
+                    spans[index].alternatives.append(replacement)
+                }
+            } else {
+                spans.append(SpeechSpan(range: range, alternatives: [replacement]))
+            }
+        }
+    }
+}
+
 struct SpeechTranscriptUpdate: Equatable, Sendable {
     enum Source { case independentPhrases, continuous }
     var finalizedText = ""
@@ -36,8 +105,37 @@ struct SpeechTranscriptUpdate: Equatable, Sendable {
     var audioLevel: Float = 0
     var source: Source = .independentPhrases
 
-    var fullText: String {
-        DictationSpacing.normalize(combine(volatileText))
+    var finalizedSpans: [SpeechSpan] = []
+    var volatileSpans: [SpeechSpan] = []
+
+    var rawText: String { combine(volatileText) }
+    var fullText: String { DictationSpacing.normalize(rawText) }
+    var spans: [SpeechSpan] { finalizedSpans + volatileSpans }
+
+    /// Adjust only the selected occurrence. An overlapping phrase hypothesis
+    /// becomes stale after a word is chosen, so it can no longer undo that edit.
+    func replacing(_ span: SpeechSpan, with choice: String) -> Self? {
+        var text = rawText
+        guard spans.contains(span), span.alternatives.contains(choice),
+              let range = Range(span.range, in: text) else { return nil }
+        let original = String(text[range])
+        text.replaceSubrange(range, with: choice)
+        let delta = choice.utf16.count - span.range.length
+        var result = Self(finalizedText: text)
+        result.finalizedSpans = spans.compactMap { item in
+            var shifted = item
+            if item == span {
+                shifted.range.length += delta
+                shifted.confidence = nil
+                shifted.alternatives = [original] + item.alternatives.filter { $0 != choice }
+            } else if NSIntersectionRange(item.range, span.range).length > 0 {
+                return nil
+            } else if item.range.location >= NSMaxRange(span.range) {
+                shifted.range.location += delta
+            }
+            return shifted
+        }
+        return result
     }
 
     private func combine(_ suffix: String) -> String {
@@ -50,8 +148,37 @@ struct SpeechTranscriptUpdate: Equatable, Sendable {
     }
 
     mutating func record(_ piece: String, isFinal: Bool) {
+        record(SpeechPiece(text: piece), isFinal: isFinal)
+    }
+
+    mutating func record(_ result: SpeechPiece, isFinal: Bool) {
+        let piece = result.text
         let emptyPhrase = source == .independentPhrases && piece.allSatisfy(\.isWhitespace)
+        if !emptyPhrase {
+            let offset = combine(piece).utf16.count - piece.utf16.count
+            let previous = volatileSpans
+            volatileSpans = result.spans.map { span in
+                var shifted = span
+                shifted.range.location += offset
+                return shifted
+            }
+            // Some final passes only supply confidence or trailing punctuation.
+            // Carry choices forward only when their original boundaries still match.
+            if !volatileText.isEmpty, piece.utf8.starts(with: volatileText.utf8),
+               piece.dropFirst(volatileText.count).allSatisfy({ $0.isPunctuation || $0.isWhitespace }),
+               !volatileSpans.contains(where: { !$0.alternatives.isEmpty }) {
+                for old in previous where !old.alternatives.isEmpty {
+                    if let index = volatileSpans.firstIndex(where: { $0.range == old.range }) {
+                        volatileSpans[index].alternatives = old.alternatives
+                    } else {
+                        volatileSpans.append(old)
+                    }
+                }
+            }
+        }
         if isFinal {
+            finalizedSpans += volatileSpans
+            volatileSpans = []
             finalizedText = combine(emptyPhrase ? volatileText : piece)
             volatileText = ""
         } else if !emptyPhrase {
@@ -67,12 +194,14 @@ protocol SpeechCaptureEngine: AnyObject {
     var onError: ((SpeechCaptureError) -> Void)? { get set }
     func setLocale(_ locale: Locale)
     func start(input: SpeechInput) async throws
+    func start(input: SpeechInput, vocabulary: [String]) async throws
     func finish() async -> String
     func cancel()
 }
 
 extension SpeechCaptureEngine {
     func setLocale(_ locale: Locale) {}
+    func start(input: SpeechInput, vocabulary: [String]) async throws { try await start(input: input) }
 }
 
 enum SpeechInput {
@@ -140,6 +269,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
     var onError: ((SpeechCaptureError) -> Void)?
 
+    private var vocabulary = [String]()
     private var locale: Locale
     private var audioEngine: AVAudioEngine?
     private var isListening = false
@@ -172,7 +302,12 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     func start(input: SpeechInput) async throws {
+        try await start(input: input, vocabulary: [])
+    }
+
+    func start(input: SpeechInput, vocabulary: [String]) async throws {
         cancel()
+        self.vocabulary = vocabulary
         let generation = captureGeneration
         switch input {
         case .app:
@@ -227,6 +362,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     }
 
     func finish() async -> String {
+        vocabulary = []
         let activeGeneration = captureGeneration
         guard isListening else {
             let result = transcript.fullText
@@ -271,6 +407,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
 
     // Release the microphone synchronously, even if the extension is about to be suspended.
     func cancel() {
+        vocabulary = []
         captureGeneration &+= 1
         isListening = false
         finishingGeneration = nil
@@ -321,10 +458,10 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
     nonisolated private static func startRecognitionTask(
         recognizer: SFSpeechRecognizer,
         request: SFSpeechAudioBufferRecognitionRequest,
-        onResult: @escaping @Sendable (String?, Bool, Error?) -> Void
+        onResult: @escaping @Sendable (SpeechPiece?, Bool, Error?) -> Void
     ) -> SFSpeechRecognitionTask {
         recognizer.recognitionTask(with: request) { result, error in
-            onResult(result?.bestTranscription.formattedString, result?.isFinal ?? false, error)
+            onResult(result.map(SpeechPiece.legacy), result?.isFinal ?? false, error)
         }
     }
 
@@ -395,8 +532,8 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
             transcriptionOptions: [.punctuation],
             // Keep the live hypotheses, but let Speech use later words to
             // revise punctuation before it commits an utterance.
-            reportingOptions: [.volatileResults],
-            attributeOptions: []
+            reportingOptions: [.volatileResults, .alternativeTranscriptions],
+            attributeOptions: [.transcriptionConfidence]
         )
         let status = await AssetInventory.status(forModules: [transcriber])
         guard captureGeneration == generation else { return }
@@ -434,7 +571,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         )
 
         do {
-            try await session.start()
+            try await session.start(vocabulary: vocabulary)
             guard captureGeneration == generation else {
                 await session.cancel()
                 return
@@ -496,6 +633,7 @@ final class OnDeviceSpeechEngine: SpeechCaptureEngine {
         request.addsPunctuation = true
         request.taskHint = .dictation
         request.requiresOnDeviceRecognition = true
+        request.contextualStrings = vocabulary
         sfRequestBox.set(request)
 
         sfTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] transcript, isFinal, error in
@@ -602,14 +740,14 @@ private final class ModernSpeechSession: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private let inputContinuation: AsyncStream<AnalyzerInput>.Continuation
     private let inputStream: AsyncStream<AnalyzerInput>
-    private let onTranscript: @MainActor @Sendable (String, Bool) -> Void
+    private let onTranscript: @MainActor @Sendable (SpeechPiece, Bool) -> Void
     private let onFailure: @Sendable (String) -> Void
     private var resultsTask: Task<Void, Never>?
 
     init(
         transcriber: DictationTranscriber,
         analyzerFormat: AVAudioFormat,
-        onTranscript: @escaping @MainActor @Sendable (String, Bool) -> Void,
+        onTranscript: @escaping @MainActor @Sendable (SpeechPiece, Bool) -> Void,
         onFailure: @escaping @Sendable (String) -> Void
     ) {
         self.transcriber = transcriber
@@ -624,7 +762,13 @@ private final class ModernSpeechSession: @unchecked Sendable {
         self.onFailure = onFailure
     }
 
-    func start() async throws {
+    func start(vocabulary: [String]) async throws {
+        if !vocabulary.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = vocabulary
+            // A locale that rejects hints should still be able to dictate.
+            try? await analyzer.setContext(context)
+        }
         try await analyzer.prepareToAnalyze(in: analyzerFormat)
         try await analyzer.start(inputSequence: inputStream)
         let transcriber = self.transcriber
@@ -633,7 +777,7 @@ private final class ModernSpeechSession: @unchecked Sendable {
                 for try await result in transcriber.results {
                     guard let self else { break }
                     // Await delivery so a slower partial can never overtake the final.
-                    await self.onTranscript(String(result.text.characters), result.isFinal)
+                    await self.onTranscript(.modern(result.text, alternatives: result.alternatives), result.isFinal)
                 }
             } catch is CancellationError {
                 return

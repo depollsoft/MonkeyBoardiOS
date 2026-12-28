@@ -34,6 +34,8 @@ final class DictationController {
         case idle
         case starting
         case listening(SpeechTranscriptUpdate)
+        case stoppingForReview(SpeechTranscriptUpdate)
+        case reviewing(SpeechTranscriptUpdate)
         case cleaning(raw: String)
         case generating(prompt: String, draft: String)
         case error(title: String, message: String, action: ErrorAction)
@@ -135,6 +137,8 @@ final class DictationController {
             switch self.state {
             case .starting, .listening:
                 self.state = .listening(update)
+            case .stoppingForReview:
+                self.state = .stoppingForReview(update)
             default:
                 break
             }
@@ -176,7 +180,33 @@ final class DictationController {
         }
     }
 
-    func start(input: SpeechInput, mode: DictationCleanupMode, context: DictationCleanupContext) {
+    static func vocabulary(context: DictationCleanupContext, savedWords: [String]) -> [String] {
+        guard !context.fieldTraits.isSensitive else { return [] }
+        var hints = [String]()
+        var seen = Set<String>()
+        let language = context.language
+        let names = context.conversation?.recipientNames.prefix(8) ?? []
+        for name in names {
+            let components = name.split(separator: " ")
+            guard (1...3).contains(components.count), name.utf8.count <= 80,
+                  name.allSatisfy({ $0.isLetter || " ’'-".contains($0) }),
+                  name.contains(where: \.isLetter) else { continue }
+            let clean = components.joined(separator: " ")
+            if seen.insert(language.lowercased(clean)).inserted { hints.append(clean) }
+        }
+        let alphabet = language.alphabet
+        for word in savedWords {
+            guard let clean = UserDictionary.normalize(word), clean.utf8.count <= 80,
+                  !alphabet.swipeKeys(for: clean).isEmpty,
+                  seen.insert(language.lowercased(clean)).inserted else { continue }
+            hints.append(clean)
+            if hints.count == 64 { break }
+        }
+        return hints
+    }
+
+    func start(input: SpeechInput, mode: DictationCleanupMode, context: DictationCleanupContext,
+               savedWords: [String] = []) {
         if state != .idle { cancel() }
         self.lastPrompt = nil
         self.mode = mode
@@ -209,11 +239,12 @@ final class DictationController {
             return
         }
 
+        let vocabulary = Self.vocabulary(context: context, savedWords: savedWords)
         state = .starting
         work = Task { [weak self, engine] in
             guard !Task.isCancelled else { return }
             do {
-                try await engine.start(input: input)
+                try await engine.start(input: input, vocabulary: vocabulary)
                 guard !Task.isCancelled, let self else { return }
                 if case .starting = self.state {
                     self.state = .listening(SpeechTranscriptUpdate())
@@ -226,8 +257,43 @@ final class DictationController {
         }
     }
 
+    /// Finalize first. Speech can still revise the last word when the mic stops.
+    func review() {
+        guard case let .listening(update) = state, !update.fullText.isEmpty else { return }
+        work?.cancel()
+        state = .stoppingForReview(update)
+        let simulated = testTranscript
+        work = Task { [weak self, engine] in
+            guard !Task.isCancelled else { return }
+            let text: String
+            if let simulated { text = simulated } else { text = await engine.finish() }
+            guard !Task.isCancelled, let self, case let .stoppingForReview(latest) = self.state else { return }
+            guard !text.isEmpty else {
+                self.cancel()
+                return
+            }
+            self.state = .reviewing(latest.fullText == text ? latest : SpeechTranscriptUpdate(finalizedText: text))
+        }
+    }
+
+    func choose(_ span: SpeechSpan, replacement: String) {
+        guard case let .reviewing(update) = state,
+              let revised = update.replacing(span, with: replacement) else { return }
+        state = .reviewing(revised)
+    }
+
     func finish(context liveContext: DictationCleanupContext? = nil) {
-        guard case let .listening(update) = state else { return }
+        let update: SpeechTranscriptUpdate
+        let reviewed: String?
+        switch state {
+        case .listening(let live):
+            update = live
+            reviewed = nil
+        case .reviewing(let frozen):
+            update = frozen
+            reviewed = frozen.fullText
+        default: return
+        }
         let activeMode = mode
         let simulated = testTranscript
         testTranscript = nil
@@ -243,8 +309,8 @@ final class DictationController {
             work = Task { [weak self, engine] in
                 guard !Task.isCancelled else { return }
                 let raw: String
-                if let simulated {
-                    raw = simulated
+                if let text = reviewed ?? simulated {
+                    raw = text
                 } else {
                     raw = await engine.finish()
                 }
@@ -267,8 +333,8 @@ final class DictationController {
         work = Task { [weak self, engine] in
             guard !Task.isCancelled else { return }
             let raw: String
-            if let simulated {
-                raw = simulated
+            if let text = reviewed ?? simulated {
+                raw = text
             } else {
                 raw = await engine.finish()
             }
