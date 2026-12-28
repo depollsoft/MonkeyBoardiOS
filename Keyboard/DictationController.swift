@@ -107,6 +107,7 @@ final class DictationController {
 
     var onStateChange: ((State) -> Void)?
     var onDeliver: ((Delivery) -> Void)?
+    var onReviewPromptBlocked: ((DictationPromptError) -> Void)?
 
     private(set) var state: State = .idle {
         didSet {
@@ -151,6 +152,11 @@ final class DictationController {
     }
 
     func setMode(_ newMode: DictationCleanupMode) {
+        if newMode == .prompt, case .reviewing = state, let blocker = promptPrecheckError(for: context) {
+            mode = .verbatim
+            onReviewPromptBlocked?(blocker)
+            return
+        }
         mode = newMode
         switch state {
         case .starting, .listening:
@@ -307,6 +313,12 @@ final class DictationController {
 
         if activeMode == .prompt {
             if let blocker = promptPrecheckError(for: capturedContext) {
+                if reviewed != nil {
+                    // Keep the user's corrections. A new tap can insert the reviewed text.
+                    mode = .verbatim
+                    onReviewPromptBlocked?(blocker)
+                    return
+                }
                 failPrompt(blocker)
                 return
             }

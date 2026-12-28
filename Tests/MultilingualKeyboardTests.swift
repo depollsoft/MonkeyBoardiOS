@@ -1142,6 +1142,17 @@ final class LanguageSuggestionTests: MultilingualTestCase {
             XCTAssertFalse(button.frame.intersects(words.frame))
             XCTAssertTrue(keyboard.hitTest(CGPoint(x: button.frame.midX, y: button.frame.midY), with: nil) === button)
         }
+        keyboard.setOneHanded(.off)
+        keyboard.frame.size.width = 300
+        keyboard.layoutIfNeeded()
+        XCTAssertTrue(button.isHidden)
+        XCTAssertGreaterThanOrEqual(words.frame.width, 108)
+        keyboard.frame.size.width = 320
+        keyboard.layoutIfNeeded()
+        words.showHint("Tap text field to paste images")
+        let insideHint = CGPoint(x: words.frame.minX + 3, y: words.frame.midY)
+        XCTAssertFalse(keyboard.hitTest(insideHint, with: nil) === button)
+        words.clearHint()
         XCTAssertEqual(keyboard.preferences.activeLanguage, .spanish)
         XCTAssertEqual(host.appliedLanguage, "es-ES")
         host.documentIdentifier = UUID()

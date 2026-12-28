@@ -2932,6 +2932,10 @@ final class SuggestionBar: UIView {
         updateTask?.cancel()
         updateTask = nil
         pendingDisplay = nil
+        clearChoices()
+    }
+
+    private func clearChoices() {
         cancelActiveTracking()
         displayedTitles = []
         stack.isHidden = true
@@ -2962,14 +2966,7 @@ final class SuggestionBar: UIView {
         updateTask?.cancel()
         pendingDisplay = nil
         guard let newContext else {
-            cancelActiveTracking()
-            stack.isHidden = true
-            displayedTitles.removeAll()
-            for case let button as UIButton in stack.arrangedSubviews {
-                button.setTitle(nil, for: .normal)
-                button.accessibilityLabel = nil
-                button.removeAction(identifiedBy: .init("choose"), for: .touchUpInside)
-            }
+            clearChoices()
             return
         }
         if let offer, offer.replyTo != nil, newContext.prefix.isEmpty {

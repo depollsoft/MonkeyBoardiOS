@@ -346,6 +346,12 @@ final class DictationPanel: UIView {
         modeControl.isHidden = !enabled
     }
 
+    func showReviewPromptError(_ error: DictationPromptError) {
+        updateMode(.verbatim)
+        statusLabel.text = "Prompt unavailable"
+        UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
+    }
+
     func updateMode(_ newMode: DictationCleanupMode) {
         guard mode != newMode else { return }
         mode = newMode

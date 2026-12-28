@@ -3267,6 +3267,10 @@ private func slide(_ touch: StubTouch, on view: UIView, to end: CGPoint, from ti
 @MainActor
 private final class MockKeyboardHost: KeyboardHost {
     var documentIdentifier: UUID?
+    var thread: String?
+    var languageScope: KeyboardLanguageHistory.Scope? {
+        .resolve(document: documentIdentifier, thread: thread, isJunk: false)
+    }
     var contextLimit: Int?
     private var fullBefore: String? = ""
     var beforeCursor: String? {
@@ -3355,6 +3359,38 @@ final class ConversationSuggestionTests: XCTestCase {
         return (keyboard, bar)
     }
 
+    func testDictationStopsWhenAComposerIsReusedForAnotherThread() {
+        final class Engine: SpeechCaptureEngine {
+            var onUpdate: ((SpeechTranscriptUpdate) -> Void)?
+            var onError: ((SpeechCaptureError) -> Void)?
+            func start(input: SpeechInput) async throws {}
+            func finish() async -> String { "private draft" }
+            func cancel() {}
+        }
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.thread = "first"
+        let engine = Engine()
+        let controller = DictationController(engine: engine, cleaner: RuleBasedDictationCleaner())
+        let view = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 260),
+                                userDictionary: .shared, dictation: controller)
+        view.host = host
+        view.startDictation(mode: .verbatim)
+        engine.onUpdate?(.init(volatileText: "private draft"))
+        host.thread = "second"
+        view.conversationDidChange()
+        XCTAssertEqual(controller.state, .idle)
+        controller.onDeliver?(.init(cleanedText: "private draft", rawText: "private draft",
+                                    mode: .verbatim, usedLocalLLM: false))
+        XCTAssertEqual(host.beforeCursor, "")
+    }
+
+    func testTurkishNamesUseTheActiveLanguagesCasing() throws {
+        let thread = TypingConversation(threadID: "t", givenNames: ["İpek"], incoming: nil)
+        let context = try XCTUnwrap(WordContext(before: "ip", after: "", selected: false, shift: .off, language: .turkish))
+        XCTAssertEqual(thread.offer(for: context, before: "ip")?.words, ["İpek"])
+    }
+
     func testOptInAndFieldGates() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -3422,6 +3458,26 @@ final class ConversationSuggestionTests: XCTestCase {
         let space = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .space })
         space.onPress?(.space, nil)
         XCTAssertEqual(host.beforeCursor, " ")
+    }
+
+    func testRepliesHonorSpacingAndChangingFieldTraits() throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.typingConversation = conversation()
+        host.allowsSmartSpacing = false
+        host.contentType = UITextContentType(rawValue: "")
+        let (keyboard, bar) = try makeKeyboard(host)
+        let choice = try XCTUnwrap(bar.visibleButtons.last)
+        choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "No problem!")
+        host.beforeCursor = ""
+        keyboard.sync()
+        host.isSensitiveField = true
+        keyboard.sync()
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+        XCTAssertNil(choice.currentTitle)
+        choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "")
     }
 
     func testNameAndReplyCompletionsKeepLiteralAndRecheckThread() async throws {
@@ -3555,14 +3611,18 @@ final class TouchDisambiguationTests: XCTestCase {
     @MainActor
     func testTapContactUsesLandingForStripAndSpaceOnlyWhenEnabled() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
-        let cases: [(Bool, UITouch.TouchType, CGFloat, Bool)] = [
-            (false, .direct, 2, false),
-            (true, .direct, 2, true),
-            (true, .direct, 8, false),
-            (true, .indirectPointer, 2, false)
+        enum Transition { case same, newDocument, sensitive }
+        let cases: [(Bool, UITouch.TouchType, CGFloat, Transition, Bool)] = [
+            (false, .direct, 2, .same, false),
+            (true, .direct, 2, .same, true),
+            (true, .direct, 8, .same, false),
+            (true, .indirectPointer, 2, .same, false),
+            (true, .direct, 2, .newDocument, false),
+            (true, .direct, 2, .sensitive, false)
         ]
-        for (enabled, type, tolerance, correct) in cases {
+        for (enabled, type, tolerance, transition, correct) in cases {
             let host = MockKeyboardHost()
+            host.documentIdentifier = UUID()
             host.beforeCursor = "I know "
             let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266),
                                         userDictionary: UserDictionary(defaults: defaults, syncShared: false),
@@ -3586,6 +3646,17 @@ final class TouchDisambiguationTests: XCTestCase {
                 touch.stubRadius = 0
                 touch.stubPhase = .ended
                 key.touchesEnded([touch], with: nil)
+            }
+            switch transition {
+            case .same: break
+            case .newDocument:
+                host.documentIdentifier = UUID()
+                keyboard.sync()
+            case .sensitive:
+                host.isSensitiveField = true
+                keyboard.sync()
+                host.isSensitiveField = false
+                keyboard.sync()
             }
             let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
             await bar.pendingUpdate()
@@ -5893,6 +5964,14 @@ final class DictationTests: XCTestCase {
         guard case .reviewing(let update) = controller.state else { return XCTFail("Expected review") }
         controller.choose(try XCTUnwrap(update.spans.first), replacement: "John")
         engine.onUpdate?(.init(finalizedText: "stale"))
+        // A host may change its selection during Review. Prompt can reject the
+        // new context, but Raw should still deliver the user's chosen spelling.
+        controller.setMode(.prompt)
+        if controller.mode == .prompt {
+            controller.finish(context: .init(fieldTraits: .init(isSensitive: true)))
+        }
+        XCTAssertEqual(controller.mode, .verbatim)
+        guard case .reviewing = controller.state else { return XCTFail("Review was lost") }
         controller.finish()
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertEqual(engine.finishCount, 1)
@@ -16596,6 +16675,65 @@ final class SupplementaryLexiconTests: XCTestCase {
         choice.sendActions(for: .touchUpInside)
         try press(.backspace, in: view)
         XCTAssertEqual(host.beforeCursor, "Zzq " + long)
+    }
+
+    func testPersonalNameFieldOnlyOffersMatchingNamesAndOmitsTrailingSpace() throws {
+        let host = MockKeyboardHost()
+        host.allowsCorrection = false
+        host.contentType = .givenName
+        host.beforeCursor = "Xe"
+        let view = try keyboard(host)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        XCTAssertEqual(bar.visibleButtons.compactMap(\.currentTitle), ["Xelina"])
+        let name = try XCTUnwrap(bar.visibleButtons.first)
+        host.isSensitiveField = true
+        name.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Xe")
+        host.isSensitiveField = false
+        name.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Xelina")
+        host.beforeCursor = "zzq"
+        view.sync()
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+    }
+
+    func testDecliningAnExpansionWithoutASpaceLeavesDeleteAlone() throws {
+        let host = MockKeyboardHost()
+        host.allowsSmartSpacing = false
+        let view = try keyboard(host)
+        try press(.text("z"), .text("z"), .text("q"), in: view)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        try XCTUnwrap(bar.visibleButtons.first).sendActions(for: .touchUpInside)
+        try press(.backspace, in: view)
+        XCTAssertEqual(host.beforeCursor, "Zz")
+    }
+
+    func testShortcutUndoCannotCrossDocumentsWithIdenticalText() throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        let view = try keyboard(host)
+        try press(.text("z"), .text("z"), .text("q"), .space, in: view)
+        XCTAssertEqual(host.beforeCursor, "purple kayak ")
+        host.documentIdentifier = UUID()
+        view.sync()
+        try press(.backspace, in: view)
+        XCTAssertEqual(host.beforeCursor, "purple kayak")
+    }
+
+    func testShortcutHonorsHostSpacingAndClearsAcrossSensitiveFieldChanges() throws {
+        let host = MockKeyboardHost()
+        host.allowsSmartSpacing = false
+        let view = try keyboard(host)
+        try press(.text("z"), .text("z"), .text("q"), in: view)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "purple kayak" }).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "purple kayak")
+        try press(.space, .text("z"), .text("z"), .text("q"), in: view)
+        host.isSensitiveField = true
+        view.sync()
+        host.isSensitiveField = false
+        view.sync()
+        XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "purple kayak" })
     }
 
     func testPunctuationExpansionAndUndoWithoutFullAccess() throws {

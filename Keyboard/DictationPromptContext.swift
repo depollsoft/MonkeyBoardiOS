@@ -129,9 +129,19 @@ struct TypingConversation {
         let words: [String]
     }
 
+    private static func afterGreeting(_ context: WordContext) -> Bool {
+        context.language == .english && ["hi", "hey", "hello", "dear", "thanks"].contains(context.previous)
+    }
+
+    /// Rule out most interword gaps before querying the remote conversation.
+    static func canOffer(for context: WordContext, before: String) -> Bool {
+        context.prefix.count >= 2 || afterGreeting(context)
+            || (context.language == .english && before.utf8.count <= 32)
+    }
+
     func offer(for context: WordContext, before: String, now: Date = .now) -> Offer? {
         guard !threadID.isEmpty, context.atEnd, context.shift != .locked, before.hasSuffix(context.prefix) else { return nil }
-        let prefix = context.prefix.lowercased()
+        let prefix = context.language.lowercased(context.prefix)
         if context.language == .english, before.utf8.count <= 32, let incoming,
            (0...3600).contains(now.timeIntervalSince(incoming.date)) {
             // Only complete from the start of a matching reply. For example,
@@ -144,12 +154,11 @@ struct TypingConversation {
             }
             if !replies.isEmpty { return Offer(threadID: threadID, replyTo: incoming.id, words: replies) }
         }
-        let greeting = context.language == .english && ["hi", "hey", "hello", "dear", "thanks"].contains(context.previous)
-        guard greeting || prefix.count >= 2 else { return nil }
+        guard Self.afterGreeting(context) || prefix.count >= 2 else { return nil }
         let names = givenNames.filter { name in
             (2...32).contains(name.utf8.count) && name.first?.isLetter == true && name.last?.isLetter == true
                 && name.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) || "-'’".unicodeScalars.contains($0) }
-                && name.lowercased().hasPrefix(prefix) && name.lowercased() != prefix
+                && context.language.lowercased(name).hasPrefix(prefix) && context.language.lowercased(name) != prefix
         }
         guard let name = names.sorted().first, !prefix.isEmpty || (!isGroup && names.count == 1) else { return nil }
         return Offer(threadID: threadID, replyTo: nil, words: [name])
