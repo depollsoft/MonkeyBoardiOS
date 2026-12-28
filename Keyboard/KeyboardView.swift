@@ -123,6 +123,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         didSet {
             lastSyncedDocumentID = host?.documentIdentifier
             fieldDocumentID = lastSyncedDocumentID
+            typingScope = host?.languageScope
             host?.applyKeyboardLanguage(preferences.activeLanguage.languageTag)
             hasPausedHistory = !hasProAccess && clipboard.enabled
             phraseRun = nil
@@ -178,6 +179,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func matchesDictationTarget(_ host: KeyboardHost) -> Bool {
         dictationDocumentID == host.documentIdentifier && dictationScope == host.refreshLanguageScope()
     }
+    private var typingScope: KeyboardLanguageHistory.Scope?
     private var lastSyncedDocumentID: UUID?
     /// The last document UIKit named. It can briefly report none while the same field stays focused.
     private var fieldDocumentID: UUID?
@@ -1840,6 +1842,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         pendingRewrite = nil
         lastSyncedDocumentID = host?.documentIdentifier
         fieldDocumentID = lastSyncedDocumentID
+        typingScope = host?.refreshLanguageScope()
         clearTapTrace()
         state = TypingState()
         state.language = preferences.activeLanguage
@@ -1890,10 +1893,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             state.enterField(field)
             setNeedsLayout()
         }
-        let changedTarget = lastSyncedDocumentID != document
+        let scope = host.languageScope
+        let changedTarget = lastSyncedDocumentID != document || scope != typingScope
+        typingScope = scope
         if changedField || changedTarget || changedSensitivity {
             swipeInsertion = nil
             invalidateTypingContext()
+            if changedTarget {
+                state.movedCursor()
+                suggestions.update(nil)
+            }
         }
         if changedField || changedDocument || changedSensitivity { loadEmailContacts(for: field) }
         if changedTarget || changedSensitivity {
@@ -1968,8 +1977,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return MathCompletion.result(before: before).map { ($0, String(before.suffix(65))) }
     }
 
+    /// The same composer and draft can belong to a different thread. This
+    /// invalidates edits even when the user has disabled reply suggestions.
     func conversationDidChange() {
-        if let host, dictationPanel != nil || dictationInsertion != nil, !matchesDictationTarget(host) {
+        guard let host else { return }
+        if host.languageScope != typingScope {
+            sync(cursorMoved: true)
+            return
+        }
+        if dictationPanel != nil || dictationInsertion != nil, !matchesDictationTarget(host) {
             dictationInsertion = nil
             cancelDictation()
             sync(cursorMoved: true)
@@ -1977,6 +1993,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         guard preferences.conversationSuggestions, currentSwipe == nil, dictationInsertion == nil else { return }
         refreshSuggestions()
+    }
+
+    /// Check the live proxy before using a prior edit. UIKit can deliver the
+    /// conversation callback after a tap, even when the draft text matches.
+    @discardableResult
+    private func revalidateTypingScope(in host: KeyboardHost) -> Bool {
+        let scope = host.refreshLanguageScope()
+        guard typingScope != scope || lastSyncedDocumentID != host.documentIdentifier else { return true }
+        sync(cursorMoved: true)
+        return false
     }
 
     private func refreshSuggestions(useTapPoints: Bool = true) {
@@ -1993,7 +2019,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             phraseRun = nil
             suggestions.showReplacement(match.original, match.replacement, autoCorrect: canAutoCorrect && match.automatic) {
                 [weak self] expand in
-                guard let self, let host = self.host, self.shortcutRun?.location.id == runID,
+                guard let self, let host = self.host, self.revalidateTypingScope(in: host),
+                      self.shortcutRun?.location.id == runID,
                       let live = self.shortcut(in: host), live.original == match.original,
                       live.replacement == match.replacement else { return }
                 self.keyFeedback()
@@ -2678,6 +2705,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             refreshKeys()
             return true
         }
+        revalidateTypingScope(in: host)
         let after = host.afterCursor
         // The space a swipe adds finishes the word typed before it, just like tapping Space.
         let joinsWords = state.field.joinsWords || host.isSensitiveField
@@ -2759,7 +2787,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         suggestions.showSwipe(result) { [weak self] index in
-            guard let self, let host = self.host, !host.isSensitiveField, host.allowsCorrection, var active = self.currentSwipe,
+            guard let self, let host = self.host, self.revalidateTypingScope(in: host),
+                  !host.isSensitiveField, host.allowsCorrection, var active = self.currentSwipe,
                   active.choices.indices.contains(index), active.index != index else { return }
             self.keyFeedback()
             self.swipeInsertion = nil
@@ -2815,7 +2844,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func choose(_ context: WordContext, word: String, isLiteral: Bool) {
-        guard let host, let liveContext = wordContext,
+        guard let host, revalidateTypingScope(in: host), let liveContext = wordContext,
               let runID = context.completionRunID, liveContext.completionRunID == runID else { return }
         let effectiveContext: WordContext
         if liveContext == context {
@@ -2876,6 +2905,29 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return probe.shift == .once ? word.lowercased() : word
     }
 
+    /// Decide before swipe spacing. Only a space added by the keyboard
+    /// may be consumed, and only when the current line has an open quote.
+    private func smartQuote(for key: Key, in host: KeyboardHost, afterSwipe: Bool)
+        -> (text: String, consumesSpace: Bool)? {
+        guard case let .text(mark) = key, mark == "\"" || mark == "'",
+              state.field == .standard || state.field == .social,
+              host.smartQuotes, host.allowsCorrection, !host.isSensitiveField,
+              let before = host.beforeCursor else { return nil }
+        let opening: Character = mark == "\"" ? "“" : "‘"
+        let closing: Character = mark == "\"" ? "”" : "’"
+        let space = host.allowsSmartSpacing && !host.hasSelection && before.last == " "
+            && autoSpaceContext.map { before.hasSuffix($0) } == true
+        if space || afterSwipe {
+            let line = before.reversed().prefix { !$0.isNewline }
+            if line.first(where: { $0 == opening || $0 == closing }) == opening {
+                return (String(closing), space)
+            }
+            if afterSwipe && mark == "\"" { return (String(opening), false) }
+        }
+        let opens = before.last.map { $0.isWhitespace || "([{—".contains($0) } ?? true
+        return (String(opens ? opening : closing), false)
+    }
+
     private func press(_ key: Key, at point: CGPoint? = nil, contact: TapContact = .standard) {
         if let search = emojiSearch {
             let previous = search.typingState
@@ -2900,6 +2952,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 refreshPasteButton(force: true)
             }
             return
+        }
+        if key == .backspace, correction != nil || swipeInsertion != nil {
+            revalidateTypingScope(in: host)
         }
         let isLayerSwitch = key == .symbols || key == .letters || key == .more
         if isLayerSwitch {
@@ -2944,8 +2999,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             correction = swipe.correction
             return
         }
-        if swipe != nil && key.startsNewWord(after: host.beforeCursor) && !state.field.joinsWords
-            && !host.isSensitiveField {
+        let quote = smartQuote(for: key, in: host, afterSwipe: swipe != nil)
+        if swipe != nil && !state.field.joinsWords && !host.isSensitiveField
+            && (quote.map { $0.text == "“" } ?? key.startsNewWord(after: host.beforeCursor)) {
             replaceTypedText(0, with: " ", in: host)
             clearTapTrace()
             state.updateCapitalization(before: host.beforeCursor, style: capitalization(in: host))
@@ -2994,11 +3050,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                    let word = before.dropLast().split(whereSeparator: \.isWhitespace).last,
                    before.dropLast().last?.isLetter == true, word.allSatisfy(\.isLetter) {
                     replaceTypedText(1, with: before.last == "-" ? "–" : "—", in: host)
-                } else if (value == "'" || value == "\""), prose, host.smartQuotes, host.allowsCorrection,
-                          let before {
-                    let opens = before.last.map { $0.isWhitespace || "([{—".contains($0) } ?? true
-                    let quote = value == "'" ? (opens ? "‘" : "’") : (opens ? "“" : "”")
-                    replaceTypedText(0, with: quote, in: host)
+                } else if let quote {
+                    replaceTypedText(quote.consumesSpace ? 1 : 0, with: quote.text, in: host)
                 } else {
                     replaceTypedText(replacesSpace ? 1 : 0, with: value, in: host)
                 }
@@ -3217,7 +3270,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func correctWord(before delimiter: String, key: Key, in host: KeyboardHost) -> Bool {
         if let match = shortcut(in: host) {
             // Return can submit the message immediately, leaving no chance to undo.
-            guard match.automatic, key == .space else { return false }
+            guard match.automatic, key == .space, revalidateTypingScope(in: host) else { return false }
             applyCorrection(original: match.original, replacement: match.replacement, delimiter: delimiter,
                             key: key, in: host, learn: false)
             return true

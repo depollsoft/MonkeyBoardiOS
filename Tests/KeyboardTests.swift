@@ -9000,6 +9000,45 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Now teh water")
     }
 
+    func testSmartQuotesCloseAfterSwipesAndCompletions() async throws {
+        for swiping in [true, false] {
+            let host = MockKeyboardHost()
+            host.smartQuotes = true
+            host.capitalization = .none
+            let view = makeSwipeKeyboard(host)
+            try type("\"", in: view)
+            XCTAssertEqual(host.beforeCursor, "“")
+            try press(.letters, in: view)
+            if swiping {
+                try swipe("hello", in: view)
+                XCTAssertEqual(host.beforeCursor, "“hello")
+            } else {
+                try press(.text("h"), .text("e"), .text("l"), in: view)
+                let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+                await bar.pendingUpdate()
+                let word = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "hello" })
+                word.sendActions(for: .touchUpInside)
+                XCTAssertEqual(host.beforeCursor, "“hello ")
+            }
+            try type("\"", in: view)
+            XCTAssertEqual(host.beforeCursor, "“hello”")
+        }
+    }
+
+    func testSmartQuoteAfterUnquotedSwipeOpensAnotherWord() throws {
+        let host = MockKeyboardHost()
+        host.smartQuotes = true
+        host.capitalization = .none
+        let view = makeSwipeKeyboard(host)
+        try swipe("say", in: view)
+        try type("\"", in: view)
+        XCTAssertEqual(host.beforeCursor, "say “")
+        host.beforeCursor = "“hello "
+        view.sync(cursorMoved: true)
+        try type("\"", in: view)
+        XCTAssertEqual(host.beforeCursor, "“hello “", "A space the user entered must stay")
+    }
+
     func testSwipeHonorsSpacingAndGrammarOptOuts() throws {
         let host = MockKeyboardHost()
         host.allowsSmartSpacing = false
@@ -15595,6 +15634,24 @@ final class FieldLayoutTests: XCTestCase {
         XCTAssertEqual(FieldLayout(keyboardType: .numberPad, contentType: .emailAddress), .numberPad)
     }
 
+    func testFormLayoutsPreserveCommaPeriodAndHolds() throws {
+        for width in [320.0, 390, 801] {
+            for tools in ToolPlacement.allCases {
+                let standard = layout(.standard, width: width, tools: tools).placements()
+                for field in [FieldLayout.username, .name, .street, .identifier, .date] {
+                    let adapted = layout(field, layer: .letters, width: width, tools: tools).placements()
+                    for symbol in [",", "."] {
+                        let key = Key.text(symbol)
+                        let original = try XCTUnwrap(standard.first { $0.key == key })
+                        let current = try XCTUnwrap(adapted.first { $0.key == key }, "\(field)")
+                        XCTAssertEqual(current.frame, original.frame)
+                        XCTAssertEqual(current.hold, original.hold)
+                    }
+                }
+            }
+        }
+    }
+
     func testBottomRowSwapsKeepEveryOtherKeyInPlace() throws {
         for width in [320.0, 390, 801] {
             for tools in ToolPlacement.allCases {
@@ -16910,6 +16967,47 @@ final class SupplementaryLexiconTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Zz")
     }
 
+    func testShortcutAndUndoCannotCrossThreadsSharingTheSameDocument() throws {
+        for notified in [true, false] {
+            let host = MockKeyboardHost()
+            host.documentIdentifier = UUID()
+            host.thread = "first"
+            let view = try keyboard(host)
+            XCTAssertFalse(view.preferences.conversationSuggestions)
+            let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+            try press(.text("z"), .text("z"), .text("q"), in: view)
+            let choice = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "purple kayak" })
+            host.thread = "second"
+            if notified {
+                view.conversationDidChange()
+                XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "purple kayak" })
+            }
+            choice.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, "Zzq")
+            try press(.space, in: view)
+            XCTAssertEqual(host.beforeCursor, "Zzq ")
+
+            host.beforeCursor = ""
+            view.startEditing()
+            try press(.text("z"), .text("z"), .text("q"), in: view)
+            host.thread = "third"
+            if notified { view.conversationDidChange() }
+            try press(.space, in: view)
+            XCTAssertEqual(host.beforeCursor, "Zzq ")
+
+            host.beforeCursor = ""
+            view.startEditing()
+            try press(.text("z"), .text("z"), .text("q"), in: view)
+            view.conversationDidChange() // A new message in the same thread should keep the shortcut.
+            try press(.space, in: view)
+            XCTAssertEqual(host.beforeCursor, "purple kayak ")
+            host.thread = "fourth"
+            if notified { view.conversationDidChange() }
+            try press(.backspace, in: view)
+            XCTAssertEqual(host.beforeCursor, "purple kayak")
+        }
+    }
+
     func testShortcutUndoCannotCrossDocumentsWithIdenticalText() throws {
         let host = MockKeyboardHost()
         host.documentIdentifier = UUID()
@@ -16986,15 +17084,22 @@ final class SupplementaryLexiconTests: XCTestCase {
         choice.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "zzq")
         host.isSensitiveField = false
-        host.documentIdentifier = UUID()
-        choice.sendActions(for: .touchUpInside)
-        XCTAssertEqual(host.beforeCursor, "zzq")
-        host.documentIdentifier = nil
         host.afterCursor = " new"
         choice.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "zzq")
         host.afterCursor = ""
+        host.documentIdentifier = UUID()
         choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "zzq")
+        host.documentIdentifier = nil
+        choice.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "zzq", "Matching text must not revive a stale choice")
+
+        host.beforeCursor = ""
+        view.startEditing()
+        try press(.text("z"), .text("z"), .text("q"), in: view)
+        let fresh = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "purple kayak" })
+        fresh.sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "purple kayak ")
         host.isSensitiveField = true
         view.sync()

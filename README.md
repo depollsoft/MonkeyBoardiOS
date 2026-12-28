@@ -57,11 +57,13 @@ The keyboard follows the layout the app requests. When the app keeps the default
 | Social post | Adds **@** beside period when there is room. Hold it for #. |
 | Numbers and punctuation | Opens on the symbols page and stays there after a space. |
 | Whole or decimal number | A large digit pad. **ABC** opens the letters and **123** returns. |
-| Username | Tap **@** or hold it for an underscore. |
-| Name | Tap the apostrophe or hold it for a hyphen. Type at least two letters to see matching names from the iOS dictionary. |
-| Street address | Tap **#** or hold it for a comma. |
+| Username | Skips automatic capitalization, correction and spaces between swipes. |
+| Name | Capitalizes words when the field uses default capitalization. Type at least two letters to see matching names from the iOS dictionary. |
+| Street address | Capitalizes words by default and leaves spellings alone. |
 | Date or time | Opens on symbols for easy access to digits, slash, hyphen and colon. |
-| Tracking, flight or postal code | Tap the hyphen or hold it for a slash. Letters start in uppercase when the field uses default capitalization. |
+| Tracking, flight or postal code | Letters start in uppercase when the field uses default capitalization. |
+
+Comma and period stay in their usual places on the letters layer, except in email and web address fields.
 
 If a field asks for Return to stay disabled until you type, its action key dims when the field is empty. In ordinary prose, an app can request curly quotes and automatic dashes. Type two hyphens after a word for an en dash and three for an em dash.
 

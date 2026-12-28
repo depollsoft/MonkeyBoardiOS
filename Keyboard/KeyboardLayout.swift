@@ -159,10 +159,6 @@ enum FieldLayout {
     /// Replaces comma beside the space bar on the letters layer. Comma moves to its hold.
     var leadingKey: (key: Key, hold: Key.Hold)? {
         switch self {
-        case .username: (.text("@"), Key.Hold(symbol: "_"))
-        case .name: (.text("'"), Key.Hold(symbol: "-"))
-        case .street: (.text("#"), Key.Hold(symbol: ","))
-        case .identifier: (.text("-"), Key.Hold(symbol: "/"))
         case .email: (.text("@"), Key.Hold(symbol: ","))
         case .url: (.text("/"), Key.Hold(symbol: ","))
         default: nil
