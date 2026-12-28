@@ -281,6 +281,9 @@ extension Completions {
             return nil
         }
         if valid {
+            // Frequency alone should not turn a correctly typed word into
+            // a common neighbor when the phrase model has no evidence.
+            guard model.contextualFit(for: best.word, in: context.surrounding) > 0 else { return nil }
             let literal = Self.wordLanguageScore(lower, lexicon: lexicon, model: model,
                                                  surrounding: context.surrounding, prediction: prediction)
             guard best.score > literal + 3.5, best.cost < 0 else { return nil }
@@ -328,6 +331,10 @@ extension Completions {
         if best.cost > 1.05, !context.surrounding.hasNeighborWords,
            keys.first != target.first || keys.last != target.last,
            (lexicon.commonWords[best.word] ?? .max) >= 2_500 { return nil }
+        // If we remove a stray key, don't also guess a different ending.
+        // Dropping the last tap itself leaves the previous key intact.
+        if best.cost > 1.05, keys.count == target.count + 1,
+           keys.last != target.last, keys[keys.count - 2] != target.last { return nil }
         // Two edits clustered in one ending can be a legitimate inflection.
         // Recheck only the winner, keeping close rivals in the margin above.
         guard let separated = Self.twoSlipCost(keys, target: target, minimumGap: best.cost > 1.05 ? 2 : 1,

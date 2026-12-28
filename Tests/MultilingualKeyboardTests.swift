@@ -261,6 +261,21 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
     }
 
     @MainActor
+    func testCalibrationAloneCannotReplaceAnIndonesianWordWithItsCommonNeighbor() throws {
+        let language = KeyboardLanguage.indonesian
+        SwipeLexicon.setActiveLanguage(language)
+        let engine = Completions()
+        let layout = map(for: language)
+        let context = try XCTUnwrap(WordContext(before: "Nasi yang pulen susah", after: "", selected: false,
+                                                shift: .off, language: language))
+        var taps = try "susah".map { try XCTUnwrap(layout.centers[$0]?.first) }
+        let bias = taps.map { CGPoint(x: $0.x - layout.pitch * 0.24, y: $0.y) }
+        for _ in 0..<20 { engine.calibration.observe("susah", taps: bias, map: layout, language: language) }
+        taps[2].x += layout.pitch * 0.40
+        XCTAssertNil(engine.correction(for: context, tapPoints: taps, keyMap: layout))
+    }
+
+    @MainActor
     func testCalibratedTapCannotChooseBetweenVietnameseTones() throws {
         let language = KeyboardLanguage.vietnamese
         SwipeLexicon.setActiveLanguage(language)
@@ -282,7 +297,8 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
             (KeyboardLanguage.polish, "losowi nie ", "umkniesz", "umiesz"),
             (.ukrainian, "Америки було ", "випадковим", "випадково"),
             (.polish, "Nie ", "obiexuj", "obiecuję"),
-            (.polish, "", "pobydził", "obudził")
+            (.polish, "", "pobydził", "obudził"),
+            (.ukrainian, "кому не ", "байждужк", "байдуже")
         ] {
             SwipeLexicon.setActiveLanguage(language)
             let layout = map(for: language)
