@@ -17139,6 +17139,47 @@ final class SupplementaryLexiconTests: XCTestCase {
         XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "purple kayak" })
     }
 
+    func testLexiconArrivingDuringTypingUsesOnlyTheLiveShortcut() throws {
+        let host = MockKeyboardHost()
+        let view = try keyboard(host)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        for offset in 1...3 {
+            view.setSupplementaryLexicon(nil)
+            host.beforeCursor = ""
+            view.startEditing()
+            for (index, letter) in "zzq".enumerated() {
+                try press(.text(String(letter)), in: view)
+                if index + 1 == offset { view.setSupplementaryLexicon(entries) }
+            }
+            XCTAssertTrue(bar.visibleButtons.contains { $0.currentTitle == "purple kayak" })
+            try press(.space, in: view)
+            XCTAssertEqual(host.beforeCursor, "purple kayak ")
+        }
+        view.setSupplementaryLexicon(nil)
+        host.beforeCursor = "zzq"
+        view.startEditing()
+        view.setSupplementaryLexicon(entries)
+        XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "purple kayak" })
+    }
+
+    func testLexiconArrivalKeepsAHeldOrdinarySuggestionValid() async throws {
+        let host = MockKeyboardHost()
+        let view = try keyboard(host)
+        view.setSupplementaryLexicon(nil)
+        try press(.text("h"), .text("e"), .text("l"), in: view)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        await bar.pendingUpdate()
+        view.layoutIfNeeded()
+        let hello = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "Hello" })
+        let frame = view.convert(hello.bounds, from: hello)
+        let touch = StubTouch(view: view, point: CGPoint(x: frame.midX, y: frame.midY))
+        hello.touchesBegan([touch], with: nil)
+        view.setSupplementaryLexicon(entries)
+        await bar.pendingUpdate()
+        hello.touchesEnded([touch], with: nil)
+        XCTAssertEqual(host.beforeCursor, "Hello ")
+    }
+
     func testPunctuationExpansionAndUndoWithoutFullAccess() throws {
         let host = MockKeyboardHost()
         let view = try keyboard(host)

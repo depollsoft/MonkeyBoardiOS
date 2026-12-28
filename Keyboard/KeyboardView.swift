@@ -1782,8 +1782,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func setSupplementaryLexicon(_ lexicon: SupplementaryLexicon?) {
         userDictionary.supplementary = lexicon
         suggestions.completions.supplementaryNames = lexicon?.names ?? SupplementaryNames()
-        completionRun = nil
+        // A late response changes ranking, not the location a held suggestion
+        // belongs to. Only dismissal should invalidate that live edit.
         if lexicon == nil {
+            completionRun = nil
             correction = nil
             swipeInsertion = nil
             autoSpaceContext = nil
@@ -3031,8 +3033,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let continuing = extendsPrefix && !host.hasSelection &&
                 completionRun?.matches(before: before, after: host.afterCursor, document: host.documentIdentifier) == true
             let documentID = host.documentIdentifier
-            let canExtendShortcut = userDictionary.supplementary != nil && !host.hasSelection
-                && host.allowsCorrection && !host.isSensitiveField
+            // The installed keyboard can receive the first taps before iOS
+            // returns the lexicon. Track only our verified, unfinished token.
+            let canExtendShortcut = (!host.isPreview || userDictionary.supplementary != nil)
+                && !host.hasSelection && host.allowsCorrection && !host.isSensitiveField
             let following = canExtendShortcut ? host.afterCursor : nil
             let priorShortcut = shortcutRun
             shortcutRun = nil
