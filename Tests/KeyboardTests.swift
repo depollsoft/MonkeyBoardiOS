@@ -12656,6 +12656,75 @@ final class KeyboardToolsTests: XCTestCase {
 
     #if !targetEnvironment(macCatalyst)
     @MainActor
+    func testDismissalDiscardsDelayedLexicon() async throws {
+        try await checkDelayedLexicon(dismiss: true)
+    }
+
+    @MainActor
+    func testReactivationReloadsNamesAndIgnoresInactiveRequest() async throws {
+        try await checkDelayedLexicon(dismiss: false)
+    }
+
+    @MainActor
+    private func checkDelayedLexicon(dismiss: Bool) async throws {
+        let controller = KeyboardViewController()
+        controller.remeasureDelays = []
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        window.addSubview(controller.view)
+        defer { controller.view.removeFromSuperview() }
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: controller.view).first)
+
+        // Simulate a system request that doesn't cooperate with cancellation.
+        let started = expectation(description: "lexicon requested")
+        var delayed: CheckedContinuation<Void, Never>?
+        controller.lexiconProvider = {
+            await withCheckedContinuation {
+                delayed = $0
+                started.fulfill()
+            }
+            return [("zelvani", "Zelvani")]
+        }
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        let original = try XCTUnwrap(controller.lexiconTask)
+        await fulfillment(of: [started], timeout: 5)
+        let response = try XCTUnwrap(delayed)
+        controller.lexiconProvider = { [("kavina", "Kavina")] }
+
+        if dismiss {
+            controller.beginAppearanceTransition(false, animated: false)
+            controller.endAppearanceTransition()
+        } else {
+            NotificationCenter.default.post(name: .NSExtensionHostWillResignActive, object: nil)
+        }
+        XCTAssertNil(controller.lexiconTask)
+        XCTAssertTrue(original.isCancelled)
+        NotificationCenter.default.post(name: .NSExtensionHostDidBecomeActive, object: nil)
+        await controller.lexiconTask?.value
+        response.resume()
+        await original.value
+
+        let names = bar.completions.supplementaryNames
+        XCTAssertNil(names.exact("zelvani"))
+        if dismiss {
+            // The view may still be attached when the activation notification arrives.
+            XCTAssertNil(controller.lexiconTask)
+            XCTAssertTrue(names.isEmpty)
+            controller.beginAppearanceTransition(true, animated: false)
+            controller.endAppearanceTransition()
+            await controller.lexiconTask?.value
+            XCTAssertEqual(bar.completions.supplementaryNames.exact("kavina"), "Kavina")
+        } else {
+            XCTAssertEqual(names.exact("kavina"), "Kavina")
+            NotificationCenter.default.post(name: .NSExtensionHostWillResignActive, object: nil)
+            XCTAssertTrue(bar.completions.supplementaryNames.isEmpty)
+        }
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
+        XCTAssertTrue(bar.completions.supplementaryNames.isEmpty)
+    }
+
+    @MainActor
     func testInstalledKeyboardRestoresPreferredHeightAfterSwitching() throws {
         let controller = KeyboardViewController()
         controller.loadViewIfNeeded()

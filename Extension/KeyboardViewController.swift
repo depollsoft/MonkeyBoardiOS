@@ -47,14 +47,22 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         }
     }
 
-    private var lexiconTask: Task<Void, Never>?
+    // Only an installed keyboard can ask UIKit for the supplementary lexicon.
+    lazy var lexiconProvider: (@MainActor () async -> [(input: String, text: String)])? = {
+        guard Bundle.main.bundleURL.pathExtension == "appex" else { return nil }
+        return { [weak self] in
+            guard let lexicon = await self?.requestSupplementaryLexicon(), !Task.isCancelled else { return [] }
+            return lexicon.entries.map { ($0.userInput, $0.documentText) }
+        }
+    }()
+    private(set) var lexiconTask: Task<Void, Never>?
 
     private func loadSupplementaryNames() {
-        // This API is only available to the installed keyboard, not the practice editor.
-        guard Bundle.main.bundleURL.pathExtension == "appex", lexiconTask == nil else { return }
+        guard lexiconTask == nil, let lexiconProvider else { return }
         lexiconTask = Task { [weak self] in
-            guard let lexicon = await self?.requestSupplementaryLexicon(), !Task.isCancelled else { return }
-            let entries = lexicon.entries.map { ($0.userInput, $0.documentText) }
+            guard !Task.isCancelled else { return }
+            let entries = await lexiconProvider()
+            guard !Task.isCancelled else { return }
             let names = await Task.detached(priority: .utility) { SupplementaryNames(entries) }.value
             guard !Task.isCancelled else { return }
             self?.keyboard.setSupplementaryNames(names)
@@ -130,7 +138,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     @objc private func hostDidBecomeActive() {
-        guard viewIfLoaded?.window != nil else { return }
+        // The host can reactivate before a dismissed keyboard leaves its window.
+        guard hasAppeared, viewIfLoaded?.window != nil else { return }
         refreshProAccess()
         updateAppearance()
         keyboard.reloadPreferences()
@@ -158,6 +167,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        hasAppeared = false
         forgetSupplementaryNames()
         remeasureTask?.cancel()
         remeasureTask = nil
