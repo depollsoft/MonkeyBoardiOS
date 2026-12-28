@@ -4081,6 +4081,15 @@ final class TouchDisambiguationTests: XCTestCase {
         send(fresh, .ended, to: c, at: center(c), time: 1.07, alongside: [old])
         e.touchesCancelled([old], with: nil)
         XCTAssertEqual(host.beforeCursor, "that wc")
+
+        // Both held fingers belong to the old thread, even if the first
+        // release is what discovers the switch and discards the batch.
+        let heldE = overlap(e, text: "that w")
+        let heldC = start(c, at: 1.06, alongside: [heldE])
+        host.thread = "third"
+        send(heldE, .ended, to: e, at: center(e), time: 1.07, alongside: [heldC])
+        send(heldC, .ended, to: c, at: center(c), time: 1.08)
+        XCTAssertEqual(host.beforeCursor, "that w")
     }
 
     @MainActor
@@ -4126,6 +4135,19 @@ final class TouchDisambiguationTests: XCTestCase {
         let switched = overlap(at: 1.04)
         host.thread = "second"
         e.touchesCancelled([switched], with: nil)
+        XCTAssertEqual(host.beforeCursor, "that w")
+
+        let late = overlap(at: 1.04)
+        host.thread = "third"
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(e.isHighlighted)
+        send(late, .ended, to: e, at: a, time: 1.2)
+        XCTAssertEqual(host.beforeCursor, "that w")
+
+        let notified = overlap(at: 1.04)
+        host.thread = "fourth"
+        keyboard.conversationDidChange()
+        send(notified, .ended, to: e, at: a, time: 1.09)
         XCTAssertEqual(host.beforeCursor, "that w")
 
         let held = overlap(at: 1.3)

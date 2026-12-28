@@ -121,7 +121,7 @@ enum PasteHint: String {
 final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerDelegate {
     weak var host: KeyboardHost? {
         didSet {
-            pendingTaps = nil
+            if oldValue !== host { cancelEditingTouches() }
             lastSyncedDocumentID = host?.documentIdentifier
             fieldDocumentID = lastSyncedDocumentID
             typingScope = host?.languageScope
@@ -989,7 +989,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
-            pendingTaps = nil
+            cancelEditingTouches()
             warmupTask?.cancel()
             warmupTask = nil
             stopPasteMonitor()
@@ -1657,6 +1657,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    // UIKit can deliver releases long after a composer changes targets.
+    // Forget both the routing records and the individual button trackers.
+    private func cancelEditingTouches() {
+        guard pendingTaps != nil || !contacts.isEmpty else { return }
+        contacts.removeAll()
+        cancelActiveTouches()
+    }
+
     func cancelActiveTouches() {
         resetStrokes()
         buttons.forEach { $0.cancelAllTracking() }
@@ -1986,7 +1994,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         let previous = state.shift
         if cursorMoved {
-            pendingTaps = nil
+            if pendingTaps != nil { cancelEditingTouches() }
             shortcutRun = nil
             completionRun = nil
             state.movedCursor()
@@ -2456,8 +2464,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             let sameTarget = pendingTaps?.matches(host)
                 ?? (host.refreshLanguageScope() == typingScope && host.documentIdentifier == lastSyncedDocumentID)
             if !sameTarget {
-                cancelActiveTouches()
-                contacts.removeAll()
+                cancelEditingTouches()
                 sync(cursorMoved: true)
             }
         }
@@ -2476,7 +2483,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func appendPending(_ action: PendingTap.Action, from contact: Contact) -> Bool {
         guard let batch = pendingTaps else { return false }
         guard let host, batch.matches(host) else {
-            pendingTaps = nil
+            cancelEditingTouches()
             return true
         }
         pendingTaps?.taps.append(PendingTap(landing: (contact.start, contact.order), action: action))
@@ -2525,11 +2532,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
         // Take the entire sequence before committing anything. Our own
         // Space correction or swipe can legitimately reset the cursor.
+        guard let host, panel == nil, batch.matches(host) else {
+            cancelEditingTouches()
+            return
+        }
         pendingTaps = nil
-        guard let host, panel == nil, batch.matches(host) else { return }
         for tap in batch.taps.sorted(by: { $0.landing < $1.landing }) {
             guard self.host === host, host.documentIdentifier == batch.document,
-                  !host.hasSelection, !host.isSensitiveField, host.refreshLanguageScope() == batch.scope else { return }
+                  !host.hasSelection, !host.isSensitiveField, host.refreshLanguageScope() == batch.scope else {
+                cancelEditingTouches()
+                return
+            }
             switch tap.action {
             case let .press(key, point, contact):
                 press(key, at: point, contact: contact)
@@ -2560,6 +2573,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     /// the key now under it. `handle` gets the touches that still belong to `view`.
     private func route(_ touches: Set<UITouch>, _ phase: UITouch.Phase, event: UIEvent?, from view: UIView,
                        handle: (UITouch) -> Void) {
+        // A finger can outlive a successfully flushed batch too. A late
+        // lift still belongs to the conversation where it landed.
+        if phase == .ended, pendingTaps == nil, let host,
+           touches.contains(where: { contacts[ObjectIdentifier($0)] != nil }),
+           !revalidateTypingScope(in: host) { return }
         func landed(_ touch: UITouch) -> (TimeInterval, Int) {
             contacts[ObjectIdentifier(touch)].map { ($0.start, $0.order) } ?? (0, 0)
         }
@@ -3359,7 +3377,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// Identical text in a different field or language isn't a continuation of the same gestures.
     private func invalidateTypingContext() {
-        pendingTaps = nil
+        cancelEditingTouches()
         typedRun = nil
         phraseRun = nil
         shortcutRun = nil
