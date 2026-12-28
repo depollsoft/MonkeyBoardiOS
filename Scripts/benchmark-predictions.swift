@@ -206,6 +206,8 @@ struct PredictionBenchmark {
         struct Word: Decodable {
             let before, target, typed: String
             let points: [CGPoint]
+            let reset, overlap: Bool?
+            let paces: [Int]?
         }
 
         let pitch, height: CGFloat
@@ -214,7 +216,7 @@ struct PredictionBenchmark {
         let skipped: Int
 
         @MainActor
-        func run(_ engine: Completions, verbose: Bool) {
+        func run(_ engine: Completions, verbose: Bool, timing: Bool) {
             guard !words.isEmpty, Set(centers.keys) == Set("abcdefghijklmnopqrstuvwxyz".map(String.init)),
                   pitch > 0, height > 0 else {
                 print("Empty replay or invalid keyboard layout")
@@ -224,23 +226,52 @@ struct PredictionBenchmark {
             let map = KeyboardKeyMap(pitch: pitch, rowHeight: height, keys: keys)
             var slips = Recovery(), clean = 0, changed = 0
             var progress = Progress()
+            #if HAS_TAP_CALIBRATION
+            var session = false
+            #endif
             for (index, word) in words.enumerated() {
+                #if HAS_TAP_CALIBRATION
+                if word.reset == true {
+                    engine.calibration = TapCalibration()
+                    session = true
+                }
+                #endif
                 guard word.points.count == word.typed.count, word.typed.count == word.target.count,
                       !word.typed.isEmpty, word.typed.allSatisfy({ map.centers[$0] != nil }),
-                      let full = WordContext(before: word.before + word.typed, after: "", selected: false, shift: .off),
+                      var full = WordContext(before: word.before + word.typed, after: "", selected: false, shift: .off),
                       full.prefix == word.typed else {
                     print("Invalid replay word \(index)")
                     exit(1)
                 }
+                #if HAS_TAP_CALIBRATION
+                if timing, let paces = word.paces {
+                    guard paces.count == word.points.count, paces.allSatisfy({ TapPace(rawValue: $0) != nil }) else {
+                        print("Invalid pace for word \(index)")
+                        exit(1)
+                    }
+                    full.tapPaces = paces.compactMap(TapPace.init(rawValue:))
+                }
+                #endif
                 func choices(_ text: String) -> ArraySlice<String> {
                     // The validated word starts at a boundary and every
                     // prefix is a nonempty sequence of keyboard letters.
-                    let snapshot = WordContext(before: word.before + text, after: "", selected: false, shift: .off)!
+                    var snapshot = WordContext(before: word.before + text, after: "", selected: false, shift: .off)!
+                    #if HAS_TAP_CALIBRATION
+                    snapshot.tapPaces = full.tapPaces.map { Array($0.prefix(text.count)) }
+                    #endif
                     let points = Array(word.points.prefix(text.count))
                     let strip = engine.suggestions(for: snapshot, autoCorrect: true, tapPoints: points, keyMap: map)
                     return strip.words.map { $0.lowercased() }.dropFirst()
                 }
                 let fix = engine.correction(for: full, tapPoints: word.points, keyMap: map)
+                #if HAS_TAP_CALIBRATION
+                // Never train on the answer or on the word's own prefixes.
+                defer {
+                    if session && word.overlap != true {
+                        engine.calibration.observe(fix?.lowercased() ?? word.typed, taps: word.points, map: map)
+                    }
+                }
+                #endif
                 if word.typed == word.target {
                     clean += 1
                     if let fix, fix.lowercased() != word.target { changed += 1 }
@@ -265,8 +296,8 @@ struct PredictionBenchmark {
     static func main() throws {
         let flags = Set(CommandLine.arguments.dropFirst(2))
         let allowed: Set<String> = flags.contains("--recorded")
-            ? ["--recorded", "--show-misses"]
-            : ["--varied", "--taps", "--progressive", "--show-changes", "--show-misses", "--contacts"]
+            ? ["--recorded", "--show-misses", "--no-timing"]
+            : ["--varied", "--taps", "--progressive", "--show-changes", "--show-misses", "--contacts", "--cold"]
         guard CommandLine.arguments.count >= 2, flags.isSubset(of: allowed) else {
             print("Pass a Topical-Chat JSON, text messages or a recorded replay. See Keyboard/Words.md for flags.")
             exit(2)
@@ -297,7 +328,7 @@ struct PredictionBenchmark {
 
         if flags.contains("--recorded") {
             let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: url))
-            replay.run(engine, verbose: verbose)
+            replay.run(engine, verbose: verbose, timing: !flags.contains("--no-timing"))
             return
         }
         let messages: [String]
@@ -349,6 +380,9 @@ struct PredictionBenchmark {
                 func correction(_ typed: String, points: [CGPoint]? = nil) -> String? {
                     let snapshot = context(typed)
                     let points = points ?? taps?.points(for: typed, sample: position)
+                    #if HAS_TAP_CALIBRATION
+                    if flags.contains("--cold") { engine.clearPreview() }
+                    #endif
                     return correctionTime.measure {
                         engine.correction(for: snapshot, tapPoints: points, keyMap: taps?.map)
                     }
