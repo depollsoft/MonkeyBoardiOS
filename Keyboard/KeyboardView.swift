@@ -2452,10 +2452,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func beginContacts(_ touches: Set<UITouch>, on view: UIView?, event: UIEvent?) {
         // A new landing may be the first event in another conversation,
         // even before UIKit sends the selection or conversation callback.
-        if let batch = pendingTaps, let host, !batch.matches(host) {
-            cancelActiveTouches()
-            contacts.removeAll()
-            sync(cursorMoved: true)
+        if let host {
+            let sameTarget = pendingTaps?.matches(host)
+                ?? (host.refreshLanguageScope() == typingScope && host.documentIdentifier == lastSyncedDocumentID)
+            if !sameTarget {
+                cancelActiveTouches()
+                contacts.removeAll()
+                sync(cursorMoved: true)
+            }
         }
         dropLostTouches(began: touches, event: event)
         for touch in touches {

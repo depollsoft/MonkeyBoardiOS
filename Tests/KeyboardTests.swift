@@ -3973,6 +3973,30 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testOverlapStartsInLiveConversationBeforeUIKitCallback() {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.thread = "first"
+        host.beforeCursor = "that w"
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        keyboard.startEditing()
+        let e = button(.text("e"), in: keyboard)
+        let space = button(.space, in: keyboard)
+        let a = CGPoint(x: e.frame.midX, y: e.frame.midY)
+        let b = CGPoint(x: space.frame.midX, y: space.frame.midY)
+
+        // The draft and document ID survive a conversation switch.
+        host.thread = "second"
+        let older = StubTouch(view: keyboard, point: a, owner: e)
+        let newer = StubTouch(view: keyboard, point: b, owner: space)
+        send(older, .began, to: e, at: a, time: 1)
+        send(newer, .began, to: space, at: b, time: 1.04, alongside: [older])
+        send(newer, .ended, to: space, at: b, time: 1.08, alongside: [older])
+        send(older, .ended, to: e, at: a, time: 1.09)
+        XCTAssertEqual(host.beforeCursor, "that we ")
+    }
+
+    @MainActor
     func testThirdTapCannotOvertakePendingSpace() {
         let host = MockKeyboardHost()
         let keyboard = makeKeyboard(width: 390, height: 271, host: host)
