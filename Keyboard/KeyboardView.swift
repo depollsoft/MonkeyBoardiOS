@@ -1634,6 +1634,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    func setSupplementaryNames(_ names: SupplementaryNames?) {
+        suggestions.setSupplementaryNames(names)
+    }
+
     func reloadOwnEmails() {
         ownEmails.reload()
         if state.field == .email {
@@ -2373,7 +2377,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             if let saved = userDictionary.canonicalWord(for: word) {
                 return saved
             }
-            if activeLanguage == .english && preferences.autoCorrect && host.allowsCorrection {
+            if activeLanguage == .english && preferences.autoCorrect && host.allowsCorrection && !host.isSensitiveField {
                 return suggestions.completions.capitalizedForm(for: word)
             }
             return word
@@ -2785,7 +2789,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// The change that finishing the word before the cursor would make.
     private func pendingCorrection(in host: KeyboardHost) -> (original: String, replacement: String)? {
-        guard !host.hasSelection, let before = host.beforeCursor,
+        guard !host.isSensitiveField, !host.hasSelection, let before = host.beforeCursor,
               let last = before.last, last.isLetter || last.isNumber else { return nil }
         let after = host.afterCursor ?? ""
         let spelling = suggestions.completions

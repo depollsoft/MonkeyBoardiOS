@@ -1913,6 +1913,97 @@ final class CompletionTests: XCTestCase {
         XCTAssertTrue(stack.isHidden)
     }
 
+    func testSupplementaryNamesIgnoreShortcutsAndNonNames() {
+        let names = SupplementaryNames([
+            ("omw", "On my way"), ("jd", "Jordan"), ("ordinary", "ordinary"), ("foo", "FOO"),
+            ("alice@example.com", "Alice@example.com"), ("monday", "Monday"),
+            ("McKay", "McKay"), ("mckay", "McKay"), ("Zoë", "Zoë"), ("o'neil", "O’Neil")
+        ])
+        for key in ["omw", "jd", "jordan", "ordinary", "foo", "alice@example.com", "monday"] {
+            XCTAssertNil(names.exact(key), key)
+        }
+        XCTAssertEqual(names.matches("mc").map(\.name), ["McKay"])
+        XCTAssertEqual(names.exact("mckay’s"), "McKay’s")
+        XCTAssertEqual(names.exact("zoë"), "Zoë")
+        XCTAssertEqual(names.exact("o'neil"), "O’Neil")
+        XCTAssertTrue(names.matches("m").isEmpty)
+    }
+
+    @MainActor
+    func testContactNameSuggestions() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+        let engine = Completions(userDictionary: dictionary)
+        engine.supplementaryNames = SupplementaryNames(
+            ["Priya", "Mark", "May", "Will", "Noor", "McKinnon", "Rose", "Teh"].map { ($0.lowercased(), $0) }
+        )
+        func context(_ text: String, after: String = "") throws -> WordContext {
+            try XCTUnwrap(WordContext(before: text, after: after, selected: false, shift: .off))
+        }
+        for (text, name) in [("Please text pri", "Priya"), ("Hi mark", "Mark"), ("Hey mckinonn", "McKinnon")] {
+            for enabled in [true, false] {
+                let strip = engine.suggestions(for: try context(text), autoCorrect: enabled)
+                XCTAssertTrue(strip.words.dropFirst().contains(name), "\(text) → \(strip.words)")
+            }
+        }
+        let noor = try context("I heard from noor")
+        XCTAssertEqual(engine.correction(for: noor), "Noor")
+        let automatic = engine.suggestions(for: noor, autoCorrect: true)
+        XCTAssertEqual(automatic.autoCorrectIndex.map { automatic.words[$0] }, "Noor")
+        XCTAssertEqual(engine.correction(for: try context("I found noor’s")), "Noor’s")
+        let manual = engine.suggestions(for: try context("I heard from noor", after: "."), autoCorrect: true)
+        XCTAssertTrue(manual.words.contains("Noor"))
+        XCTAssertNil(manual.autoCorrectIndex)
+        for text in ["we will", "it may", "please mark", "the rose", "hi mark", "hi NOOR", "hi nOor"] {
+            XCTAssertNil(engine.correction(for: try context(text)), text)
+        }
+        XCTAssertEqual(engine.correction(for: try context("at teh")), "the")
+        XCTAssertTrue(dictionary.words.isEmpty)
+        dictionary.add("noor")
+        XCTAssertNil(engine.correction(for: noor))
+        XCTAssertFalse(engine.suggestions(for: noor, autoCorrect: true).words.contains("Noor"))
+    }
+
+    @MainActor
+    func testLateNameSuggestionsAndCorrectionUndo() async throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Please text zelv"
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        keyboard.host = host
+        keyboard.layoutIfNeeded()
+        keyboard.startEditing()
+        let bar = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? SuggestionBar }.first)
+        await bar.pendingUpdate()
+        keyboard.setSupplementaryNames(SupplementaryNames([("zelvani", "Zelvani")]))
+        await bar.pendingUpdate()
+        let button = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "Zelvani" })
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "Please text Zelvani ")
+
+        let keys = keyboard.subviews.compactMap { $0 as? KeyButton }
+        func press(_ key: Key) throws {
+            try XCTUnwrap(keys.first { $0.key == key }).onPress?(key, nil)
+        }
+        host.beforeCursor = "Please text zelvani"
+        keyboard.startEditing()
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Please text Zelvani ")
+        try press(.backspace)
+        XCTAssertEqual(host.beforeCursor, "Please text zelvani")
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Please text zelvani ")
+
+        host.isSensitiveField = true
+        host.beforeCursor = "Hi zelvani"
+        keyboard.startEditing()
+        await bar.pendingUpdate()
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
+        try press(.space)
+        XCTAssertEqual(host.beforeCursor, "Hi zelvani ")
+        keyboard.setSupplementaryNames(nil)
+        XCTAssertTrue(bar.completions.supplementaryNames.isEmpty)
+    }
+
     @MainActor
     func testCapitalizationAutoCorrectionAndSuggestions() throws {
         let engine = Completions()
@@ -9061,6 +9152,24 @@ final class ContextualPredictionTests: XCTestCase {
     }
 
     @MainActor
+    func testLikelyRepeatedAndSwappedKeysRespectNamesAndLiteralWords() throws {
+        let engine = Completions()
+        let map = tapMap()
+        func fix(_ before: String) throws -> String? {
+            let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+            let points = try taps(context.prefix.lowercased(), toward: context.prefix.lowercased(), on: map)
+            return engine.correction(for: context, tapPoints: points, keyMap: map)
+        }
+        XCTAssertEqual(try fix("on thee"), "the")
+        XCTAssertEqual(try fix("thank you fro"), "for")
+        for text in ["to and fro", "I saw Rae", "I call thee", "thee", "Thee is archaic. On thee"] {
+            XCTAssertNil(try fix(text), text)
+        }
+        engine.supplementaryNames = SupplementaryNames([("rae", "Rae")])
+        XCTAssertNotEqual(try fix("there rae"), "are")
+    }
+
+    @MainActor
     func testTwoBorderTapsCorrectOnlyWithPhysicalEvidence() throws {
         let map = tapMap()
         let engine = Completions()
@@ -12547,6 +12656,75 @@ final class KeyboardToolsTests: XCTestCase {
 
     #if !targetEnvironment(macCatalyst)
     @MainActor
+    func testDismissalDiscardsDelayedLexicon() async throws {
+        try await checkDelayedLexicon(dismiss: true)
+    }
+
+    @MainActor
+    func testReactivationReloadsNamesAndIgnoresInactiveRequest() async throws {
+        try await checkDelayedLexicon(dismiss: false)
+    }
+
+    @MainActor
+    private func checkDelayedLexicon(dismiss: Bool) async throws {
+        let controller = KeyboardViewController()
+        controller.remeasureDelays = []
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 266))
+        window.addSubview(controller.view)
+        defer { controller.view.removeFromSuperview() }
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: controller.view).first)
+
+        // Simulate a system request that doesn't cooperate with cancellation.
+        let started = expectation(description: "lexicon requested")
+        var delayed: CheckedContinuation<Void, Never>?
+        controller.lexiconProvider = {
+            await withCheckedContinuation {
+                delayed = $0
+                started.fulfill()
+            }
+            return [("zelvani", "Zelvani")]
+        }
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        let original = try XCTUnwrap(controller.lexiconTask)
+        await fulfillment(of: [started], timeout: 5)
+        let response = try XCTUnwrap(delayed)
+        controller.lexiconProvider = { [("kavina", "Kavina")] }
+
+        if dismiss {
+            controller.beginAppearanceTransition(false, animated: false)
+            controller.endAppearanceTransition()
+        } else {
+            NotificationCenter.default.post(name: .NSExtensionHostWillResignActive, object: nil)
+        }
+        XCTAssertNil(controller.lexiconTask)
+        XCTAssertTrue(original.isCancelled)
+        NotificationCenter.default.post(name: .NSExtensionHostDidBecomeActive, object: nil)
+        await controller.lexiconTask?.value
+        response.resume()
+        await original.value
+
+        let names = bar.completions.supplementaryNames
+        XCTAssertNil(names.exact("zelvani"))
+        if dismiss {
+            // The view may still be attached when the activation notification arrives.
+            XCTAssertNil(controller.lexiconTask)
+            XCTAssertTrue(names.isEmpty)
+            controller.beginAppearanceTransition(true, animated: false)
+            controller.endAppearanceTransition()
+            await controller.lexiconTask?.value
+            XCTAssertEqual(bar.completions.supplementaryNames.exact("kavina"), "Kavina")
+        } else {
+            XCTAssertEqual(names.exact("kavina"), "Kavina")
+            NotificationCenter.default.post(name: .NSExtensionHostWillResignActive, object: nil)
+            XCTAssertTrue(bar.completions.supplementaryNames.isEmpty)
+        }
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
+        XCTAssertTrue(bar.completions.supplementaryNames.isEmpty)
+    }
+
+    @MainActor
     func testInstalledKeyboardRestoresPreferredHeightAfterSwitching() throws {
         let controller = KeyboardViewController()
         controller.loadViewIfNeeded()
@@ -12791,6 +12969,21 @@ final class PhraseLearningTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         return PhraseLearning(url: url, defaults: defaults)
+    }
+
+    func testLearnedPhrasesUseNameCaseOnlyForDisplay() throws {
+        let learning = try makeLearning()
+        defer { try? learning.setEnabled(false) }
+        let engine = Completions(phraseLearning: learning)
+        engine.supplementaryNames = SupplementaryNames([("zelvani", "Zelvani"), ("will", "Will")])
+        for _ in 0..<2 { learning.edit(inserting: "ask zelvani tomorrow.") }
+        let afterAsk = try context("ask ")
+        XCTAssertEqual(learning.suggestions(for: afterAsk), ["zelvani", "zelvani tomorrow"])
+        XCTAssertEqual(engine.suggestions(for: afterAsk).prefix(2), ["Zelvani", "Zelvani tomorrow"])
+        XCTAssertEqual(engine.capitalizedForm(for: "zelvani"), "Zelvani")
+        XCTAssertEqual(engine.capitalizedForm(for: "will"), "will")
+        engine.supplementaryNames = SupplementaryNames()
+        XCTAssertEqual(engine.suggestions(for: afterAsk).first, "zelvani")
     }
 
     func testRepeatedPhrasesPredictWordsAndCompletionsInContext() throws {

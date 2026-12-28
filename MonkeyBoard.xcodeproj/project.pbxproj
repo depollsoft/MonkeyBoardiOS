@@ -17,10 +17,13 @@
 		38F96758B33825A11C43D7A1 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */; };
 		40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
 		40A1B2C3D4E5F60718293B01 /* PhraseLearning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */; };
+		40A1B2C3D4E5F60718293C01 /* SupplementaryNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293C00 /* SupplementaryNames.swift */; };
 		40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
 		40A1B2C3D4E5F60718293B02 /* PhraseLearning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */; };
+		40A1B2C3D4E5F60718293C02 /* SupplementaryNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293C00 /* SupplementaryNames.swift */; };
 		40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */; };
 		40A1B2C3D4E5F60718293B03 /* PhraseLearning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */; };
+		40A1B2C3D4E5F60718293C03 /* SupplementaryNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A1B2C3D4E5F60718293C00 /* SupplementaryNames.swift */; };
 		C07E00010000000000000001 /* ContextModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07EF0010000000000000001 /* ContextModel.swift */; };
 		E92A00010000000000000001 /* EnglishPredictor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E92AF0010000000000000001 /* EnglishPredictor.swift */; };
 		E92B00010000000000000001 /* SwipeModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E92BF0010000000000000001 /* SwipeModel.swift */; };
@@ -463,6 +466,7 @@
 		BCE3395D6E721B5C74CA078A /* KeyboardSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardSettings.swift; sourceTree = "<group>"; };
 		40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = UserDictionary.swift; sourceTree = "<group>"; };
 		40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PhraseLearning.swift; sourceTree = "<group>"; };
+		40A1B2C3D4E5F60718293C00 /* SupplementaryNames.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SupplementaryNames.swift; sourceTree = "<group>"; };
 		CFF45281CAE6ED14B450C3A9 /* KeyboardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyboardTests.swift; sourceTree = "<group>"; };
 		DF8642589CBB8AC231744D6E /* MultilingualKeyboardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MultilingualKeyboardTests.swift; sourceTree = "<group>"; };
 		D377B68DC24BB871CFADFC07 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
@@ -727,6 +731,7 @@
 				AACC00110022003300550001 /* ContactEmails.swift */,
 				40A1B2C3D4E5F60718293A00 /* UserDictionary.swift */,
 				40A1B2C3D4E5F60718293B00 /* PhraseLearning.swift */,
+				40A1B2C3D4E5F60718293C00 /* SupplementaryNames.swift */,
 				D1C7F0010000000000000001 /* DictationCleaner.swift */,
 				D1C7F00C0000000000000001 /* DictationPromptContext.swift */,
 				D1C7F0090000000000000001 /* DictationRepairs.swift */,
@@ -1216,6 +1221,7 @@
 				7B0000030000000000000001 /* ItermColorSchemeService.swift in Sources */,
 				40A1B2C3D4E5F60718293A01 /* UserDictionary.swift in Sources */,
 				40A1B2C3D4E5F60718293B01 /* PhraseLearning.swift in Sources */,
+				40A1B2C3D4E5F60718293C01 /* SupplementaryNames.swift in Sources */,
 				C07E00010000000000000001 /* ContextModel.swift in Sources */,
 				57EAD10950E695F3E56A00DF /* KeyboardLanguage.swift in Sources */,
 				2A269AFF67A225AC23964741 /* Misspellings.swift in Sources */,
@@ -1264,6 +1270,7 @@
 				7B0000030000000000000002 /* ItermColorSchemeService.swift in Sources */,
 				40A1B2C3D4E5F60718293A02 /* UserDictionary.swift in Sources */,
 				40A1B2C3D4E5F60718293B02 /* PhraseLearning.swift in Sources */,
+				40A1B2C3D4E5F60718293C02 /* SupplementaryNames.swift in Sources */,
 				C07E00010000000000000002 /* ContextModel.swift in Sources */,
 				12365AF5F72AF8366555506F /* KeyboardLanguage.swift in Sources */,
 				01BD228C0BCC19959651AB06 /* Misspellings.swift in Sources */,
@@ -1317,6 +1324,7 @@
 				7B0000050000000000000003 /* AppThemeOverride.swift in Sources */,
 				40A1B2C3D4E5F60718293A03 /* UserDictionary.swift in Sources */,
 				40A1B2C3D4E5F60718293B03 /* PhraseLearning.swift in Sources */,
+				40A1B2C3D4E5F60718293C03 /* SupplementaryNames.swift in Sources */,
 				C07E00010000000000000003 /* ContextModel.swift in Sources */,
 				B824E711C07B24A9CB191E05 /* KeyboardLanguage.swift in Sources */,
 				E2D9673A2BAB842D358ACEC6 /* Misspellings.swift in Sources */,
