@@ -787,6 +787,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         for (button, placement) in zip(buttons, placements) {
             button.columnPitch = layout.columnPitch
+            button.labelScale = layout.keyLabelScale
             button.onDigitPad = layout.isPad
             button.frame = placement.frame
             button.setNeedsLayout()
@@ -1402,6 +1403,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard mode != preferences.oneHanded else { return }
         let previous = lastLayout
         preferences.oneHanded = mode
+        host?.applyKeyboardSize(preferences)
         if persistsPreferences {
             preferences.save(syncShared: true)
         }
@@ -1557,6 +1559,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             guard Self.qualifiesSpread(scale: scale, distanceDelta: distanceDelta) else { return false }
             preferences.oneHanded = .off
             preferences.split = true
+            host?.applyKeyboardSize(preferences)
             if persistsPreferences {
                 preferences.save(syncShared: true)
             }
@@ -3321,7 +3324,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             if self.persistsPreferences {
                 newValue.save(syncShared: true)
             }
-            if old.height != newValue.height || old.numbers != newValue.numbers {
+            if old.height != newValue.height || old.numbers != newValue.numbers || old.oneHanded != newValue.oneHanded {
                 self.host?.applyKeyboardSize(newValue)
             }
             if old.theme != newValue.theme

@@ -25,6 +25,7 @@ final class KeyButton: UIControl {
     var shouldPromoteCancelledPreviewSwipe: (([CGPoint]) -> Bool)?
     var hitInsets = UIEdgeInsets.zero
     var columnPitch: CGFloat?
+    var labelScale: CGFloat = 1
     private var stroke = [CGPoint]()
     private var swiping = false
     private var isRescueStroke = false
@@ -521,18 +522,18 @@ final class KeyButton: UIControl {
             capHighlightView.frame = cap.bounds
             capHighlightView.layer.cornerRadius = radius
         }
-        let letterSize: CGFloat = min(22, min(height * 0.56, width * 0.63))
-        let numberSize: CGFloat = min(16, min(height * 0.58, width * 0.58))
-        let symbolSize: CGFloat = min(22, min(height * 0.62, width * 0.66))
+        let letterSize: CGFloat = min(22 * labelScale, height * 0.56, width * 0.63)
+        let numberSize: CGFloat = min(16 * labelScale, height * 0.58, width * 0.58)
+        let symbolSize: CGFloat = min(22 * labelScale, height * 0.62, width * 0.66)
         let isKeyLetter = key.isLetter(in: language)
         let size: CGFloat
         if case .text = key {
             size = onDigitPad ? min(26, height * 0.56)
                 : (isKeyLetter ? letterSize : (isNumber ? numberSize : symbolSize))
         } else if key == .space {
-            size = min(13, height * 0.34)
+            size = min(13 * labelScale, height * 0.34)
         } else {
-            size = 16
+            size = 16 * labelScale
         }
         title.font = .systemFont(ofSize: size, weight: isKeyLetter || onDigitPad ? .regular : .medium)
         let showsHint = hint.text != nil && !hint.isHidden
@@ -548,8 +549,9 @@ final class KeyButton: UIControl {
         } else {
             let offset: CGFloat = showsHint ? 1.5 : 0
             title.frame = cap.bounds.insetBy(dx: 2, dy: 0).offsetBy(dx: -offset / 2, dy: offset)
-            hint.font = .systemFont(ofSize: min(12, height * 0.31), weight: .semibold)
-            hint.frame = CGRect(x: width - 16, y: hintTop, width: 14, height: 14)
+            let hintSide = 14 * labelScale
+            hint.font = .systemFont(ofSize: min(12 * labelScale, height * 0.31), weight: .semibold)
+            hint.frame = CGRect(x: width - hintSide - 2, y: hintTop, width: hintSide, height: hintSide)
         }
         if let text = hint.text, text.count > 1 {
             hint.frame = CGRect(x: 2, y: hintTop, width: max(0, width - 5), height: hint.frame.height)
@@ -567,7 +569,7 @@ final class KeyButton: UIControl {
             icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
             icon.frame = cap.bounds
         } else {
-            icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: min(20, height * 0.55))
+            icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: min(20 * labelScale, height * 0.55))
             icon.frame = cap.bounds
         }
     }
@@ -1856,7 +1858,7 @@ final class KeyButton: UIControl {
         }
         label.text = value
         label.textAlignment = .center
-        label.font = .systemFont(ofSize: 29, weight: .medium)
+        label.font = .systemFont(ofSize: 29 * labelScale, weight: .medium)
         label.backgroundColor = appearance.palette?.actionCap ?? UIColor(red: 0, green: 0.43, blue: 0.39, alpha: 1)
         label.textColor = appearance.palette?.actionText ?? .white
         label.layer.cornerRadius = 14

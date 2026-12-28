@@ -425,6 +425,29 @@ final class KeyboardTests: XCTestCase {
         }
     }
 
+    func testSplitKeysGrowBeyondPhoneWidths() throws {
+        for width in [1194.0, 1376] {
+            let height = KeyboardLayout.preferredHeight(width: width, compactHeight: false)
+            let layout = KeyboardLayout(size: CGSize(width: width, height: height), layer: .letters, showsGlobe: true)
+            let keys = layout.placements()
+            let q = try XCTUnwrap(keys.first { $0.key == .text("q") }).frame
+            let t = try XCTUnwrap(keys.first { $0.key == .text("t") }).frame
+            let y = try XCTUnwrap(keys.first { $0.key == .text("y") }).frame
+            // Keep both thumb groups substantial, with a clear gap even at the staggered rows.
+            XCTAssertEqual(keys.filter { $0.key == .space }.count, 2)
+            XCTAssertLessThan(y.minX - t.maxX, width * 0.4)
+            XCTAssertGreaterThan(y.minX - t.maxX - q.width, 160)
+            XCTAssertGreaterThan(q.height, 54)
+            XCTAssertGreaterThan(layout.keyLabelScale, 1)
+
+            let dockedHeight = KeyboardLayout.preferredHeight(width: width, compactHeight: false, oneHanded: .right)
+            let docked = KeyboardLayout(size: CGSize(width: width, height: dockedHeight), layer: .letters,
+                                        showsGlobe: true, oneHanded: .right)
+            XCTAssertEqual(dockedHeight, 255)
+            XCTAssertEqual(docked.keyLabelScale, 1)
+        }
+    }
+
     func testSplitRowsAlignAndStayNearOuterEdges() {
         for width in [669.0, 801, 951] {
             for page in [Layer.letters, .symbols, .more] {
@@ -489,7 +512,7 @@ final class KeyboardTests: XCTestCase {
 
         let probeButton = KeyButton(key: .text("q"), inToolbar: false, theme: .classic)
         for compact in [false, true] {
-            for width in [320.0, 390, 466, 640, 801, 951, 1024] {
+            for width in [320.0, 390, 466, 640, 801, 951, 1024, 1376] {
                 for heightSetting in KeyboardPreferences.Height.allCases {
                     for numberRow in [true, false] {
                         let height = KeyboardLayout.preferredHeight(
@@ -650,7 +673,7 @@ final class KeyboardTests: XCTestCase {
 
     func testShorterHeightAndOptionalNumberRow() {
         for compact in [false, true] {
-            for width in [320.0, 390, 669, 801, 951] {
+            for width in [320.0, 390, 669, 801, 951, 1194, 1376] {
                 var previous: CGFloat = 0
                 for setting in KeyboardPreferences.Height.allCases {
                     let height = KeyboardLayout.preferredHeight(width: width, compactHeight: compact, height: setting)
@@ -726,7 +749,7 @@ final class KeyboardTests: XCTestCase {
     }
 
     func testHitRegionsFitAndStayOffFold() {
-        for width in [320.0, 390, 466, 639, 640, 669, 678, 867, 951, 1024] {
+        for width in [320.0, 390, 466, 639, 640, 669, 678, 867, 951, 1024, 1194, 1376] {
             let size = CGSize(width: width, height: 266)
             for layer in [Layer.letters, .symbols, .more] {
                 for globe in [true, false] {
@@ -1514,52 +1537,110 @@ final class KeyboardTests: XCTestCase {
     }
 
     @MainActor
-    func testKeyboardHeightPreferenceResizesKeyFrames() throws {
-        final class ResizingHost: KeyboardHost {
-            var beforeCursor: String? = ""
-            var afterCursor: String? = ""
-            var hasSelection = false
-            var capitalization: UITextAutocapitalizationType = .sentences
-            var smartPeriod = true
-            var allowsCorrection = true
-            var returnType: UIReturnKeyType = .default
-            let isPreview = true
-            let hasFullAccess = true
-            let containerHeight: CGFloat = 844
-            let width: CGFloat = 390
-            weak var keyboard: KeyboardView?
-            var appliedHeights = [KeyboardPreferences.Height]()
+    private final class ResizingHost: KeyboardHost {
+        var beforeCursor: String? = ""
+        var afterCursor: String? = ""
+        var hasSelection = false
+        var capitalization: UITextAutocapitalizationType = .sentences
+        var smartPeriod = true
+        var allowsCorrection = true
+        var returnType: UIReturnKeyType = .default
+        let isPreview = true
+        let hasFullAccess = true
+        let usesSystemKeyboardBackdrop = true
+        let container: CGSize
+        let keyboard: KeyboardView
+        var appliedHeights = [KeyboardPreferences.Height]()
 
-            func applyKeyboardSize(_ preferences: KeyboardPreferences) {
-                appliedHeights.append(preferences.height)
-                let preferredHeight = KeyboardLayout.preferredHeight(
-                    width: width, compactHeight: false, height: preferences.height, numberRow: preferences.numbers
-                )
-                keyboard?.frame = CGRect(x: 0, y: containerHeight - preferredHeight, width: width, height: preferredHeight)
-            }
-            func dismissKeyboard() {}
-            func apply(_ edit: TypingState.Edit) {}
-            func moveCursor(by offset: Int) {}
-            func configureGlobe(_ button: UIControl) {}
+        init(container: CGSize, defaults: UserDefaults) {
+            self.container = container
+            keyboard = KeyboardView(frame: .zero, userDictionary: .shared,
+                                    loadPreferences: { KeyboardPreferences(defaults: defaults) })
+            keyboard.persistsPreferences = false
+            keyboard.applyTheme(.classic)
+            keyboard.host = self
+            keyboard.frame = frame(for: keyboard.preferences)
+            keyboard.layoutIfNeeded()
         }
 
+        private func frame(for preferences: KeyboardPreferences) -> CGRect {
+            let height = KeyboardLayout.preferredHeight(
+                width: container.width, compactHeight: false, height: preferences.height,
+                numberRow: preferences.numbers, oneHanded: preferences.oneHanded
+            )
+            return CGRect(x: 0, y: container.height - height, width: container.width, height: height)
+        }
+
+        func applyKeyboardSize(_ preferences: KeyboardPreferences) {
+            appliedHeights.append(preferences.height)
+            keyboard.frame = frame(for: preferences)
+        }
+        func dismissKeyboard() {}
+        func apply(_ edit: TypingState.Edit) {}
+        func moveCursor(by offset: Int) {}
+        func configureGlobe(_ button: UIControl) {}
+    }
+
+    @MainActor
+    func testIPadSplitKeysRenderLargerLettersAndHintsThanDuo() throws {
+        let suite = "KeyFontTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(KeyboardLanguage.english.rawValue, forKey: "activeLanguage")
+
+        func fontSizes(in size: CGSize) throws -> (letter: CGFloat, hint: CGFloat) {
+            let host = ResizingHost(container: size, defaults: defaults)
+            let key = try XCTUnwrap(findControl(KeyButton.self, id: "key.q", in: host.keyboard))
+            key.layoutIfNeeded()
+            let labels = findViews(of: UILabel.self, in: key)
+            let letter = try XCTUnwrap(labels.first { $0.text?.lowercased() == "q" })
+            let hint = try XCTUnwrap(labels.first { $0.text == "%" })
+            XCTAssertFalse(hint.isHidden)
+            return (letter.font.pointSize, hint.font.pointSize)
+        }
+
+        let duo = try fontSizes(in: CGSize(width: 801, height: 669))
+        let iPad = try fontSizes(in: CGSize(width: 1376, height: 1032))
+        XCTAssertGreaterThan(iPad.letter, duo.letter)
+        XCTAssertGreaterThan(iPad.hint, duo.hint)
+    }
+
+    @MainActor
+    func testIPadKeyboardResizesWhenDockingAndExpanding() throws {
+        let suite = "DockResizeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let host = ResizingHost(container: CGSize(width: 1376, height: 1032), defaults: defaults)
+        let fullHeight = host.keyboard.bounds.height
+        host.keyboard.setOneHanded(.right)
+        host.keyboard.layoutIfNeeded()
+        let dockedHeight = host.keyboard.bounds.height
+        XCTAssertLessThan(dockedHeight, fullHeight)
+
+        host.keyboard.setOneHanded(.off)
+        host.keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.keyboard.bounds.height, fullHeight)
+
+        // A two-finger spread exits one-handed mode through a separate path.
+        host.keyboard.setOneHanded(.left)
+        host.keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.keyboard.bounds.height, dockedHeight)
+        XCTAssertTrue(host.keyboard.applyPinch(scale: 1.4, distanceDelta: 60))
+        host.keyboard.layoutIfNeeded()
+        XCTAssertEqual(host.keyboard.bounds.height, fullHeight)
+        XCTAssertEqual(host.keyboard.preferences.oneHanded, .off)
+        XCTAssertTrue(host.keyboard.preferences.split)
+    }
+
+    @MainActor
+    func testKeyboardHeightPreferenceResizesKeyFrames() throws {
         let suite = "HeightResizeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let host = ResizingHost()
-        let initialHeight = KeyboardLayout.preferredHeight(width: host.width, compactHeight: false, height: .standard, numberRow: true)
-        let keyboard = KeyboardView(
-            frame: CGRect(x: 0, y: host.containerHeight - initialHeight, width: host.width, height: initialHeight),
-            userDictionary: .shared,
-            loadPreferences: { KeyboardPreferences(defaults: defaults) }
-        )
-        keyboard.persistsPreferences = false
-        keyboard.applyTheme(.classic)
-        host.keyboard = keyboard
-        keyboard.host = host
-        keyboard.layoutIfNeeded()
-
+        let host = ResizingHost(container: CGSize(width: 390, height: 844), defaults: defaults)
+        let keyboard = host.keyboard
         var tops = [CGFloat]()
         var heights = [CGFloat]()
 
@@ -2376,7 +2457,7 @@ final class SwipeTests: XCTestCase {
 
     func testRecognitionAcrossDisplays() {
         XCTAssertGreaterThan(SwipeLexicon.shared.buckets.reduce(0) { $0 + $1.count }, 45_000)
-        for width in [390.0, 466, 669, 951, 1194] {
+        for width in [390.0, 466, 669, 951, 1194, 1376] {
             let keys = letterGeometry(width)
             let decoder = SwipeDecoder(keys: keys)
             for word in ["hello", "world", "coffee", "swipe", "keyboard", "monkey", "don't"] {

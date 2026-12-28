@@ -238,7 +238,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private func targetHeight(_ preferences: KeyboardPreferences) -> CGFloat {
         KeyboardLayout.preferredHeight(
             width: view.bounds.width, compactHeight: traitCollection.verticalSizeClass == .compact,
-            height: preferences.height, numberRow: preferences.numbers
+            height: preferences.height, numberRow: preferences.numbers, oneHanded: preferences.oneHanded
         ) + remeasureOffset
     }
 
