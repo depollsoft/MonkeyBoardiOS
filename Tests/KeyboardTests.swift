@@ -17283,6 +17283,37 @@ final class SupplementaryLexiconTests: XCTestCase {
         XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "On my way" })
     }
 
+    func testLanguageSwitchResetsTapCalibrationEvenOnIdenticalLayouts() throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let view = try keyboard(host)
+        view.persistsPreferences = false
+        defer { view.setActiveLanguage(.english) }
+        let engine = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first).completions
+        for (language, word) in [(KeyboardLanguage.indonesian, "saya"), (.italian, "ciao"), (.russian, "привет"),
+                                 (.hebrew, "שלום"), (.vietnamese, "khong")] {
+            host.beforeCursor = ""
+            view.setActiveLanguage(language)
+            view.layoutIfNeeded()
+            XCTAssertEqual(engine.calibration.samples, 0)
+            for (i, ch) in word.enumerated() {
+                let key = Key.text(String(ch))
+                let button = try XCTUnwrap(findViews(of: KeyButton.self, in: view).first { $0.key == key })
+                let tap = try XCTUnwrap(button.onLetterTap)
+                tap(key, CGPoint(x: button.frame.midX, y: button.frame.midY), .standard, Double(i) * 0.08)
+            }
+            try press(.space, in: view)
+            XCTAssertEqual(engine.calibration.samples, word.count, word)
+            XCTAssertEqual(engine.calibration.language, language, word)
+            if language == .vietnamese {
+                XCTAssertEqual(host.beforeCursor, "không ")
+                try press(.backspace, in: view)
+                XCTAssertEqual(host.beforeCursor, "khong")
+                XCTAssertEqual(engine.calibration.samples, 0)
+            }
+        }
+    }
+
     func testCalibrationUsesCompletedTapsOnlyAndResetsWithTheField() throws {
         let host = MockKeyboardHost()
         host.documentIdentifier = UUID()

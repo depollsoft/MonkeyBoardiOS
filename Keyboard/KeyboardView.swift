@@ -881,8 +881,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     button.onClipboardHistory = showsHistory ? { [weak self] in self?.showClipboard() } : nil
                 }
                 button.onPress = { [weak self] key, point in self?.press(key, at: point) }
-                let tracksTaps = activeLanguage == .english && placement.key.isLetter(in: activeLanguage)
-                button.measureContactSize = tracksTaps && useTapContactSize
+                let tracksTaps = placement.key.isLetter(in: activeLanguage)
+                button.measureContactSize = tracksTaps && activeLanguage == .english && useTapContactSize
                 if tracksTaps {
                     button.onLetterTap = { [weak self] key, point, contact, began in
                         self?.press(key, at: point, contact: contact, began: began)
@@ -3257,17 +3257,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     // No samples from host text, pasted strings, shortcuts, swipes or selections.
     // This closure is called synchronously at the end of the Space press.
     private func pendingCalibration(in host: KeyboardHost) -> (() -> Void)? {
-        guard preferences.activeLanguage == .english, !tapTrace.isEmpty, let map = keyMap,
+        let language = preferences.activeLanguage
+        guard !tapTrace.isEmpty, let map = keyMap,
               !host.hasSelection, host.afterCursor?.isEmpty != false, let before = host.beforeCursor,
               let trace = tapTraceContext, trace.after.isEmpty, before.suffix(40) == trace.before,
               shortcut(in: host) == nil, currentSwipe == nil,
-              let context = WordContext(before: before, after: nil, selected: false, shift: state.shift),
+              let context = WordContext(before: before, after: nil, selected: false, shift: state.shift, language: language),
               let points = activeTapPoints(for: context) else { return nil }
         let document = host.documentIdentifier
         let scope = typingScope
         let typed = context.prefix
         return { [self] in
             guard document == host.documentIdentifier, scope == host.languageScope,
+                  preferences.activeLanguage == language, keyMap == map,
                   host.allowsCorrection, !host.isSensitiveField,
                   !host.hasSelection, host.afterCursor?.isEmpty != false, let after = host.beforeCursor else { return }
             let inserted = correction?.replacement ?? (typed + " ")
@@ -3275,7 +3277,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                   after.hasSuffix(inserted), (before.dropLast(typed.count) + inserted).hasSuffix(after) else { return }
             let engine = suggestions.completions
             if correction != nil { calibrationBeforeCorrection = engine.calibration }
-            engine.calibration.observe(inserted.dropLast().lowercased(), taps: points, map: map)
+            engine.calibration.observe(String(inserted.dropLast()), taps: points, map: map, language: language)
         }
     }
 

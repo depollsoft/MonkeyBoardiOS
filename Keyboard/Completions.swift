@@ -1,6 +1,6 @@
 import UIKit
 
-/// Maps lowercase ASCII letters and digits to their visual key centers on the active layout,
+/// Maps lowercase letters and digits to their visual key centers on the active layout,
 /// optional Space bar frames, plus a layout-independent QWERTY fallback for spatial typo scoring.
 struct KeyboardKeyMap: Equatable, Sendable {
     let pitch: CGFloat
@@ -100,21 +100,42 @@ struct TapCalibration {
     private var left = Side()
     private var right = Side()
     private(set) var layout: KeyboardKeyMap?
+    private(set) var language: KeyboardLanguage?
+
+    func isReady(for language: KeyboardLanguage, map: KeyboardKeyMap) -> Bool {
+        samples >= 16 && self.language == language && layout == map
+    }
+
     var samples: Int { left.count + right.count }
 
     func offset(at point: CGPoint, in map: KeyboardKeyMap) -> CGPoint {
         point.x > map.midpoint ? right.offset : left.offset
     }
 
-    mutating func observe(_ resolved: String, taps: [CGPoint], map: KeyboardKeyMap) {
-        guard resolved.utf8.count == taps.count, !taps.isEmpty, taps.count <= 20,
-              resolved.utf8.allSatisfy({ (97...122).contains($0) }) else { return }
-        if layout != map {
+    // A spelling must map one-to-one to physical keys. In particular, don't
+    // let a ligature expansion cancel out a missing apostrophe or mark.
+    static func keys(for spelling: String, language: KeyboardLanguage) -> [UInt8]? {
+        let alphabet = language.alphabet
+        let text = spelling.precomposedStringWithCanonicalMapping
+        guard text.allSatisfy({ $0.isLetter && alphabet.keyIndex(for: $0) != nil }) else { return nil }
+        let keys = alphabet.keyIndices(for: text)
+        return keys.count == text.count ? keys : nil
+    }
+
+    mutating func observe(_ resolved: String, taps: [CGPoint], map: KeyboardKeyMap,
+                          language: KeyboardLanguage = .english) {
+        guard !taps.isEmpty, taps.count <= 20, resolved.count == taps.count,
+              let keys = Self.keys(for: language.lowercased(resolved), language: language),
+              keys.count == taps.count else { return }
+        if layout != map || self.language != language {
             self = TapCalibration()
             layout = map
+            self.language = language
         }
-        for (letter, point) in zip(resolved, taps) {
-            // In a split layout G and V each have two centers.
+        let alphabet = language.alphabet
+        for (code, point) in zip(keys, taps) {
+            // Split layouts can duplicate the same letter on both sides.
+            let letter = alphabet.keys[Int(code)]
             guard let center = map.centers[letter]?.min(by: {
                 abs($0.x - point.x) < abs($1.x - point.x)
             }) else { continue }
@@ -291,6 +312,13 @@ final class Completions {
     }
     private var preview: Preview?
     func clearPreview() { preview = nil }
+
+    func rememberPreview(_ pending: String?, context: WordContext, taps: [CGPoint], map: KeyboardKeyMap) {
+        var snapshot = context
+        snapshot.completionRunID = nil
+        preview = Preview(context: snapshot, points: taps, map: map, version: userDictionary.version,
+                          correction: pending)
+    }
 
     var checker: UITextChecker {
         if let cachedChecker { return cachedChecker }
@@ -581,12 +609,12 @@ final class Completions {
     }
 
     func correction(for context: WordContext, tapPoints: [CGPoint]?, keyMap: KeyboardKeyMap?) -> String? {
-        if context.language != .english {
-            return multilingualCorrection(for: context, tapPoints: tapPoints, keyMap: keyMap)
-        }
         if let preview, preview.version == userDictionary.version, preview.context == context,
            preview.points == tapPoints, preview.map == keyMap {
             return preview.correction
+        }
+        if context.language != .english {
+            return multilingualCorrection(for: context, tapPoints: tapPoints, keyMap: keyMap)
         }
         return correction(for: Request(self, context), tapPoints: tapPoints, keyMap: keyMap)
     }
@@ -2256,7 +2284,7 @@ final class Completions {
                                    automatic: Bool, excluding: [String] = []) -> String? {
         let typed = request.lower
         let context = request.context
-        guard let taps, let map, calibration.samples >= 16, calibration.layout == map,
+        guard let taps, let map, calibration.isReady(for: .english, map: map),
               context.atEnd, context.prefix == typed || (context.surrounding.atSentenceStart
                     && context.prefix.dropFirst().allSatisfy(\.isLowercase)),
               (2...20).contains(typed.utf8.count), taps.count == typed.utf8.count,
@@ -2460,7 +2488,12 @@ final class Completions {
     // Follow matching runs without branching and stop after two
     // edits, so search stays bounded even for repeated letters.
     private static func twoSlipCost(_ typed: [UInt8], _ word: String) -> Double? {
-        let target = Array(word.utf8)
+        twoSlipCost(typed, target: Array(word.utf8), distance: keyDistance)
+    }
+
+    // English uses ASCII codes, other languages use the active layout's key indices.
+    static func twoSlipCost(_ typed: [UInt8], target: [UInt8], minimumGap: Int = 0,
+                            distance keyDistance: (UInt8, UInt8) -> Double) -> Double? {
         var best = Double.infinity
         func visit(_ left: Int, _ right: Int, _ edits: Int, _ cost: Double) {
             guard cost < best, cost <= 1.85 else { return }
@@ -2475,6 +2508,7 @@ final class Completions {
                 return
             }
             guard edits < 2, abs(a - b) <= 2 - edits else { return }
+            if edits == 1 && i - left < minimumGap { return }
             if a >= 2 && b >= 2, typed[i] == target[j + 1], typed[i + 1] == target[j] {
                 visit(i + 2, j + 2, edits + 1, cost + 0.30)
             }
@@ -2711,10 +2745,7 @@ final class Completions {
             ? context.phraseCorrection?.replacement ?? correction(for: request, tapPoints: activeTaps, keyMap: keyMap)
             : nil
         if autoCorrect, context.phraseCorrection == nil, let activeTaps, let keyMap {
-            var snapshot = context
-            snapshot.completionRunID = nil
-            preview = Preview(context: snapshot, points: activeTaps, map: keyMap, version: userDictionary.version,
-                              correction: pending)
+            rememberPreview(pending, context: context, taps: activeTaps, map: keyMap)
         }
         var words = [raw]
         func append(_ value: String, allowExcluded: Bool = false) {

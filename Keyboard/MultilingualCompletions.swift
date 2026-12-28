@@ -2,7 +2,7 @@ import UIKit
 
 /// Multi-language autocorrection, diacritic/hamza restoration, German noun casing,
 /// layout-aware tap-position decoding, next-word prediction, and prefix completion
-/// for Spanish, French, German, Portuguese, Italian, Russian, Arabic, Turkish, and Indonesian.
+/// for every installed non-English language pack.
 extension Completions {
     struct MultilingualTuning: Sendable {
         /// Minimum score advantage for restoring an ambiguous diacritic/accent pair (e.g. esta -> está).
@@ -184,7 +184,8 @@ extension Completions {
         model: ContextLanguageModel,
         prediction: EnglishPredictor.Prediction?,
         tapPoints: [CGPoint]?,
-        keyMap: KeyboardKeyMap?
+        keyMap: KeyboardKeyMap?,
+        adjusted: Bool = false
     ) -> [(word: String, score: Double, cost: Double)] {
         let alphabet = lexicon.alphabet
         let alphaCount = alphabet.count
@@ -194,18 +195,24 @@ extension Completions {
 
         var costs = [Float](repeating: 0, count: keys.count * alphaCount)
         var literal = 0.0
+        let paces = context.tapPaces.flatMap { adjusted && $0.count == keys.count ? $0 : nil }
         for (i, point) in tapPoints.enumerated() {
+            let bias = adjusted ? calibration.offset(at: point, in: keyMap) : .zero
+            let aim = CGPoint(x: point.x - bias.x * keyMap.pitch, y: point.y - bias.y * keyMap.rowHeight)
+            let scale = adjusted ? 1.2 * (paces?[i].distanceScale ?? 1) : 1
+            let original = alphabet.keys[Int(keys[i])]
+            guard let raw = keyMap.normalizedDistanceSquared(from: point, to: original), raw <= 0.85 else { return [] }
             for letter in 0..<alphaCount {
                 let ch = alphabet.keys[letter]
-                guard let distance = keyMap.normalizedDistanceSquared(from: point, to: ch) else { return [] }
-                if letter == Int(keys[i]), distance > 0.85 { return [] }
-                costs[i * alphaCount + letter] = Float(Self.multilingualTapCost(distance))
+                guard let distance = keyMap.normalizedDistanceSquared(from: aim, to: ch,
+                                                                     verticalWeight: adjusted ? 1.6 : 1) else { return [] }
+                costs[i * alphaCount + letter] = Float(Self.multilingualTapCost(distance * scale))
             }
             literal += Double(costs[i * alphaCount + Int(keys[i])])
         }
 
         let isValid = lexicon.commonWords[lower] != nil || lexicon.containsSpelling(lower)
-        let limit = keys.count == 2 || isValid ? 3.2 : 6.8
+        let limit = adjusted ? 9.0 : (keys.count == 2 || isValid ? 3.2 : 6.8)
         var spellings = [(word: String, rank: Int, cost: Double)]()
         lexicon.forEachSpelling(nearTaps: costs, limit: Float(literal + limit)) { word, rank, cost in
             guard word != lower else { return }
@@ -227,6 +234,87 @@ extension Completions {
         }
         scored.sort { ($1.score, $0.word) < ($0.score, $1.word) }
         return scored
+    }
+
+    // Give the adjusted trace a vote only after the ordinary decoder abstains.
+    // Require an actual change of key. Accent and case variants are decided
+    // independently by the language's restoration rules.
+    private func calibratedMultilingualMatch(
+        _ lower: String, context: WordContext, lexicon: SwipeLexicon, model: ContextLanguageModel,
+        prediction: EnglishPredictor.Prediction?, taps: [CGPoint]?, map: KeyboardKeyMap?, valid: Bool
+    ) -> String? {
+        let language = context.language
+        let alphabet = lexicon.alphabet
+        guard let taps, let map, context.atEnd, calibration.isReady(for: language, map: map),
+              (2...20).contains(taps.count), let keys = TapCalibration.keys(for: lower, language: language),
+              keys.count == taps.count, zip(keys, taps).contains(where: { code, point in
+                  (map.normalizedDistanceSquared(from: point, to: alphabet.keys[Int(code)]) ?? 0) > 0.1
+              }) else { return nil }
+        let ranked = multilingualTapMatches(for: lower, context: context, lexicon: lexicon, model: model,
+                                            prediction: prediction, tapPoints: taps, keyMap: map, adjusted: true)
+        guard let best = ranked.first, best.cost < 1.5, lexicon.commonWords[best.word] != nil,
+              best.score - (ranked.dropFirst().first?.score ?? -.infinity) > (best.cost < 0 ? 1 : 2),
+              let target = TapCalibration.keys(for: best.word, language: language),
+              target.count == keys.count, keys != target else { return nil }
+        let typed = Array(lower)
+        let candidate = Array(best.word)
+        var previousChange: Int?
+        for i in keys.indices {
+            let key = alphabet.keys[Int(keys[i])]
+            // Keep explicit accents or hamzas, including on unchanged keys.
+            guard typed[i] == key || typed[i] == candidate[i] else { return nil }
+            if keys[i] == target[i] { continue }
+            if previousChange == i - 1 { return nil }
+            previousChange = i
+            guard let from = map.normalizedDistanceSquared(from: taps[i], to: key),
+                  let to = map.normalizedDistanceSquared(from: taps[i], to: alphabet.keys[Int(target[i])]),
+                  to - from < (valid ? 0.32 : 0.55) else { return nil }
+        }
+        if valid {
+            let literal = Self.wordLanguageScore(lower, lexicon: lexicon, model: model,
+                                                 surrounding: context.surrounding, prediction: prediction)
+            guard best.score > literal + 3.5, best.cost < 0 else { return nil }
+        } else if best.score < (keys.count == 2 ? -8.0 : -9.5 - Double(keys.count)) {
+            return nil
+        }
+        return context.styled(lexicon.displayWord(for: best.word))
+    }
+
+    // Compare structural repairs on physical keys, independent of UTF-8 width.
+    // Require a complete trace, no unfinished prefix and no single-edit rival.
+    private func structuralRepair(
+        _ lower: String, context: WordContext, lexicon: SwipeLexicon, model: ContextLanguageModel,
+        prediction: EnglishPredictor.Prediction?, taps: [CGPoint]?, map: KeyboardKeyMap?
+    ) -> String? {
+        let alphabet = lexicon.alphabet
+        guard let taps, let map, context.atEnd, (5...18).contains(taps.count),
+              let keys = TapCalibration.keys(for: lower, language: context.language),
+              keys.count == taps.count, zip(lower, keys).allSatisfy({ $0 == alphabet.keys[Int($1)] }),
+              zip(lower, taps).allSatisfy({ (map.normalizedDistanceSquared(from: $1, to: $0) ?? .infinity) <= 0.85 }),
+              lexicon.completions(forPrefix: lower, limit: 1).isEmpty else { return nil }
+        var matches = [(word: String, score: Double, cost: Double)]()
+        lexicon.forEachSimilarSpelling(to: lower) { word in
+            guard let target = TapCalibration.keys(for: word, language: context.language),
+                  let cost = Self.twoSlipCost(keys, target: target, distance: {
+                      alphabet.keyDistance(Int($0), Int($1))
+                  }) else { return }
+            let score = Self.wordLanguageScore(word, lexicon: lexicon, model: model,
+                                                surrounding: context.surrounding, prediction: prediction)
+            matches.append((word, score - 1.8 * cost, cost))
+        }
+        matches.sort { $0.score > $1.score }
+        guard let best = matches.first, best.cost <= 1.45, best.score >= -12.5,
+              best.score - (matches.dropFirst().first?.score ?? -.infinity) > 5 else { return nil }
+        let target = alphabet.keyIndices(for: best.word)
+        // Two edits clustered in one ending can be a legitimate inflection.
+        // Recheck only the winner, keeping close rivals in the margin above.
+        guard let separated = Self.twoSlipCost(keys, target: target, minimumGap: best.cost > 1.05 ? 2 : 1,
+                                               distance: { alphabet.keyDistance(Int($0), Int($1)) }),
+              separated <= best.cost else { return nil }
+        // Two substitutions already had a chance in the existing decoder.
+        guard keys.count != target.count || zip(keys, target).count(where: { $0 != $1 }) != 2 else { return nil }
+        if min(keys.count, target.count) < 6 && (best.cost > 1.05 || best.score < -10) { return nil }
+        return context.styled(lexicon.displayWord(for: best.word))
     }
 
     /// Restores missing diacritics, Arabic hamzas, or German noun capitalization.
@@ -613,7 +701,9 @@ extension Completions {
                     }
                 }
             }
-            return nil
+            guard !deliberate else { return nil }
+            return calibratedMultilingualMatch(lower, context: context, lexicon: lexicon, model: model,
+                                               prediction: prediction, taps: activeTaps, map: keyMap, valid: true)
         }
 
         // Protect deliberate mid-sentence capitalized proper names.
@@ -695,7 +785,14 @@ extension Completions {
             }
         }
 
-        return nil
+        guard !deliberate else { return nil }
+        if let adjusted = calibratedMultilingualMatch(lower, context: context, lexicon: lexicon, model: model,
+                                                       prediction: prediction, taps: activeTaps, map: keyMap, valid: false) {
+            return adjusted
+        }
+        guard edits.isEmpty else { return nil }
+        return structuralRepair(lower, context: context, lexicon: lexicon, model: model,
+                                prediction: prediction, taps: activeTaps, map: keyMap)
     }
 
     func multilingualSuggestions(
@@ -705,6 +802,7 @@ extension Completions {
         keyMap: KeyboardKeyMap? = nil,
         precomputedPrediction: EnglishPredictor.Prediction? = nil
     ) -> Suggestions {
+        clearPreview()
         let language = context.language
         let (lexicon, model) = activeModels(for: language)
         let tuning = MultilingualTuning.forLanguage(language)
@@ -766,6 +864,9 @@ extension Completions {
                 ?? multilingualCorrection(for: context, tapPoints: activeTaps, keyMap: keyMap, precomputedPrediction: prediction)
             : nil
 
+        if autoCorrect, context.phraseCorrection == nil, let activeTaps, let keyMap {
+            rememberPreview(pending, context: context, taps: activeTaps, map: keyMap)
+        }
         var words = [raw]
         var seenKeys = Set<String>([lower])
         func append(_ value: String) {
@@ -842,7 +943,8 @@ extension Completions {
             }
             if let activeTaps, let keyMap {
                 for tap in multilingualTapMatches(for: lower, context: context, lexicon: lexicon, model: model,
-                                                  prediction: prediction, tapPoints: activeTaps, keyMap: keyMap).prefix(2) {
+                                                  prediction: prediction, tapPoints: activeTaps, keyMap: keyMap,
+                                                  adjusted: calibration.isReady(for: language, map: keyMap)).prefix(2) {
                     addPool(lexicon.displayWord(for: tap.word), penalty: 1.1 + tap.cost)
                 }
             }

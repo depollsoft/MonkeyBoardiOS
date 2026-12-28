@@ -202,6 +202,84 @@ final class MultilingualResourceTests: MultilingualTestCase {
 }
 
 final class MultilingualCorrectionTests: MultilingualTestCase {
+    private func map(for language: KeyboardLanguage) -> KeyboardKeyMap {
+        let alphabet = language.alphabet
+        return KeyboardKeyMap(pitch: 40, rowHeight: 50, keys: zip(alphabet.keys, alphabet.coordinates).map {
+            ($0, CGPoint(x: $1.x * 40, y: $1.y * 50))
+        })
+    }
+
+    func testCalibrationUsesPhysicalKeysInEveryAlphabet() throws {
+        var estimate = TapCalibration()
+        for language in KeyboardLanguage.allCases {
+            let layout = map(for: language)
+            let letters = String(language.alphabet.keys.prefix(18))
+            let points = try letters.map { try XCTUnwrap(layout.centers[$0]?.first) }
+            estimate.observe(letters, taps: points, map: layout, language: language)
+            XCTAssertEqual(estimate.samples, 18, language.rawValue)
+            XCTAssertTrue(estimate.isReady(for: language, map: layout))
+            XCTAssertFalse(estimate.isReady(for: language == .english ? .indonesian : .english, map: layout))
+        }
+        for (language, typed, physical) in [
+            (KeyboardLanguage.turkish, "İç", "ic"), (.spanish, "ñá", "ña"), (.arabic, "أب", "اب"),
+            (.vietnamese, "tôi".decomposedStringWithCanonicalMapping, "toi"), (.french, "été", "ete")
+        ] {
+            let layout = map(for: language)
+            let points = try physical.map { try XCTUnwrap(layout.centers[$0]?.first) }
+            var fresh = TapCalibration()
+            fresh.observe(typed, taps: points, map: layout, language: language)
+            XCTAssertEqual(fresh.samples, points.count, typed)
+        }
+        XCTAssertNil(TapCalibration.keys(for: "c'est", language: .french))
+        XCTAssertNil(TapCalibration.keys(for: "cœur", language: .french))
+        XCTAssertNil(TapCalibration.keys(for: "straße", language: .german))
+        XCTAssertNil(TapCalibration.keys(for: "aб", language: .spanish))
+    }
+
+    @MainActor
+    func testTwoNearbyEditsDoNotRewriteInflections() throws {
+        for (language, before, typed, unwanted) in [
+            (KeyboardLanguage.polish, "losowi nie ", "umkniesz", "umiesz"),
+            (.ukrainian, "Америки було ", "випадковим", "випадково")
+        ] {
+            SwipeLexicon.setActiveLanguage(language)
+            let layout = map(for: language)
+            let context = try XCTUnwrap(WordContext(before: before + typed, after: "", selected: false,
+                                                    shift: .off, language: language))
+            let points = try typed.map { try XCTUnwrap(layout.centers[$0]?.first) }
+            XCTAssertNotEqual(Completions().correction(for: context, tapPoints: points, keyMap: layout), unwanted)
+        }
+    }
+
+    @MainActor
+    func testTwoSlipRepairsRequireCompleteTapsAndRespectSavedSpellings() throws {
+        for (language, before, typed, expected) in [
+            (KeyboardLanguage.indonesian, "", "ttologn", "tolong"),
+            (.russian, "", "экспреримекнт", "эксперимент"),
+            (.arabic, "", "البدخخول", "الدخول")
+        ] {
+            SwipeLexicon.setActiveLanguage(language)
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+            let dictionary = UserDictionary(defaults: defaults, syncShared: false)
+            let engine = Completions(userDictionary: dictionary)
+            let layout = map(for: language)
+            let points = try typed.map { try XCTUnwrap(layout.centers[$0]?.first) }
+            let context = try XCTUnwrap(WordContext(before: before + typed, after: "", selected: false,
+                                                    shift: .off, language: language))
+            let strip = engine.suggestions(for: context, autoCorrect: true, tapPoints: points, keyMap: layout)
+            XCTAssertEqual(strip.autoCorrectIndex.map { strip.words[$0] }, expected, typed)
+            XCTAssertEqual(engine.correction(for: context, tapPoints: points, keyMap: layout), expected, typed)
+            XCTAssertNil(engine.correction(for: context, tapPoints: Array(points.dropLast()), keyMap: layout), typed)
+            XCTAssertNil(engine.correction(for: context, tapPoints: points.reversed(), keyMap: layout), typed)
+            let middle = try XCTUnwrap(WordContext(before: before + typed, after: " x", selected: false,
+                                                   shift: .off, language: language))
+            XCTAssertNil(engine.correction(for: middle, tapPoints: points, keyMap: layout), typed)
+            _ = engine.suggestions(for: context, autoCorrect: true, tapPoints: points, keyMap: layout)
+            XCTAssertTrue(dictionary.add(typed))
+            XCTAssertNil(engine.correction(for: context, tapPoints: points, keyMap: layout), typed)
+        }
+    }
+
     @MainActor
     func testAutocorrectAndDiacriticRestorationAcrossLanguages() throws {
         let suite = UserDefaults(suiteName: "MultilingualTests.\(UUID().uuidString)")!
