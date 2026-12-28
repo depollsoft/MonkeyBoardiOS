@@ -1547,6 +1547,7 @@ final class KeyboardTests: XCTestCase {
         var returnType: UIReturnKeyType = .default
         let isPreview = true
         let hasFullAccess = true
+        let usesSystemKeyboardBackdrop = true
         let container: CGSize
         let keyboard: KeyboardView
         var appliedHeights = [KeyboardPreferences.Height]()
@@ -1578,6 +1579,30 @@ final class KeyboardTests: XCTestCase {
         func apply(_ edit: TypingState.Edit) {}
         func moveCursor(by offset: Int) {}
         func configureGlobe(_ button: UIControl) {}
+    }
+
+    @MainActor
+    func testIPadSplitKeysRenderLargerLettersAndHintsThanDuo() throws {
+        let suite = "KeyFontTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(KeyboardLanguage.english.rawValue, forKey: "activeLanguage")
+
+        func fontSizes(in size: CGSize) throws -> (letter: CGFloat, hint: CGFloat) {
+            let host = ResizingHost(container: size, defaults: defaults)
+            let key = try XCTUnwrap(findControl(KeyButton.self, id: "key.q", in: host.keyboard))
+            key.layoutIfNeeded()
+            let labels = findViews(of: UILabel.self, in: key)
+            let letter = try XCTUnwrap(labels.first { $0.text?.lowercased() == "q" })
+            let hint = try XCTUnwrap(labels.first { $0.text == "%" })
+            XCTAssertFalse(hint.isHidden)
+            return (letter.font.pointSize, hint.font.pointSize)
+        }
+
+        let duo = try fontSizes(in: CGSize(width: 801, height: 669))
+        let iPad = try fontSizes(in: CGSize(width: 1376, height: 1032))
+        XCTAssertGreaterThan(iPad.letter, duo.letter)
+        XCTAssertGreaterThan(iPad.hint, duo.hint)
     }
 
     @MainActor
