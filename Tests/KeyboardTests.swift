@@ -9051,6 +9051,19 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Id go ")
     }
 
+    func testSmartClosingDoubleQuoteCommitsAndUndoesTheDisplayedCorrection() throws {
+        let host = MockKeyboardHost()
+        host.smartQuotes = true
+        host.beforeCursor = "She said “teh"
+        let view = makeSwipeKeyboard(host)
+        try type("\"", in: view)
+        XCTAssertEqual(host.beforeCursor, "She said “the”")
+        try press(.backspace, in: view)
+        XCTAssertEqual(host.beforeCursor, "She said “teh")
+        try type("\"", in: view)
+        XCTAssertEqual(host.beforeCursor, "She said “teh”")
+    }
+
     func testSmartQuoteAfterUnquotedSwipeOpensAnotherWord() throws {
         let host = MockKeyboardHost()
         host.smartQuotes = true
@@ -16977,6 +16990,28 @@ final class SupplementaryLexiconTests: XCTestCase {
         choice.sendActions(for: .touchUpInside)
         try press(.backspace, in: view)
         XCTAssertEqual(host.beforeCursor, "Zzq " + long)
+    }
+
+    func testNameFieldsMatchCurlyApostrophesAndScriptsWithoutUppercase() throws {
+        let host = MockKeyboardHost()
+        host.allowsCorrection = false
+        host.contentType = .familyName
+        let view = try keyboard(host)
+        view.setSupplementaryLexicon(SupplementaryLexicon([
+            ("o'neil", "O’Neil"), ("דניאל", "דניאל"), ("ليلى", "ليلى"), ("desk", "desk")
+        ]))
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        for (prefix, expected) in [("O’N", "O’Neil"), ("דנ", "דניאל"), ("لي", "ليلى")] {
+            host.beforeCursor = prefix
+            view.sync(cursorMoved: true)
+            XCTAssertEqual(bar.visibleButtons.compactMap(\.currentTitle), [expected])
+            bar.visibleButtons.first?.sendActions(for: .touchUpInside)
+            XCTAssertEqual(host.beforeCursor, expected)
+            XCTAssertTrue(bar.visibleButtons.isEmpty)
+        }
+        host.beforeCursor = "de"
+        view.sync(cursorMoved: true)
+        XCTAssertTrue(bar.visibleButtons.isEmpty)
     }
 
     func testPersonalNameFieldOnlyOffersMatchingNamesAndOmitsTrailingSpace() throws {

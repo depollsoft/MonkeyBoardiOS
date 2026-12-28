@@ -2063,9 +2063,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         let prefix = String(before.suffix(36).reversed().prefix { !$0.isWhitespace }.reversed())
         let language = preferences.activeLanguage
-        let lower = language.lowercased(prefix)
-        let names = lexicon.candidates(for: lower, language: language).filter {
-            $0.first?.isUppercase == true && $0 != prefix && language.lowercased($0).hasPrefix(lower)
+        // Match the dictionary's straight apostrophes while keeping the
+        // punctuation the user chose. Uncased scripts have no capital initial.
+        let normalized = prefix.replacingOccurrences(of: "’", with: "'")
+        let lower = language.lowercased(normalized)
+        let names = lexicon.candidates(for: lower, language: language).compactMap { word -> String? in
+            guard let first = word.first, first.isLetter, !first.isLowercase,
+                  word != normalized, language.lowercased(word).hasPrefix(lower) else { return nil }
+            return prefix.contains("’") ? word.replacingOccurrences(of: "'", with: "’") : word
         }.sorted().prefix(3)
         guard !names.isEmpty else {
             suggestions.update(nil)
@@ -2998,11 +3003,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         let activeLanguage = preferences.activeLanguage
-        if sameTarget, let delimiter, preferences.autoCorrect, !skipCorrection,
-           !(delimiter == "\"" && host.smartQuotes),
-           currentSwipe == nil, host.allowsCorrection, !host.isSensitiveField,
-           correctWord(before: delimiter, key: key, in: host) { return }
         let swipe = currentSwipe
+        let quote = smartQuote(for: key, in: host, afterSwipe: swipe != nil)
+        if sameTarget, let delimiter, preferences.autoCorrect, !skipCorrection,
+           swipe == nil, host.allowsCorrection, !host.isSensitiveField,
+           correctWord(before: quote?.text ?? delimiter, key: key, in: host) { return }
         // Shift and layer keys leave the text alone, so the word stays ready for its next edit.
         if !isLayerSwitch && key != .shift { swipeInsertion = nil }
         if let swipe, key == .backspace {
@@ -3011,7 +3016,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             correction = swipe.correction
             return
         }
-        let quote = smartQuote(for: key, in: host, afterSwipe: swipe != nil)
         if swipe != nil && !state.field.joinsWords && !host.isSensitiveField
             && (quote.map { $0.text == "“" } ?? key.startsNewWord(after: host.beforeCursor)) {
             replaceTypedText(0, with: " ", in: host)
