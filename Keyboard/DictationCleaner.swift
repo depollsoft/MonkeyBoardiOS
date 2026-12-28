@@ -101,12 +101,12 @@ struct DictationCleanupContext: Equatable, Sendable {
         explicitPreset: PromptContextPreset = .auto,
         language: KeyboardLanguage = .english
     ) {
-        self.beforeCursor = beforeCursor
-        self.afterCursor = afterCursor
+        self.beforeCursor = fieldTraits.isSensitive ? nil : beforeCursor
+        self.afterCursor = fieldTraits.isSensitive ? nil : afterCursor
         self.capitalization = capitalization
-        self.selectedText = selectedText
+        self.selectedText = fieldTraits.isSensitive ? nil : selectedText
         self.fieldTraits = fieldTraits
-        self.conversation = conversation
+        self.conversation = fieldTraits.isSensitive ? nil : conversation
         self.explicitPreset = explicitPreset
         self.language = language
     }

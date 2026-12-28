@@ -907,8 +907,8 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(TypingState.allowsCorrection(autocorrectionType: .default, keyboardType: .default))
         XCTAssertTrue(TypingState.allowsCorrection(autocorrectionType: .yes, keyboardType: .twitter))
         XCTAssertTrue(TypingState.allowsCorrection(keyboardType: .webSearch, contentType: nil))
-        XCTAssertTrue(TypingState.allowsCorrection(contentType: .name))
-        XCTAssertTrue(TypingState.allowsCorrection(contentType: .streetAddressLine1))
+        XCTAssertFalse(TypingState.allowsCorrection(contentType: .name))
+        XCTAssertFalse(TypingState.allowsCorrection(contentType: .streetAddressLine1))
 
         XCTAssertFalse(TypingState.allowsCorrection(isSecureTextEntry: true))
         XCTAssertFalse(TypingState.allowsCorrection(autocorrectionType: .no))
@@ -3287,6 +3287,11 @@ private final class MockKeyboardHost: KeyboardHost {
     var allowsCorrection = true
     var returnType: UIReturnKeyType = .default
     var keyboardType: UIKeyboardType = .default
+    var returnEnabled = true
+    var smartQuotes = false
+    var smartDashes = false
+    var allowsSmartSpacing = true
+    var allowsGrammarChecking = true
     var isSensitiveField = false
     var conversationContext: ConversationSnapshot?
     var isPreview = true
@@ -8530,6 +8535,24 @@ final class SwipeEditingTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "Now teh")
         try swipe("water", in: keyboard)
         XCTAssertEqual(host.beforeCursor, "Now teh water")
+    }
+
+    func testSwipeHonorsSpacingAndGrammarOptOuts() throws {
+        let host = MockKeyboardHost()
+        host.allowsSmartSpacing = false
+        host.beforeCursor = "some"
+        let keyboard = makeSwipeKeyboard(host)
+        try swipe("water", in: keyboard)
+        try press(.text("s"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "somewaters")
+
+        host.beforeCursor = ""
+        host.allowsSmartSpacing = true
+        host.allowsGrammarChecking = false
+        keyboard.sync(cursorMoved: true)
+        try press(.text("i"), .text("d"), in: keyboard)
+        try swipe("go", in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "Id go")
     }
 
     func testSwipeLeavesThePreviousWordAloneWhenCorrectionIsOff() throws {
@@ -14744,6 +14767,82 @@ final class FieldLayoutTests: XCTestCase {
         keyboard.sync()
         try XCTUnwrap(bar.visibleButtons.first).sendActions(for: .touchUpInside)
         XCTAssertEqual(host.beforeCursor, "24*7=168")
+    }
+
+    func testSemanticLayoutsRespectExplicitKeyboardAndCapitalization() {
+        let fields: [(UITextContentType, FieldLayout)] = [
+            (.username, .username), (.givenName, .name), (.streetAddressLine1, .street),
+            (.dateTime, .date), (.birthdateDay, .numberPad), (.flightNumber, .identifier),
+            (.shipmentTrackingNumber, .identifier)
+        ]
+        for (content, field) in fields {
+            XCTAssertEqual(FieldLayout(keyboardType: .default, contentType: content), field)
+            XCTAssertEqual(FieldLayout(keyboardType: .asciiCapable, contentType: content), .standard)
+            XCTAssertEqual(FieldLayout(keyboardType: .emailAddress, contentType: content), .email)
+            XCTAssertFalse(TypingState.allowsCorrection(contentType: content))
+            XCTAssertEqual(field.capitalization(.none), .none)
+        }
+        XCTAssertEqual(FieldLayout.name.capitalization(.sentences), .words)
+        XCTAssertEqual(FieldLayout.identifier.capitalization(.sentences), .allCharacters)
+        XCTAssertEqual(FieldLayout.date.initialLayer, .symbols)
+        XCTAssertFalse(TypingState.allowsCorrection(spellCheckingType: .no))
+    }
+
+    func testSensitiveFieldsRedactDictationAndBlockHistory() {
+        for type in [UITextContentType.username, .birthdate, .creditCardSecurityCode, .cellularIMEI, .creditCardName] {
+            XCTAssertTrue(TypingState.isSensitive(contentType: type, isSecure: false))
+            XCTAssertFalse(TypingState.allowsClipboardHistory(contentType: type, isSecure: false))
+        }
+        let context = DictationCleanupContext(beforeCursor: "a", afterCursor: "b", selectedText: "secret",
+                                               fieldTraits: FieldTraitsSnapshot(isSensitive: true))
+        XCTAssertNil(context.beforeCursor)
+        XCTAssertNil(context.afterCursor)
+        XCTAssertNil(context.selectedText)
+    }
+
+    @MainActor
+    func testReturnUpdatesInPlaceAndChecksAgainOnPress() throws {
+        let host = MockKeyboardHost()
+        host.returnEnabled = false
+        let keyboard = makeKeyboard(host)
+        let enter = try button(.enter, in: keyboard)
+        XCTAssertFalse(enter.isEnabled)
+        XCTAssertTrue(enter.accessibilityTraits.contains(.notEnabled))
+        host.returnEnabled = true
+        keyboard.sync()
+        XCTAssertTrue(enter.isEnabled)
+        host.returnEnabled = false
+        try press(.enter, in: keyboard)
+        XCTAssertEqual(host.beforeCursor ?? "", "")
+        host.returnEnabled = true
+        try press(.enter, in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "\n")
+    }
+
+    @MainActor
+    func testSmartMarksRequireOptInAndProse() throws {
+        let host = MockKeyboardHost()
+        let keyboard = makeKeyboard(host)
+        try press(.symbols, in: keyboard)
+        try press(.text("\""), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "\"")
+        host.smartQuotes = true
+        host.smartDashes = true
+        host.beforeCursor = ""
+        try press(.text("\""), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "“")
+        host.beforeCursor = "word-"
+        try press(.text("-"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "word—")
+        host.keyboardType = .URL
+        host.beforeCursor = "word-"
+        host.allowsCorrection = false
+        keyboard.sync()
+        keyboard.layoutIfNeeded()
+        try press(.symbols, in: keyboard)
+        try press(.text("-"), in: keyboard)
+        try press(.text("\""), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "word--\"")
     }
 
     func testFieldTraitsChooseTheLayout() {

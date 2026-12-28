@@ -284,16 +284,25 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var keyboardType: UIKeyboardType { textDocumentProxy.keyboardType ?? .default }
     var contentType: UITextContentType? { textDocumentProxy.textContentType ?? nil }
     var isSensitiveField: Bool {
-        if textDocumentProxy.isSecureTextEntry == true { return true }
-        guard let contentType = textDocumentProxy.textContentType else { return false }
-        return contentType == .password
-            || contentType == .newPassword
-            || contentType == .oneTimeCode
-            || contentType == .creditCardNumber
+        TypingState.isSensitive(contentType: contentType, isSecure: textDocumentProxy.isSecureTextEntry == true)
     }
+    var returnEnabled: Bool {
+        textDocumentProxy.enablesReturnKeyAutomatically != true || textDocumentProxy.hasText
+    }
+    var allowsGrammarChecking: Bool {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macCatalyst 27.0, *) {
+            return textDocumentProxy.grammarCheckingType != .no
+        }
+        #endif
+        return true
+    }
+    var allowsSmartSpacing: Bool { textDocumentProxy.smartInsertDeleteType != .no }
+    var smartQuotes: Bool { textDocumentProxy.smartQuotesType == .yes }
+    var smartDashes: Bool { textDocumentProxy.smartDashesType == .yes }
 
     var conversationContext: ConversationSnapshot? {
-        guard !isSensitiveField else { return nil }
+        guard !isSensitiveField, contentType == nil || contentType?.rawValue.isEmpty == true else { return nil }
         // Suppress stale conversation context on sub-fields (To:/Search/URL bars inside Mail or Messages).
         if [.emailAddress, .webSearch, .URL].contains(keyboardType)
             || [.search, .go, .next].contains(returnType) {
@@ -392,6 +401,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var allowsCorrection: Bool {
         TypingState.allowsCorrection(
             autocorrectionType: textDocumentProxy.autocorrectionType,
+            spellCheckingType: textDocumentProxy.spellCheckingType,
             keyboardType: textDocumentProxy.keyboardType,
             contentType: textDocumentProxy.textContentType,
             isSecureTextEntry: textDocumentProxy.isSecureTextEntry == true

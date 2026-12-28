@@ -8,35 +8,39 @@ struct TypingState {
         case replaceSpaceWithPeriod
     }
 
-    private static let literalContentTypes: Set<UITextContentType> = [
-        .username, .password, .newPassword, .oneTimeCode,
-        .emailAddress, .URL, .telephoneNumber, .postalCode,
-        .creditCardNumber, .creditCardSecurityCode, .creditCardType,
-        .creditCardExpiration, .creditCardExpirationMonth, .creditCardExpirationYear,
-        .creditCardName, .creditCardGivenName, .creditCardMiddleName, .creditCardFamilyName,
-        .shipmentTrackingNumber, .flightNumber,
-        .birthdate, .birthdateDay, .birthdateMonth, .birthdateYear,
-        .cellularEID, .cellularIMEI
-    ]
-
-    static func allowsClipboardHistory(contentType: UITextContentType?, isSecure: Bool) -> Bool {
-        guard !isSecure else { return false }
+    static func isSensitive(contentType: UITextContentType?, isSecure: Bool) -> Bool {
+        if isSecure { return true }
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macCatalyst 27.0, *),
+           contentType == .cellularIMEI1 || contentType == .cellularIMEI2 || contentType == .cellularNAL {
+            return true
+        }
+        #endif
         switch contentType {
         case .username, .password, .newPassword, .oneTimeCode, .creditCardNumber, .creditCardSecurityCode,
-             .creditCardExpiration, .creditCardExpirationMonth, .creditCardExpirationYear, .cellularEID, .cellularIMEI:
-            return false
-        default: return true
+             .creditCardType, .creditCardName, .creditCardGivenName, .creditCardMiddleName, .creditCardFamilyName,
+             .creditCardExpiration, .creditCardExpirationMonth, .creditCardExpirationYear, .cellularEID, .cellularIMEI,
+             .birthdate, .birthdateDay, .birthdateMonth, .birthdateYear:
+            return true
+        default: return false
         }
+    }
+
+    static func allowsClipboardHistory(contentType: UITextContentType?, isSecure: Bool) -> Bool {
+        !isSensitive(contentType: contentType, isSecure: isSecure)
     }
 
     static func allowsCorrection(
         autocorrectionType: UITextAutocorrectionType? = nil,
+        spellCheckingType: UITextSpellCheckingType? = nil,
         keyboardType: UIKeyboardType? = nil,
         contentType: UITextContentType? = nil,
         isSecureTextEntry: Bool = false
     ) -> Bool {
-        guard !isSecureTextEntry, autocorrectionType != .no else { return false }
-        if let contentType, literalContentTypes.contains(contentType) { return false }
+        guard autocorrectionType != .no, spellCheckingType != .no,
+              !isSensitive(contentType: contentType, isSecure: isSecureTextEntry),
+              contentType != .telephoneNumber,
+              FieldLayout(keyboardType: .default, contentType: contentType) == .standard else { return false }
         switch keyboardType ?? .default {
         case .default, .twitter, .webSearch: return true
         default: return false

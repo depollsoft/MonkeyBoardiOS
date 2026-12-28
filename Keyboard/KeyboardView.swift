@@ -12,6 +12,11 @@ protocol KeyboardHost: AnyObject {
     var smartPeriod: Bool { get }
     var mathCompletion: UITextMathExpressionCompletionType { get }
     var allowsCorrection: Bool { get }
+    var returnEnabled: Bool { get }
+    var allowsGrammarChecking: Bool { get }
+    var allowsSmartSpacing: Bool { get }
+    var smartQuotes: Bool { get }
+    var smartDashes: Bool { get }
     var returnType: UIReturnKeyType { get }
     var keyboardType: UIKeyboardType { get }
     var contentType: UITextContentType? { get }
@@ -33,6 +38,11 @@ protocol KeyboardHost: AnyObject {
 }
 
 extension KeyboardHost {
+    var returnEnabled: Bool { true }
+    var allowsGrammarChecking: Bool { true }
+    var allowsSmartSpacing: Bool { true }
+    var smartQuotes: Bool { false }
+    var smartDashes: Bool { false }
     var documentIdentifier: UUID? { nil }
     var selectedText: String? { nil }
     var mathCompletion: UITextMathExpressionCompletionType { .default }
@@ -233,6 +243,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private var lastLayout: KeyboardLayout?
     private var needsPasteRebuild = false
     private var warmupTask: Task<Void, Never>?
+    private var lastSensitiveField = false
+    private var lastReturnEnabled = true
     private var lastReturnType = UIReturnKeyType.default
     private var letterTop: CGFloat = 0
     private var toolbarBottom: CGFloat = 0
@@ -1703,7 +1715,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     func sync(cursorMoved: Bool = false) {
         guard let host else { return }
-        if dictationPanel != nil, dictationDocumentID != host.documentIdentifier {
+        let changedSensitivity = lastSensitiveField != host.isSensitiveField
+        lastSensitiveField = host.isSensitiveField
+        if changedSensitivity {
+            pendingRewrite = nil
+            dictationInsertion = nil
+            correction = nil
+            swipeInsertion = nil
+            autoSpaceContext = nil
+        }
+        if dictationPanel != nil, changedSensitivity || dictationDocumentID != host.documentIdentifier {
             pendingRewrite = nil
             cancelDictation()
         }
@@ -1717,7 +1738,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             state.enterField(field)
             setNeedsLayout()
         }
-        if changedField || changedDocument { loadEmailContacts(for: field) }
+        if changedField || changedDocument || changedSensitivity { loadEmailContacts(for: field) }
         if lastSyncedDocumentID != host.documentIdentifier {
             lastSyncedDocumentID = host.documentIdentifier
             promptPreset = .auto
@@ -1752,7 +1773,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
         }
         state.updateCapitalization(before: host.beforeCursor, style: capitalization(in: host))
-        if previous != state.shift || host.returnType != lastReturnType { refreshKeys() }
+        if previous != state.shift || host.returnType != lastReturnType || host.returnEnabled != lastReturnEnabled { refreshKeys() }
         if let correction, host.hasSelection || host.beforeCursor?.hasSuffix(correction.context) != true ||
             (host.afterCursor ?? "").prefix(20) != correction.following {
             self.correction = nil
@@ -1810,7 +1831,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         emailFieldEdited = false
         pendingEmailCandidate = nil
         recordedEmailsInField.removeAll()
-        guard field == .email, let host, host.isPreview || host.hasFullAccess else {
+        guard field == .email, let host, !host.isSensitiveField, host.isPreview || host.hasFullAccess else {
             emailSuggester = EmailSuggester()
             return
         }
@@ -1894,7 +1915,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func capitalization(in host: KeyboardHost) -> UITextAutocapitalizationType {
         // Apps often leave the default sentence style on address fields.
-        preferences.autoCapitalize && !state.field.isAddress ? host.capitalization : .none
+        preferences.autoCapitalize ? state.field.capitalization(host.capitalization) : .none
     }
 
     private func validateTypedRun(in host: KeyboardHost) {
@@ -2373,9 +2394,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         let after = host.afterCursor
         // The space a swipe adds finishes the word typed before it, just like tapping Space.
-        let addsSpace = !host.hasSelection && !state.field.isAddress
+        let joinsWords = state.field.joinsWords || !host.allowsSmartSpacing || host.isSensitiveField
+        let addsSpace = !host.hasSelection && !joinsWords
             && SwipeInsertion.needsSpace(after: host.beforeCursor, in: activeLanguage)
-        let canFix = canAutoCorrect && currentSwipe == nil && !host.hasSelection && !state.field.isAddress
+        let canFix = canAutoCorrect && currentSwipe == nil && !host.hasSelection && !joinsWords
         var fix = addsSpace && canFix ? pendingCorrection(in: host) : nil
         func corrected() -> String? {
             fix.map { String((host.beforeCursor ?? "").dropLast($0.original.count)) + $0.replacement } ?? host.beforeCursor
@@ -2409,7 +2431,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         // Correcting the last word can end it in an apostrophe. The space still goes after it.
         guard var result = SwipeInsertion(words: words, before: before, after: after,
                                           shift: effective.shift, selected: host.hasSelection,
-                                          joinsWords: state.field.isAddress, addsSpace: addsSpace,
+                                          joinsWords: joinsWords, addsSpace: addsSpace,
                                           language: activeLanguage) else { return false }
         let space = addsSpace ? " " : ""
         func record(_ fix: (original: String, replacement: String)?, before: String) -> WordCorrection? {
@@ -2489,7 +2511,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func makeWordContext(before: String?, after: String?, in host: KeyboardHost) -> WordContext? {
         guard var context = WordContext(before: before, after: after, selected: host.hasSelection,
                                         shift: state.shift, language: preferences.activeLanguage) else { return nil }
-        if let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
+        if host.allowsGrammarChecking, let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
            run.matches(before: before, document: host.documentIdentifier),
            let pair = suggestions.completions.precedingFix(before: before, current: context,
                                                            tapPoints: activeTapPoints(for: context), keyMap: keyMap),
@@ -2522,7 +2544,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if isLiteral, host.allowsCorrection {
             learnIfAssumedMisspelled(word, context: effectiveContext)
         }
-        let edit = effectiveContext.edit(for: word)
+        var edit = effectiveContext.edit(for: word)
+        if !host.allowsSmartSpacing && edit.text.hasSuffix(" ") { edit.text.removeLast() }
         replaceTypedText(edit.deletions, with: edit.text, in: host)
         sync(cursorMoved: true)
         if edit.text.hasSuffix(" ") { autoSpaceContext = word + " " }
@@ -2567,6 +2590,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         guard let host else { return }
+        if key == .enter && !host.returnEnabled { return }
         if key == .voice {
             startDictation()
             return
@@ -2613,6 +2637,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         let activeLanguage = preferences.activeLanguage
         if let delimiter = key.wordDelimiter(in: activeLanguage), preferences.autoCorrect, !skipCorrection,
+           !(delimiter == "\"" && host.smartQuotes),
            currentSwipe == nil, host.allowsCorrection,
            correctWord(before: delimiter, key: key, in: host) { return }
         let swipe = currentSwipe
@@ -2624,7 +2649,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             correction = swipe.correction
             return
         }
-        if swipe != nil && key.startsNewWord(after: host.beforeCursor) && !state.field.isAddress {
+        if swipe != nil && key.startsNewWord(after: host.beforeCursor) && !state.field.joinsWords
+            && host.allowsSmartSpacing && !host.isSensitiveField {
             replaceTypedText(0, with: " ", in: host)
             clearTapTrace()
             state.updateCapitalization(before: host.beforeCursor, style: capitalization(in: host))
@@ -2657,9 +2683,22 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             switch edit {
             case .insert(let value):
-                let replacesSpace = ([".", ",", "!", "?", ":", ";", "…"] + Key.domainEndings).contains(value)
+                let replacesSpace = host.allowsSmartSpacing
+                    && ([".", ",", "!", "?", ":", ";", "…"] + Key.domainEndings).contains(value)
                     && autoSpaceContext.map { before?.hasSuffix($0) == true } == true && !host.hasSelection
-                replaceTypedText(replacesSpace ? 1 : 0, with: value, in: host)
+                // Explicit opt-in only. Keep search strings and structured input literal.
+                let prose = state.field == .standard || state.field == .social
+                if value == "-", prose, host.smartDashes, host.allowsCorrection, !host.hasSelection,
+                   let before, before.hasSuffix("-"), before.dropLast().last?.isLetter == true {
+                    replaceTypedText(1, with: "—", in: host)
+                } else if (value == "'" || value == "\""), prose, host.smartQuotes, host.allowsCorrection,
+                          let before {
+                    let opens = before.last.map { $0.isWhitespace || "([{—".contains($0) } ?? true
+                    let quote = value == "'" ? (opens ? "‘" : "’") : (opens ? "“" : "”")
+                    replaceTypedText(0, with: quote, in: host)
+                } else {
+                    replaceTypedText(replacesSpace ? 1 : 0, with: value, in: host)
+                }
             case .delete:
                 replaceTypedText(1, with: "", in: host)
             case .replaceSpaceWithPeriod:
@@ -2692,7 +2731,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if state.layer != previous.layer {
             clearTapTrace()
             setNeedsLayout()
-        } else if state.shift != previous.shift {
+        } else if state.shift != previous.shift || host.returnEnabled != lastReturnEnabled {
             refreshKeys()
         }
     }
@@ -2827,7 +2866,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// The change that swiping `word` next would make to the word typed before it, as in "id" then "go".
     private func precedingCorrection(swiping word: String, in host: KeyboardHost) -> (original: String, replacement: String)? {
-        guard let run = typedRun, let before = host.beforeCursor, host.afterCursor?.isEmpty != false,
+        guard host.allowsGrammarChecking, let run = typedRun, let before = host.beforeCursor, host.afterCursor?.isEmpty != false,
               run.matches(before: before, document: host.documentIdentifier) else { return nil }
         let space = before.last == " " ? " " : ""
         let text = before.dropLast(space.count) + " " + word
@@ -2870,6 +2909,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func refreshKeys() {
+        lastReturnEnabled = host?.returnEnabled ?? true
         lastReturnType = host?.returnType ?? .default
         let displayed = gridState
         let returnType: UIReturnKeyType = emojiSearch == nil ? lastReturnType : .search
@@ -2879,6 +2919,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             setNeedsLayout()
         }
         for button in buttons {
+            if button.key == .enter {
+                let enabled = emojiSearch != nil || lastReturnEnabled
+                button.isEnabled = enabled
+                button.alpha = enabled ? 1 : 0.45
+                if enabled { button.accessibilityTraits.remove(.notEnabled) }
+                else { button.accessibilityTraits.insert(.notEnabled) }
+            }
             // Pad keys are wider than a fingertip, so the pressed color is enough.
             button.showsPressPopup = preferences.keyPreview && displayed.layer != .pad
             button.configure(shift: displayed.shift, layer: displayed.layer, returnType: returnType, showHints: preferences.hints,
@@ -3587,7 +3634,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func insertDictation(_ delivery: DictationController.Delivery) {
         let rewriteTarget = pendingRewrite
         pendingRewrite = nil
-        guard let host, dictationDocumentID == host.documentIdentifier else { return }
+        guard let host, dictationDocumentID == host.documentIdentifier,
+              !delivery.usedPromptGeneration || !host.isSensitiveField else { return }
         lastSyncedDocumentID = host.documentIdentifier
 
         let usedPreset = delivery.promptPreset

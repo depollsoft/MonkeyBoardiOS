@@ -102,6 +102,8 @@ enum Key: Equatable, Hashable {
 enum FieldLayout {
     case standard, webSearch, email, url, social, numbersAndPunctuation, numberPad, decimalPad
 
+    case username, name, street, date, identifier
+
     init(keyboardType: UIKeyboardType, contentType: UITextContentType? = nil) {
         switch keyboardType {
         case .emailAddress: self = .email
@@ -111,29 +113,56 @@ enum FieldLayout {
         case .numbersAndPunctuation: self = .numbersAndPunctuation
         case .numberPad, .asciiCapableNumberPad: self = .numberPad
         case .decimalPad: self = .decimalPad
-        default:
+        case .default:
             // Some apps only describe the content and leave the keyboard type alone.
             switch contentType {
             case .emailAddress: self = .email
             case .URL: self = .url
+            case .username: self = .username
+            case .name, .namePrefix, .givenName, .middleName, .familyName, .nameSuffix, .nickname,
+                 .organizationName, .creditCardName, .creditCardGivenName, .creditCardMiddleName,
+                 .creditCardFamilyName: self = .name
+            case .fullStreetAddress, .streetAddressLine1, .streetAddressLine2, .location, .addressCity,
+                 .addressCityAndState, .addressState, .sublocality, .countryName: self = .street
+            case .birthdate, .dateTime, .creditCardExpiration: self = .date
+            case .birthdateDay, .birthdateMonth, .birthdateYear, .creditCardExpirationMonth,
+                 .creditCardExpirationYear, .creditCardNumber, .creditCardSecurityCode: self = .numberPad
+            case .shipmentTrackingNumber, .flightNumber, .postalCode: self = .identifier
             default: self = .standard
             }
+        default: self = .standard
         }
     }
 
     var usesPad: Bool { self == .numberPad || self == .decimalPad }
     var initialLayer: Layer {
         if usesPad { return .pad }
-        return self == .numbersAndPunctuation ? .symbols : .letters
+        return self == .numbersAndPunctuation || self == .date ? .symbols : .letters
     }
     /// Space and Return normally go back to letters. Fields that start on digits stay put.
     var keepsLayer: Bool { initialLayer != .letters }
     /// Addresses contain no spaces and should not start with a capital.
     var isAddress: Bool { self == .email || self == .url }
 
+    var joinsWords: Bool { isAddress || self == .username || self == .identifier || self == .date }
+
+    func capitalization(_ style: UITextAutocapitalizationType) -> UITextAutocapitalizationType {
+        if isAddress || self == .username || self == .date { return .none }
+        guard style == .sentences else { return style }
+        switch self {
+        case .name, .street: return .words
+        case .identifier: return .allCharacters
+        default: return style
+        }
+    }
+
     /// Replaces comma beside the space bar on the letters layer. Comma moves to its hold.
     var leadingKey: (key: Key, hold: Key.Hold)? {
         switch self {
+        case .username: (.text("@"), Key.Hold(symbol: "_"))
+        case .name: (.text("'"), Key.Hold(symbol: "-"))
+        case .street: (.text("#"), Key.Hold(symbol: ","))
+        case .identifier: (.text("-"), Key.Hold(symbol: "/"))
         case .email: (.text("@"), Key.Hold(symbol: ","))
         case .url: (.text("/"), Key.Hold(symbol: ","))
         default: nil
