@@ -33,7 +33,7 @@ def conversation_words(path, stride):
                     yield text[:match.start()], match.group()
 
 
-def prepare(folder, conversations=None, stride=20):
+def prepare(folder, conversations=None, stride=20, sessions=False):
     keyboard = json.loads((folder / "keyboard_data.json").read_text())
     keys = keyboard["keys_info"]
     centers = {c: [keys[c]["key_center_x"], keys[c]["key_center_y"]] for c in string.ascii_lowercase}
@@ -61,6 +61,7 @@ def prepare(folder, conversations=None, stride=20):
             taps.setdefault((key, index), (int(row["timestamp_ms"]), order, point))
 
     words = []
+    sessions_in_order = []
     misses = []
     skipped = 0
     for key, prompt in sorted(prompts.items()):
@@ -79,6 +80,27 @@ def prepare(folder, conversations=None, stride=20):
             points = [point for _, _, point in sorted(aligned)]
             words.append(dict(before=prompt[:match.start()], target=match.group(),
                               typed="".join(map(nearest, points)), points=points))
+            if sessions:
+                stamps = sorted(stamp for stamp, _, _ in aligned)
+                # Only the interval class is needed by the decoder.
+                words[-1]["paces"] = [0] + [1 if 0 < b - a < 120 else 2 if b - a >= 300 else 0
+                                              for a, b in zip(stamps, stamps[1:])]
+                sessions_in_order.append((key[0], stamps[0], stamps[-1], words[-1]))
+    if sessions:
+        # Preserve the order in which the keyboard can learn from completed
+        # words. Never give the decoder a participant ID or an absolute time.
+        sessions_in_order.sort(key=lambda item: item[:3])
+        words = []
+        last = None
+        for i, (person, start, end, word) in enumerate(sessions_in_order):
+            if last != person:
+                word["reset"] = True
+            last = person
+            if i + 1 < len(sessions_in_order):
+                following, next_start = sessions_in_order[i + 1][:2]
+                if following == person and next_start <= end:
+                    word["overlap"] = True
+            words.append(word)
     if not words:
         raise ValueError("No complete words")
     if conversations:
@@ -101,5 +123,8 @@ if __name__ == "__main__":
     parser.add_argument("--conversations", type=Path, metavar="JSON",
                         help="Apply the recorded tap offsets to words from a Topical-Chat split instead")
     parser.add_argument("--stride", type=int, default=20, help="Sample every nth conversation word (default 20)")
+    parser.add_argument("--sessions", action="store_true", help="Group taps chronologically and mark anonymous session boundaries")
     args = parser.parse_args()
-    json.dump(prepare(args.folder, args.conversations, args.stride), sys.stdout)
+    if args.sessions and args.conversations:
+        parser.error("--sessions requires real tap sequences")
+    json.dump(prepare(args.folder, args.conversations, args.stride, args.sessions), sys.stdout)

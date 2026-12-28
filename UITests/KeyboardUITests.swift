@@ -362,6 +362,18 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("I want to go. I want tp ")
     }
 
+    func testTwoMissedLettersOnSpaceAndImmediateUndo() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("have a wonerfl")
+        XCTAssertTrue(waitFor(kb.app.buttons["Insert wonderful"]))
+        kb.tapKey("space")
+        kb.assertEditor("Have a wonderful ")
+        kb.tapKey("delete")
+        kb.assertEditor("Have a wonerfl")
+        kb.tapKey("space")
+        kb.assertEditor("Have a wonerfl ")
+    }
+
     func testDoubleSlipCorrectionAndUndo() {
         let kb = makeDriver(waitForLexicon: true)
         kb.typeWord("i made a misatkee")
@@ -1398,6 +1410,13 @@ final class KeyboardFeaturesUITests: XCTestCase {
         kb.invalidateFrames()
         kb.tapKey("ñ")
         kb.assertEditor("Ñ")
+        kb.tapKey("delete")
+        kb.typeWord("para ser perrfetca")
+        XCTAssertTrue(waitFor(app.buttons["Insert perfecta"]))
+        kb.tapKey("space")
+        kb.assertEditor("Para ser perfecta ")
+        kb.tapKey("delete")
+        kb.assertEditor("Para ser perrfetca")
 
         // Switch back to English via Settings -> Typing -> Languages.
         app.buttons["Keyboard settings"].tap()

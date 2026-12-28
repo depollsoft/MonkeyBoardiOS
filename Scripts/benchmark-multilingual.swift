@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// Multi-language typing, diacritic restoration, tap-position decoding, next-word,
-/// completion, and swipe recognition benchmark across all 10 supported languages.
+/// completion, and swipe recognition benchmark across supported languages.
 @main
 struct MultilingualBenchmark {
     struct RNG {
@@ -178,11 +178,104 @@ struct MultilingualBenchmark {
         return mutated != word ? mutated : nil
     }
 
+    // A second, deterministic protocol. Simulate a consistent grip for a
+    // few sentences, then switch hands. The structural probes never train it.
+    @MainActor
+    static func replayTaps(_ sentences: ArraySlice<String>, language: KeyboardLanguage,
+                           engine: Completions, lexicon: SwipeLexicon, map: KeyboardKeyMap,
+                           showMisses: Bool, timing: Bool) {
+        struct Counts {
+            var total = 0, fixed = 0, wrong = 0
+            mutating func score(_ fix: String?, expected: String) {
+                total += 1
+                if fix == expected { fixed += 1 }
+                else if fix != nil { wrong += 1 }
+            }
+            var description: String { "\(fixed)/\(total) wrong=\(wrong)" }
+        }
+        var clean = Counts(), missed = Counts(), double = Counts()
+        let alphabet = language.alphabet
+        let middle = CGFloat(language.columnCount) * map.pitch / 2
+        var shown = 0
+        for (row, sentence) in sentences.enumerated() {
+            #if HAS_MULTILINGUAL_CALIBRATION
+            if row.isMultiple(of: 12) { engine.calibration = TapCalibration() }
+            #endif
+            let direction: CGFloat = (row / 12).isMultiple(of: 2) ? 1 : -1
+            var before = ""
+            for (column, token) in sentence.split(whereSeparator: \.isWhitespace).enumerated() {
+                defer { before += token + " " }
+                let expected = language.lowercased(String(token).trimmingCharacters(in: .punctuationCharacters))
+                guard (2...18).contains(expected.count), expected.allSatisfy(\.isLetter),
+                      alphabet.keyIndices(for: expected).count == expected.count,
+                      let centers = tapPoints(for: expected, language: language, map: map, seed: 0, jitter: 0)
+                else { continue }
+                let seed = UInt64(row * 65537 + column + 97)
+                var rng = RNG(seed: seed)
+                var points = [CGPoint](), letters = [Character](), intervals = [Double]()
+                for (letter, center) in zip(expected, centers) {
+                    let interval = rng.uniform(0.06, 0.36)
+                    intervals.append(interval)
+                    let noise: CGFloat = interval < 0.12 ? 0.24 : 0.19
+                    let offset = (center.x < middle ? direction : -direction) * 0.18
+                    let x = offset + CGFloat(rng.gaussian()) * noise
+                    let y = CGFloat(rng.gaussian()) * 0.14
+                    let point = CGPoint(x: center.x + x * map.pitch, y: center.y + y * map.rowHeight)
+                    let key = alphabet.keys.min { a, b in
+                        (map.normalizedDistanceSquared(from: point, to: a) ?? .infinity)
+                            < (map.normalizedDistanceSquared(from: point, to: b) ?? .infinity)
+                    }
+                    guard let key else { break }
+                    letters.append(alphabet.keyIndex(for: letter) == alphabet.keyIndex(for: key) ? letter : key)
+                    points.append(point)
+                }
+                let typed = String(letters)
+                guard letters.count == expected.count,
+                      let snapshot = WordContext(before: before + typed, after: "", selected: false,
+                                                shift: .off, language: language) else { continue }
+                #if HAS_MULTILINGUAL_CALIBRATION
+                var context = snapshot
+                if timing {
+                    context.tapPaces = [.neutral] + intervals.dropFirst().map { TapPace(interval: $0) }
+                }
+                #else
+                let context = snapshot
+                #endif
+                let fix = engine.correction(for: context, tapPoints: points, keyMap: map).map(language.lowercased)
+                if typed == expected { clean.score(fix, expected: expected) }
+                else { missed.score(fix, expected: expected) }
+                if showMisses, let fix, fix != expected, shown < 16 {
+                    print("  [tap] \(typed) -> \(fix) expected \(expected)")
+                    shown += 1
+                }
+                // Mutate disjoint halves of longer common words independently.
+                if expected.count >= 6, lexicon.commonWords[expected] != nil,
+                   let left = mutateSingleSlip(String(expected.prefix(expected.count / 2)), language: language, rng: &rng),
+                   let right = mutateSingleSlip(String(expected.dropFirst(expected.count / 2)), language: language, rng: &rng),
+                   left + right != expected, lexicon.commonWords[left + right] == nil,
+                   let probe = WordContext(before: before + left + right, after: "", selected: false,
+                                           shift: .off, language: language),
+                   let taps = tapPoints(for: left + right, language: language, map: map, seed: seed) {
+                    let repair = engine.correction(for: probe, tapPoints: taps, keyMap: map).map(language.lowercased)
+                    double.score(repair, expected: expected)
+                    if showMisses, let repair, repair != expected, shown < 16 {
+                        print("  [double] \(left + right) -> \(repair) expected \(expected)")
+                        shown += 1
+                    }
+                }
+                #if HAS_MULTILINGUAL_CALIBRATION
+                engine.calibration.observe(fix ?? typed, taps: points, map: map, language: language)
+                #endif
+            }
+        }
+        print("\(language.rawValue) clean-changed=\(clean.wrong)/\(clean.total) near=\(missed.description) double=\(double.description)")
+    }
+
     @MainActor
     static func main() {
         let args = CommandLine.arguments
         guard args.count >= 3 else {
-            fputs("Usage: benchmark-multilingual <lang|all|comma-list> <splits-dir-or-file> [--split dev|test] [--max-sentences N] [--show-misses] [--no-models]\n", stderr)
+            fputs("Usage: benchmark-multilingual <lang|all|comma-list> <splits-dir-or-file> [--split dev|test] [--max-sentences N] [--show-misses] [--no-models] [--tap-sessions] [--no-timing]\n", stderr)
             exit(2)
         }
         let langArg = args[1]
@@ -241,7 +334,7 @@ struct MultilingualBenchmark {
         let sentences = content.split(separator: "\n").map(String.init).prefix(maxSentences)
 
         SwipeLexicon.setActiveLanguage(language)
-        let lexicon = SwipeLexicon.shared(for: language)
+        _ = SwipeLexicon.shared(for: language)
         let contextModel = ContextLanguageModel.shared(for: language)
         if dropModels {
             SwipeLexicon.dropPredictor()
@@ -251,6 +344,11 @@ struct MultilingualBenchmark {
                                  contextModel: contextModel)
 
         let (contKeys, contMap) = buildKeyboard(language: language, split: false)
+        if CommandLine.arguments.contains("--tap-sessions") {
+            replayTaps(sentences, language: language, engine: engine, lexicon: activeLexicon, map: contMap,
+                       showMisses: showMisses, timing: !CommandLine.arguments.contains("--no-timing"))
+            return
+        }
         let (splitKeys, _) = buildKeyboard(language: language, split: true)
         let contDecoder = SwipeDecoder(keys: contKeys, language: language)
         let splitDecoder = SwipeDecoder(keys: splitKeys, language: language)
@@ -416,6 +514,5 @@ struct MultilingualBenchmark {
         print("  Completions (1/2/3 ch)  : \(pct(comp1Hit, comp1Total)) / \(pct(comp2Hit, comp2Total)) / \(pct(comp3Hit, comp3Total))")
         print("  Swipe continuous (1/3)  : \(pct(swipeCont1, swipeContTotal)) / \(pct(swipeCont3, swipeContTotal)) (\(swipeContTotal) strokes, med \(swipeMed) µs)")
         print("  Swipe split Duo  (1/3)  : \(pct(swipeSplit1, swipeSplitTotal)) / \(pct(swipeSplit3, swipeSplitTotal)) (\(swipeSplitTotal) strokes, corr med \(corrMed) µs)")
-        _ = lexicon
     }
 }

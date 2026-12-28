@@ -107,6 +107,8 @@ It also fixes words spelled the way they sound. “Seperately” becomes “sepa
 
 When typing quickly, two slips in the same word can still be recoverable. For example, a swap and a repeated key in “I made a misatkee” can give you “I made a mistake” on Space. The bold suggestion shows what Space will insert. The keyboard also looks at where your fingers landed, so several near misses in a word, or a tap on the edge of the wrong key that spells another word, can be fixed. If you hit U right beside I in “I know thus”, Space gives you “I know this”.
 
+In all 20 languages, Auto-Correction can adjust to where you land on the left and right sides of the keyboard. It starts fresh when you change fields or languages. After 16 usable taps, if the usual correction leaves a word alone, the keyboard can use that adjustment and the pace of your taps to check for a near miss. The keys stay in place. You can undo a correction with Delete, including its effect on the adjustment.
+
 If you tap the last letter of a word and Space with different thumbs, the keyboard can keep them in the order they landed even if you lift off Space first. With Auto-Correction on, a tap just above Space can finish a word. After a space, a low tap on the first letter of the next word can still reach that letter. In English, the keyboard also checks for a stray letter beside Space, so “I need some vwater” can become “I need some water” if you clipped the bottom of V. Tap Delete immediately to undo it.
 
 ## Learn phrases

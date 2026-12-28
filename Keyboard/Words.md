@@ -180,6 +180,116 @@ A correction counts as recovered only if pressing Space would produce the intend
 
 Compare timings on the same idle Mac and OS version. Median and p95 cover synchronous suggestion and correction calls after dropping the first call, excluding cursor extraction, the display delay and UIKit rendering. System dictionary results and timing can vary by OS. The keyboard tests separately exercise field restrictions, letter case, delayed corrections, accepting a suggestion while typing and undo.
 
+### Calibrating tap positions
+
+The keyboard keeps a horizontal and vertical average on each half of the active letter layout. When a letter appears twice on a split keyboard, the nearest copy supplies the reference center. Space updates the averages only after the host accepts an eligible, completely tapped word. It uses the spelling inserted by the keyboard, skips edits that change the length or introduce nonletters, and ignores observations more than 0.75 key pitches from the inferred center. Delete immediately after correction restores the previous estimates. Neither tap coordinates nor time intervals go to disk.
+
+For each side, 16 centered observations shrink the initial estimate toward zero. After 150 accepted taps on that side, each new sample replaces 1/150 of its accumulated weight. The adjustment is limited to 0.28 of the key spacing on each axis. Changing the field, conversation, language or letter geometry resets calibration. The keyboard can use it after 16 usable taps across both sides. It only takes effect when the existing correction would leave the spelling alone. A valid word needs a close boundary tap and a clear lead over the literal spelling. The suggestion bar can offer a less certain match for an explicit tap.
+
+For a direct tap, the interval from the preceding finger landing influences only that second pass. A gap below 120 ms multiplies the squared distance by 0.8. A gap of at least 300 ms multiplies it by 1.2. The first tap, missing data and out-of-order landings get the ordinary weight. The model also gives more weight to vertical distance because the study's vertical scatter is smaller when measured in row heights.
+
+To replay the same completed words in chronological order, use the study files above. This command groups by participant, marks reset boundaries and records only three pace categories. The replay never supplies the target to the calibrator. An overlapping word is scored but cannot teach the next word. Replaying without `--sessions` preserves the old independent-word protocol. Resampling with `--conversations` cannot provide real timing or individual sessions.
+
+```bash
+python3 Scripts/prepare-typing-replay.py "$data" --sessions > "$data/sessions.json"
+Scripts/benchmark-predictions.sh --revision 70e63bf "$data/sessions.json" --recorded
+Scripts/benchmark-predictions.sh "$data/sessions.json" --recorded --no-timing
+Scripts/benchmark-predictions.sh "$data/sessions.json" --recorded
+Scripts/benchmark-predictions.sh --cold
+```
+
+The normal correction benchmark includes Space after a suggestion has been scored. The keyboard can reuse the latest decision while the cursor context, layout, dictionary generation, calibration and taps match. `--cold` clears this one decision before each timed correction. It leaves the system dictionary and the language models warm. Neither timing includes drawing the keyboard or communicating with the host.
+
+#### English results against `70e63bf`
+
+On the 50 development messages with simulated taps, Space corrected **74/117** two-slip errors, up from **36/117**, with eight wrong replacements in each run. Space now accepts more of the existing two-edit candidates when there is no competing single edit or split. This fallback requires at least six letters in both the typed token and the candidate. More expensive edits need a five-point score lead. A pair of substitutions still needs physical evidence at key boundaries. The 307 single slips, 424 unmodified words and 65 two-letter boundary slips had unchanged correction counts.
+
+The recorded replay used the same 6,704 complete words for every comparison. `--sessions` starts a fresh estimate for each of the 16 participants, then simulates continuous typing across that person's prompts. One overlapping word was not used to update the estimate. Each completed word is treated as if followed by Space. A real message may end before the keyboard has enough taps to adapt.
+
+| Recorded phone taps | Base | New, timing off | New, timing on |
+| --- | ---: | ---: | ---: |
+| Fixed on Space out of 1,343 mistakes | 1,188 | 1,263 | 1,264 |
+| Wrong replacements | 15 | 15 | 15 |
+| Unmodified words changed out of 5,361 | 0 | 0 | 0 |
+| Right correction in either suggestion slot | 1,285 | 1,324 | 1,324 |
+| Completion after four taps out of 2,536 | 1,796 | 1,770 | 1,770 |
+| Potential taps saved out of 35,698 | 13,564 | 13,420 | 13,422 |
+
+Every participant had at least one more correction, with gains ranging from one to fourteen. Timing by itself changed the count by one. These results support testing position calibration on an iPhone. They give little evidence about the value of the timing weights. The trade-off was 26 fewer completions after four taps and a 0.40 percentage point drop in potential taps saved. A short alternative can take the slot that would otherwise show an unfinished longer word.
+
+We used ten participants for the first calibration comparisons and checked the remaining six separately. We also inspected the combined results during later iterations, including a regression where skipping system guesses turned an uncommon word into a frequent neighbor. Treat this as a development replay. The prompts repeat across participants, the study hardware differs from an iPhone, and its recordings have no split layout. Without any session boundaries the old replay format reached 1,188 fixes and 1,293 suggestions, with 15 wrong replacements. It cannot measure individual calibration.
+
+On the Mac with Xcode 27.3, we interleaved three runs each of the original, the new version and the new version with preview reuse disabled. These are medians of the three per-run p95 measurements on the same 50 messages, in milliseconds.
+
+| Engine operation | Base | New | New with `--cold` |
+| --- | ---: | ---: | ---: |
+| Correction, 912 calls per run | 2.684 | 0.184 | 2.284 |
+| Suggestions, 2,574 calls per run | 15.300 | 12.963 | 12.846 |
+
+When a long misspelling has a plausible structural repair in the local vocabulary, the keyboard can skip asking iOS to enumerate spelling guesses. It still checks that iOS rejects both the lowercase and capitalized spellings. Substitution rivals keep the full system search available. The Mac command-line environment logs failures to contact the personal dictionary service, which the benchmark script filters for both builds.
+
+We also ran both Topical-Chat evaluation splits with `--contacts --varied --taps --progressive`. These simulated errors exercise the structural edits and the dictionary path. They have no personal calibration or timing. We checked several candidates on these splits. Treat these results as a regression comparison.
+
+| Both conversation splits | Base | New |
+| --- | ---: | ---: |
+| Two slips fixed out of 3,858 | 1,780 | 2,814 |
+| Wrong two-slip replacements | 134 | 125 |
+| Single slips fixed out of 15,263 | 13,420 | 13,424 |
+| Wrong single-slip replacements | 87 | 87 |
+| Unmodified tokens changed out of 22,667 | 124 | 123 |
+| Next word in the strip out of 22,667 | 9,088 | 9,088 |
+| Potential taps saved out of 113,477 | 56,052 | 56,034 |
+
+The name fixture still showed the correct spelling for all 26 complete names. On the larger conversation sample, one fewer mistyped name appeared in the strip (38 of 73).
+
+After integrating the overlapping-tap changes from #116, we replayed the same English recordings against `6e55cd6`. The baseline now showed 1,286 correct suggestions. Recovery and wrong replacement counts were unchanged from the earlier comparison. The integrated branch still recovered 1,264 mistakes and showed 1,324 correct suggestions. The median correction p95 over three paired Mac runs was 2.269 ms with `--cold` and 0.183 ms with a matching preview.
+
+### Adaptive tap correction in all language packs
+
+All 20 languages use the same in-memory calibration, timing categories, preview validation and undo behavior. The non-English decoder maps each spelling through the active keyboard alphabet, including Turkish case, Cyrillic, Greek and right-to-left scripts. An accented letter normally uses its base key. A dedicated key such as Spanish ñ remains distinct from n. Spellings that cannot be aligned one letter per tap, including multi-key ligatures, are skipped for calibration. Even languages with identical letter layouts start fresh on a switch.
+
+The usual language-specific correction, including diacritics and German capitalization, gets the first choice. If it leaves the word alone, the adjusted positions can support a different key at a boundary. Replacing a valid word this way requires positive evidence from the phrase model. Another common spelling that uses the same keys blocks the replacement, so tap position alone cannot choose between tones. Recovering two structural edits uses the same vocabulary scan as the existing substitution search. To avoid changing an inflection, the edits must have at least one unchanged key between them, or two for higher-cost edits. The winner must beat the runner-up by more than five points. The repair requires a matching, complete tap trace at the end of the text. Saved words, unfinished prefixes and competing single edits are excluded from this fallback.
+
+#### Reproducing the multilingual tap comparison
+
+Use the Tatoeba split directory described below. The existing benchmark without `--tap-sessions` still evaluates single slips, accents, completion, prediction and swipes. The session mode uses deterministic simulated taps. It resets after each 12 sentences and alternates the horizontal offset on each side between inward and outward by 0.18 key widths. It samples intervals from 60 to 360 ms, with more horizontal noise below 120 ms. The scorer assigns the nearest key and retains accents on a hit. Only the result of pressing Space on this stream updates calibration. Separate probes introduce an edit in each half of a common word of at least six letters and never update calibration.
+
+```bash
+Scripts/benchmark-multilingual.sh --revision 70e63bf all "$SPLITS" --split test --max-sentences 350 --tap-sessions
+Scripts/benchmark-multilingual.sh all "$SPLITS" --split test --max-sentences 350 --tap-sessions
+Scripts/benchmark-multilingual.sh all "$SPLITS" --split test --max-sentences 350 --tap-sessions --no-timing
+```
+
+We started on development sentences, then examined the first 350 test sentences per language and a separate window of 200 (lines 351 through 550). We used examples from both windows to tighten the rules for ambiguous tones, inflections and valid words. These comparisons measure regressions. The table uses the first window. Counts include uncommon words in the tap stream. A clean change means the spelling changed on a token that already matched the source. It can include intended restoration of accents and existing source errors. These are simulations using each language's vocabulary and layout. Only the English replay above uses recorded timing.
+
+| Language | Near-key fixes before → after / cases | Two-slip fixes before → after / cases |
+| --- | ---: | ---: |
+| Spanish | 459 → 460 / 499 | 282 → 427 / 561 |
+| French | 469 → 471 / 519 | 271 → 376 / 491 |
+| German | 471 → 477 / 538 | 216 → 339 / 473 |
+| Portuguese | 444 → 446 / 475 | 214 → 344 / 453 |
+| Italian | 414 → 419 / 451 | 233 → 394 / 493 |
+| Russian | 463 → 464 / 526 | 207 → 345 / 481 |
+| Arabic | 285 → 288 / 399 | 10 → 74 / 173 |
+| Turkish | 396 → 397 / 456 | 175 → 253 / 437 |
+| Indonesian | 434 → 440 / 479 | 56 → 491 / 648 |
+| Vietnamese | 380 → 380 / 494 | 10 → 14 / 27 |
+| Dutch | 464 → 472 / 502 | 193 → 311 / 413 |
+| Polish | 370 → 373 / 438 | 43 → 307 / 479 |
+| Persian | 416 → 419 / 494 | 10 → 81 / 146 |
+| Ukrainian | 360 → 360 / 419 | 31 → 231 / 313 |
+| Swedish | 356 → 361 / 403 | 132 → 211 / 284 |
+| Hebrew | 294 → 296 / 367 | 8 → 43 / 89 |
+| Greek | 354 → 354 / 384 | 38 → 254 / 405 |
+| Czech | 317 → 320 / 379 | 6 → 161 / 302 |
+| Romanian | 386 → 388 / 433 | 40 → 221 / 424 |
+
+Across 19 language packs and 350 sentences each, every language recovered more two-slip cases. The total rose from 2,175 to 4,877 of 7,092 (30.67% → 68.77%). Near-key fixes rose from 7,532 to 7,585 of 8,655. Wrong replacements stayed at 439 for two slips and 452 for near misses. The same count of clean words changed in both builds (378 of 31,236). Disabling timing gave 7,584 near-key fixes, compared with 7,585 with timing enabled. The English replay gained one fix from timing. The evidence for timing alone is weak.
+
+The next 200 sentences per language had 2,701 two-slip recoveries out of 3,918, up from 1,261. Near-key recovery rose from 4,225 to 4,246 out of 4,853. Wrong replacements stayed at 252 and 263 respectively. Both engines changed 209 of 17,376 clean words. To reproduce that window, copy lines 351 through 550 of each test file to a new split directory with the same structure, then use the same commands with that directory and a limit of 200.
+
+The original benchmark on the first 100 test sentences per language showed no changes to reported single-slip, accent, clean-word, completion, prediction or swipe accuracy. It recovered 3,570 of 3,810 single slips and restored accents or case in 2,228 of 2,466 probes.
+
 ### Contact size experiment
 
 To try this on an iPhone, add `TAP_CONTACT_SIZE` to **Active Compilation Conditions** for Debug in Xcode and rebuild the practice app or keyboard extension. Leave it unset for the baseline. The experiment is off by default.
@@ -194,7 +304,7 @@ The phone replay above has no UIKit contact sizes. To isolate the effect, we mov
 Scripts/ci.sh --unit-catalyst --only-testing KeyboardTests/ContextualPredictionTests/testTapContactSweep
 ```
 
-Each extra change recovers a slip if the writer meant “this” and introduces an error if they meant “thus”. These thresholds are experimental. We need real iPhone trials with both deliberate taps and slips to judge accuracy. With the experiment off, `Scripts/benchmark-predictions.sh` recovered 279 of 307 single slips and changed 0 of 398 known words on the offline messages.
+Each extra change recovers a slip if the writer meant “this” and introduces an error if they meant “thus”. These thresholds are experimental. We need real iPhone trials with both deliberate taps and slips to judge accuracy. At the time of that experiment, with contact size off, `Scripts/benchmark-predictions.sh` recovered 279 of 307 single slips and changed 0 of 398 known words on the offline messages.
 
 ### Reference results for tap typing
 
@@ -420,4 +530,4 @@ Every language's Tatoeba sentences were hash-split into strictly disjoint `train
 | Czech (`cs`) | 93.5% (strip 95.7%) | 96.7% (strip 99.6%) | 0.3% (5/1,557) | 20.0% -> 28.4% | 27.0% / 47.3% / 67.5% | 97.5% / 100.0% | 98.6% / 100.0% |
 | Romanian (`ro`) | 94.0% (strip 95.5%) | 94.2% (strip 100.0%) | 0.3% (6/2,017) | 26.8% -> 32.0% | 37.7% / 62.2% / 75.5% | 97.8% / 100.0% | 98.3% / 100.0% |
 
-English benchmarks (`Scripts/benchmark-predictions.sh` and `Scripts/benchmark-swipes.sh`) match `origin/main` with zero regression (858/888 first choice, 96.62%, and 884/888 top three, 99.55% on synthetic swipes; 0/398 known words changed and 279/307 single slips recovered on `Tests/TypingMessages.txt`).
+At the time of the multilingual comparison, English benchmarks (`Scripts/benchmark-predictions.sh` and `Scripts/benchmark-swipes.sh`) matched the baseline (858/888 first choice, 96.62%, and 884/888 top three, 99.55% on synthetic swipes; 0/398 known words changed and 279/307 single slips recovered on `Tests/TypingMessages.txt`).

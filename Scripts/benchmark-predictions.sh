@@ -16,12 +16,13 @@ Usage: Scripts/benchmark-predictions.sh [--revision COMMIT] [input] [options]
   Input       Topical-Chat JSON, one message per line (.txt), or replay JSON
   Options     --varied --taps --progressive --show-changes --show-misses
   Contacts    --contacts adds a fixed synthetic name list and case-sensitive probes
-  Replay      --recorded [--show-misses]
+  Replay      --recorded [--show-misses] [--no-timing]
+  Timing      --cold measures Space without a previewed decision
 See Keyboard/Words.md for dataset preparation and metrics.
 USAGE
         exit 0
         ;;
-    ""|--show-misses|--show-changes)
+    ""|--show-misses|--show-changes|--cold)
         set -- Tests/TypingMessages.txt --varied --taps --progressive "$@"
         ;;
 esac
@@ -65,6 +66,9 @@ sdk="$(xcrun --sdk macosx --show-sdk-path)"
         set -- -D HAS_SUPPLEMENTARY_NAMES
     else
         set --
+    fi
+    if grep -q 'struct TapCalibration' Keyboard/Completions.swift; then
+        set -- "$@" -D HAS_TAP_CALIBRATION
     fi
     "$root/Scripts/benchmark-swiftc.sh" "$@" -j 6 -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-macabi" \
         -F "$sdk/System/iOSSupport/System/Library/Frameworks" -I "$sdk/System/iOSSupport/usr/include" \

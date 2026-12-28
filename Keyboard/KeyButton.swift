@@ -4,9 +4,10 @@ import UniformTypeIdentifiers
 final class KeyButton: UIControl {
     let key: Key
     var onPress: ((Key, CGPoint?) -> Void)?
+    var measureContactSize = false
+    var onLetterTap: ((Key, CGPoint, TapContact, TimeInterval) -> Void)?
     /// Delete fires on touchdown. Let a preceding pair of taps finish first.
     var deferBackspace: ((UITouch) -> Bool)?
-    var onContactTap: ((Key, CGPoint, TapContact) -> Void)?
     enum Stroke {
         case drawing([CGPoint], touch: UITouch? = nil)
         case ended([CGPoint], fallback: Key? = nil, originFrame: CGRect? = nil, touch: UITouch? = nil)
@@ -1267,13 +1268,13 @@ final class KeyButton: UIControl {
 
     // Sample the same landing as the tap point, before UIKit moves or reuses the touch.
     private func contact(at sample: UITouch) -> TapContact {
-        guard onContactTap != nil, let columnPitch, sample.type == .direct else { return .standard }
+        guard measureContactSize, let columnPitch, sample.type == .direct else { return .standard }
         return TapContact(majorRadius: sample.majorRadius, tolerance: sample.majorRadiusTolerance, pitch: columnPitch)
     }
 
-    private func press(_ output: Key, at point: CGPoint?, contact: TapContact) {
-        if let point, contact != .standard, let onContactTap {
-            onContactTap(output, point, contact)
+    private func press(_ output: Key, at point: CGPoint?, contact: TapContact, began: TimeInterval?) {
+        if let point, let began, let onLetterTap {
+            onLetterTap(output, point, contact, began)
         } else {
             onPress?(output, point)
         }
@@ -1393,7 +1394,7 @@ final class KeyButton: UIControl {
         }
         guard key != .globe, key != .backspace || state.isRescue else { return }
         if isSecondaryTap(endingAt: touch.location(in: self), start: state.points.first) {
-            press(key, at: state.points.first, contact: state.contact)
+            press(key, at: state.points.first, contact: state.contact, began: touch.type == .direct ? state.start : nil)
         }
     }
 
@@ -1740,6 +1741,7 @@ final class KeyButton: UIControl {
         let output = preview?.text.map(Key.text) ?? key
         let tapPoint = usedAlternate ? nil : touchOrigin
         let contact = primaryContact
+        let began = touch?.type == .direct ? primaryStart : nil
         let withinReleaseBounds: Bool
         if inToolbar, let touch {
             withinReleaseBounds = Self.isWithinTrackingBounds(
@@ -1752,7 +1754,7 @@ final class KeyButton: UIControl {
         let lingerPopup = shouldInsert && preview == nil && pressPopup != nil
         resetTracking(keepPressPopup: lingerPopup)
         if lingerPopup { dismissPressPopup(immediate: false) }
-        if shouldInsert { press(output, at: tapPoint, contact: contact) }
+        if shouldInsert { press(output, at: tapPoint, contact: contact, began: began) }
     }
 
     override func cancelTracking(with event: UIEvent?) {
