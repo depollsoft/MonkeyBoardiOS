@@ -258,7 +258,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         if sizedDocumentID != documentID {
             refreshInputSize(for: documentID)
         }
-        if cachedConversation?.docID != documentID {
+        if cachedConversation?.docID != documentID || isSensitiveField {
             cachedConversation = nil
         }
         updateAppearance()
@@ -272,6 +272,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     #if !targetEnvironment(macCatalyst)
     @available(iOS 18.4, *)
     override func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {
+        guard !isSensitiveField else {
+            cachedConversation = nil
+            return
+        }
         cachedConversation = (
             docID: documentIdentifier,
             snapshot: context.flatMap(Self.makeConversationSnapshot(from:))
@@ -324,6 +328,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var returnEnabled: Bool {
         textDocumentProxy.enablesReturnKeyAutomatically != true || textDocumentProxy.hasText
     }
+    var allowsSpellChecking: Bool { textDocumentProxy.spellCheckingType != .no }
     var allowsGrammarChecking: Bool {
         #if compiler(>=6.4)
         if #available(iOS 27.0, macCatalyst 27.0, *) {
@@ -436,7 +441,6 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     var allowsCorrection: Bool {
         TypingState.allowsCorrection(
             autocorrectionType: textDocumentProxy.autocorrectionType,
-            spellCheckingType: textDocumentProxy.spellCheckingType,
             keyboardType: textDocumentProxy.keyboardType,
             contentType: textDocumentProxy.textContentType,
             isSecureTextEntry: textDocumentProxy.isSecureTextEntry == true

@@ -84,6 +84,7 @@ struct WordContext: Equatable {
     var predictionHistory: [String] {
         timeSuggestions.isEmpty ? history : Array(history.suffix(2))
     }
+    var allowsSpellChecking = true
     // Shared only by snapshots connected by this keyboard's own taps.
     var completionRunID: UUID?
 
@@ -2282,6 +2283,18 @@ final class Completions {
     struct Suggestions: Equatable {
         let words: [String]
         let autoCorrectIndex: Int?
+
+        // Spell checking controls optional spelling alternatives independently of
+        // the correction that Space will commit. Keep literal prefix completions.
+        func visible(in context: WordContext) -> Suggestions {
+            guard !context.allowsSpellChecking, !context.prefix.isEmpty else { return self }
+            let prefix = context.language.lowercased(context.prefix)
+            let indices = words.indices.filter {
+                $0 == 0 || $0 == autoCorrectIndex || context.language.lowercased(words[$0]).hasPrefix(prefix)
+            }
+            return Suggestions(words: indices.map { words[$0] },
+                               autoCorrectIndex: autoCorrectIndex.flatMap { indices.firstIndex(of: $0) })
+        }
     }
 
     func suggestions(for context: WordContext) -> [String] {
@@ -2903,9 +2916,10 @@ final class SuggestionBar: UIView {
             // Coalesce typing bursts before consulting the system dictionary.
             try? await Task.sleep(for: .milliseconds(55))
             guard !Task.isCancelled, let self else { return }
-            guard let result = await completions.suggestionsForDisplay(newContext, autoCorrect: autoCorrect,
+            guard let candidates = await completions.suggestionsForDisplay(newContext, autoCorrect: autoCorrect,
                                                                         tapPoints: tapPoints, keyMap: keyMap),
                   !Task.isCancelled else { return }
+            let result = candidates.visible(in: newContext)
             let quoteFirst = !newContext.prefix.isEmpty
             display(result.words, quoteFirst: quoteFirst,
                     autoCorrect: result.autoCorrectIndex) { [weak self] index in

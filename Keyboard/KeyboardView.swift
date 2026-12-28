@@ -13,6 +13,7 @@ protocol KeyboardHost: AnyObject {
     var mathCompletion: UITextMathExpressionCompletionType { get }
     var allowsCorrection: Bool { get }
     var returnEnabled: Bool { get }
+    var allowsSpellChecking: Bool { get }
     var allowsGrammarChecking: Bool { get }
     var allowsSmartSpacing: Bool { get }
     var smartQuotes: Bool { get }
@@ -39,6 +40,7 @@ protocol KeyboardHost: AnyObject {
 
 extension KeyboardHost {
     var returnEnabled: Bool { true }
+    var allowsSpellChecking: Bool { true }
     var allowsGrammarChecking: Bool { true }
     var allowsSmartSpacing: Bool { true }
     var smartQuotes: Bool { false }
@@ -522,7 +524,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func proAccessDidChange() {
         hasPausedHistory = !hasProAccess && clipboard.enabled
         if let dictationPanel, hasProAccess || dictation.mode == .verbatim {
-            dictationPanel.updateProAccess(hasProAccess)
+            dictationPanel.updateProAccess(hasProAccess && host?.isSensitiveField != true)
         } else if panel is DictationPanel || panel is ClipboardPanel || panel is KeyboardSettings {
             dismissPanel()
         }
@@ -2444,7 +2446,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         let after = host.afterCursor
         // The space a swipe adds finishes the word typed before it, just like tapping Space.
-        let joinsWords = state.field.joinsWords || !host.allowsSmartSpacing || host.isSensitiveField
+        let joinsWords = state.field.joinsWords || host.isSensitiveField
         let addsSpace = !host.hasSelection && !joinsWords
             && SwipeInsertion.needsSpace(after: host.beforeCursor, in: activeLanguage)
         let canFix = canAutoCorrect && currentSwipe == nil && !host.hasSelection && !joinsWords
@@ -2564,6 +2566,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func makeWordContext(before: String?, after: String?, in host: KeyboardHost) -> WordContext? {
         guard var context = WordContext(before: before, after: after, selected: host.hasSelection,
                                         shift: state.shift, language: preferences.activeLanguage) else { return nil }
+        context.allowsSpellChecking = host.allowsSpellChecking
         if host.allowsGrammarChecking, let before, let run = typedRun, preferences.autoCorrect, context.atEnd,
            run.matches(before: before, document: host.documentIdentifier),
            let pair = suggestions.completions.precedingFix(before: before, current: context,
@@ -2594,7 +2597,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         keyFeedback()
-        if isLiteral, host.allowsCorrection, !userDictionary.contains(word, language: effectiveContext.language) {
+        if isLiteral, host.allowsCorrection, host.allowsSpellChecking,
+           !userDictionary.contains(word, language: effectiveContext.language) {
             learnIfAssumedMisspelled(word, context: effectiveContext)
         }
         var edit = effectiveContext.edit(for: word)
@@ -2704,7 +2708,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         if swipe != nil && key.startsNewWord(after: host.beforeCursor) && !state.field.joinsWords
-            && host.allowsSmartSpacing && !host.isSensitiveField {
+            && !host.isSensitiveField {
             replaceTypedText(0, with: " ", in: host)
             clearTapTrace()
             state.updateCapitalization(before: host.beforeCursor, style: capitalization(in: host))
@@ -2749,8 +2753,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 // Explicit opt-in only. Keep search strings and structured input literal.
                 let prose = state.field == .standard || state.field == .social
                 if value == "-", prose, host.smartDashes, host.allowsCorrection, !host.hasSelection,
-                   let before, before.hasSuffix("-"), before.dropLast().last?.isLetter == true {
-                    replaceTypedText(1, with: "—", in: host)
+                   let before, before.last == "-" || before.last == "–",
+                   let word = before.dropLast().split(whereSeparator: \.isWhitespace).last,
+                   before.dropLast().last?.isLetter == true, word.allSatisfy(\.isLetter) {
+                    replaceTypedText(1, with: before.last == "-" ? "–" : "—", in: host)
                 } else if (value == "'" || value == "\""), prose, host.smartQuotes, host.allowsCorrection,
                           let before {
                     let opens = before.last.map { $0.isWhitespace || "([{—".contains($0) } ?? true
@@ -3577,7 +3583,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         promptPreset = .auto
         pendingRewrite = nil
         let preferred = mode ?? (preferences.smartDictation ? .smart : .verbatim)
-        let initialMode: DictationCleanupMode = hasProAccess ? preferred : .verbatim
+        let initialMode: DictationCleanupMode = hasProAccess && !host.isSensitiveField ? preferred : .verbatim
         let context = dictationContext(for: host)
         let view = presentDictationPanel(mode: initialMode, previewContext: context)
         dictationDocumentID = host.documentIdentifier
@@ -3597,19 +3603,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         beforeCursorOverride: String?? = nil,
         selectedTextOverride: String?? = nil
     ) -> DictationCleanupContext {
-        let before = beforeCursorOverride ?? host.beforeCursor
-        let selected = selectedTextOverride ?? host.selectedText
+        let sensitive = host.isSensitiveField
+        let before = sensitive ? nil : beforeCursorOverride ?? host.beforeCursor
+        let selected = sensitive ? nil : selectedTextOverride ?? host.selectedText
         return DictationCleanupContext(
             beforeCursor: before,
-            afterCursor: host.afterCursor,
-            capitalization: preferences.autoCapitalize ? host.capitalization : .none,
+            afterCursor: sensitive ? nil : host.afterCursor,
+            capitalization: !sensitive && preferences.autoCapitalize ? host.capitalization : .none,
             selectedText: selected,
             fieldTraits: FieldTraitsSnapshot(
                 returnKeyType: host.returnType,
                 keyboardType: host.keyboardType,
-                isSensitive: host.isSensitiveField
+                isSensitive: sensitive
             ),
-            conversation: host.conversationContext,
+            conversation: sensitive ? nil : host.conversationContext,
             explicitPreset: preset ?? promptPreset,
             language: preferences.activeLanguage
         )
@@ -3640,7 +3647,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         previewContext: DictationCleanupContext? = nil
     ) -> DictationPanel {
         dismissPanel()
-        let view = DictationPanel(mode: mode, hasProAccess: hasProAccess, language: preferences.activeLanguage)
+        let view = DictationPanel(mode: mode, hasProAccess: hasProAccess && host?.isSensitiveField != true,
+                                  language: preferences.activeLanguage)
         if let previewContext {
             promptPreset = previewContext.explicitPreset
             syncPromptPreview(on: view, context: previewContext)
@@ -3727,6 +3735,19 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard let host, dictationDocumentID == host.documentIdentifier,
               !delivery.usedPromptGeneration || !host.isSensitiveField else { return }
         lastSyncedDocumentID = host.documentIdentifier
+
+        // Keep verbatim dictation available without retaining any selection
+        // or cursor text for Undo or a second model pass.
+        if host.isSensitiveField {
+            guard rewriteTarget == nil, !delivery.rawText.isEmpty else { return }
+            swipeInsertion = nil
+            correction = nil
+            keepSpellingContext = nil
+            dictationInsertion = nil
+            host.apply(.insert(delivery.rawText))
+            sync(cursorMoved: true)
+            return
+        }
 
         let usedPreset = delivery.promptPreset
         let hadSelection: Bool

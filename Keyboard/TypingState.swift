@@ -32,12 +32,11 @@ struct TypingState {
 
     static func allowsCorrection(
         autocorrectionType: UITextAutocorrectionType? = nil,
-        spellCheckingType: UITextSpellCheckingType? = nil,
         keyboardType: UIKeyboardType? = nil,
         contentType: UITextContentType? = nil,
         isSecureTextEntry: Bool = false
     ) -> Bool {
-        guard autocorrectionType != .no, spellCheckingType != .no,
+        guard autocorrectionType != .no,
               !isSensitive(contentType: contentType, isSecure: isSecureTextEntry),
               contentType != .telephoneNumber,
               FieldLayout(keyboardType: .default, contentType: contentType) == .standard else { return false }

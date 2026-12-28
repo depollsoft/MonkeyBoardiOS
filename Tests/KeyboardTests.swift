@@ -8544,7 +8544,7 @@ final class SwipeEditingTests: XCTestCase {
         let keyboard = makeSwipeKeyboard(host)
         try swipe("water", in: keyboard)
         try press(.text("s"), in: keyboard)
-        XCTAssertEqual(host.beforeCursor, "somewaters")
+        XCTAssertEqual(host.beforeCursor, "some water s")
 
         host.beforeCursor = ""
         host.allowsSmartSpacing = true
@@ -14785,7 +14785,13 @@ final class FieldLayoutTests: XCTestCase {
         XCTAssertEqual(FieldLayout.name.capitalization(.sentences), .words)
         XCTAssertEqual(FieldLayout.identifier.capitalization(.sentences), .allCharacters)
         XCTAssertEqual(FieldLayout.date.initialLayer, .symbols)
-        XCTAssertFalse(TypingState.allowsCorrection(spellCheckingType: .no))
+    }
+
+    func testSpellingOptOutKeepsPrefixCompletionsAndAutoCorrection() throws {
+        var context = try XCTUnwrap(WordContext(before: "teh", after: nil, selected: false, shift: .off))
+        context.allowsSpellChecking = false
+        let result = Completions.Suggestions(words: ["teh", "ten", "the", "tehran"], autoCorrectIndex: 2)
+        XCTAssertEqual(result.visible(in: context), .init(words: ["teh", "the", "tehran"], autoCorrectIndex: 1))
     }
 
     func testSensitiveFieldsRedactDictationAndBlockHistory() {
@@ -14833,7 +14839,12 @@ final class FieldLayoutTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "“")
         host.beforeCursor = "word-"
         try press(.text("-"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "word–")
+        try press(.text("-"), in: keyboard)
         XCTAssertEqual(host.beforeCursor, "word—")
+        host.beforeCursor = "git -"
+        try press(.text("-"), in: keyboard)
+        XCTAssertEqual(host.beforeCursor, "git --")
         host.keyboardType = .URL
         host.beforeCursor = "word-"
         host.allowsCorrection = false
