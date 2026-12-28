@@ -9025,6 +9025,32 @@ final class SwipeEditingTests: XCTestCase {
         }
     }
 
+    func testContractionInsideSingleQuotesDoesNotEndTheQuotation() async throws {
+        let host = MockKeyboardHost()
+        host.smartQuotes = true
+        host.beforeCursor = "‘hello I’m hel"
+        let view = makeSwipeKeyboard(host)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        await bar.pendingUpdate()
+        let word = try XCTUnwrap(bar.visibleButtons.first { $0.currentTitle == "hello" })
+        word.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "‘hello I’m hello ")
+        try type("'", in: view)
+        XCTAssertEqual(host.beforeCursor, "‘hello I’m hello’")
+    }
+
+    func testPhraseCorrectionDoesNotCrossThreadsBeforeCallback() throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.thread = "before"
+        let view = makeSwipeKeyboard(host)
+        try press(.text("i"), .text("d"), .space, .text("g"), .text("o"), in: view)
+        XCTAssertEqual(host.beforeCursor, "Id go")
+        host.thread = "after"
+        try press(.space, in: view)
+        XCTAssertEqual(host.beforeCursor, "Id go ")
+    }
+
     func testSmartQuoteAfterUnquotedSwipeOpensAnotherWord() throws {
         let host = MockKeyboardHost()
         host.smartQuotes = true
@@ -15495,6 +15521,23 @@ final class FieldLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testCalculationDoesNotFollowAReusedComposerToANewThread() throws {
+        let host = MockKeyboardHost()
+        host.documentIdentifier = UUID()
+        host.thread = "before"
+        host.beforeCursor = "24*7="
+        let keyboard = makeKeyboard(host)
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: keyboard).first)
+        let result = try XCTUnwrap(bar.visibleButtons.first)
+        host.thread = "after"
+        result.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "24*7=")
+        keyboard.sync()
+        try XCTUnwrap(bar.visibleButtons.first).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.beforeCursor, "24*7=168")
+    }
+
+    @MainActor
     func testMathResultRequiresExplicitTapInSamePermittedField() throws {
         let host = MockKeyboardHost()
         host.beforeCursor = "24*7="
@@ -16965,6 +17008,31 @@ final class SupplementaryLexiconTests: XCTestCase {
         try XCTUnwrap(bar.visibleButtons.first).sendActions(for: .touchUpInside)
         try press(.backspace, in: view)
         XCTAssertEqual(host.beforeCursor, "Zz")
+    }
+
+    func testCorrectingAShortcutWithDeleteKeepsOnlyVerifiedTypedCharacters() throws {
+        let host = MockKeyboardHost()
+        let view = try keyboard(host)
+        view.setSupplementaryLexicon(SupplementaryLexicon([("omw", "On my way")]))
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: view).first)
+        try press(.text("o"), .text("m"), .text("x"), .backspace, .text("w"), in: view)
+        XCTAssertTrue(bar.visibleButtons.contains { $0.currentTitle == "On my way" })
+        try press(.space, in: view)
+        XCTAssertEqual(host.beforeCursor, "On my way ")
+        try press(.backspace, in: view)
+        XCTAssertEqual(host.beforeCursor, "Omw")
+
+        host.beforeCursor = "omx"
+        view.startEditing()
+        try press(.backspace, .text("w"), in: view)
+        XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "On my way" })
+        host.beforeCursor = ""
+        host.thread = "one"
+        view.startEditing()
+        try press(.text("o"), .text("m"), .text("x"), in: view)
+        host.thread = "two"
+        try press(.backspace, .text("w"), in: view)
+        XCTAssertFalse(bar.visibleButtons.contains { $0.currentTitle == "On my way" })
     }
 
     func testShortcutAndUndoCannotCrossThreadsSharingTheSameDocument() throws {

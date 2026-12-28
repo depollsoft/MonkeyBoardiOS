@@ -2039,8 +2039,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if let host, let (result, source) = calculation(in: host) {
             let document = host.documentIdentifier
             suggestions.showActions([(result, "Insert result \(result)")]) { [weak self] _ in
-                guard let self, let host = self.host, host.documentIdentifier == document,
-                      let current = self.calculation(in: host), current == (result, source) else { return }
+                guard let self, let host = self.host, self.revalidateTypingScope(in: host),
+                      host.documentIdentifier == document, let current = self.calculation(in: host), current == (result, source) else { return }
                 self.keyFeedback()
                 self.insertToolText(result)
             }
@@ -2074,7 +2074,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let document = host.documentIdentifier
         let version = userDictionary.version
         suggestions.showActions(names.map { ($0, "Insert \($0)") }) { [weak self] index in
-            guard let self, let host = self.host, !host.isSensitiveField, host.allowsSpellChecking,
+            guard let self, let host = self.host, self.revalidateTypingScope(in: host),
+                  !host.isSensitiveField, host.allowsSpellChecking,
                   !host.hasSelection, host.documentIdentifier == document, self.userDictionary.version == version,
                   host.beforeCursor == before, host.afterCursor?.isEmpty != false,
                   FieldLayout(keyboardType: host.keyboardType, contentType: host.contentType) == .name else { return }
@@ -2214,7 +2215,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             ? emailSuggester.suggestions(for: typed) : []
         suggestions.showEmails(matches) { [weak self] suggestion in
             // A held touch keeps this action after focus or the cursor moves elsewhere.
-            guard let self, let host = self.host, !host.hasSelection, !host.isSensitiveField,
+            guard let self, let host = self.host, self.revalidateTypingScope(in: host),
+                  !host.hasSelection, !host.isSensitiveField,
                   host.documentIdentifier == document, host.beforeCursor == before, host.afterCursor == after,
                   FieldLayout(keyboardType: host.keyboardType, contentType: host.contentType) == .email else { return }
             self.keyFeedback()
@@ -2918,9 +2920,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let space = host.allowsSmartSpacing && !host.hasSelection && before.last == " "
             && autoSpaceContext.map { before.hasSuffix($0) } == true
         if space || afterSwipe {
-            let line = before.reversed().prefix { !$0.isNewline }
-            if line.first(where: { $0 == opening || $0 == closing }) == opening {
-                return (String(closing), space)
+            // A right single quote between letters is an apostrophe, as in “I’m”.
+            for index in before.indices.reversed() {
+                let character = before[index]
+                if character.isNewline { break }
+                if character == opening { return (String(closing), space) }
+                guard character == closing else { continue }
+                if character == "’", index > before.startIndex,
+                   before[before.index(before: index)].isLetter,
+                   before[before.index(after: index)...].first?.isLetter == true { continue }
+                break
             }
             if afterSwipe && mark == "\"" { return (String(opening), false) }
         }
@@ -2953,9 +2962,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             return
         }
-        if key == .backspace, correction != nil || swipeInsertion != nil {
-            revalidateTypingScope(in: host)
-        }
+        let delimiter = key.wordDelimiter(in: preferences.activeLanguage)
+        // An edit can use the previous word or its spaces even before the
+        // conversation-change callback arrives. Invalidate those runs first.
+        let usesPreviousEdit = delimiter != nil || key == .backspace
+            || swipeInsertion != nil || autoSpaceContext != nil
+        let sameTarget = !usesPreviousEdit || revalidateTypingScope(in: host)
         let isLayerSwitch = key == .symbols || key == .letters || key == .more
         if isLayerSwitch {
             lastSwipeCommittedAt = -.infinity
@@ -2986,7 +2998,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             return
         }
         let activeLanguage = preferences.activeLanguage
-        if let delimiter = key.wordDelimiter(in: activeLanguage), preferences.autoCorrect, !skipCorrection,
+        if sameTarget, let delimiter, preferences.autoCorrect, !skipCorrection,
            !(delimiter == "\"" && host.smartQuotes),
            currentSwipe == nil, host.allowsCorrection, !host.isSensitiveField,
            correctWord(before: delimiter, key: key, in: host) { return }
@@ -3062,21 +3074,33 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             autoSpaceContext = nil
             let updatedBefore = host.beforeCursor
-            // A shortcut must be typed here, never inferred from a pasted or
-            // newly revealed suffix of the host's document.
-            if canExtendShortcut, following?.first?.isWhitespace != false, case let .insert(value) = edit,
-               !value.contains(where: \.isWhitespace), let updatedBefore, host.documentIdentifier == documentID,
-               ((before ?? "") + value).hasSuffix(updatedBefore), host.afterCursor == following {
+            // A shortcut must be typed here, never inferred from host text.
+            if canExtendShortcut, following?.first?.isWhitespace != false, let updatedBefore,
+               host.documentIdentifier == documentID, host.afterCursor == following {
                 let prior = priorShortcut.flatMap {
                     $0.location.matches(before: before, after: following, document: documentID) ? $0.text : nil
                 }
-                if before?.last?.isWhitespace != false || prior != nil {
-                    let token = (prior ?? "") + value
-                    if token.count <= 64, updatedBefore.hasSuffix(token) {
-                        shortcutRun = (token, CompletionRun(id: UUID(), document: documentID,
-                                                            beforeHash: updatedBefore.hashValue,
-                                                            afterHash: (following ?? "").hashValue))
+                let token: String?
+                switch edit {
+                case let .insert(value) where !value.contains(where: \.isWhitespace)
+                    && (before?.last?.isWhitespace != false || prior != nil)
+                    && ((before ?? "") + value).hasSuffix(updatedBefore):
+                    token = (prior ?? "") + value
+                case .delete:
+                    // Deleting one character can reveal more of the window on
+                    // the left. Only shorten an existing, verified token.
+                    if let prior, let before, before.hasSuffix(prior), before != updatedBefore,
+                       updatedBefore.hasSuffix(before.dropLast()) {
+                        token = String(prior.dropLast())
+                    } else {
+                        token = nil
                     }
+                default: token = nil
+                }
+                if let token, (1...64).contains(token.count), updatedBefore.hasSuffix(token) {
+                    shortcutRun = (token, CompletionRun(id: UUID(), document: documentID,
+                                                       beforeHash: updatedBefore.hashValue,
+                                                       afterHash: (following ?? "").hashValue))
                 }
             }
             if continuing, case let .insert(value) = edit, let updatedBefore,
@@ -3270,7 +3294,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func correctWord(before delimiter: String, key: Key, in host: KeyboardHost) -> Bool {
         if let match = shortcut(in: host) {
             // Return can submit the message immediately, leaving no chance to undo.
-            guard match.automatic, key == .space, revalidateTypingScope(in: host) else { return false }
+            guard match.automatic, key == .space else { return false }
             applyCorrection(original: match.original, replacement: match.replacement, delimiter: delimiter,
                             key: key, in: host, learn: false)
             return true

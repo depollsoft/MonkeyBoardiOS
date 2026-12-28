@@ -2806,7 +2806,7 @@ final class SuggestionBar: UIView {
     private var lastTapPoints: [CGPoint]?
     private var lastKeyMap: KeyboardKeyMap?
     private var lastDictionaryVersion = -1
-    private var showingSwipe = false
+    private var showingActions = false
     private var stackWasVisibleBeforeHint = false
     private var updateTask: Task<Void, Never>?
     private var hintTask: Task<Void, Never>?
@@ -2984,7 +2984,7 @@ final class SuggestionBar: UIView {
 
     func showReplacement(_ token: String, _ text: String, autoCorrect: Bool, choose: @escaping (Bool) -> Void) {
         cancelPendingUpdate()
-        showingSwipe = true
+        showingActions = true
         display([token, text], quoteFirst: true, autoCorrect: autoCorrect ? 1 : nil) { choose($0 == 1) }
     }
 
@@ -2994,7 +2994,7 @@ final class SuggestionBar: UIView {
         updateTask?.cancel()
         pendingDisplay = nil
         cancelActiveTracking()
-        showingSwipe = true
+        showingActions = true
         display(insertion.choices, selected: insertion.index, choose: choose)
     }
 
@@ -3008,7 +3008,7 @@ final class SuggestionBar: UIView {
         updateTask?.cancel()
         pendingDisplay = nil
         cancelActiveTracking()
-        showingSwipe = true
+        showingActions = true
         display(items.map(\.title), selected: selected, accessibilityLabels: items.map(\.accessibilityLabel), choose: choose)
     }
 
@@ -3022,7 +3022,7 @@ final class SuggestionBar: UIView {
         clearHint()
         updateTask?.cancel()
         pendingDisplay = nil
-        showingSwipe = true
+        showingActions = true
         let count = max(1, Int(bounds.width / (first.isDomain ? 88 : 150)))
         let shown = Array(items.prefix(min(3, count)))
         display(shown.map(\.title), accessibilityLabels: shown.map(\.accessibilityLabel)) { choose(shown[$0]) }
@@ -3055,14 +3055,20 @@ final class SuggestionBar: UIView {
                 tapPoints: [CGPoint]? = nil, keyMap: KeyboardKeyMap? = nil,
                 conversation offer: TypingConversation.Offer? = nil) {
         let dictVersion = completions.userDictionary.version
-        guard offer != conversation || activeHint != nil || showingSwipe || newContext != context
+        guard offer != conversation || activeHint != nil || showingActions || newContext != context
                 || autoCorrect != self.autoCorrect
                 || tapPoints != lastTapPoints || keyMap != lastKeyMap
                 || dictVersion != lastDictionaryVersion else { return }
         clearConversation()
         conversation = offer
         clearHint()
-        showingSwipe = false
+        // An old shortcut, address or calculation must disappear immediately
+        // while ordinary word suggestions are still waiting to refresh.
+        if showingActions && newContext != nil {
+            pendingDisplay = nil
+            clearChoices()
+        }
+        showingActions = false
         context = newContext
         self.autoCorrect = autoCorrect
         lastTapPoints = tapPoints
