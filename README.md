@@ -107,6 +107,8 @@ It also fixes words spelled the way they sound. “Seperately” becomes “sepa
 
 When typing quickly, two slips in the same word can still be recoverable. For example, a swap and a repeated key in “I made a misatkee” can give you “I made a mistake” on Space. The bold suggestion shows what Space will insert. The keyboard also looks at where your fingers landed, so several near misses in a word, or a tap on the edge of the wrong key that spells another word, can be fixed. If you hit U right beside I in “I know thus”, Space gives you “I know this”.
 
+While you type English, Auto-Correction can adjust to where you land on the left and right sides of the keyboard. It starts fresh in each field. After 16 usable taps, if the usual correction leaves a word alone, the keyboard can use that adjustment and the pace of your taps to check for a near miss. The keys stay in place. You can undo a correction with Delete, including its effect on the adjustment.
+
 ## Learn phrases
 
 **Learn phrases** is on by default. To change it, tap the gear on the keyboard and choose **Typing**. The practice keyboard and installed keyboard have separate switches and learn independently.
