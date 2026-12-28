@@ -4009,6 +4009,57 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testPendingSpaceWithDeleteSwipeAndConversationChange() {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        host.documentIdentifier = UUID()
+        host.thread = "first"
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let space = button(.space, in: keyboard)
+        let e = button(.text("e"), in: keyboard)
+        func center(_ key: KeyButton) -> CGPoint { CGPoint(x: key.frame.midX, y: key.frame.midY) }
+        func start(_ key: KeyButton, at time: TimeInterval, alongside others: Set<UITouch> = []) -> StubTouch {
+            let touch = StubTouch(view: keyboard, point: center(key), owner: key)
+            send(touch, .began, to: key, at: center(key), time: time, alongside: others)
+            return touch
+        }
+        func overlap(_ key: KeyButton, text: String) -> StubTouch {
+            host.beforeCursor = text
+            keyboard.startEditing()
+            keyboard.layoutIfNeeded()
+            let held = start(key, at: 1)
+            let second = start(space, at: 1.02, alongside: [held])
+            send(second, .ended, to: space, at: center(space), time: 1.05, alongside: [held])
+            XCTAssertEqual(host.beforeCursor, text)
+            return held
+        }
+
+        host.allowsCorrection = false
+        let first = overlap(e, text: "that w")
+        let delete = button(.backspace, in: keyboard)
+        let third = start(delete, at: 1.06, alongside: [first])
+        XCTAssertEqual(host.beforeCursor, "that w")
+        send(first, .ended, to: e, at: center(e), time: 1.07, alongside: [third])
+        send(third, .ended, to: delete, at: center(delete), time: 1.08)
+        XCTAssertEqual(host.beforeCursor, "that we")
+
+        host.allowsCorrection = true
+        let w = button(.text("w"), in: keyboard)
+        let swipe = overlap(w, text: "")
+        send(swipe, .moved, to: w, at: center(e), time: 1.06)
+        send(swipe, .ended, to: w, at: center(e), time: 1.07)
+        XCTAssertEqual(host.beforeCursor, "we ")
+
+        let old = overlap(e, text: "that w")
+        host.thread = "second"
+        let c = button(.text("c"), in: keyboard)
+        let fresh = start(c, at: 1.06, alongside: [old])
+        send(fresh, .ended, to: c, at: center(c), time: 1.07, alongside: [old])
+        e.touchesCancelled([old], with: nil)
+        XCTAssertEqual(host.beforeCursor, "that wc")
+    }
+
+    @MainActor
     func testOverlappingTapDoesNotWaitForALostLiftOrFollowTheCursor() async throws {
         let host = MockKeyboardHost()
         let keyboard = makeKeyboard(width: 390, height: 271, host: host)

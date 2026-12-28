@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 final class KeyButton: UIControl {
     let key: Key
     var onPress: ((Key, CGPoint?) -> Void)?
+    /// Delete fires on touchdown. Let a preceding pair of taps finish first.
+    var deferBackspace: ((UITouch) -> Bool)?
     var onContactTap: ((Key, CGPoint, TapContact) -> Void)?
     enum Stroke {
         case drawing([CGPoint], touch: UITouch? = nil)
@@ -1313,7 +1315,7 @@ final class KeyButton: UIControl {
             deferredSpaceDrag: false
         )
         onFeedback?()
-        if key == .backspace && !isRescue {
+        if key == .backspace && !isRescue && deferBackspace?(touch) != true {
             onPress?(.backspace, nil)
         }
     }
@@ -1483,7 +1485,7 @@ final class KeyButton: UIControl {
                     await self.repeatDelete()
                 }
             } else {
-                onPress?(key, nil)
+                if deferBackspace?(touch) != true { onPress?(key, nil) }
                 pending = Task { [weak self] in
                     try? await Task.sleep(for: Self.deleteRepeatDelay)
                     await self?.repeatDelete()
