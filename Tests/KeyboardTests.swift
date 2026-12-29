@@ -4324,6 +4324,29 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testNumberRowBoundaryIgnoresContextWithAutoCorrectionOff() {
+        let host = MockKeyboardHost()
+        var preferences = KeyboardPreferences()
+        preferences.autoCorrect = false
+        let saved = preferences
+        for width: CGFloat in [390, 801] {
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: width, height: 271),
+                                        userDictionary: .shared, loadPreferences: { saved })
+            keyboard.host = host
+            keyboard.layoutIfNeeded()
+            let eight = button(.text("8"), in: keyboard)
+            let letter = button(.text("i"), in: keyboard)
+            for before in ["th", "call 55"] {
+                host.beforeCursor = before
+                for (offset, key) in [(CGFloat(1), letter), (-4, eight)] {
+                    let point = CGPoint(x: letter.frame.midX, y: letter.frame.minY + offset)
+                    XCTAssertTrue(keyboard.hitTest(point, with: nil) === key, "\(offset) after '\(before)' on \(width)")
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testSpaceYieldsToLettersInsideAnUnfinishedWord() {
         _ = SwipeLexicon.shared
         _ = ContextLanguageModel.shared

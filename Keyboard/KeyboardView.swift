@@ -1448,7 +1448,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let isNumberSequence = prefix.last?.isNumber == true
         // "20" has no word context, but more digits are likely.
         let continuesNumber = context == nil && currentSwipe == nil && emojiSearch == nil
-            && gridState.layer == .letters && host?.allowsCorrection == true && host?.isSensitiveField == false
+            && gridState.layer == .letters && preferences.autoCorrect
+            && host?.allowsCorrection == true && host?.isSensitiveField == false
             && host?.beforeCursor?.last?.isNumber == true
         let letterMaxBonus = prefix.isEmpty ? 0.10 : 0.28
 
