@@ -1655,6 +1655,7 @@ struct SwipeDecoder: Sendable {
                 }
             }
         }
+        var rerankCache = RerankCache()
         func winners() -> [String] {
             // Apply the same cutoff to early entries as to later ones.
             if gesture != nil, best.count > 3 {
@@ -1662,7 +1663,8 @@ struct SwipeDecoder: Sendable {
                 best.removeAll { $0.score > cutoff }
             }
             return rerank(best, gesture: gesture, lexicon: lexicon, isSplit: isSplit,
-                          context: useContext ? context : nil, before: before, contextModel: contextModel)
+                          context: useContext ? context : nil, before: before,
+                          contextModel: contextModel, cache: &rerankCache)
         }
 
         // Protect close template matches and short or common winners before
@@ -1682,9 +1684,19 @@ struct SwipeDecoder: Sendable {
         return poolChanged ? winners() : primary
     }
 
+    private struct RerankCache {
+        struct AlignmentKey: Hashable {
+            let word: String
+            let lastKeyOverride: UInt8?
+        }
+
+        var alignmentCosts = [AlignmentKey: Double]()
+        var prediction: EnglishPredictor.Prediction?
+    }
+
     private func rerank(_ pool: [Candidate], gesture: SwipeModel.Prediction?, lexicon: SwipeLexicon,
                         isSplit: Bool, context: SurroundingContext?, before: String?,
-                        contextModel: ContextLanguageModel) -> [String] {
+                        contextModel: ContextLanguageModel, cache: inout RerankCache) -> [String] {
         guard pool.count > 1 else { return pool.map(\.word) }
         let isEnglish = lexicon.language == .english
         // A deliberate stroke through the key centers is stronger evidence
@@ -1703,6 +1715,7 @@ struct SwipeDecoder: Sendable {
         // on smooth strokes as well as rough ones, so both layouts use full weight.
         let isHebrew = lexicon.language == .hebrew
         let gestureWeight = isEnglish ? 0.18 : (isSplit && !isHebrew ? 0.28 : 0.36)
+        let keyBonus = isEnglish ? 2.25 : (isHebrew ? 1.5 : 0)
         var ranked = pool
         for i in ranked.indices {
             let item = pool[i]
@@ -1718,12 +1731,20 @@ struct SwipeDecoder: Sendable {
                         score -= 0.16 * weight * min(9, max(0, 12 + evidence.prior))
                     }
                 }
-                score += gestureWeight * weight * gesture.cost(
-                    for: item.word,
-                    alphabet: lexicon.alphabet,
-                    lastKeyOverride: item.lastKeyOverride,
-                    keyBonus: isEnglish ? 2.25 : (isHebrew ? 1.5 : 0)
-                )
+                let alignmentKey = RerankCache.AlignmentKey(word: item.word, lastKeyOverride: item.lastKeyOverride)
+                let alignmentCost: Double
+                if let cached = cache.alignmentCosts[alignmentKey] {
+                    alignmentCost = cached
+                } else {
+                    alignmentCost = gesture.cost(
+                        for: item.word,
+                        alphabet: lexicon.alphabet,
+                        lastKeyOverride: item.lastKeyOverride,
+                        keyBonus: keyBonus
+                    )
+                    cache.alignmentCosts[alignmentKey] = alignmentCost
+                }
+                score += gestureWeight * weight * alignmentCost
             }
             ranked[i].score = score
         }
@@ -1744,9 +1765,15 @@ struct SwipeDecoder: Sendable {
            let context, context.next1 == nil,
            englishBefore != nil || (!context.afterClauseBreak && (context.previous1 != nil || context.atSentenceStart)),
            let predictor = lexicon.predictor {
-            let history = englishBefore.map { EnglishPredictor.history(in: $0) }
-                ?? [context.previous2, context.previous1].compactMap { $0 }
-            let prediction = predictor.predict(history: history)
+            let prediction: EnglishPredictor.Prediction
+            if let cached = cache.prediction {
+                prediction = cached
+            } else {
+                let history = englishBefore.map { EnglishPredictor.history(in: $0) }
+                    ?? [context.previous2, context.previous1].compactMap { $0 }
+                prediction = predictor.predict(history: history)
+                cache.prediction = prediction
+            }
             for i in ranked.indices {
                 let word = lexicon.language.lowercased(ranked[i].word)
                 if let evidence = prediction.logProbabilities(for: word) {
