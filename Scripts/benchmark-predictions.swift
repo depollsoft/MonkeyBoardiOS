@@ -297,7 +297,7 @@ struct PredictionBenchmark {
         let flags = Set(CommandLine.arguments.dropFirst(2))
         let allowed: Set<String> = flags.contains("--recorded")
             ? ["--recorded", "--show-misses", "--no-timing"]
-            : ["--varied", "--taps", "--progressive", "--show-changes", "--show-misses", "--contacts", "--cold"]
+            : ["--varied", "--taps", "--progressive", "--show-changes", "--show-misses", "--contacts", "--cold", "--probes"]
         guard CommandLine.arguments.count >= 2, flags.isSubset(of: allowed) else {
             print("Pass a Topical-Chat JSON, text messages or a recorded replay. See Keyboard/Words.md for flags.")
             exit(2)
@@ -305,6 +305,7 @@ struct PredictionBenchmark {
         let varied = flags.contains("--varied")
         let progressive = flags.contains("--progressive")
         let verbose = flags.contains("--show-misses")
+        let probing = flags.contains("--probes")
         let taps = flags.contains("--taps") ? TouchSample() : nil
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
@@ -354,6 +355,11 @@ struct PredictionBenchmark {
         var fullNames = Hits(), partialNames = Hits(), slippedNames = Hits()
         var nameFixes = 0, nameRewrites = 0, collisions = 0, collisionChanges = 0
         var nameEdits = Edits(seed: 0x4e41_4d45)
+        // Slips that the main sample leaves out. Separate streams keep its edits unchanged.
+        var probes = [String: Recovery]()
+        var probeEdits = Edits(seed: 0x5052_4f42)
+        var rareEdits = Edits(seed: 0x5241_5245)
+        var contractions = [String: (total: Int, atSpace: Int, afterNext: Int)]()
         for message in messages {
             let source = message.replacingOccurrences(of: "’", with: "'")
             for match in source.matches(of: /[a-zA-Z]+(?:'[a-zA-Z]+)*/) {
@@ -362,6 +368,29 @@ struct PredictionBenchmark {
                 let leading = source[..<match.range.lowerBound].lowercased()
                 guard leading.last == " " || (varied && leading.isEmpty) else { continue }
                 position += 1
+                let ambiguous = ["i'd", "i'll", "we'd", "we're", "it's", "we'll"].contains(word)
+                    || ["id", "ill", "wed", "were", "its", "well"].contains(word)
+                if probing, ambiguous {
+                    // Type every use without its apostrophe. Literal uses count unwanted changes.
+                    let typed = word.filter { $0 != "'" }
+                    let snapshot = WordContext(before: leading + typed, after: "", selected: false, shift: .off)!
+                    let points = taps?.points(for: typed, sample: position)
+                    let fix = engine.correction(for: snapshot, tapPoints: points, keyMap: taps?.map)
+                    var row = contractions[word] ?? (0, 0, 0)
+                    row.total += 1
+                    if let fix, fix.contains("'") {
+                        row.atSpace += 1
+                        row.afterNext += 1
+                    } else if let next = source[match.range.upperBound...].lowercased().firstMatch(of: /^ ([a-z]+)/)?.output.1 {
+                        let before = leading + typed + " " + next
+                        if let current = WordContext(before: before, after: "", selected: false, shift: .off),
+                           engine.precedingFix(before: before, current: current, isFinal: true) != nil {
+                            row.afterNext += 1
+                        }
+                    }
+                    contractions[word] = row
+                    if verbose, (fix ?? typed).lowercased() != word { print("Contraction \(position) \(typed) → \(word) got \(fix ?? "-")") }
+                }
                 guard position.isMultiple(of: stride) else { continue }
                 let sample = position / stride
                 func context(_ typed: String) -> WordContext {
@@ -454,6 +483,32 @@ struct PredictionBenchmark {
                     if common { changed += 1 } else { uncommonChanged += 1 }
                     if flags.contains("--show-changes") { print("Changed sample \(sample) \(word) → \(fix)") }
                 }
+                if probing, word == bare {
+                    func probe(_ kind: String, _ typed: String) {
+                        let fix = correction(typed)
+                        probes[kind, default: Recovery()].record(word, in: suggestions(typed).dropFirst(), replacement: fix)
+                        if verbose && fix?.lowercased() != word { print("Probe \(sample) \(kind) \(typed) → \(word) got \(fix ?? "-")") }
+                    }
+                    if common, word.count == 3 {
+                        var letters = Array(word)
+                        letters.remove(at: probeEdits.index(3))
+                        probe("dropped from three", String(letters))
+                    }
+                    let isListed = SwipeLexicon.shared.containsSpelling
+                    if common && word.count >= 3 || word.count >= 5 && isListed(word) {
+                        // Look for a slip that spells another word, unless the target is the rare one.
+                        for _ in 0..<12 {
+                            var typo = Array(word)
+                            guard let edit = probeEdits.vary(&typo), String(typo) != word,
+                                  typo.count > 2, isListed(String(typo)) == common else { continue }
+                            probe(common ? "listed \(edit)" : "rare \(edit)", String(typo))
+                            break
+                        }
+                    }
+                    if !common, word.count >= 6, isListed(word), let typed = rareEdits.twoSlips(in: word) {
+                        probe("rare two slips", typed)
+                    }
+                }
                 guard common else { continue }
                 if varied, let taps, word.count == 2 {
                     let (typed, points) = taps.shortSlip(word, sample: position)
@@ -522,6 +577,10 @@ struct PredictionBenchmark {
         for kind in byEdit.keys.sorted() { print("  \(kind) \(byEdit[kind]!.summary)") }
         if varied && taps != nil { print("Two-letter boundary \(short.summary)") }
         if varied { print("Two slips \(doubles.summary)") }
+        for kind in probes.keys.sorted() { print("Probe: \(kind) \(probes[kind]!.summary)") }
+        for (word, row) in contractions.sorted(by: { $0.key < $1.key }) {
+            print("Typed without an apostrophe: \(word) \(row.total), changed at Space \(row.atSpace), after the next word \(row.afterNext)")
+        }
         print("Next word in top three \(nextHits)/\(words)")
         print("One letter \(one.summary)")
         if progressive {

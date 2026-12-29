@@ -229,7 +229,11 @@ struct SwipeLexicon: Sendable {
     let alphabet: KeyboardAlphabet
     var alphabetCount: Int { alphabet.count }
 
-    // Clean memory-mapped UTF-8 backing data plus flat index tables avoid ~46k
+    // The original English ranks are shared with the tap and language models.
+    // Later ranks have a second set of first/last buckets, only searched by swipes.
+    static let englishBaseCount = 46_280
+
+    // Memory-mapped UTF-8 backing data plus flat index tables avoid
     // per-word String and [UInt8] heap allocations in the keyboard extension.
     private let utf8Data: Data
     let entries: [CompactEntry]
@@ -249,7 +253,7 @@ struct SwipeLexicon: Sendable {
     var buckets: [[Entry]] {
         let totalBuckets = alphabetCount * alphabetCount
         var result = Array(repeating: [Entry](), count: totalBuckets)
-        for bucket in 0..<totalBuckets {
+        for bucket in 0..<(bucketOffsets.count - 1) {
             let start = bucketOffsets[bucket]
             let end = bucketOffsets[bucket + 1]
             guard start < end else { continue }
@@ -262,7 +266,7 @@ struct SwipeLexicon: Sendable {
                 list.append(Entry(word: word(atOffset: item.wordOffset, length: item.wordLength),
                                   keys: keys, prior: Double(item.prior)))
             }
-            result[bucket] = list
+            result[bucket % totalBuckets].append(contentsOf: list)
         }
         return result
     }
@@ -280,6 +284,8 @@ struct SwipeLexicon: Sendable {
     // can release them without dropping the essential word indexes.
     private(set) var predictor: EnglishPredictor?
     private(set) var swipeModel: SwipeModel?
+    // The vocabulary is in frequency order. Words in `commonWords` start before this byte.
+    private let rareOffset: UInt32
     private let completionEntries: [CompletionEntry]
     private let completionOffsets: [Int]
     // Only ranks below UInt16.max are eligible for the typo index.
@@ -304,15 +310,20 @@ struct SwipeLexicon: Sendable {
         self.swipeModel = swipeModel
         self.predictor = predictor
         let isEnglish = language == .english
+        let baseCount = isEnglish ? Self.englishBaseCount : Int.max
 
         // Both passes must agree on eligibility. Extend only the completion
         // index for rarer words in the model, leaving swipe priors unchanged.
         func includeCompletion(_ lower: String, rank: Int) -> Bool {
-            (rank < 15_000 || (rank < Int(UInt16.max) && predictor?.recognizes(lower) == true))
+            rank < baseCount && (rank < 15_000 || (rank < Int(UInt16.max) && predictor?.recognizes(lower) == true))
                 && (!isEnglish || !Self.excludedCompletions.contains(lower))
         }
         let bucketCount = alphaCount * alphaCount
-        var bucketCounts = Array(repeating: 0, count: bucketCount)
+        func bucketIndex(_ start: UInt8, _ end: UInt8, rank: Int) -> Int {
+            let bucket = Int(start) * alphaCount + Int(end)
+            return rank < baseCount ? bucket : bucket + bucketCount
+        }
+        var bucketCounts = Array(repeating: 0, count: isEnglish ? 2 * bucketCount : bucketCount)
         var completionCounts = Array(repeating: 0, count: alphaCount)
         var typoOffsets = [UInt32](repeating: 0, count: alphaCount * alphaCount * alphaCount + 1)
         var totalEntries = 0
@@ -372,15 +383,15 @@ struct SwipeLexicon: Sendable {
                 }
                 guard dedupKeys.count >= 2, dedupKeys.count <= Int(UInt8.max),
                       let start = dedupKeys.first, let end = dedupKeys.last else { return }
-                bucketCounts[Int(start) * alphaCount + Int(end)] += 1
+                bucketCounts[bucketIndex(start, end, rank: rank)] += 1
                 totalEntries += 1
                 totalKeyBytes += dedupKeys.count
                 if !isEnglish && keys.count != dedupKeys.count { totalKeyBytes += keys.count }
             }
         }
 
-        var bucketOffsets = Array(repeating: 0, count: bucketCount + 1)
-        for i in 0..<bucketCount { bucketOffsets[i + 1] = bucketOffsets[i] + bucketCounts[i] }
+        var bucketOffsets = Array(repeating: 0, count: bucketCounts.count + 1)
+        for i in bucketCounts.indices { bucketOffsets[i + 1] = bucketOffsets[i] + bucketCounts[i] }
         var bucketWriteCursor = bucketOffsets
 
         var completionOffsets = Array(repeating: 0, count: alphaCount + 1)
@@ -395,6 +406,7 @@ struct SwipeLexicon: Sendable {
         var completionEntries = Array(repeating: CompletionEntry(wordOffset: 0, wordLength: 0, rank: 0, letters: 0),
                                       count: completionOffsets[alphaCount])
         var commonWords = [String: Int](minimumCapacity: commonCount)
+        var rareOffset: UInt32 = 0
         var canonicalForms = [String: String]()
         var foldedSpellings = [String: [String]]()
         var apostropheSpellings = [String: [String]]()
@@ -420,7 +432,10 @@ struct SwipeLexicon: Sendable {
                 let rawWord = String(decoding: slice, as: UTF8.self)
                 let lowerWord = language.lowercased(rawWord)
                 if isEnglish && Self.excludedTokens.contains(lowerWord) { return }
-                if rank < 12_000 { commonWords[lowerWord] = rank }
+                if rank < 12_000 {
+                    commonWords[lowerWord] = rank
+                    rareOffset = UInt32(lineStart + slice.count)
+                }
                 if !isEnglish {
                     if rawWord != lowerWord {
                         canonicalForms[lowerWord] = rawWord
@@ -486,6 +501,8 @@ struct SwipeLexicon: Sendable {
                         let tail = log(Double(rank) / Double(tailStart))
                         prior += (dedupKeys.count <= 3 ? 0.42 : 0.18) * tail
                     }
+                    // Require a clearer gesture for an uncommon supplemental spelling.
+                    if rank >= baseCount { prior += 0.40 }
                 } else {
                     // Non-English vocabularies include many rare inflected forms; a steeper
                     // frequency prior and earlier tail ramp keep common words ahead of obscure
@@ -505,7 +522,7 @@ struct SwipeLexicon: Sendable {
                 if !isEnglish && keys.count != dedupKeys.count {
                     keyBytes.append(contentsOf: keys)
                 }
-                let bucket = Int(start) * alphaCount + Int(end)
+                let bucket = bucketIndex(start, end, rank: rank)
                 let dst = bucketWriteCursor[bucket]
                 entries[dst] = CompactEntry(wordOffset: UInt32(lineStart),
                                             wordLength: UInt8(slice.count),
@@ -541,6 +558,7 @@ struct SwipeLexicon: Sendable {
         self.bucketOffsets = bucketOffsets
         self.keyBytes = keyBytes
         self.commonWords = commonWords
+        self.rareOffset = rareOffset
         self.canonicalForms = canonicalForms
         self.foldedSpellings = foldedSpellings
         self.apostropheSpellings = apostropheSpellings
@@ -852,6 +870,71 @@ struct SwipeLexicon: Sendable {
                       (mask & ~entry.letters).nonzeroBitCount <= min(2, 2 + n - length) else { continue }
                 visit(decoded)
             }
+        }
+    }
+
+    /// English words outside `commonWords` that keep the first or last letter of `typed`, as
+    /// nearly every misspelling does. `completionEntries` leaves out rare words that the
+    /// predictor doesn't know, so this reads the swipe index, which has the whole vocabulary.
+    @inline(__always)
+    private func forEachRareEntry(near typed: [UInt8], lengthDifference: Int,
+                                  visit: (UnsafeBufferPointer<UInt8>) -> Void) {
+        guard language == .english, let first = typed.first, let last = typed.last,
+              typed.allSatisfy({ (97...122).contains($0) }) else { return }
+        let alphaCount = alphabetCount, start = Int(first) - 97, end = Int(last) - 97
+        utf8Data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            func scan(_ bucket: Int) {
+                for index in bucketOffsets[bucket]..<bucketOffsets[bucket + 1] {
+                    let entry = entries[index]
+                    guard entry.wordOffset >= rareOffset,
+                          abs(Int(entry.wordLength) - typed.count) <= lengthDifference else { continue }
+                    let offset = Int(entry.wordOffset)
+                    visit(UnsafeBufferPointer(rebasing: bytes[offset..<(offset + Int(entry.wordLength))]))
+                }
+            }
+            for letter in 0..<alphaCount {
+                scan(start * alphaCount + letter)
+                if letter != start { scan(letter * alphaCount + end) }
+            }
+        }
+    }
+
+    // Skips words with an apostrophe and ones that are common in another letter case.
+    private func rareWord(_ letters: UnsafeBufferPointer<UInt8>) -> String? {
+        guard letters.allSatisfy({ (97...122).contains($0 | 32) }) else { return nil }
+        let word = String(decoding: letters.map { $0 | 32 }, as: UTF8.self)
+        return commonWords[word] == nil ? word : nil
+    }
+
+    /// Rare English words that share enough letters to be two edits away.
+    func forEachRareSpelling(similarTo typed: String, visit: (String) -> Void) {
+        let mask = UInt32(truncatingIfNeeded: Self.asciiLetterMask(typed))
+        let typed = Array(typed.utf8)
+        forEachRareEntry(near: typed, lengthDifference: 2) { letters in
+            let longer = letters.count - typed.count
+            var seen: UInt32 = 0
+            for letter in letters { seen |= 1 << UInt32((letter | 32) &- 97) }
+            guard (seen & ~mask).nonzeroBitCount <= min(2, 2 + longer),
+                  (mask & ~seen).nonzeroBitCount <= min(2, 2 - longer), let word = rareWord(letters) else { return }
+            visit(word)
+        }
+    }
+
+    /// Rare English words that are one substitution, swap, missing letter or extra letter away.
+    func forEachRareSpelling(oneEditFrom typed: String, visit: (String) -> Void) {
+        let typed = Array(typed.utf8)
+        forEachRareEntry(near: typed, lengthDifference: 1) { letters in
+            let shorter = min(typed.count, letters.count)
+            var same = 0
+            while same < shorter, letters[same] | 32 == typed[same] { same += 1 }
+            var tail = 0
+            while tail < shorter - same, letters[letters.count - 1 - tail] | 32 == typed[typed.count - 1 - tail] { tail += 1 }
+            let typedLeft = typed.count - same - tail, left = letters.count - same - tail
+            let swapped = typedLeft == 2 && left == 2 && letters[same] | 32 == typed[same + 1]
+                && letters[same + 1] | 32 == typed[same]
+            guard max(typedLeft, left) == 1 || swapped, let word = rareWord(letters) else { return }
+            visit(word)
         }
     }
 
@@ -1187,6 +1270,7 @@ struct SwipeDecoder: Sendable {
     }
 
     private static let intervals = 24
+    private static let closeFit = 0.10
 
     // Uniform arc-length samples make recognition independent of finger speed.
     private static func sample(_ path: [Point], length: Double, into result: inout [Point]) {
@@ -1306,6 +1390,7 @@ struct SwipeDecoder: Sendable {
     func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared,
                     extraBuckets: [Int: [SwipeLexicon.Entry]] = [:],
                     context: SurroundingContext? = nil,
+                    before: String? = nil,
                     contextModel: ContextLanguageModel = .shared) -> [String] {
         guard let first = input.first, let last = input.last else { return [] }
         let alphaCount = lexicon.alphabetCount
@@ -1331,8 +1416,17 @@ struct SwipeDecoder: Sendable {
         if sameKey && maxDisplacementSq < (isEnglish ? 0.52 : 0.42) { return [] }
         if !sameKey && maxDisplacementSq < 0.11 { return [] }
 
-        let starts = nearby(origin)
-        var ends = nearby(end)
+        let gesture: SwipeModel.Prediction?
+        if let model = lexicon.swipeModel, model.keyCount == alphaCount {
+            gesture = model.predict(input.map(modelPoint), split: isSplit)
+        } else {
+            gesture = nil
+        }
+        // The English gesture model can recover a missed initial key or a
+        // lift-off flick. Keep the narrower geometry-only search without it.
+        let modeledEnglish = isEnglish && gesture != nil
+        let starts = modeledEnglish ? nearby(origin, radiusSq: 3.5, limit: 8) : nearby(origin)
+        var ends = modeledEnglish ? nearby(end, radiusSq: 4.8, limit: 10) : nearby(end)
         let hook = Self.trimmedForHook(trace, totalLength: length)
         if let hookEnd = hook?.trace.last {
             for index in nearby(hookEnd, radiusSq: 1.4, limit: 2) where !ends.contains(index) {
@@ -1371,12 +1465,6 @@ struct SwipeDecoder: Sendable {
         var dtwCurr = Array(repeating: Double.infinity, count: sampleCount)
 
         let useContext = context != nil && contextModel.isLoaded
-        let gesture: SwipeModel.Prediction?
-        if let model = lexicon.swipeModel, model.keyCount == alphaCount {
-            gesture = model.predict(input.map(modelPoint), split: gapEnd > gapStart)
-        } else {
-            gesture = nil
-        }
         // A longer lift-off flick can put the last key beyond both
         // endpoint searches. Admit at most one more bucket per start.
         if let likely = gesture?.likelyEnd, likely < alphaCount, !ends.contains(likely) { ends.append(likely) }
@@ -1390,7 +1478,7 @@ struct SwipeDecoder: Sendable {
         } else {
             margin = 0
         }
-        let roughScale = isEnglish ? 0.14 : (isSplit ? 0.22 : 0.28)
+        let roughScale = isEnglish ? 0.25 : (isSplit ? 0.22 : 0.28)
         var best = [Candidate]()
         best.reserveCapacity(poolLimit + 1)
         var ideal = [Point]()
@@ -1402,11 +1490,16 @@ struct SwipeDecoder: Sendable {
 
         let lexiconEntries = lexicon.entries
         let lexiconKeyBytes = lexicon.keyBytes
+        var poolChanged = false
+
+        func endpointCost(_ start: Double, _ finish: Double) -> Double {
+            modeledEnglish ? 0.55 * start + 0.30 * finish : 0.55 * (start + finish)
+        }
 
         func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String,
                             endOverrideCode: Int? = nil) {
             let rough = roughScale * (gesture?.roughCost(count: keyCount, keyAt: keyAt) ?? 0)
-            var bestScore = isEnglish ? 3.05 : 3.45
+            var bestScore = modeledEnglish ? 5.0 : (isEnglish ? 3.05 : 3.45)
             if best.count == poolLimit { bestScore = min(bestScore, best[poolLimit - 1].score - rough) }
             if best.count >= 3 {
                 bestScore = min(bestScore, best[2].score + margin - rough)
@@ -1443,11 +1536,11 @@ struct SwipeDecoder: Sendable {
                 let startError = Self.softSquared(origin.squaredDistance(ideal[0]), deadZone: 0.08, cap: 3.5)
                 let endError = Self.softSquared(end.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
                 let interiorCount = max(1, keyCount - 2)
-                let missTerm = keyCount > 2 ? 1.10 * miss / Double(interiorCount) : 0.0
+                let missTerm = keyCount > 2 ? (modeledEnglish ? 0.55 : 1.10) * miss / Double(interiorCount) : 0.0
 
                 let mismatch = abs(distance - length) / max(distance, length)
                 let excessLength = max(0.0, length - distance - 0.6) / max(distance, length)
-                let baseFull = prior + missTerm + 0.55 * (startError + endError)
+                let baseFull = prior + missTerm + endpointCost(startError, endError)
                     + 0.65 * mismatch * mismatch + 1.15 * excessLength
 
                 var baseHook = Double.infinity
@@ -1456,7 +1549,7 @@ struct SwipeDecoder: Sendable {
                     if hookEndErr + 0.08 < endError {
                         let hookMismatch = abs(distance - hook.length) / max(distance, hook.length)
                         let hookExcess = max(0.0, hook.length - distance - 0.6) / max(distance, hook.length)
-                        baseHook = prior + missTerm + 0.55 * (startError + hookEndErr)
+                        baseHook = prior + missTerm + endpointCost(startError, hookEndErr)
                             + 0.65 * hookMismatch * hookMismatch + 1.15 * hookExcess + 0.10
                     }
                 }
@@ -1487,6 +1580,7 @@ struct SwipeDecoder: Sendable {
                 }
             } while variant < variants
             if matches {
+                poolChanged = true
                 let candidateWord = word()
                 let candidate = Candidate(word: candidateWord, score: bestScore + rough,
                                           geometry: bestScore, error: bestScore - prior,
@@ -1504,20 +1598,22 @@ struct SwipeDecoder: Sendable {
             }
         }
 
+        func scoreBucket(_ bucket: Int) {
+            for idx in lexicon.bucketOffsets[bucket]..<lexicon.bucketOffsets[bucket + 1] {
+                let entry = lexiconEntries[idx]
+                let keyStart = Int(entry.keyOffset)
+                scoreCandidate(prior: Double(entry.prior), keyCount: Int(entry.keyCount), keyAt: { offset in
+                    lexiconKeyBytes[keyStart + offset]
+                }, word: {
+                    lexicon.word(atOffset: entry.wordOffset, length: entry.wordLength)
+                })
+            }
+        }
+
         for start in starts where start < alphaCount {
             for finish in ends where finish < alphaCount {
                 let bucketIndex = start * alphaCount + finish
-                let baseStart = lexicon.bucketOffsets[bucketIndex]
-                let baseEnd = lexicon.bucketOffsets[bucketIndex + 1]
-                for idx in baseStart..<baseEnd {
-                    let entry = lexiconEntries[idx]
-                    let keyStart = Int(entry.keyOffset)
-                    scoreCandidate(prior: Double(entry.prior), keyCount: Int(entry.keyCount), keyAt: { offset in
-                        lexiconKeyBytes[keyStart + offset]
-                    }, word: {
-                        lexicon.word(atOffset: entry.wordOffset, length: entry.wordLength)
-                    })
-                }
+                scoreBucket(bucketIndex)
                 if let extraEntries = extraBuckets[bucketIndex] {
                     for entry in extraEntries {
                         scoreCandidate(prior: entry.prior, keyCount: entry.keys.count, keyAt: { offset in
@@ -1559,43 +1655,96 @@ struct SwipeDecoder: Sendable {
                 }
             }
         }
-        // Apply the same cutoff to early entries as to later ones.
-        if gesture != nil, best.count > 3 {
-            let cutoff = best[2].score + margin
-            best.removeAll { $0.score > cutoff }
+        var rerankCache = RerankCache()
+        func winners() -> [String] {
+            // Apply the same cutoff to early entries as to later ones.
+            if gesture != nil, best.count > 3 {
+                let cutoff = best[2].score + margin
+                best.removeAll { $0.score > cutoff }
+            }
+            return rerank(best, gesture: gesture, lexicon: lexicon, isSplit: isSplit,
+                          context: useContext ? context : nil, before: before,
+                          contextModel: contextModel, cache: &rerankCache)
         }
-        return rerank(best, gesture: gesture, lexicon: lexicon, isSplit: isSplit,
-                      context: useContext ? context : nil, contextModel: contextModel)
+
+        // Protect close template matches and short or common winners before
+        // a rare neighbor can crowd them out of the shortlist.
+        let primary = winners()
+        let supplement = alphaCount * alphaCount
+        guard modeledEnglish, lexicon.bucketOffsets[supplement] < lexiconEntries.count,
+              !best.contains(where: { $0.error < Self.closeFit }) else { return primary }
+        if let word = primary.first,
+           word.count <= 3 || (lexicon.commonWords[word.lowercased()] ?? .max) < 2_000 { return primary }
+        poolChanged = false
+        for start in starts where start < alphaCount {
+            for finish in ends where finish < alphaCount {
+                scoreBucket(supplement + start * alphaCount + finish)
+            }
+        }
+        return poolChanged ? winners() : primary
+    }
+
+    private struct RerankCache {
+        struct AlignmentKey: Hashable {
+            let word: String
+            let lastKeyOverride: UInt8?
+        }
+
+        var alignmentCosts = [AlignmentKey: Double]()
+        var prediction: EnglishPredictor.Prediction?
     }
 
     private func rerank(_ pool: [Candidate], gesture: SwipeModel.Prediction?, lexicon: SwipeLexicon,
-                        isSplit: Bool, context: SurroundingContext?, contextModel: ContextLanguageModel) -> [String] {
+                        isSplit: Bool, context: SurroundingContext?, before: String?,
+                        contextModel: ContextLanguageModel, cache: inout RerankCache) -> [String] {
         guard pool.count > 1 else { return pool.map(\.word) }
         let isEnglish = lexicon.language == .english
         // A deliberate stroke through the key centers is stronger evidence
         // than inferred turns. Fade in the learned scores as the best fit
         // gets worse. Exclude word frequency when measuring that fit.
-        let close = 0.10
-        let weight = gesture == nil ? 0 : min(1, pool.reduce(close) { min($0, $1.error) } / close)
+        let minError = pool.reduce(Double.infinity) { min($0, $1.error) }
+        let weight = gesture == nil ? 0 : min(1, minError / Self.closeFit)
+        // When even the best template is a poor match, trust the learned
+        // alignment more. Discount geometric error only, never the word prior.
+        let discount = isEnglish ? 0.65 * min(1, 2.5 * max(0, minError - Self.closeFit)) : 0
         let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 1.5 : 2.4)
-        // The Hebrew model trains on smooth strokes as well as rough ones.
-        // Use its full weight on both layouts and offset CTC's preference for
-        // shorter paths. The same fit factor still protects centered strokes.
+        // Without surrounding text, use the predictor's stored frequencies.
+        // This needs neither host text nor a forward pass.
+        let frequencies = isEnglish && context == nil ? lexicon.predictor?.unconditioned : nil
+        // Offset CTC's preference for shorter paths. The Hebrew model trains
+        // on smooth strokes as well as rough ones, so both layouts use full weight.
         let isHebrew = lexicon.language == .hebrew
-        let gestureWeight = isEnglish ? 0.14 : (isSplit && !isHebrew ? 0.28 : 0.36)
+        let gestureWeight = isEnglish ? 0.18 : (isSplit && !isHebrew ? 0.28 : 0.36)
+        let keyBonus = isEnglish ? 2.25 : (isHebrew ? 1.5 : 0)
         var ranked = pool
         for i in ranked.indices {
             let item = pool[i]
             let contextCost = context.map { contextModel.swipeCostAdjustment(for: item.word, in: $0) } ?? 0
             var score = item.geometry + contextWeight * contextCost
             if let gesture {
-                score -= 0.5 * max(0, 1 - item.error / close)
-                score += gestureWeight * weight * gesture.cost(
-                    for: item.word,
-                    alphabet: lexicon.alphabet,
-                    lastKeyOverride: item.lastKeyOverride,
-                    keyBonus: isHebrew ? 1.5 : 0
-                )
+                score -= discount * item.error
+                score -= 0.5 * max(0, 1 - item.error / Self.closeFit)
+                if isEnglish {
+                    // Preserve deliberate center-to-center strokes through rare words.
+                    score -= max(0, 1 - item.error / 0.001)
+                    if let evidence = frequencies?.logProbabilities(for: item.word.lowercased()) {
+                        score -= 0.16 * weight * min(9, max(0, 12 + evidence.prior))
+                    }
+                }
+                let alignmentKey = RerankCache.AlignmentKey(word: item.word, lastKeyOverride: item.lastKeyOverride)
+                let alignmentCost: Double
+                if let cached = cache.alignmentCosts[alignmentKey] {
+                    alignmentCost = cached
+                } else {
+                    alignmentCost = gesture.cost(
+                        for: item.word,
+                        alphabet: lexicon.alphabet,
+                        lastKeyOverride: item.lastKeyOverride,
+                        keyBonus: keyBonus
+                    )
+                    cache.alignmentCosts[alignmentKey] = alignmentCost
+                }
+                score += gestureWeight * weight * alignmentCost
             }
             ranked[i].score = score
         }
@@ -1611,11 +1760,20 @@ struct SwipeDecoder: Sendable {
         // get contextual disambiguation.
         let predictorWeight = isHebrew ? 0.30 : 0.20
         let scale = isEnglish ? (0.08 * weight) : max(0.16, predictorWeight * weight)
+        let englishBefore = isEnglish ? before : nil
         if ranked[1].score - ranked[0].score < 9 * scale,
-           let context, !context.afterClauseBreak, context.next1 == nil,
-           context.previous1 != nil || context.atSentenceStart, let predictor = lexicon.predictor {
-            let history = [context.previous2, context.previous1].compactMap { $0 }
-            let prediction = predictor.predict(history: history)
+           let context, context.next1 == nil,
+           englishBefore != nil || (!context.afterClauseBreak && (context.previous1 != nil || context.atSentenceStart)),
+           let predictor = lexicon.predictor {
+            let prediction: EnglishPredictor.Prediction
+            if let cached = cache.prediction {
+                prediction = cached
+            } else {
+                let history = englishBefore.map { EnglishPredictor.history(in: $0) }
+                    ?? [context.previous2, context.previous1].compactMap { $0 }
+                prediction = predictor.predict(history: history)
+                cache.prediction = prediction
+            }
             for i in ranked.indices {
                 let word = lexicon.language.lowercased(ranked[i].word)
                 if let evidence = prediction.logProbabilities(for: word) {

@@ -2462,6 +2462,55 @@ final class SwipeTests: XCTestCase {
         }
     }
 
+    func testEnglishSwipeSupplementStaysOutOfTapLookups() throws {
+        let lexicon = SwipeLexicon.shared(for: .english)
+        XCTAssertTrue(lexicon.containsSpelling("pho")) // Last original rank.
+        XCTAssertEqual(lexicon.commonWords["serious"], 608)
+        XCTAssertEqual(lexicon.commonWords["opening"], 1_685)
+        let keys = letterGeometry(390)
+        let decoder = SwipeDecoder(keys: keys)
+        for word in ["disclaimer", "electrostatic"] {
+            XCTAssertEqual(decoder.candidates(for: gesture(word, keys: keys), lexicon: lexicon).first, word)
+            XCTAssertNil(lexicon.commonWords[word])
+            XCTAssertFalse(lexicon.containsSpelling(word))
+            XCTAssertFalse(lexicon.longerSpellings(for: String(word.dropLast())).contains(word))
+            var costs = [Float](repeating: 1, count: word.utf8.count * 26)
+            for (i, byte) in word.utf8.enumerated() { costs[i * 26 + Int(byte) - 97] = 0 }
+            lexicon.forEachSpelling(nearTaps: costs, limit: 0) { match, _, _ in
+                XCTFail("Swipe-only spelling matched taps: \(match)")
+            }
+        }
+
+        // Even a word recognized by the predictor cannot enter the completion
+        // or typo index from the supplement. Excluded rows still occupy ranks.
+        let predictor = try XCTUnwrap(lexicon.predictor)
+        XCTAssertTrue(predictor.recognizes("hello"))
+        let padded = String(repeating: "ofthe\n", count: SwipeLexicon.englishBaseCount) + "hello\n"
+        let isolated = SwipeLexicon(utf8Data: Data(padded.utf8), predictor: predictor)
+        XCTAssertEqual(isolated.entries.count, 1)
+        XCTAssertTrue(isolated.completions(forPrefix: "hell").isEmpty)
+        XCTAssertTrue(isolated.typoCompletions(for: "hello", limit: 5) { _ in 0 }.isEmpty)
+    }
+
+    func testEnglishSupplementPreservesCommonAndShortSwipeWinners() throws {
+        let bundled = SwipeLexicon.shared(for: .english)
+        let url = try XCTUnwrap(Bundle(for: SwipeTests.self).url(forResource: "English", withExtension: "txt"))
+        let words = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        let original = words.prefix(SwipeLexicon.englishBaseCount).joined(separator: "\n")
+        let base = SwipeLexicon(utf8Data: Data(original.utf8), predictor: bundled.predictor,
+                                swipeModel: bundled.swipeModel)
+        for width in [390.0, 951.0] {
+            let keys = letterGeometry(width)
+            let decoder = SwipeDecoder(keys: keys)
+            for word in ["serious", "opening", "the", "we"] {
+                let path = gesture(word, keys: keys)
+                let expected = decoder.candidates(for: path, lexicon: base)
+                XCTAssertEqual(expected.first, word)
+                XCTAssertEqual(decoder.candidates(for: path, lexicon: bundled), expected)
+            }
+        }
+    }
+
     func testSwipeModelCanBeShedWithoutLosingGeometryOrReloadingOnTouch() {
         let keys = letterGeometry(390)
         let decoder = SwipeDecoder(keys: keys)
@@ -10513,6 +10562,95 @@ final class ContextualPredictionTests: XCTestCase {
         // The first word has no earlier edit search to reuse. "Wild" stays in play.
         let opening = try XCTUnwrap(WordContext(before: "ild", after: "", selected: false, shift: .off))
         XCTAssertNotEqual(engine.correction(for: opening, tapPoints: try taps("ild", toward: "old", on: map), keyMap: map), "old")
+    }
+
+    /// The correction for the last word of `before`, with each tap centered on its key
+    /// or 45% of the way toward the matching letter of `target`.
+    @MainActor
+    private func spaceFix(_ before: String, toward target: String? = nil, engine: Completions = Completions()) throws -> String? {
+        let map = tapMap()
+        let context = try XCTUnwrap(WordContext(before: before, after: "", selected: false, shift: .off))
+        let points = try taps(context.prefix.lowercased(), toward: target ?? context.prefix.lowercased(), on: map)
+        return engine.correction(for: context, tapPoints: points, keyMap: map)
+    }
+
+    @MainActor
+    func testBorderTapsReplaceAnUnlikelyValidWord() throws {
+        for (before, target) in [("we walked along the besch", "beach"),
+                                 ("he parked the csr", "car"), ("turn off the lighr", "light"),
+                                 ("he read the whole bool", "book"), ("I will see you agaim", "again")] {
+            XCTAssertEqual(try spaceFix(before, toward: target), target, before)
+        }
+        // Centered taps on a real word stay literal.
+        for before in ["she poured a glass of wins", "he read the whole bool", "he sat on the porch", "a cup of tea"] {
+            XCTAssertNil(try spaceFix(before), before)
+        }
+    }
+
+    @MainActor
+    func testMissedOrExtraKeysThatSpellAnotherWord() throws {
+        for (before, target) in [("I am looking froward", "forward"),
+                                 ("we are gong", "going"),
+                                 ("on thee", "the"),
+                                 ("thank you fro", "for")] {
+            XCTAssertEqual(try spaceFix(before), target, before)
+        }
+        for literal in ["a brass gong", "to and fro", "he sat on the porch"] {
+            XCTAssertNil(try spaceFix(literal), literal)
+        }
+    }
+
+    @MainActor
+    func testContractionsCompeteWithNeighboringKeys() throws {
+        // Neural context resolves ambiguous pronoun contractions, including after a comma.
+        for (before, expected) in [
+            ("I think ill", "I'll"), ("maybe ill", "I'll"), ("in time, ill", "I'll"),
+            ("I wish id", "I'd"), ("I think id", "I'd"), ("Not sure id", "I'd"),
+            ("I hope were", "we're")
+        ] {
+            XCTAssertEqual(try spaceFix(before), expected, before)
+        }
+        // Literal uses stay untouched.
+        for literal in ["she was very ill", "he felt ill", "show me your id", "photo id", "they said we were"] {
+            XCTAssertNil(try spaceFix(literal), literal)
+        }
+        // A border tap toward F beats both "id" and "I'd".
+        XCTAssertEqual(try spaceFix("let me know id", toward: "if"), "if")
+        XCTAssertEqual(try spaceFix("I wonder id", toward: "if"), "if")
+        // Supported contractions outside the top-12k word ranks still recover from a swap at sentence start.
+        XCTAssertEqual(try spaceFix("shoudlve"), "should've")
+        XCTAssertEqual(try spaceFix("woudlve"), "would've")
+    }
+
+    @MainActor
+    func testRareWordsRecoverFromOneOrTwoSlips() throws {
+        for (before, target) in [
+            ("he planted a sycamroe", "sycamore"),
+            ("we visited the obsrvatory", "observatory"),
+            ("the orchestraa", "orchestra"),
+            ("a bowl of raspberies", "raspberries"),
+            ("we saw a hummingbrid", "hummingbird"),
+            ("he plays the harmonca", "harmonica"),
+            ("a jar of marmalde", "marmalade"),
+            ("the trampolne", "trampoline"),
+            ("we visited the obsevratry", "observatory"),
+            ("a jar of mramalde", "marmalade"),
+            ("the trmapolne", "trampoline"),
+            ("we met at the brewrey", "brewery")
+        ] {
+            XCTAssertEqual(try spaceFix(before), target, before)
+        }
+        // Names, British spellings, and compound terms without a near-Space tap stay literal.
+        for literal in ["my friend Zorbley", "ask Kowalzyk", "the metre", "the programme", "a new webhook", "we use a webhook"] {
+            XCTAssertNil(try spaceFix(literal), literal)
+        }
+    }
+
+    @MainActor
+    func testABouncedKeyDiffersFromANearMiss() throws {
+        // Centered bounce on a doubled final key collapses to the base word.
+        XCTAssertEqual(try spaceFix("I bought a bookk", toward: "bookk"), "book")
+        XCTAssertEqual(try spaceFix("walk the dogg", toward: "dogg"), "dog")
     }
 
     func testTapLookupPreservesRepeatsWhileSwipesCollapseThem() {
