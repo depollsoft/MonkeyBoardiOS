@@ -386,6 +386,9 @@ final class KeyboardTests: XCTestCase {
                      installed: CGRect, panelHeight: CGFloat, innerBottom: CGFloat)] = [
             (CGSize(width: 951, height: 669), false, true, 34, CGRect(x: 75, y: 398, width: 801, height: 255), 278, 18),
             (CGSize(width: 466, height: 678), false, true, 34, CGRect(x: 7, y: 391, width: 452, height: 255), 292, 2),
+            // Folded: landscape-left, then landscape-right with its oversized safe area.
+            (CGSize(width: 678, height: 466), true, true, 34, CGRect(x: 75, y: 242, width: 528, height: 208), 229, 18),
+            (CGSize(width: 678, height: 466), true, true, 82, CGRect(x: 75, y: 242, width: 528, height: 208), 229, 18),
             (CGSize(width: 669, height: 951), false, true, 34, CGRect(x: 7, y: 626, width: 655, height: 255), 330, 0),
             (CGSize(width: 402, height: 874), false, false, 34, CGRect(x: 0, y: 544, width: 402, height: 255), 347, 0),
             (CGSize(width: 874, height: 402), true, false, 20, CGRect(x: 75, y: 174, width: 724, height: 208), 228, 0)
@@ -399,9 +402,40 @@ final class KeyboardTests: XCTestCase {
             let panel = CGRect(x: 0, y: sample.display.height - height, width: sample.display.width, height: height)
             XCTAssertEqual(panel.height, sample.panelHeight)
             XCTAssertEqual(panel.inset(by: insets), sample.installed)
-            XCTAssertEqual(max(0, safe.bottom - insets.bottom), sample.innerBottom)
+            XCTAssertEqual(KeyboardLayout.bottomPadding(safeAreaBottom: max(0, safe.bottom - insets.bottom)),
+                           sample.innerBottom)
         }
     }
+
+    #if !targetEnvironment(macCatalyst)
+    // Folded in landscape-right, the Duo reports a 66-point bottom inset (iOS 27.1)
+    // but places the keyboard exactly where it does in landscape-left, with 18.
+    @MainActor
+    func testOversizedSystemBottomInsetDoesNotSquashKeys() throws {
+        func keyFrames(bottomInset: CGFloat) throws -> [CGRect] {
+            let size = CGSize(width: 528, height: KeyboardLayout.preferredHeight(width: 528, compactHeight: true))
+            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+            let controller = KeyboardViewController()
+            window.addSubview(controller.view)
+            defer { controller.view.removeFromSuperview() }
+            controller.view.frame = window.bounds
+            controller.view.layoutIfNeeded()
+            let keyboard = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? KeyboardView }.first)
+            // The test device may contribute a safe area of its own.
+            controller.additionalSafeAreaInsets.bottom = bottomInset - keyboard.safeAreaInsets.bottom
+            controller.view.layoutIfNeeded()
+            XCTAssertEqual(keyboard.safeAreaInsets.bottom, bottomInset, accuracy: 0.5)
+            keyboard.layoutIfNeeded()
+            return keyboard.subviews.compactMap { $0 as? KeyButton }
+                .filter { if case .text = $0.key { return true }; return $0.key == .space }
+                .map(\.frame)
+        }
+
+        let landscapeLeft = try keyFrames(bottomInset: 18)
+        XCTAssertFalse(landscapeLeft.isEmpty)
+        XCTAssertEqual(try keyFrames(bottomInset: 66), landscapeLeft)
+    }
+    #endif
 
     func testWideKeyboardUsesTheSystemWidthOnce() {
         for width in [640.0, 669, 801, 951, 1024] {
