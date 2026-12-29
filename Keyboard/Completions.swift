@@ -1437,7 +1437,7 @@ final class Completions {
         // A rare word outside the checker's guesses has to win outright. Otherwise
         // it must not hold back a common fix, a split or a second slip.
         func isRare(_ match: SpellingMatch) -> Bool {
-            ranks[match.word] == nil && !likely.contains { $0.lowercased() == match.word }
+            !match.word.contains("'") && ranks[match.word] == nil && !likely.contains { $0.lowercased() == match.word }
         }
         if let top = singleRanked.first, singleRanked.contains(where: isRare) {
             let rival = request.twoSlipMatches.first { $0.word != top.word }?.score ?? -.infinity

@@ -10617,6 +10617,9 @@ final class ContextualPredictionTests: XCTestCase {
         // A border tap toward F beats both "id" and "I'd".
         XCTAssertEqual(try spaceFix("let me know id", toward: "if"), "if")
         XCTAssertEqual(try spaceFix("I wonder id", toward: "if"), "if")
+        // Supported contractions outside the top-12k word ranks still recover from a swap at sentence start.
+        XCTAssertEqual(try spaceFix("shoudlve"), "should've")
+        XCTAssertEqual(try spaceFix("woudlve"), "would've")
     }
 
     @MainActor

@@ -383,8 +383,10 @@ struct PredictionBenchmark {
                         row.afterNext += 1
                     } else if let next = source[match.range.upperBound...].lowercased().firstMatch(of: /^ ([a-z]+)/)?.output.1 {
                         let before = leading + typed + " " + next
-                        let current = WordContext(before: before, after: "", selected: false, shift: .off)!
-                        if engine.precedingFix(before: before, current: current, isFinal: true) != nil { row.afterNext += 1 }
+                        if let current = WordContext(before: before, after: "", selected: false, shift: .off),
+                           engine.precedingFix(before: before, current: current, isFinal: true) != nil {
+                            row.afterNext += 1
+                        }
                     }
                     contractions[word] = row
                     if verbose, (fix ?? typed).lowercased() != word { print("Contraction \(position) \(typed) → \(word) got \(fix ?? "-")") }
