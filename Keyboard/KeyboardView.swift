@@ -1304,15 +1304,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if let button = direct as? KeyButton {
             let cap = button.capFrameInSuperview
             if button.key == .space {
-                if cap.insetBy(dx: 6, dy: 5).contains(point) { return button }
+                if cap.insetBy(dx: 6, dy: 5).contains(point) {
+                    // Inside a word that can't end here, the top of the bar is still in reach of the letter
+                    // above. Only look the word up for a tap that high.
+                    if point.y >= cap.minY + cap.height * 0.35 { return button }
+                    let context = emojiSearch == nil ? wordContext : nil
+                    cachedContext = .some(context)
+                    if !isUnfinishedWord(context) { return button }
+                }
             } else if button.key.isNumber && gridState.layer == .letters {
                 let context = emojiSearch == nil ? wordContext : nil
                 cachedContext = .some(context)
                 let prefix = currentSwipe == nil ? (context?.prefix.lowercased() ?? "") : ""
-                let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
-                if isMidWordLetters {
-                    // Mid-word: upper 62% center still hits the digit deliberately; lower edge clips disambiguate.
-                    if point.y < button.frame.minY + button.frame.height * 0.62
+                if Self.isMidWord(prefix) {
+                    // Mid-word only the upper half is sure to be a digit. The lower half can be an overshot letter.
+                    if point.y < button.frame.minY + button.frame.height * 0.52
                         && abs(point.x - cap.midX) <= cap.width * 0.30 {
                         return button
                     }
@@ -1390,6 +1396,28 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return nil
     }
 
+    /// Letters with any apostrophes, as in "don't". A digit makes the token a number or code instead.
+    private static func isMidWord(_ prefix: String) -> Bool {
+        prefix.contains(where: \.isLetter) && prefix.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" }
+    }
+
+    /// Whether vocabulary words start with these letters but almost none end here, as in "recei".
+    private func isUnfinishedWord(_ context: WordContext?, prediction known: SwipeLexicon.PrefixPrediction? = nil) -> Bool {
+        // One letter says little, and "I" is a rare way to go on from i but still a whole word.
+        guard gridState.layer == .letters, preferences.autoCorrect, currentSwipe == nil,
+              let context, context.atEnd, context.prefix.count > 1, Self.isMidWord(context.prefix),
+              SwipeLexicon.isLoaded, ContextLanguageModel.isSharedLoaded else { return false }
+        let language = preferences.activeLanguage
+        let prediction = known ?? SwipeLexicon.shared(for: language).nextKeyPrediction(
+            for: language.lowercased(context.prefix), in: context.surrounding,
+            contextModel: ContextLanguageModel.shared(for: language)
+        )
+        return prediction.isKnownPrefix && prediction.endOfWordProbability < Self.unlikelyWordEnd
+            && userDictionary.canonicalWord(for: context.prefix, language: language) == nil
+    }
+
+    private static let unlikelyWordEnd = 0.04
+
     private func disambiguateKey(at point: CGPoint, candidates: [KeyButton],
                                  pitch: CGFloat, rowHeight: CGFloat,
                                  cachedContext: WordContext?? = nil) -> KeyButton? {
@@ -1412,8 +1440,17 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 for: prefix, in: surrounding, contextModel: ContextLanguageModel.shared(for: activeLanguage)
             )
             : nil
-        let isMidWordLetters = !prefix.isEmpty && prefix.allSatisfy(\.isLetter)
+        let isMidWordLetters = Self.isMidWord(prefix)
+        let isUnfinished = prediction != nil && isUnfinishedWord(context, prediction: prediction)
+        // "8" is a fair start after "10 ", but after a word an "I" is far more likely.
+        let followsNumber = prefix.isEmpty
+            && host?.beforeCursor?.last(where: { !$0.isWhitespace })?.isNumber == true
         let isNumberSequence = prefix.last?.isNumber == true
+        // "20" has no word context, but more digits are likely.
+        let continuesNumber = context == nil && currentSwipe == nil && emojiSearch == nil
+            && gridState.layer == .letters && preferences.autoCorrect
+            && host?.allowsCorrection == true && host?.isSensitiveField == false
+            && host?.beforeCursor?.last?.isNumber == true
         let letterMaxBonus = prefix.isEmpty ? 0.10 : 0.28
 
         // Move only the seam directly between a letter and Space. After
@@ -1436,6 +1473,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
         var bestButton: KeyButton?
         var bestScore = Double.infinity
+        // The best letter, scored as if the finger were centered on its column.
+        var bestLetter: (button: KeyButton, score: Double, columnScore: Double)?
 
         let standardHalfCap = max(12, (pitch - 2 * KeyButton.horizontalInset(forPitch: pitch)) / 2)
         for button in candidates {
@@ -1453,11 +1492,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 targetX = cap.midX
             }
             let dx = Double(point.x - targetX) / Double(pitch)
-            let dy = Double(point.y - cap.midY) / Double(rowHeight)
+            // The number row is shorter than the others. Measure from where the center of a full-height
+            // key would be, or the halfway point between centers falls inside the letters below.
+            let shortfall = button.key.isNumber ? max(0, rowHeight - button.frame.height) : 0
+            let dy = Double(point.y - (cap.midY - shortfall / 2)) / Double(rowHeight)
             let spatialCost = dx * dx + dy * dy
 
             var adjustment = 0.0
-            if let prediction {
+            if continuesNumber {
+                adjustment = button.key.isNumber ? -0.14 : 0
+            } else if let prediction {
                 switch button.key {
                 case .text(let value) where button.key.isLetter(in: activeLanguage):
                     if let ch = activeLanguage.lowercased(value).first {
@@ -1466,9 +1510,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     }
                 case .text where button.key.isNumber:
                     if isMidWordLetters {
-                        adjustment = 0.16
+                        adjustment = 0.42
                     } else if isNumberSequence {
                         adjustment = -0.14
+                    } else if prefix.isEmpty && !followsNumber {
+                        adjustment = 0.06
                     }
                 case .text(let value) where value == "," || value == ".":
                     if prediction.endOfWordProbability > 0 {
@@ -1479,6 +1525,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 case .space:
                     if prefix.isEmpty {
                         adjustment = -0.05
+                    } else if isUnfinished {
+                        adjustment = 0.20
                     } else if prediction.endOfWordProbability > 0 {
                         adjustment = -Self.logBonus(prediction.endOfWordProbability, maxBonus: 0.24)
                     } else {
@@ -1498,6 +1546,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 bestScore = score
                 bestButton = button
             }
+            if button.key.isLetter(in: activeLanguage), score < bestLetter?.score ?? .infinity {
+                bestLetter = (button, score, dy * dy + adjustment)
+            }
+        }
+        // A letter pays for being off-center and the wide Space bar doesn't, so Space would reach up
+        // between two letters. Compare just the heights when the finger is over the bar.
+        if let bestButton, bestButton.key == .space, isUnfinished, let bestLetter, bestLetter.columnScore < bestScore,
+           (bestButton.frame.minX...bestButton.frame.maxX).contains(point.x) {
+            return bestLetter.button
         }
         return bestButton
     }

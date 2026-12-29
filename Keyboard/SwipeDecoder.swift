@@ -15,12 +15,15 @@ struct SwipeLexicon: Sendable {
     struct PrefixPrediction: Sendable {
         let letterProbabilities: [Double]
         let endOfWordProbability: Double
+        /// False for a name, typo or empty prefix, where a zero `endOfWordProbability` only means "unknown".
+        let isKnownPrefix: Bool
         let alphabet: KeyboardAlphabet
 
-        init(letterProbabilities: [Double], endOfWordProbability: Double,
+        init(letterProbabilities: [Double], endOfWordProbability: Double, isKnownPrefix: Bool = false,
              alphabet: KeyboardAlphabet = KeyboardLanguage.english.alphabet) {
             self.letterProbabilities = letterProbabilities
             self.endOfWordProbability = endOfWordProbability
+            self.isKnownPrefix = isKnownPrefix
             self.alphabet = alphabet
         }
 
@@ -644,6 +647,7 @@ struct SwipeLexicon: Sendable {
             return PrefixPrediction(
                 letterProbabilities: counts.map { $0 / total },
                 endOfWordProbability: endWeight / total,
+                isKnownPrefix: true,
                 alphabet: alphabet
             )
         }
@@ -713,17 +717,20 @@ struct SwipeLexicon: Sendable {
                 return PrefixPrediction(
                     letterProbabilities: base.letterProbabilities.map { $0 * scale },
                     endOfWordProbability: endProb,
+                    isKnownPrefix: base.isKnownPrefix,
                     alphabet: alphabet
                 )
             }
-            return PrefixPrediction(letterProbabilities: base.letterProbabilities, endOfWordProbability: endProb, alphabet: alphabet)
+            return PrefixPrediction(letterProbabilities: base.letterProbabilities, endOfWordProbability: endProb,
+                                    isKnownPrefix: base.isKnownPrefix, alphabet: alphabet)
         }
         let blended = (0..<alphaCount).map { i -> Double in
             let baseNorm = baseLetterSum > 0 ? base.letterProbabilities[i] / baseLetterSum : 0
             let contextNorm = contextCounts[i] / contextTotal
             return remainingMass * (0.50 * baseNorm + 0.50 * contextNorm)
         }
-        return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb, alphabet: alphabet)
+        return PrefixPrediction(letterProbabilities: blended, endOfWordProbability: endProb,
+                                isKnownPrefix: base.isKnownPrefix, alphabet: alphabet)
     }
 
     // Most display spellings differ only in case. For the remainder
