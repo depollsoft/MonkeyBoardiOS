@@ -644,7 +644,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private var bottomPadding: CGFloat {
-        host?.usesSystemKeyboardBackdrop == false ? 16 : safeAreaInsets.bottom
+        host?.usesSystemKeyboardBackdrop == false
+            ? 16 : KeyboardLayout.bottomPadding(safeAreaBottom: safeAreaInsets.bottom)
     }
 
     private var panelFrame: CGRect {

@@ -220,6 +220,14 @@ struct KeyboardLayout {
         return base + gridGrowth - (numberRow ? 0 : 34)
     }
 
+    // iOS leaves 16 points below the extension, so the 34-point home indicator
+    // area overlaps it by at most 18. With the folded Duo in landscape-right,
+    // iOS 27.1 adds another 48 to the bottom safe area of keyboard views, though
+    // the panel sits exactly where it does in landscape-left.
+    static func bottomPadding(safeAreaBottom: CGFloat) -> CGFloat {
+        min(safeAreaBottom, 18)
+    }
+
     // A local UIInputView covers the whole panel. The keyboard service gives an
     // extension only the inner rectangle. Keep iOS's outer margins out of the
     // keyboard's bounds, so hit testing and swipe coordinates match as well.
@@ -229,6 +237,10 @@ struct KeyboardLayout {
         // side controls, even on the wide Duo where the height class is regular.
         if display.width > display.height {
             let side = max(75, safeArea.left, safeArea.right)
+            if compactHeight, showsGlobe, safeArea.bottom > 0 {
+                // The folded Duo. Its bottom safe area can't be trusted here.
+                return UIEdgeInsets(top: 5, left: side, bottom: 16, right: side)
+            }
             return UIEdgeInsets(top: compactHeight ? 0 : 7, left: side,
                                 bottom: compactHeight ? safeArea.bottom : 16, right: side)
         }
