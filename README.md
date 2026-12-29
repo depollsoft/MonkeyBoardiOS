@@ -111,6 +111,8 @@ In all 20 languages, Auto-Correction can adjust to where you land on the left an
 
 If you tap the last letter of a word and Space with different thumbs, the keyboard can keep them in the order they landed even if you lift off Space first. With Auto-Correction on, a tap just above Space can finish a word. After a space, a low tap on the first letter of the next word can still reach that letter. In English, the keyboard also checks for a stray letter beside Space, so “I need some vwater” can become “I need some water” if you clipped the bottom of V. Tap Delete immediately to undo it.
 
+The number row gives way to the letters below it. If you reach a little too high for I, you get I instead of 8, most readily in the middle of a word. Aim for the upper half of a digit to type one inside a word like “mp3”. Digits get more room again once you've started a number. Space gives way in the same direction: after “recei”, a tap on the top edge of the bar still reaches the letter above it.
+
 ## Learn phrases
 
 **Learn phrases** is on by default. To change it, tap the gear on the keyboard and choose **Typing**. The practice keyboard and installed keyboard have separate switches and learn independently.

@@ -4288,6 +4288,68 @@ final class TouchDisambiguationTests: XCTestCase {
         host.allowsCorrection = true
     }
 
+    @MainActor
+    func testNumberRowYieldsToLettersUnlessANumberIsLikely() {
+        _ = SwipeLexicon.shared
+        _ = ContextLanguageModel.shared
+        for width: CGFloat in [390, 801] {
+            let host = MockKeyboardHost()
+            let keyboard = makeKeyboard(width: width, height: 271, host: host)
+            let eight = button(.text("8"), in: keyboard)
+            let letter = button(.text("i"), in: keyboard)
+            func hit(_ rowsAboveLetters: CGFloat) -> Key? {
+                let point = CGPoint(x: letter.frame.midX, y: letter.frame.minY - rowsAboveLetters * eight.frame.height)
+                return (keyboard.hitTest(point, with: nil) as? KeyButton)?.key
+            }
+            for before in ["", "I think ", "th", "forg", "don't th"] {
+                host.beforeCursor = before
+                XCTAssertEqual(hit(-0.03), letter.key, "top of I after '\(before)' on \(width)")
+                XCTAssertEqual(hit(0.05), letter.key, "just above I after '\(before)' on \(width)")
+                XCTAssertEqual(hit(0.6), eight.key, "8 after '\(before)' on \(width)")
+            }
+            // Mid-word, a likely letter reaches further into the number row than at the start of a word.
+            host.beforeCursor = "th"
+            XCTAssertEqual(hit(0.4), letter.key)
+            host.beforeCursor = "I have "
+            XCTAssertEqual(hit(0.4), eight.key)
+            // Digits keep their whole key inside a number.
+            host.beforeCursor = "call 55"
+            XCTAssertEqual(hit(0.05), eight.key)
+            // Without language bias the boundary is the edge between the keys.
+            host.allowsCorrection = false
+            host.beforeCursor = "th"
+            XCTAssertEqual(hit(-0.03), letter.key)
+            XCTAssertEqual(hit(0.12), eight.key)
+        }
+    }
+
+    @MainActor
+    func testSpaceYieldsToLettersInsideAnUnfinishedWord() {
+        _ = SwipeLexicon.shared
+        _ = ContextLanguageModel.shared
+        for width: CGFloat in [390, 801] {
+            let host = MockKeyboardHost()
+            let keyboard = makeKeyboard(width: width, height: 271, host: host)
+            let v = button(.text("v"), in: keyboard)
+            let space = button(.space, in: keyboard)
+            func hit(_ rowsIntoSpace: CGFloat, columns: CGFloat = 0) -> Key? {
+                let point = CGPoint(x: v.frame.midX + columns * v.frame.width,
+                                    y: space.frame.minY + rowsIntoSpace * space.frame.height)
+                return (keyboard.hitTest(point, with: nil) as? KeyButton)?.key
+            }
+            host.beforeCursor = "please recei"
+            XCTAssertEqual(hit(0.15), .text("v"), "on \(width)")
+            // Between two letters, Space used to reach up into the row above.
+            XCTAssertEqual(hit(-0.05, columns: 0.4), .text("v"), "on \(width)")
+            XCTAssertEqual(hit(0.5), .space, "A deliberate Space still ends an abbreviation")
+            // Complete words, unlisted names and typos keep the full bar.
+            for before in ["please receive", "I", "ask Xqzv"] {
+                host.beforeCursor = before
+                XCTAssertEqual(hit(0.15), .space, "after '\(before)' on \(width)")
+            }
+        }
+    }
+
     func testPrefixLanguageModelAndShortRolledTap() {
         let th = SwipeLexicon.shared.nextKeyPrediction(for: "th")
         XCTAssertGreaterThan(th.probability(for: "e"), th.probability(for: "w") * 10)
