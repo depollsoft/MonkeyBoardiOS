@@ -52,7 +52,12 @@ struct SwipeBenchmark {
                                 before: String?, id: String, groups: [String] = []) {
         let context = useContext ? before.map { SurroundingContext.extract(before: $0, after: "") } : nil
         let start = DispatchTime.now().uptimeNanoseconds
+        #if HAS_SWIPE_HISTORY
+        let candidates = decoder.candidates(for: points, lexicon: lexicon, context: context,
+                                            before: useContext ? before : nil, contextModel: model)
+        #else
         let candidates = decoder.candidates(for: points, lexicon: lexicon, context: context, contextModel: model)
+        #endif
         times.append(DispatchTime.now().uptimeNanoseconds - start)
         let choices = candidates.map { $0.lowercased() }
         scores["all", default: Score()].add(choices, target: word)
@@ -141,6 +146,7 @@ struct SwipeBenchmark {
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             let list = try String(contentsOf: root.appendingPathComponent("Keyboard/English.txt"), encoding: .utf8)
                 .split(separator: "\n")
+                .prefix(46_280) // Keep the original targets and seeds across swipe vocabulary expansions.
             guard list.count >= 4000 else {
                 print("Need at least 4,000 vocabulary entries")
                 exit(2)

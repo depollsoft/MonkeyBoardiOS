@@ -865,7 +865,8 @@ def load_allowed_words(english_txt: Path) -> set[str]:
     allowed = {"i", "a", BOS, EOS}
     allowed.update(CONTRACTION_JOINS.values())
     allowed.update("where's when's that'll it'll there'll what'll who'll y'all would've could've should've might've must've needn't mustn't".split())
-    for line in english_txt.read_text(encoding="utf-8").splitlines():
+    # Keep swipe-only spellings out of the phrase and tap models.
+    for line in english_txt.read_text(encoding="utf-8").splitlines()[:46_280]:
         w = line.strip().lower()
         if w and w not in EXCLUDED_WORDS:
             allowed.add(w)

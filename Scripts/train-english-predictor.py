@@ -415,7 +415,8 @@ if __name__ == "__main__":
     torch.set_num_threads(4)
     torch.use_deterministic_algorithms(args.device == "cpu")
     corpus = json.loads(raw)
-    lex = args.english.read_text(encoding="utf-8").lower().splitlines()
+    # The swipe-only supplement is outside the predictor's training vocabulary.
+    lex = args.english.read_text(encoding="utf-8").lower().splitlines()[:46_280]
     words, frequency, priors = vocabulary(lex, corpus)
     model = train(words, frequency, corpus, args.device)
     export(model, words, priors, args.output)

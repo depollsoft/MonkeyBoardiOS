@@ -9,6 +9,9 @@ struct DataCreditsView: View {
                 link("FrequencyWords", "https://github.com/hermitdave/FrequencyWords")
                 link("OpenSubtitles 2018", "https://opus.nlpl.eu/legacy/OpenSubtitles-v2018.php")
                 link("License (CC BY-SA 4.0)", "https://creativecommons.org/licenses/by-sa/4.0/")
+                note("For English swipe typing we filtered the English Speller Database (ESDB v2) and ranked the additional words using the full FrequencyWords English list.\nCopyright 2000-2026 by Kevin Atkinson")
+                link("English Speller Database", "https://github.com/en-wl/wordlist")
+                license("ESDB license and credits", "ESDB")
             }
             Section("Suggestions and corrections") {
                 note("The models include word and phrase frequencies from Google Books Ngram data (English, Spanish, French, German, Italian, Russian, and Hebrew). We filtered, combined and rescaled the counts.")

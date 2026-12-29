@@ -1,8 +1,25 @@
 # English vocabulary and prediction models
 
-English.txt is adapted from Hermit Dave’s [FrequencyWords English list](https://github.com/hermitdave/FrequencyWords/blob/master/content/2018/en/en_50k.txt), based on [OpenSubtitles 2018](https://opus.nlpl.eu/legacy/OpenSubtitles-v2018.php). The original data and the adapted list are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+The first 46,280 entries of `English.txt` (ranks 0–46,279) are the original English vocabulary. They come from Hermit Dave’s [FrequencyWords English list](https://github.com/hermitdave/FrequencyWords/blob/master/content/2018/en/en_50k.txt), based on [OpenSubtitles 2018](https://opus.nlpl.eu/legacy/OpenSubtitles-v2018.php). We filtered fragments, restored contractions and added device vocabulary. The original FrequencyWords data and the adapted English list use [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
-The preparation script removes counts after sorting by frequency, filters fragments, restores contractions and adds device vocabulary. Run `python3 Scripts/prepare-swipes.py path/to/en_50k.txt` to reproduce the resource. The app bundles this file and never fetches word data at runtime.
+The next 22,140 entries are for English swipes only. They come from the [English Speller Database (ESDB v2)](https://github.com/en-wl/wordlist/tree/92f7c7b7943e0f51d29a267cb5f402d5ed78f28b), copyright 2000-2026 by Kevin Atkinson. See the [ESDB permission and source notices](../App/Licenses/ESDB.txt), also bundled under Data and Licenses. We used the size 60 American, British and Canadian spellings through variant level 1, excluding abbreviations and special categories. The supplement keeps lowercase ASCII words of 4–24 letters with at least 20 occurrences in the [full FrequencyWords English list](https://github.com/hermitdave/FrequencyWords/blob/master/content/2018/en/en_full.txt). It excludes triple repeats, existing spellings and contractions stripped of their apostrophes. Higher counts come first, with alphabetical ties.
+
+To rebuild the resource, run these commands from the repository root. The first 50,000 rows of `en_full.txt` match `en_50k.txt`. The script verifies both inputs and the exact bytes of the original ranks before writing. The keyboard uses the bundled file offline.
+
+```bash
+data=$(mktemp -d)
+curl -fsSL https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_full.txt -o "$data/en_full.txt"
+git clone https://github.com/en-wl/wordlist.git "$data/esdb"
+(
+    cd "$data/esdb"
+    git checkout 92f7c7b7943e0f51d29a267cb5f402d5ed78f28b
+    python3 combine.py create-db scowl.db
+    python3 -m libscowl word-list 60 A,B,Z,C 1 --wo-poses=abbr --categories= > ../esdb-60.txt
+)
+python3 Scripts/prepare-swipes.py "$data/en_full.txt" "$data/esdb-60.txt"
+```
+
+The supplement has separate first/last-letter buckets. Only the original ranks feed tap spelling, completions, prefix prediction and model training. This keeps the original spelling checks and training inputs reproducible as the swipe list grows.
 
 ContextModel.bin is a compact on-device bigram, trigram, and part-of-speech model used to score swipe candidates, completions, autocorrections, and border taps against surrounding words. It combines:
 
@@ -23,11 +40,11 @@ For a two-letter misspelling, the keyboard first finds the direct neighbors clos
 
 During typing, the keyboard can use up to two nearby keys to finish a prefix. If another letter lands before the bar refreshes, the previous suggestion can still be tapped when the original touch evidence holds and the new letters match. An edit or cursor move breaks that continuity.
 
-Space can also decode a word from the tap positions alone. The keyboard compares every spelling of the same length in English.txt with the actual touches, so “spwxtaxular” can become “spectacular” even with three near misses. Each tap has a cost based on its distance to the letter's key. The curve follows the recorded taps described below, with a wide tail so a single stray finger doesn't rule out a word. The keyboard adds the sentence score to the taps. The best word must lead the next one and beat the chance that the letters were deliberate. It also has to beat any word that only needs a missed or extra letter, which positions cannot measure.
+Space can also decode a word from the tap positions alone. The keyboard compares every spelling of the same length in the original English vocabulary with the actual touches, so “spwxtaxular” can become “spectacular” even with three near misses. Each tap has a cost based on its distance to the letter's key. The curve follows the recorded taps described below, with a wide tail so a single stray finger doesn't rule out a word. The keyboard adds the sentence score to the taps. The best word must lead the next one and beat the chance that the letters were deliberate. It also has to beat any word that only needs a missed or extra letter, which positions cannot measure.
 
 Replacing a valid word takes a much larger lead and taps that nearly hit the new letters. A tap on U beside I in “I know thus” gives “this”, while a tap in the middle of U leaves the word alone. “I want yo” stays literal even when Y was hit beside T, because “you” is only missing a letter. The bar still offers “to”. Saved words, words already used nearby and capitalized names keep their spelling. Editing earlier text or losing part of the tap trace turns this off.
 
-Longer words can have more than one slip. A wider automatic correction requires a complete tap trace at the end of the field, a misspelling with no single-edit match or confident split, and an input outside the full swipe vocabulary. The keyboard checks at most eight neighboring key alternatives, with up to two positions changed, or three for words of seven or more letters. Repeated keys and transpositions can also qualify for a longer word if the edit cost is low and the word clearly outranks the next candidate. Close calls and wider guesses without that trace remain manual.
+Longer words can have more than one slip. A wider automatic correction requires a complete tap trace at the end of the field, a misspelling with no single-edit match or confident split, and an input outside the original spelling vocabulary. The keyboard checks at most eight neighboring key alternatives, with up to two positions changed, or three for words of seven or more letters. Repeated keys and transpositions can also qualify for a longer word if the edit cost is low and the word clearly outranks the next candidate. Close calls and wider guesses without that trace remain manual.
 
 The same first- and last-letter index used for swipes protects less common spellings against weak replacements. When a prefix has at least four letters and few common completions, the bar can offer longer matches from that index. After two letters it can also prioritize a matching content word mentioned nearby. This uses the text around the cursor and the bundled vocabulary. It adds no history or new dictionary entries.
 
@@ -74,7 +91,7 @@ Short completions and next words mix the neural distribution with the phrase mod
 
 The network concatenates eight 64-value embeddings, then applies a 384-unit ReLU layer, a 96-unit tanh layer and a vocabulary projection. All weight matrices use signed 8-bit values with a floating-point scale per row. They stay in mapped storage, and clearing the swipe lexicon also releases the predictor. The Swift reader checks the format and uses Accelerate to multiply the weights in small blocks. The app and keyboard extension each bundle a copy of the 2.16 MB file.
 
-Training uses only the Topical-Chat **training** split linked above, the bundled English vocabulary and hand-written message examples from `Scripts/prepare-context-model.py` and `Scripts/train-english-predictor.py`. The trainer starts with words that occur in at least six training conversations or belong to the first 1,500 lexicon entries. It skips filtered terms and broken contraction stems. It adds “a”, “I”, supported contractions, and ambiguous spellings such as “wed” and “we’d” with separate IDs. The trainer and keyboard keep names with non-ASCII letters and whole addresses as unknown tokens. A period before a capital starts a new sentence in unspaced prose such as “Thanks.Now”. The tokenizer preserves explicit addresses and URLs as single units. The scripts keep the source conversations out of the app. The examples help with short messages such as “I’ll be home” that are less common in conversations about articles.
+Training uses only the Topical-Chat **training** split linked above, the original English vocabulary and hand-written message examples from `Scripts/prepare-context-model.py` and `Scripts/train-english-predictor.py`. The trainer starts with words that occur in at least six training conversations or belong to the first 1,500 lexicon entries. It skips filtered terms and broken contraction stems. It adds “a”, “I”, supported contractions, and ambiguous spellings such as “wed” and “we’d” with separate IDs. The trainer and keyboard keep names with non-ASCII letters and whole addresses as unknown tokens. A period before a capital starts a new sentence in unspaced prose such as “Thanks.Now”. The tokenizer preserves explicit addresses and URLs as single units. The scripts keep the source conversations out of the app. The examples help with short messages such as “I’ll be home” that are less common in conversations about articles.
 
 ## Rebuild the phrase model
 
@@ -350,7 +367,7 @@ These are the same two splits with recorded tap offsets, prepared with `--conver
 | Correct spellings changed | 17,227 | 79 (0.46%) | 84 (0.49%) |
 | Unlisted words changed | 2,036 | 537 (26.38%) | 549 (26.96%) |
 
-The last row is a separate stress test of every word of three or more letters missing from English.txt, up to twice each, when the taps produced it exactly. Many are misspellings in the source, such as “accomodate”. The rest are names and slang typed in lowercase.
+The last row is a separate stress test of every word of three or more letters missing from the original English vocabulary, up to twice each, when the taps produced it exactly. Many are misspellings in the source, such as “accomodate”. The rest are names and slang typed in lowercase.
 
 Neither benchmark drops a letter from a three-letter word, where the two remaining letters can look like a near miss. We checked that on 9,497 such inputs from `valid_freq`. Correct fixes stayed at 632. Wrong replacements rose from 84 to 157. For example, “the” typed as “ge” can become “he”.
 
@@ -385,11 +402,13 @@ The decoder maps a stroke onto ten columns and three rows. It samples 48 evenly 
 
 Eight convolutional layers and a final projection predict letters or a blank at each position. A first pass uses the odds that each letter appears anywhere on the path to shortlist up to 14 words, including words from the personal dictionary. A likely final letter can recover a key passed before lifting. Candidates still have to pass the geometric checks. Connectionist temporal classification (CTC) sums the probabilities of alignments that spell each shortlisted word in order. Adjacent repeated letters use a single key. Very close matches to a template reduce the influence of the learned scores.
 
-When the field allows correction, nearby words help rank the candidates. For a close decision with left context only, the word predictor can use the preceding two words. Its contribution is bounded, so the decoder skips it when the leading candidate cannot change. No stroke, prediction history or host text is saved by the decoder.
+With the English gesture model loaded, the decoder searches a wider area around both endpoints and gives less weight to the lift-off position than the starting point. As the best geometric fit worsens, the alignment contributes more to the decision. The decoder ranks the original and personal words first. It skips the supplemental buckets if a template closely fits the stroke, the winner has at most three characters, or the winner is among the first 2,000 entries. Otherwise, supplemental words can compete with an extra 0.40 cost. If the gesture model has been released under memory pressure, the keyboard uses the original and personal words alone.
+
+When the field allows correction, nearby words help rank the candidates. For a close decision with left context only, the English word predictor can use up to eight tokens in the current sentence. Its contribution is bounded, so the decoder skips it when the leading candidate cannot change. Without context, it uses stored word frequencies without reading any surrounding text. No stroke, prediction history or host text is saved by the decoder.
 
 ### Rebuild the gesture model
 
-Training uses only the first collection's [FUTO training split](https://huggingface.co/datasets/futo-org/swipe.futo.org/tree/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566) ([MIT](https://huggingface.co/datasets/futo-org/swipe.futo.org/blob/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566/LICENSE), copyright © 2025 FUTO) and synthetic gestures through the bundled English vocabulary. The trainer verifies the input checksum, uses 907,535 recorded strokes and adds 185,120 examples with varied aim, corner cutting, lift-off motion and split gaps. Only the exported weights are bundled. No training data or Python dependencies are needed to build the app.
+Training uses only the first collection's [FUTO training split](https://huggingface.co/datasets/futo-org/swipe.futo.org/tree/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566) ([MIT](https://huggingface.co/datasets/futo-org/swipe.futo.org/blob/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566/LICENSE), copyright © 2025 FUTO) and synthetic gestures through the original English vocabulary. The trainer verifies the input checksum, uses 907,535 recorded strokes and adds 185,120 examples with varied aim, corner cutting, lift-off motion and split gaps. Only the exported weights are bundled. No training data or Python dependencies are needed to build the app.
 
 Run from the repository root. The download is about 5.16 GB. The reference run used Python 3.9.6 on an M4 Pro with the Metal backend. Use `--device cpu` on a Mac without Metal. Hardware and library versions can affect the result. Evaluate a new model before replacing the checked-in file.
 
@@ -408,7 +427,7 @@ shasum -a 256 "$data/SwipeModel.bin" Keyboard/SwipeModel.bin
 
 `Scripts/benchmark-swipes.sh` builds the Swift decoder with optimization on macOS. With no input file, it traces 20 original messages on two idealized QWERTY keyboards. A centered stroke and three variations on each word exercise aim errors, rounded turns, repeated letters, both copies of G and V and a five-key split gap. The controls are out-and-back movements on individual keys. The XCTest and UI suites cover actual keyboard placements, touch routing, spacing, alternatives and undo.
 
-For a larger offline stress test, run `Scripts/benchmark-swipes.sh --vocabulary`. It takes the first 2,000 entries in the current checkout's English.txt and 2,000 more spaced evenly through the rest of the list. Each starts a new sentence. Each keyboard gets a centered gesture and two imprecise ones per word. Both synthetic modes use the same words and paths for both revisions. The synthetic examples exercise specific layouts and motion patterns. They should not be read as estimates of human accuracy.
+For a larger offline stress test, run `Scripts/benchmark-swipes.sh --vocabulary`. It takes the first 2,000 English entries and 2,000 more spaced evenly through the remaining original ranks. The swipe supplement does not change the target words or gesture seeds. Each starts a new sentence. Each keyboard gets a centered gesture and two imprecise ones per word. Both synthetic modes use the same words and paths for both revisions. The synthetic examples exercise specific layouts and motion patterns. They should not be read as estimates of human accuracy.
 
 For real gestures use the public [FUTO swipe dataset](https://huggingface.co/datasets/futo-org/swipe.futo.org) (MIT). Download only the sets you want to replay. Keep the recordings outside the repository. The app does not download data or record gestures.
 

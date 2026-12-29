@@ -39,6 +39,11 @@ for name in "${sources[@]}" "${resources[@]}"; do
     fi
 done
 
+# Older --revision decoders accept only the two-word context.
+if grep -q 'before: String? = nil' "$work/SwipeDecoder.swift"; then
+    flags+=(-D HAS_SWIPE_HISTORY)
+fi
+
 # Stable relative source names let Swift reuse jobs across temporary directories.
 (
     cd "$work"

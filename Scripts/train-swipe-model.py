@@ -48,10 +48,10 @@ def recordings(path):
 
 
 def synthetic():
-    """Exercise the entire bundled vocabulary, including infrequent words."""
+    """Reproduce the original training set, before the swipe-only supplement."""
     rng = np.random.default_rng(191)
     vocabulary = Path(__file__).resolve().parents[1] / "Keyboard/English.txt"
-    for entry in vocabulary.read_text(encoding="utf-8").splitlines():
+    for entry in vocabulary.read_text(encoding="utf-8").splitlines()[:46_280]:
         word = path_keys(entry)
         if not 2 <= len(word) <= MAX_KEYS:
             continue
