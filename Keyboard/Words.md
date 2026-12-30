@@ -550,3 +550,37 @@ Every language's Tatoeba sentences were hash-split into strictly disjoint `train
 | Romanian (`ro`) | 94.0% (strip 95.5%) | 94.2% (strip 100.0%) | 0.3% (6/2,017) | 26.8% -> 32.0% | 37.7% / 62.2% / 75.5% | 97.8% / 100.0% | 98.3% / 100.0% |
 
 At the time of the multilingual comparison, English benchmarks (`Scripts/benchmark-predictions.sh` and `Scripts/benchmark-swipes.sh`) matched the baseline (858/888 first choice, 96.62%, and 884/888 top three, 99.55% on synthetic swipes; 0/398 known words changed and 279/307 single slips recovered on `Tests/TypingMessages.txt`).
+
+### Multilingual autocorrect and swipe decoding refresh
+
+After updating English autocorrect and swipe decoding (`5a860b9`), we applied the same tuning discipline across all 19 additional languages using strictly disjoint Tatoeba `dev` and `test` splits (350 sentences per language). All thresholds and language-specific rules were tuned on `dev` only, then evaluated once on `test` with English unchanged (`867/888` first choice, `884/888` top three, `0/108` false-swipe controls on `Scripts/benchmark-swipes.sh`).
+
+Aggregate held-out `test` totals across all 19 languages (`5a860b9` -> revised):
+
+- Single-slip autocorrect: `12,295/13,104` (93.83%) -> `12,621/13,104` (96.31%), with wrong replacements down from 566 to 383.
+- Diacritic, hamza, and case restoration: `7,910/8,721` (90.70%) -> `8,013/8,721` (91.88%).
+- Clean words changed: `81/35,846` (0.226%) -> `56/35,846` (0.156%), led by Vietnamese (`37` -> `13`).
+- Swipe decoding, continuous (12,210 strokes): `11,695` (95.78%) -> `11,779` (96.47%) first choice.
+- Swipe decoding, split Duo (12,210 strokes): `11,525` (94.39%) -> `11,688` (95.72%) first choice.
+
+| Language | Single-slip (before -> after) | Wrong | Diacritic / case | Clean changed | Swipe cont. (1 / 3) | Swipe split (1 / 3) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Spanish (`es`) | 96.4% -> 96.7% | 16 -> 15 | 76.6% -> 80.7% | 0 -> 0 (0.0%) | 96.4/99.4 -> 97.0/99.5 | 94.8/99.6 -> 96.2/99.7 |
+| French (`fr`) | 93.6% -> 95.7% | 27 -> 21 | 95.6% -> 95.6% | 0 -> 0 (0.0%) | 96.9/99.3 -> 97.9/99.5 | 96.2/98.9 -> 97.2/99.3 |
+| German (`de`) | 94.6% -> 96.2% | 39 -> 29 | 87.5% -> 91.2% | 0 -> 0 (0.0%) | 97.3/99.3 -> 98.2/99.3 | 95.5/98.9 -> 97.0/99.3 |
+| Portuguese (`pt`) | 96.0% -> 97.5% | 20 -> 13 | 97.7% -> 98.0% | 3 -> 2 (0.1%) | 97.2/99.1 -> 98.5/99.4 | 97.8/99.6 -> 98.7/99.9 |
+| Italian (`it`) | 95.6% -> 96.2% | 18 -> 15 | 91.2% -> 93.0% | 2 -> 2 (0.1%) | 98.6/99.7 -> 99.1/100.0 | 97.3/99.7 -> 97.5/99.8 |
+| Russian (`ru`) | 94.0% -> 95.6% | 27 -> 20 | 54.5% -> 84.8% | 2 -> 4 (0.3%) | 97.2/99.6 -> 98.2/99.6 | 94.8/99.1 -> 95.8/99.1 |
+| Arabic (`ar`) | 84.4% -> 89.8% | 56 -> 40 | 91.9% -> 94.7% | 17 -> 15 (1.1%) | 90.2/97.2 -> 91.5/98.1 | 85.9/97.6 -> 88.5/97.4 |
+| Turkish (`tr`) | 92.1% -> 96.7% | 19 -> 19 | 98.6% -> 99.2% | 0 -> 0 (0.0%) | 98.0/99.8 -> 98.0/100.0 | 96.6/99.3 -> 97.3/99.3 |
+| Indonesian (`id`) | 96.0% -> 98.5% | 29 -> 12 | n/a | 2 -> 2 (0.1%) | 98.7/100.0 -> 98.7/100.0 | 98.1/99.7 -> 98.8/99.9 |
+| Vietnamese (`vi`) | 92.4% -> 94.8% | 66 -> 50 | 82.7% -> 83.6% | 37 -> 13 (0.4%) | 84.7/95.5 -> 85.9/96.1 | 84.0/94.8 -> 86.2/96.1 |
+| Dutch (`nl`) | 95.8% -> 97.7% | 15 -> 12 | 75.0% -> 75.0% | 1 -> 1 (0.0%) | 97.3/99.6 -> 98.3/99.7 | 96.1/99.0 -> 98.1/99.4 |
+| Polish (`pl`) | 94.6% -> 97.8% | 15 -> 11 | 97.1% -> 97.2% | 0 -> 0 (0.0%) | 97.8/100.0 -> 98.2/100.0 | 97.1/99.4 -> 97.5/99.6 |
+| Persian (`fa`) | 90.2% -> 94.5% | 62 -> 33 | 88.8% -> 88.1% | 1 -> 1 (0.0%) | 94.2/98.7 -> 95.1/99.4 | 91.1/97.3 -> 94.3/98.2 |
+| Ukrainian (`uk`) | 93.5% -> 97.4% | 22 -> 11 | 100.0% -> 100.0% | 0 -> 0 (0.0%) | 97.5/98.9 -> 98.2/98.9 | 95.9/99.5 -> 97.7/99.3 |
+| Swedish (`sv`) | 95.0% -> 96.2% | 23 -> 15 | 94.9% -> 96.6% | 1 -> 2 (0.1%) | 98.1/99.7 -> 97.9/99.7 | 97.3/99.5 -> 97.9/99.7 |
+| Hebrew (`he`) | 91.6% -> 95.0% | 36 -> 21 | n/a | 0 -> 0 (0.0%) | 93.8/99.8 -> 94.4/99.6 | 93.2/98.7 -> 94.4/98.5 |
+| Greek (`el`) | 95.5% -> 97.5% | 21 -> 17 | 98.1% -> 98.1% | 7 -> 6 (0.4%) | 97.2/99.5 -> 97.2/100.0 | 94.9/99.1 -> 95.8/99.5 |
+| Czech (`cs`) | 93.4% -> 97.4% | 30 -> 14 | 97.2% -> 97.7% | 2 -> 2 (0.1%) | 97.9/100.0 -> 97.9/99.6 | 95.0/98.3 -> 97.1/99.0 |
+| Romanian (`ro`) | 94.0% -> 97.3% | 25 -> 15 | 94.2% -> 95.2% | 6 -> 6 (0.3%) | 97.1/99.9 -> 98.0/99.9 | 96.4/99.3 -> 96.8/99.4 |

@@ -493,6 +493,213 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
             XCTAssertEqual(context.edit(for: suggestions.words[index]).deletions, typed.count, text)
         }
     }
+
+    @MainActor
+    func testNonLatinAutocorrectDiacriticRestorationAndStability() throws {
+        let suite = try XCTUnwrap(UserDefaults(suiteName: "NonLatinTests.\(UUID().uuidString)"))
+        let engine = Completions(userDictionary: UserDictionary(defaults: suite, syncShared: false))
+        defer { SwipeLexicon.setActiveLanguage(.english) }
+
+        func checkFix(
+            _ language: KeyboardLanguage,
+            before: String,
+            typed: String,
+            expected: String?,
+            withTaps: Bool = false,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) throws {
+            SwipeLexicon.setActiveLanguage(language)
+            let context = try XCTUnwrap(
+                WordContext(before: before + typed, after: "", selected: false, shift: .off, language: language),
+                file: file, line: line
+            )
+            let layout = withTaps ? map(for: language) : nil
+            let taps: [CGPoint]? = try layout.map { keyMap in
+                try language.alphabet.keyIndices(for: typed).map {
+                    try XCTUnwrap(keyMap.centers[language.alphabet.keys[Int($0)]]?.first, file: file, line: line)
+                }
+            }
+            let fix = engine.correction(for: context, tapPoints: taps, keyMap: layout)
+            XCTAssertEqual(
+                fix, expected,
+                "[\(language.rawValue)] '\(before)\(typed)' expected '\(expected ?? "nil")' got '\(fix ?? "nil")'",
+                file: file, line: line
+            )
+        }
+
+        // Russian: unambiguous ё restoration, prepositional case, minimal-pair stability, 3->4 omissions, and ё canonicalization.
+        try checkFix(.russian, before: "Он ", typed: "живет", expected: "живёт")
+        try checkFix(.russian, before: "Я ", typed: "шел", expected: "шёл")
+        try checkFix(.russian, before: "Он уже ", typed: "пришел", expected: "пришёл")
+        try checkFix(.russian, before: "Он ", typed: "ушел", expected: "ушёл")
+        try checkFix(.russian, before: "Я ", typed: "нашел", expected: "нашёл")
+        try checkFix(.russian, before: "Вот и ", typed: "еще", expected: "ещё")
+        try checkFix(.russian, before: "У ", typed: "нее", expected: "неё")
+        try checkFix(.russian, before: "рассказам о ", typed: "нем", expected: "нём")
+        try checkFix(.russian, before: "на ", typed: "моем", expected: "моём")
+        try checkFix(.russian, before: "Перед Люсей открываются ", typed: "все", expected: nil)
+        try checkFix(.russian, before: "больше ", typed: "чем", expected: nil)
+        try checkFix(.russian, before: "Суд завтра ", typed: "признает", expected: nil)
+        try checkFix(.russian, before: "", typed: "ушнл", expected: "ушёл")
+        try checkFix(.russian, before: "", typed: "мня", expected: "меня")
+        try checkFix(.russian, before: "у ", typed: "нго", expected: "него")
+
+        // Ukrainian: 3->4 omission recovery.
+        try checkFix(.ukrainian, before: "", typed: "бло", expected: "було")
+        try checkFix(.ukrainian, before: "", typed: "йоо", expected: "його")
+        try checkFix(.ukrainian, before: "", typed: "тму", expected: "тому")
+        try checkFix(.ukrainian, before: "", typed: "знє", expected: "знає")
+        try checkFix(.ukrainian, before: "", typed: "мже", expected: "може")
+
+        // Arabic: sentence-start suffixed إنّ forms, post-speech-verb إن, 1st-person/subjunctive أ-verbs, unambiguous hamza, ه/ة stability, 3->4 omissions.
+        try checkFix(.arabic, before: "", typed: "انه", expected: "إنه")
+        try checkFix(.arabic, before: "", typed: "انها", expected: "إنها")
+        try checkFix(.arabic, before: "قال ", typed: "ان", expected: "إن")
+        try checkFix(.arabic, before: "", typed: "انك", expected: "إنك")
+        do {
+            SwipeLexicon.setActiveLanguage(.arabic)
+            let editingCtx = try XCTUnwrap(WordContext(before: "ان", after: " تتعلم خير لك", selected: false, shift: .off, language: .arabic))
+            XCTAssertNotEqual(engine.correction(for: editingCtx, tapPoints: nil, keyMap: nil), "إن")
+        }
+        try checkFix(.arabic, before: "", typed: "اهلا", expected: "أهلا")
+        try checkFix(.arabic, before: "أنا ", typed: "استخدم", expected: "أستخدم")
+        try checkFix(.arabic, before: "لن ", typed: "اتصل", expected: "أتصل")
+        do {
+            SwipeLexicon.setActiveLanguage(.arabic)
+            let pastCtx = try XCTUnwrap(WordContext(before: "بعد أن اتصل", after: " بي", selected: false, shift: .off, language: .arabic))
+            XCTAssertNotEqual(engine.correction(for: pastCtx, tapPoints: nil, keyMap: nil), "أتصل")
+        }
+        try checkFix(.arabic, before: "توم لا يعيش بالقرب من ", typed: "مكتبه", expected: nil)
+        try checkFix(.arabic, before: "", typed: "لذي", expected: "الذي")
+        try checkFix(.arabic, before: "", typed: "الوم", expected: "اليوم")
+
+        // Persian: prevent rare آ-words from hijacking common typos while preserving genuine آ restorations.
+        try checkFix(.persian, before: "او ", typed: "ارد", expected: "دارد")
+        try checkFix(.persian, before: "چه ", typed: "اری", expected: "کاری")
+        try checkFix(.persian, before: "این خوب ", typed: "اسا", expected: "است")
+        try checkFix(.persian, before: "شما ", typed: "دراید", expected: "دارید")
+        try checkFix(.persian, before: "", typed: "امدم", expected: "آمدم")
+        try checkFix(.persian, before: "", typed: "زمن", expected: "زمان")
+        try checkFix(.persian, before: "", typed: "یست", expected: "نیست")
+
+        // Hebrew: sofit letter recovery (including adjacent-key כספ -> כסף), 3->4 omissions, and transposition over silent-yod deletion.
+        try checkFix(.hebrew, before: "", typed: "שלומ", expected: "שלום")
+        try checkFix(.hebrew, before: "", typed: "כספ", expected: "כסף")
+        try checkFix(.hebrew, before: "", typed: "צריכ", expected: "צריך")
+        try checkFix(.hebrew, before: "", typed: "יוע", expected: "יודע")
+        try checkFix(.hebrew, before: "", typed: "הספ", expected: "הספר")
+        try checkFix(.hebrew, before: "", typed: "תסתכיל", expected: "תסתכלי")
+
+        // Greek: explicit tonos protection, unambiguous tonos restoration, 3->4 omissions, accented substitution, and ambiguous αλλα.
+        try checkFix(.greek, before: "Σε ", typed: "ποιά", expected: nil, withTaps: true)
+        try checkFix(.greek, before: "Μια κουβέντα ", typed: "ειπα", expected: "είπα")
+        do {
+            SwipeLexicon.setActiveLanguage(.greek)
+            let ctx = try XCTUnwrap(WordContext(before: "Θέλω αλλα", after: " δύο", selected: false, shift: .off, language: .greek))
+            let sug = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(sug.words.contains("άλλα"), "Greek αλλα must offer άλλα alongside αλλά: \(sug.words)")
+        }
+        try checkFix(.greek, before: "", typed: "αυό", expected: "αυτό")
+        try checkFix(.greek, before: "", typed: "άθε", expected: "κάθε")
+        try checkFix(.greek, before: "", typed: "μαζ", expected: "μαζί")
+        try checkFix(.greek, before: "", typed: "μωνα", expected: "μήνα")
+    }
+
+    @MainActor
+    func testDiacriticHeavyLatinAutocorrectAndStability() throws {
+        let suite = try XCTUnwrap(UserDefaults(suiteName: "DiacriticLatinTests.\(UUID().uuidString)"))
+        let engine = Completions(userDictionary: UserDictionary(defaults: suite, syncShared: false))
+        defer { SwipeLexicon.setActiveLanguage(.english) }
+
+        func check(_ lang: KeyboardLanguage, before: String, typed: String, expected: String?,
+                   withTaps: Bool = false, file: StaticString = #filePath, line: UInt = #line) throws {
+            SwipeLexicon.setActiveLanguage(lang)
+            let ctx = try XCTUnwrap(WordContext(before: before + typed, after: "", selected: false, shift: .off, language: lang))
+            let layout = withTaps ? map(for: lang) : nil
+            let taps: [CGPoint]? = try withTaps ? lang.alphabet.keyIndices(for: typed).map {
+                try XCTUnwrap(layout?.centers[lang.alphabet.keys[Int($0)]]?.first)
+            } : nil
+            let actual = engine.correction(for: ctx, tapPoints: taps, keyMap: layout)
+            XCTAssertEqual(actual, expected, "[\(lang.rawValue)] '\(before)\(typed)'", file: file, line: line)
+        }
+
+        // Vietnamese: explicitly typed tones must never be overwritten by same-key tap decoding.
+        try check(.vietnamese, before: "Bạn ", typed: "cố", expected: nil, withTaps: true)
+        try check(.vietnamese, before: "Tom thường tắm ", typed: "lâu", expected: nil, withTaps: true)
+        try check(.vietnamese, before: "Tom ", typed: "nổi", expected: nil, withTaps: true)
+        // Vietnamese: valid bare ngang-tone words stay stable without decisive phrase evidence.
+        try check(.vietnamese, before: "Mấy bữa ", typed: "nay", expected: nil)
+        try check(.vietnamese, before: "các con ", typed: "ong", expected: nil)
+        try check(.vietnamese, before: "Không giải quyết ", typed: "ngay", expected: nil)
+        try check(.vietnamese, before: "Hãy lái xe ", typed: "an", expected: nil)
+        // Vietnamese: uncapped folded-syllable restoration & contextual multi-tone disambiguation.
+        try check(.vietnamese, before: "đập vỡ cửa ", typed: "so", expected: "sổ")
+        try check(.vietnamese, before: "Tôi không thể cho bạn ", typed: "muon", expected: "mượn")
+        try check(.vietnamese, before: "Bà ấy ", typed: "viet", expected: "viết")
+        // Vietnamese: 3->4 omissions & preserving explicit tones during single-slip recovery.
+        try check(.vietnamese, before: "Không ", typed: "đượ", expected: "được")
+        try check(.vietnamese, before: "Họ đạt ", typed: "đợc", expected: "được")
+        try check(.vietnamese, before: "từ đó tôi ", typed: "sốn", expected: "sống")
+        try check(.vietnamese, before: "Tôi đã không đi học ", typed: "gày", expected: "ngày")
+
+        // Turkish: 4-way vowel harmony on bare interrogative clitics (excluding front-harmony loanwords).
+        try check(.turkish, before: "Lütfen burayı imzalar ", typed: "misiniz", expected: "mısınız")
+        try check(.turkish, before: "O bir taksi şoförü ", typed: "mu", expected: "mü")
+        try check(.turkish, before: "Bazen bir kız ", typed: "miyim", expected: "mıyım")
+        try check(.turkish, before: "hasta ", typed: "miymiş", expected: "mıymış")
+        try check(.turkish, before: "üzgün ", typed: "muymuş", expected: "müymüş")
+        try check(.turkish, before: "Şimdi saat ", typed: "mi", expected: nil)
+        // Turkish: single-slip recovery despite permissive UITextChecker, while preserving OOV inflections.
+        try check(.turkish, before: "E-posta adresimi ", typed: "unttum", expected: "unuttum")
+        try check(.turkish, before: "Annem bir ", typed: "psta", expected: "pasta")
+        try check(.turkish, before: "bana yapmamı ", typed: "söyledği", expected: "söylediği")
+        try check(.turkish, before: "Köpeğin insanın en ", typed: "yii", expected: "iyi")
+        try check(.turkish, before: "eşit ", typed: "ücrete", expected: nil)
+
+        // Czech: nas/vas disambiguation, 3->4 omissions, and folded lookup after adjacent substitution.
+        try check(.czech, before: "Všichni z ", typed: "nas", expected: "nás")
+        try check(.czech, before: "Zatknou ", typed: "vas", expected: "vás")
+        try check(.czech, before: "Potřebuje ", typed: "bxt", expected: "být")
+        try check(.czech, before: "To ", typed: "nní", expected: "není")
+        try check(.czech, before: "", typed: "kyž", expected: "když")
+
+        // Polish: 3->4 omissions, folded lookup after adjacent substitution, and clean-word stability.
+        try check(.polish, before: "Tu ", typed: "est", expected: "jest")
+        try check(.polish, before: "nie paliła ", typed: "użo", expected: "dużo")
+        try check(.polish, before: "Dla ", typed: "mne", expected: "mnie")
+        try check(.polish, before: "W następnym roku ", typed: "chcs", expected: "chcę")
+        try check(.polish, before: "Daj mi ", typed: "ze", expected: nil)
+
+        // Romanian: consonantal/non-final diacritics, 3->4 omissions, explicit diacritic preservation, and stability.
+        try check(.romanian, before: "Noi îl ", typed: "cunoastem", expected: "cunoaștem")
+        try check(.romanian, before: "Am întins ", typed: "branza", expected: "brânză")
+        try check(.romanian, before: "Acum ", typed: "snt", expected: "sunt")
+        try check(.romanian, before: "El ", typed: "ete", expected: "este")
+        try check(.romanian, before: "se poate scăpa ", typed: "uwor", expected: "ușor")
+        try check(.romanian, before: "Când ", typed: "lucram", expected: nil)
+        try check(.romanian, before: "Ea ", typed: "continua", expected: nil)
+
+        // Romance opening-word accents stay manual suggestions; German nominalizations capitalize without overwriting "sie".
+        try check(.spanish, before: "", typed: "estas", expected: nil)
+        try check(.portuguese, before: "", typed: "nos", expected: nil)
+        do {
+            SwipeLexicon.setActiveLanguage(.spanish)
+            let ctx = try XCTUnwrap(WordContext(before: "donde", after: "", selected: false, shift: .off, language: .spanish))
+            let sug = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(sug.words.contains("dónde"))
+        }
+        try check(.german, before: "beim ", typed: "schwimmen", expected: "Schwimmen")
+        try check(.german, before: "Sind ", typed: "sie", expected: nil)
+        try check(.german, before: "Haben ", typed: "sie", expected: nil)
+        try check(.german, before: "Als es regnete, liefen ", typed: "sie", expected: nil)
+        do {
+            SwipeLexicon.setActiveLanguage(.german)
+            let ctx = try XCTUnwrap(WordContext(before: "Haben sie", after: "", selected: false, shift: .off, language: .german))
+            let sug = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(sug.words.contains("Sie"))
+        }
+    }
 }
 
 final class MultilingualKeyboardTests: MultilingualTestCase {
@@ -536,6 +743,17 @@ final class MultilingualKeyboardTests: MultilingualTestCase {
                     return (s, placement.frame)
                 }
                 let decoder = SwipeDecoder(keys: letterPlacements, language: lang)
+                if lang != .english {
+                    for (letter, frame) in letterPlacements {
+                        let center = CGPoint(x: frame.midX, y: frame.midY)
+                        for dx in [-0.35, 0.35] {
+                            let drift = CGPoint(x: center.x + dx * frame.width, y: center.y + 0.12 * frame.height)
+                            XCTAssertTrue(decoder.candidates(for: [center, drift, center], lexicon: lexicon,
+                                                            contextModel: contextModel).isEmpty,
+                                          "\(lang) width=\(width) rolled tap on \(letter)")
+                        }
+                    }
+                }
                 let alphabet = lang.alphabet
                 let seq = alphabet.swipeKeys(for: target)
                 var byIdx = [Int: CGPoint]()
@@ -561,6 +779,76 @@ final class MultilingualKeyboardTests: MultilingualTestCase {
                     candidates.contains(lang.lowercased(target)),
                     "\(lang) width=\(width) swipe '\(target)' got \(candidates)"
                 )
+            }
+        }
+    }
+
+    func testVietnameseSwipeDisambiguatesTonesUsingEarlierWords() throws {
+        let language = KeyboardLanguage.vietnamese
+        SwipeLexicon.setActiveLanguage(language)
+        let lexicon = SwipeLexicon.shared(for: language)
+        let model = ContextLanguageModel.shared(for: language)
+        let layout = KeyboardLayout(size: CGSize(width: 390, height: 266),
+                                    layer: .letters, showsGlobe: false, language: language)
+        let keys: [(String, CGRect)] = layout.placements().compactMap {
+            guard case .text(let label) = $0.key, $0.key.isLetter(in: language) else { return nil }
+            return (label, $0.frame)
+        }
+        let decoder = SwipeDecoder(keys: keys, language: language)
+        let path = try Array("toi").map { letter in
+            let frame = try XCTUnwrap(keys.first { $0.0 == String(letter) }?.1)
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        func choices(_ before: String, useHistory: Bool = true) -> [String] {
+            let context = SurroundingContext.extract(before: before, after: "", language: language)
+            return decoder.candidates(for: path, lexicon: lexicon, context: context,
+                                      before: useHistory ? before : nil, contextModel: model)
+        }
+        // The previous two words are a place name. The verb and preposition
+        // earlier in the sentence indicate a destination.
+        let travel = "Đoàn tầu này đi từ New York "
+        XCTAssertEqual(choices(travel).first, "tới")
+        XCTAssertEqual(choices("Đây là nhà của ").first, "tôi")
+        XCTAssertEqual(choices("Mỗi buổi ").first, "tối")
+        XCTAssertTrue(choices(travel, useHistory: false).contains("tới"))
+    }
+
+    func testPersianSplitSwipeAcceptsEitherCopyOfAlef() throws {
+        let language = KeyboardLanguage.persian
+        SwipeLexicon.setActiveLanguage(language)
+        let lexicon = SwipeLexicon.shared(for: language)
+        let model = ContextLanguageModel.shared(for: language)
+        let layout = KeyboardLayout(size: CGSize(width: 865, height: 266),
+                                    layer: .letters, showsGlobe: false, language: language)
+        let keys: [(String, CGRect)] = layout.placements().compactMap {
+            guard case .text(let label) = $0.key, $0.key.isLetter(in: language) else { return nil }
+            return (label, $0.frame)
+        }
+        let decoder = SwipeDecoder(keys: keys, language: language)
+        func centers(_ label: String) -> [CGPoint] {
+            keys.filter { $0.0 == label }.map { CGPoint(x: $0.1.midX, y: $0.1.midY) }
+        }
+        let alef = centers("ا")
+        XCTAssertEqual(alef.count, 2)
+        let sin = try XCTUnwrap(centers("س").first)
+        let nun = try XCTUnwrap(centers("ن").first)
+        let before = "از دست دادن یک عادت بد "
+        let context = SurroundingContext.extract(before: before, after: "", language: language)
+        for start in alef {
+            for turn in alef {
+                let anchors = [start, sin, turn, nun]
+                var path = [CGPoint]()
+                for (a, b) in zip(anchors, anchors.dropFirst()) {
+                    for step in 0..<10 {
+                        let u = CGFloat(step) / 10
+                        let t = u * u * (3 - 2 * u)
+                        path.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                    }
+                }
+                path.append(nun)
+                let choices = decoder.candidates(for: path, lexicon: lexicon, context: context,
+                                                 before: before, contextModel: model)
+                XCTAssertEqual(choices.first, "آسان", "\(anchors) produced \(choices)")
             }
         }
     }
