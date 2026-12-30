@@ -508,7 +508,7 @@ extension Completions {
 
         // 3b. Turkish 4-way vowel harmony on explicit interrogative clitics (mi/mı, mu/mü, miymiş/mıymış, etc.).
         if language == .turkish,
-           let harmonized = Self.turkishInterrogativeHarmony(lower: lower, previous: context.surrounding.previous1, lexicon: lexicon) {
+           let harmonized = Self.turkishInterrogativeHarmony(lower: lower, previous: context.surrounding.previous1) {
             return (harmonized, [harmonized])
         }
 
@@ -1643,23 +1643,20 @@ extension Completions {
         "muydunuz": "müydünüz", "muymuş": "müymüş"
     ]
 
-    /// Restores Turkish 4-way vowel harmony on bare ASCII interrogative clitics (mi->mı, mu->mü)
-    /// using the last vowel of the immediately preceding word.
+    /// Restores Turkish 4-way vowel harmony on whitelisted interrogative clitics (mi->mı, mu->mü,
+    /// miymiş->mıymış, muymuş->müymüş) using the last vowel of the immediately preceding word.
     private static func turkishInterrogativeHarmony(
         lower: String,
-        previous: String?,
-        lexicon: SwipeLexicon
+        previous: String?
     ) -> String? {
         guard let previous, !previous.isEmpty else { return nil }
         let prevLower = KeyboardLanguage.turkish.lowercased(previous)
         if turkishFrontHarmonyLoanwords.contains(prevLower) { return nil }
         guard let lastVowel = prevLower.last(where: { "aeıioöuüâîû".contains($0) }) else { return nil }
-        if (lastVowel == "a" || lastVowel == "ı"), let back = turkishInterrogativeBackI[lower],
-           lexicon.commonWords[back] != nil || lexicon.containsSpelling(back) {
+        if (lastVowel == "a" || lastVowel == "ı"), let back = turkishInterrogativeBackI[lower] {
             return back
         }
-        if (lastVowel == "ö" || lastVowel == "ü"), let front = turkishInterrogativeFrontU[lower],
-           lexicon.commonWords[front] != nil || lexicon.containsSpelling(front) {
+        if (lastVowel == "ö" || lastVowel == "ü"), let front = turkishInterrogativeFrontU[lower] {
             return front
         }
         return nil

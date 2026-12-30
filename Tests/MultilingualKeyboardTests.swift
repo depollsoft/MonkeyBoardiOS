@@ -648,6 +648,7 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
         try check(.turkish, before: "O bir taksi şoförü ", typed: "mu", expected: "mü")
         try check(.turkish, before: "Bazen bir kız ", typed: "miyim", expected: "mıyım")
         try check(.turkish, before: "hasta ", typed: "miymiş", expected: "mıymış")
+        try check(.turkish, before: "üzgün ", typed: "muymuş", expected: "müymüş")
         try check(.turkish, before: "Şimdi saat ", typed: "mi", expected: nil)
         // Turkish: single-slip recovery despite permissive UITextChecker, while preserving OOV inflections.
         try check(.turkish, before: "E-posta adresimi ", typed: "unttum", expected: "unuttum")
