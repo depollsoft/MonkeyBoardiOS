@@ -2965,7 +2965,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let words = decoder.candidates(for: decodePoints, lexicon: activeLexicon,
                                        extraBuckets: activeExtraBuckets,
                                        context: surrounding,
-                                       before: activeLanguage == .english && surrounding != nil ? before : nil,
+                                       before: surrounding != nil ? before : nil,
                                        contextModel: activeContextModel).map { word in
             if personal, let saved = userDictionary.canonicalWord(for: word, language: activeLanguage) {
                 return saved

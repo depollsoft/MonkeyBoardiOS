@@ -7,6 +7,8 @@ extension Completions {
     struct MultilingualTuning: Sendable {
         /// Minimum score advantage for restoring an ambiguous diacritic/accent pair (e.g. esta -> está).
         var ambiguousDiacriticMargin: Double = 1.6
+        /// The same for the pairs in `ambiguousDiacriticPairs`, when it differs.
+        var accentPairMargin: Double?
         /// Maximum edit distance cost for single-edit automatic correction.
         var maxSingleEditCost: Double = 2.6
         /// Minimum language score advantage over literal/unknown threshold for tap-position decoding.
@@ -16,28 +18,103 @@ extension Completions {
         /// Whether to automatically capitalize German nouns from the lexicon.
         var restoreLexiconCapitalization: Bool = false
 
+        /// How much likelier a common word must be than a noun that only the system dictionary knows.
+        var dictionaryNounMargin = 1.5
+
+        /// Spellings that nearly always need their accent as the first word of a sentence, where the
+        /// language models have nothing else to go on: "Donde" is "Dónde", and "Ou" is "Où".
+        var openingAccents = [String: String]()
+
+        // Costs of one slip. An edit's score is its language score minus `editWeight * cost`.
+        var editWeight = 2.1
+        var swapCost = 0.42
+        var omissionCost = 1.00
+        var repeatedKeyCost = 0.50
+        var strayKeyCost = 0.85
+        /// Leaving out an accent the typed letter doesn't have.
+        var missingAccentCost = 0.12
+        /// Replacing an accent the user typed, or adding a different one.
+        var changedAccentCost = 0.90
+
+        // How much likelier a neighbor must be before the taps override a valid word. Words outside
+        // `commonWords` include misspellings, so they need less, and least if the dictionary rejects them.
+        var commonTapMargin = 4.8
+        var midRankTapMargin = 3.5
+        var uncommonTapMargin = 3.5
+        var rejectedTapMargin = 3.5
+        var uncommonTapLimit = 4.2
+
+        // The same for a swapped, missing or extra key, which taps can't show.
+        var commonEditMargin = 6.0
+        var commonEditLead = 2.5
+        var commonEditRank = 1_500
+        var uncommonEditMargin = 4.2
+        var uncommonEditRank = 1_000
+        var rejectedEditMargin = 4.2
+        var rejectedEditRank = 1_000
+
+        // Two slips in one word reach many spellings. Ask for a clear winner.
+        var twoSlipWeight = 1.8
+        var twoSlipLead = 2.0
+        var twoSlipFloor = -12.5
+        var twoSlipMaxCost = 1.45
+        var twoSubstitutionLead = 1.2
+        var twoSubstitutionFloor = -11.5
+        /// Only look for two slips when the best single edit scores below this.
+        var weakEditScore = -10.0
+        var twoSlipOverEditMargin = 2.0
+
+        /// How far a single edit must beat an accent restoration that yields an uncommon word.
+        var editOverAccentMargin = 3.0
+        var editOverAccentRank = 1_000
+
         static func forLanguage(_ language: KeyboardLanguage) -> MultilingualTuning {
             var t = MultilingualTuning()
             switch language {
             case .german:
                 t.restoreLexiconCapitalization = true
                 t.ambiguousDiacriticMargin = 1.65
-            case .spanish, .french, .portuguese, .italian:
+            case .spanish:
                 t.ambiguousDiacriticMargin = 1.35
-            case .polish, .czech:
+                t.openingAccents = ["que": "qué", "como": "cómo", "donde": "dónde", "cual": "cuál", "cuales": "cuáles",
+                                    "cuantos": "cuántos", "cuantas": "cuántas", "estas": "estás"]
+            case .french:
+                t.ambiguousDiacriticMargin = 1.35
+                t.openingAccents = ["ou": "où"]
+            case .portuguese:
+                t.ambiguousDiacriticMargin = 1.35
+                t.openingAccents = ["nos": "nós"]
+            case .italian:
+                t.ambiguousDiacriticMargin = 0.5
+            case .polish:
+                t.ambiguousDiacriticMargin = 1.20
+                t.changedAccentCost = 1.25
+            case .czech:
                 t.ambiguousDiacriticMargin = 1.25
+                t.changedAccentCost = 1.25
             case .greek:
                 t.ambiguousDiacriticMargin = 1.20
             case .romanian:
-                t.ambiguousDiacriticMargin = 1.65
+                t.ambiguousDiacriticMargin = 1.48
+                t.changedAccentCost = 1.25
             case .vietnamese:
-                t.ambiguousDiacriticMargin = 2.05
-            case .arabic, .persian:
+                t.ambiguousDiacriticMargin = 1.95
+                t.changedAccentCost = 1.25
+            case .arabic:
                 t.ambiguousDiacriticMargin = 1.15
+            case .persian:
+                t.ambiguousDiacriticMargin = 1.15
+                t.editOverAccentMargin = 1.2
+                t.editOverAccentRank = 1_500
             case .russian, .ukrainian:
                 t.ambiguousDiacriticMargin = 1.55
-            case .turkish, .swedish:
+            case .turkish:
                 t.ambiguousDiacriticMargin = 1.35
+                t.maxSingleEditCost = 1.35
+                t.changedAccentCost = 1.25
+            case .swedish:
+                t.ambiguousDiacriticMargin = 1.35
+                t.accentPairMargin = 0.5
             case .indonesian, .dutch, .hebrew, .english:
                 break
             }
@@ -67,30 +144,43 @@ extension Completions {
         -log(0.97 * exp(-distanceSquared / 0.17) + 0.03 * exp(-distanceSquared) + 1e-5)
     }
 
-    /// Layout-aware Damerau-Levenshtein edit cost (returns nil if > 1 edit).
-    private static func singleEditCost(_ typed: String, _ candidate: String, alphabet: KeyboardAlphabet) -> Double? {
+    /// Layout-aware Damerau-Levenshtein edit cost (returns nil if > 1 edit). Letters typed without
+    /// their accents still match, so "pagian" is one swap away from "página".
+    private static func singleEditCost(_ typed: String, _ candidate: String, alphabet: KeyboardAlphabet,
+                                       tuning: MultilingualTuning) -> Double? {
         let a = Array(typed)
         let b = Array(candidate)
         let n = a.count, m = b.count
         guard abs(n - m) <= 1, n >= 2, m >= 2 else { return nil }
 
+        var accents = 0.0
+        func matches(_ i: Int, _ j: Int) -> Bool {
+            if a[i] == b[j] { return true }
+            guard let key = alphabet.keyIndex(for: a[i]), alphabet.keys[key] == a[i],
+                  key == alphabet.keyIndex(for: b[j]) else { return false }
+            accents += tuning.missingAccentCost
+            return true
+        }
+
         if n == m {
             var diffs = [Int]()
-            for i in 0..<n where a[i] != b[i] {
+            for i in 0..<n where !matches(i, i) {
                 diffs.append(i)
                 if diffs.count > 2 { return nil }
             }
-            if diffs.isEmpty { return 0 }
+            if diffs.isEmpty { return accents }
             if diffs.count == 1 {
                 let i = diffs[0]
-                let dist = alphabet.keyDistance(alphabet.keyIndex(for: a[i]) ?? -1,
+                let typedKeyIdx = alphabet.keyIndex(for: a[i]) ?? -1
+                let dist = alphabet.keyDistance(typedKeyIdx,
                                                 alphabet.keyIndex(for: b[i]) ?? -1)
-                if dist == 0 { return 0.12 } // Diacritic/hamza variant on same key!
-                return dist <= 1.45 ? 0.55 + 0.35 * dist : 1.75 + min(1.5, 0.25 * dist)
+                if dist == 0 { return accents + tuning.changedAccentCost }
+                let explicitPenalty = (typedKeyIdx >= 0 && a[i] != alphabet.keys[typedKeyIdx]) ? 0.25 : 0.0
+                return accents + (dist <= 1.45 ? 0.55 + 0.35 * dist : 1.75 + min(1.5, 0.25 * dist)) + explicitPenalty
             }
             // Adjacent transposition (very high-confidence human typing slip)
-            if diffs[1] == diffs[0] + 1 && a[diffs[0]] == b[diffs[1]] && a[diffs[1]] == b[diffs[0]] {
-                return 0.42
+            if diffs[1] == diffs[0] + 1, matches(diffs[0], diffs[1]), matches(diffs[1], diffs[0]) {
+                return accents + tuning.swapCost
             }
             return nil
         }
@@ -99,7 +189,7 @@ extension Completions {
             // Omission (missing letter in typed)
             var i = 0, j = 0, skipped = -1
             while i < n && j < m {
-                if a[i] == b[j] {
+                if matches(i, j) {
                     i += 1; j += 1
                 } else if skipped == -1 {
                     skipped = j; j += 1
@@ -107,33 +197,32 @@ extension Completions {
                     return nil
                 }
             }
-            return 1.10
+            return accents + tuning.omissionCost
         }
 
-        if n == m + 1 {
-            // Extra letter (doubled or stray neighbor)
-            var i = 0, j = 0, extra = -1
-            while i < n && j < m {
-                if a[i] == b[j] {
-                    i += 1; j += 1
-                } else if extra == -1 {
-                    extra = i; i += 1
-                } else {
-                    return nil
-                }
+        // Extra letter (doubled or stray neighbor)
+        var i = 0, j = 0, extra = -1
+        while i < n && j < m {
+            if matches(i, j) {
+                i += 1; j += 1
+            } else if extra == -1 {
+                extra = i; i += 1
+            } else {
+                return nil
             }
-            if extra == -1 { extra = n - 1 }
-            if a[extra] == "'" && ((extra > 0 && a[extra - 1] == "'") || (extra + 1 < n && a[extra + 1] == "'")) {
-                return 0.30
-            }
-            let doubled = (extra > 0 && a[extra] == a[extra - 1]) || (extra + 1 < n && a[extra] == a[extra + 1])
-            if doubled { return 0.50 }
-            let nearLeft = extra > 0 && alphabet.keyDistanceSquared(a[extra], a[extra - 1]) <= 2.15
-            let nearRight = extra + 1 < n && alphabet.keyDistanceSquared(a[extra], a[extra + 1]) <= 2.15
-            let initialPenalty = extra == 0 ? 0.35 : 0.0
-            return ((nearLeft || nearRight) ? 0.85 : 1.65) + initialPenalty
         }
-        return nil
+        if extra == -1 { extra = n - 1 }
+        if a[extra] == "'" && ((extra > 0 && a[extra - 1] == "'") || (extra + 1 < n && a[extra + 1] == "'")) {
+            return accents + 0.30
+        }
+        let doubled = (extra > 0 && a[extra] == a[extra - 1]) || (extra + 1 < n && a[extra] == a[extra + 1])
+        if doubled { return accents + tuning.repeatedKeyCost }
+        let nearLeft = extra > 0 && alphabet.keyDistanceSquared(a[extra], a[extra - 1]) <= 2.15
+        let nearRight = extra + 1 < n && alphabet.keyDistanceSquared(a[extra], a[extra + 1]) <= 2.15
+        let initialPenalty = extra == 0 ? 0.35 : 0.0
+        let extraKeyIdx = alphabet.keyIndex(for: a[extra]) ?? -1
+        let explicitPenalty = (extraKeyIdx >= 0 && a[extra] != alphabet.keys[extraKeyIdx]) ? 0.35 : 0.0
+        return accents + ((nearLeft || nearRight) ? tuning.strayKeyCost : 1.65) + initialPenalty + explicitPenalty
     }
 
     /// Bounded two-slip edit cost for words >= 5 characters (substitutions / transpositions / omissions).
@@ -185,7 +274,8 @@ extension Completions {
         prediction: EnglishPredictor.Prediction?,
         tapPoints: [CGPoint]?,
         keyMap: KeyboardKeyMap?,
-        adjusted: Bool = false
+        adjusted: Bool = false,
+        validLimit: Double = 3.2
     ) -> [(word: String, score: Double, cost: Double)] {
         let alphabet = lexicon.alphabet
         let alphaCount = alphabet.count
@@ -212,7 +302,7 @@ extension Completions {
         }
 
         let isValid = lexicon.commonWords[lower] != nil || lexicon.containsSpelling(lower)
-        let limit = adjusted ? 9.0 : (keys.count == 2 || isValid ? 3.2 : 6.8)
+        let limit = adjusted ? 9.0 : (keys.count == 2 ? 3.2 : isValid ? validLimit : 6.8)
         var spellings = [(word: String, rank: Int, cost: Double)]()
         lexicon.forEachSpelling(nearTaps: costs, limit: Float(literal + limit)) { word, rank, cost in
             guard word != lower else { return }
@@ -297,8 +387,8 @@ extension Completions {
     // Require a complete trace, no unfinished prefix and no single-edit rival.
     private func structuralRepair(
         _ lower: String, candidates: [String], context: WordContext, lexicon: SwipeLexicon, model: ContextLanguageModel,
-        prediction: EnglishPredictor.Prediction?, taps: [CGPoint]?, map: KeyboardKeyMap?
-    ) -> String? {
+        prediction: EnglishPredictor.Prediction?, tuning: MultilingualTuning, taps: [CGPoint]?, map: KeyboardKeyMap?
+    ) -> (word: String, score: Double)? {
         let alphabet = lexicon.alphabet
         guard let taps, let map, context.atEnd, (5...18).contains(taps.count),
               let keys = TapCalibration.keys(for: lower, language: context.language),
@@ -314,11 +404,11 @@ extension Completions {
                   }) else { continue }
             let score = Self.wordLanguageScore(word, lexicon: lexicon, model: model,
                                                 surrounding: context.surrounding, prediction: prediction)
-            matches.append((word, score - 1.8 * cost, cost))
+            matches.append((word, score - tuning.twoSlipWeight * cost, cost))
         }
         matches.sort { $0.score > $1.score }
-        guard let best = matches.first, best.cost <= 1.45, best.score >= -12.5,
-              best.score - (matches.dropFirst().first?.score ?? -.infinity) > 5 else { return nil }
+        guard let best = matches.first, best.cost <= tuning.twoSlipMaxCost, best.score >= tuning.twoSlipFloor,
+              best.score - (matches.dropFirst().first?.score ?? -.infinity) > tuning.twoSlipLead else { return nil }
         // Preserve explicitly typed variants, including Vietnamese tones.
         let variants = lower.filter { !alphabet.keys.contains($0) }
         guard variants.isEmpty || variants == best.word.filter({ !alphabet.keys.contains($0) }) else { return nil }
@@ -343,7 +433,7 @@ extension Completions {
         // Two substitutions already had a chance in the existing decoder.
         guard keys.count != target.count || zip(keys, target).count(where: { $0 != $1 }) != 2 else { return nil }
         if min(keys.count, target.count) < 6 && (best.cost > 1.05 || best.score < -10) { return nil }
-        return context.styled(lexicon.displayWord(for: best.word))
+        return (best.word, best.score)
     }
 
     /// Restores missing diacritics, Arabic hamzas, or German noun capitalization.
@@ -359,10 +449,36 @@ extension Completions {
         let language = context.language
         let folded = lexicon.alphabet.fold(lower)
 
-        // 1. German noun capitalization from the vocabulary (e.g. "haus" -> "Haus").
-        if tuning.restoreLexiconCapitalization, raw == lower,
-           let canonical = lexicon.canonicalForms[lower], canonical != lower {
-            return (canonical, [canonical])
+        if Self.isNonLatinLanguage(language),
+           let handled = nonLatinDiacriticRestoration(
+               raw: raw, lower: lower, folded: folded, context: context,
+               lexicon: lexicon, model: model, prediction: prediction, tuning: tuning
+           ) {
+            return handled
+        }
+
+        if context.surrounding.atSentenceStart, let accented = tuning.openingAccents[lower] {
+            return (accented, [accented])
+        }
+
+        // 1. German capitalization: nouns from the vocabulary (e.g. "haus" -> "Haus"), then words that
+        // are only nouns or formal in some sentences.
+        if tuning.restoreLexiconCapitalization, raw == lower {
+            if let canonical = lexicon.canonicalForms[lower], canonical != lower {
+                // "Spass" and "Zuge" are in the vocabulary too, but "Spaß" and "Züge" are likelier.
+                func score(_ word: String) -> Double {
+                    Self.wordLanguageScore(language.lowercased(word), lexicon: lexicon, model: model,
+                                           surrounding: context.surrounding, prediction: prediction)
+                }
+                let accented = ((lexicon.foldedSpellings[lower] ?? []) + [language.ambiguousDiacriticPairs[lower]].compactMap { $0 })
+                    .max { score($0) < score($1) }
+                if let accented, score(accented) > score(lower) + 1 { return (accented, [accented, canonical]) }
+                return (canonical, [canonical])
+            }
+            if Self.isGermanNounOrFormal(lower, context: context, lexicon: lexicon) {
+                let capitalized = language.capitalizedFirst(lower)
+                return (capitalized, [capitalized])
+            }
         }
 
         // 2. Ambiguous diacritic pairs (e.g. esta/está, si/sí, a/à, ou/où, e/è, schon/schön).
@@ -376,7 +492,7 @@ extension Completions {
                 accentedLower, lexicon: lexicon, model: model,
                 surrounding: context.surrounding, prediction: prediction
             )
-            if accentedScore >= bareScore + tuning.ambiguousDiacriticMargin {
+            if accentedScore >= bareScore + (tuning.accentPairMargin ?? tuning.ambiguousDiacriticMargin) {
                 return (accented, [accented])
             }
             return (nil, [accented])
@@ -392,10 +508,18 @@ extension Completions {
             }
         }
 
+        // 3b. Turkish 4-way vowel harmony on bare interrogative clitics (mi/mı, mu/mü, misiniz/mısınız, etc.).
+        if language == .turkish, lower == folded,
+           let harmonized = Self.turkishInterrogativeHarmony(lower: lower, previous: context.surrounding.previous1, lexicon: lexicon) {
+            return (harmonized, [harmonized])
+        }
+
         // 4. General folded-form restoration from the lexicon (e.g. "telefono" -> "teléfono", "انا" -> "أنا").
         // Only run when the user typed the bare/unaccented form (lower == folded) so we NEVER
         // overwrite an explicitly typed accent or Arabic hamza (e.g. "إن" must never become "أن").
-        if lower == folded, let candidates = lexicon.foldedSpellings[folded], !candidates.isEmpty {
+        if lower == folded,
+           let candidates = Self.foldedRestorationCandidates(for: folded, language: language, lexicon: lexicon),
+           !candidates.isEmpty {
             let bareRank = lexicon.commonWords[lower]
             // Score all canonical accented candidates in context.
             let ranked = candidates.map { display -> (display: String, lower: String, score: Double) in
@@ -412,12 +536,24 @@ extension Completions {
                 // If bare spelling isn't a top-12k common word, restore an accented common word even if
                 // an unaccented subtitle variant exists in the rare tail (e.g. lagrimas -> lágrimas).
                 if bareRank == nil && bestRank < 12_000 {
+                    if Self.isDiacriticLatin(language) {
+                        if lower.count == 3 && bestRank >= 3_500 {
+                            return (nil, ranked.map(\.display))
+                        }
+                        return (best.display, ranked.map(\.display))
+                    }
                     if ranked.count == 1 || best.score >= ranked[1].score + 0.5 {
                         return (best.display, ranked.map(\.display))
                     }
                     return (nil, ranked.map(\.display))
                 }
                 if bareRank == nil && !lexicon.containsSpelling(lower) {
+                    if Self.isDiacriticLatin(language) {
+                        if lower.count == 3 {
+                            return (nil, ranked.map(\.display))
+                        }
+                        return (best.display, ranked.map(\.display))
+                    }
                     if ranked.count == 1 || best.score >= ranked[1].score + 0.6 {
                         return (best.display, ranked.map(\.display))
                     }
@@ -429,9 +565,18 @@ extension Completions {
                     lower, lexicon: lexicon, model: model,
                     surrounding: context.surrounding, prediction: prediction
                 )
-                let margin = (bareRank != nil && bareRank! >= 1_500 && bestRank * 4 < bareRank!)
-                    ? max(0.85, tuning.ambiguousDiacriticMargin - 0.45)
-                    : tuning.ambiguousDiacriticMargin
+                let margin: Double
+                if Self.isDiacriticLatin(language) {
+                    margin = Self.diacriticLatinMargin(
+                        language: language, lower: lower, bareRank: bareRank,
+                        bestLower: best.lower, bestRank: bestRank,
+                        model: model, surrounding: context.surrounding, tuning: tuning
+                    )
+                } else {
+                    margin = (bareRank != nil && bareRank! >= 1_500 && bestRank * 4 < bareRank!)
+                        ? max(0.85, tuning.ambiguousDiacriticMargin - 0.45)
+                        : tuning.ambiguousDiacriticMargin
+                }
                 if best.score >= bareScore + margin {
                     return (best.display, ranked.map(\.display))
                 }
@@ -439,6 +584,23 @@ extension Completions {
             }
         }
         return (nil, [])
+    }
+
+    /// "Haben sie" opens a question or request to someone addressed as "Sie", and a verb after "beim" or
+    /// "zum" is a noun ("beim Schwimmen").
+    private static func isGermanNounOrFormal(_ lower: String, context: WordContext, lexicon: SwipeLexicon) -> Bool {
+        guard let previous = context.surrounding.previous1, !context.surrounding.afterClauseBreak else { return false }
+        if lower == "sie" {
+            return context.history.count == 1 && context.surrounding.previous2 == nil
+                && !context.history.contains("<comma>")
+                && !["wen", "den", "liefen", "gingen", "waren", "hatten", "kamen", "sahen", "blieben", "fuhren"].contains(previous)
+                && (previous == "sind" || ["en", "ern", "eln"].contains(where: previous.hasSuffix))
+        }
+        guard ["beim", "zum", "vom", "ums"].contains(previous), lower.count >= 5, lower.hasSuffix("en") else { return false }
+        // Adjectives end the same way ("zum ersten Mal"), but verbs have no "-es" and do have a "-t".
+        let stem = lower.dropLast(2)
+        return !lexicon.containsSpelling(stem + "es") && !lexicon.containsSpelling(stem + "em")
+            && lexicon.containsSpelling(stem + "t")
     }
 
     private static let checkerProbes: [KeyboardLanguage: String] = [
@@ -471,6 +633,9 @@ extension Completions {
     private func isValidMultilingualWord(_ lower: String, language: KeyboardLanguage, lexicon: SwipeLexicon) -> Bool {
         if lexicon.commonWords[lower] != nil { return true }
         if lower.count > 3 && lexicon.containsSpelling(lower) { return true }
+        // Apple's Turkish and Vietnamese UITextChecker accept phonotactic non-words and single-slip typos
+        // (e.g. tr "unttum", "psta", "bbaan"; vi "gày", "vùn", "bạnh"), blocking typo recovery.
+        if language == .turkish || language == .vietnamese { return false }
         guard hasWorkingSpellChecker(for: language) else { return false }
         let range = NSRange(lower.startIndex..., in: lower)
         return checker.rangeOfMisspelledWord(in: lower, range: range, startingAt: 0, wrap: false,
@@ -493,19 +658,41 @@ extension Completions {
         lexicon: SwipeLexicon,
         model: ContextLanguageModel,
         prediction: EnglishPredictor.Prediction?,
+        tuning: MultilingualTuning,
         checkerGuesses: [String]
     ) -> [(word: String, display: String, score: Double, cost: Double)] {
         let language = context.language
         let alphabet = lexicon.alphabet
+        let isNonLatin = Self.isNonLatinLanguage(language)
+        let diacriticLatin = Self.isDiacriticLatin(language)
+        let ranks = lexicon.commonWords
         var seen = Set<String>()
         var rawCandidates = [(lower: String, display: String, cost: Double)]()
 
-        func consider(_ candidateDisplay: String) {
+        func consider(_ candidateDisplay: String, overrideCost: Double? = nil) {
             let candLower = language.lowercased(candidateDisplay)
             guard candLower != lower, seen.insert(candLower).inserted else { return }
-            if let cost = Self.singleEditCost(lower, candLower, alphabet: alphabet) {
+            if let cost = overrideCost ?? Self.singleEditCost(lower, candLower, alphabet: alphabet, tuning: tuning) {
+                if language == .turkish && cost > tuning.maxSingleEditCost { return }
                 rawCandidates.append((candLower, lexicon.displayWord(for: candLower), cost))
             }
+        }
+
+        func considerWithFolded(_ cand: String) {
+            if ranks[cand] != nil || (cand.count >= 4 && lexicon.containsSpelling(cand)) {
+                consider(cand)
+            }
+            if language != .hebrew,
+               let folded = Self.foldedRestorationCandidates(for: alphabet.fold(cand), language: language, lexicon: lexicon) {
+                for f in folded { consider(f) }
+            }
+        }
+
+        // 0. For diacritic-heavy Latin languages, include same-key folded candidates so deferred
+        // rare diacritic restorations still compete at diacritic cost against typos.
+        if diacriticLatin && lower == alphabet.fold(lower),
+           let folded = Self.foldedRestorationCandidates(for: lower, language: language, lexicon: lexicon) {
+            for f in folded { consider(f) }
         }
 
         // 1. System spell-checker guesses for this language.
@@ -516,18 +703,13 @@ extension Completions {
         // 2. Local lexicon single-edit neighbors (transpositions, adjacent substitutions, omissions, extras).
         let chars = Array(lower)
         let n = chars.count
-        let ranks = lexicon.commonWords
 
         // Adjacent transpositions (full 36k lexicon for agglutinative/inflected languages)
         if n >= 2 {
             for i in 0..<(n - 1) where chars[i] != chars[i + 1] {
                 var copy = chars
                 copy.swapAt(i, i + 1)
-                let cand = String(copy)
-                if ranks[cand] != nil || (cand.count >= 4 && lexicon.containsSpelling(cand)) { consider(cand) }
-                else if let folded = lexicon.foldedSpellings[alphabet.fold(cand)] {
-                    for f in folded { consider(f) }
-                }
+                considerWithFolded(String(copy))
             }
         }
 
@@ -538,11 +720,7 @@ extension Completions {
                 for neighbor in alphabet.adjacentKeys[keyIdx] {
                     var copy = chars
                     copy[i] = alphabet.keys[neighbor]
-                    let cand = String(copy)
-                    if ranks[cand] != nil || (cand.count >= 4 && lexicon.containsSpelling(cand)) { consider(cand) }
-                    else if let folded = lexicon.foldedSpellings[alphabet.fold(cand)] {
-                        for f in folded { consider(f) }
-                    }
+                    considerWithFolded(String(copy))
                 }
             }
         }
@@ -552,10 +730,19 @@ extension Completions {
             for i in 0..<n {
                 var copy = chars
                 copy.remove(at: i)
+                considerWithFolded(String(copy))
+            }
+        }
+
+        // Hebrew sofit (final-form) letter swaps (e.g. שלומ -> שלום, צריכ -> צריך).
+        if language == .hebrew && n >= 2 {
+            for i in 0..<n {
+                guard let swapped = Self.hebrewSofitSwap[chars[i]] else { continue }
+                var copy = chars
+                copy[i] = swapped
                 let cand = String(copy)
-                if ranks[cand] != nil || (cand.count >= 4 && lexicon.containsSpelling(cand)) { consider(cand) }
-                else if let folded = lexicon.foldedSpellings[alphabet.fold(cand)] {
-                    for f in folded { consider(f) }
+                if ranks[cand] != nil || (cand.count >= 4 && lexicon.containsSpelling(cand)) {
+                    consider(cand, overrideCost: 0.20)
                 }
             }
         }
@@ -576,10 +763,30 @@ extension Completions {
             let foldedLower = alphabet.fold(lower)
             let typoMatches = lexicon.typoCompletions(for: lower, limit: 24) { probe in
                 guard abs(probe.count - foldedLower.count) <= 1 else { return nil }
-                return Self.singleEditCost(foldedLower, probe, alphabet: alphabet)
+                return Self.singleEditCost(foldedLower, probe, alphabet: alphabet, tuning: tuning)
             }
             for match in typoMatches {
                 consider(match.word)
+            }
+        }
+
+        // The typo index only covers longer words, so try every missing letter of a four-letter one.
+        if n == 3 {
+            for word in lexicon.commonSpellings(missingLetterFrom: lower) { consider(word) }
+            if language == .vietnamese {
+                let foldedChars = Array(alphabet.fold(lower))
+                if foldedChars.count == 3 {
+                    for pos in 0...3 {
+                        var copy = foldedChars
+                        copy.insert("a", at: pos)
+                        for key in alphabet.keys {
+                            copy[pos] = key
+                            if let folded = Self.foldedRestorationCandidates(for: String(copy), language: language, lexicon: lexicon) {
+                                for f in folded { consider(f) }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -588,7 +795,13 @@ extension Completions {
                 item.lower, lexicon: lexicon, model: model,
                 surrounding: context.surrounding, prediction: prediction
             )
-            return (item.lower, item.display, langScore - 1.65 * item.cost, item.cost)
+            let penalty = isNonLatin
+                ? Self.nonLatinEditPenalty(
+                    typed: lower, candidate: item.lower, baseCost: item.cost,
+                    isCommon: ranks[item.lower] != nil, alphabet: alphabet
+                )
+                : tuning.editWeight * item.cost
+            return (item.lower, item.display, langScore - penalty, item.cost)
         }
         scored.sort { ($1.score, $0.word) < ($0.score, $1.word) }
         return scored
@@ -637,6 +850,60 @@ extension Completions {
         return best?.phrase
     }
 
+    /// A near miss or a swapped, missing or extra key can spell another word. The rarer that word is,
+    /// the less evidence it takes to replace it.
+    private func validWordRepair(
+        _ lower: String, context: WordContext, lexicon: SwipeLexicon, model: ContextLanguageModel,
+        prediction: EnglishPredictor.Prediction?, tuning: MultilingualTuning, taps: [CGPoint]?, map: KeyboardKeyMap?,
+        isRejected: Bool
+    ) -> String? {
+        let rank = lexicon.commonWords[lower]
+        let literal = Self.wordLanguageScore(lower, lexicon: lexicon, model: model,
+                                             surrounding: context.surrounding, prediction: prediction)
+        let tapCandidates = multilingualTapMatches(
+            for: lower, context: context, lexicon: lexicon, model: model, prediction: prediction,
+            tapPoints: taps, keyMap: map, validLimit: rank == nil ? tuning.uncommonTapLimit : 3.2
+        )
+        let tapMargin = lower.count == 2 ? tuning.commonTapMargin : (
+            rank.map { $0 < 4_000 ? tuning.commonTapMargin : tuning.midRankTapMargin }
+                ?? (isRejected ? tuning.rejectedTapMargin : tuning.uncommonTapMargin)
+        )
+        if let best = tapCandidates.first, best.score > literal + tapMargin,
+           tapCandidates.count == 1 || best.score > tapCandidates[1].score + tuning.tapLeadMargin {
+            let foldedLower = lexicon.alphabet.fold(lower)
+            let sameFolded = lexicon.alphabet.fold(best.word) == foldedLower
+            // Never let same-key tap decoding strip or swap an explicitly typed diacritic/tone/tonos.
+            if !(sameFolded && (lower != foldedLower || Self.isDiacriticLatin(context.language))) {
+                return best.word
+            }
+        }
+        guard lower.count >= 3 else { return nil }
+        if let rank {
+            guard rank >= tuning.commonEditRank, context.atEnd, taps != nil,
+                  context.surrounding.previous1 != nil, !context.surrounding.afterClauseBreak,
+                  !context.surrounding.recentWords.contains(lower) else { return nil }
+        }
+        let edits = multilingualEditCandidates(
+            for: lower, context: context, lexicon: lexicon, model: model,
+            prediction: prediction, tuning: tuning, checkerGuesses: []
+        )
+        guard let best = edits.first, let bestRank = lexicon.commonWords[best.word] else { return nil }
+        if rank == nil {
+            let isSwap = best.cost <= 0.50
+            let maximumRank = (isRejected ? tuning.rejectedEditRank : tuning.uncommonEditRank) * (isSwap ? 5 : 2) / 2
+            let margin = (isRejected ? tuning.rejectedEditMargin : tuning.uncommonEditMargin) - (isSwap ? 0.4 : 0)
+            return best.cost <= 1.20 && bestRank < maximumRank && best.score > literal + margin ? best.word : nil
+        }
+        // A substitution has a tap to judge by, and accents have their own rules.
+        let isSwap = best.word.count == lower.count && best.cost < 0.6
+        guard best.word.count != lower.count || isSwap,
+              lexicon.alphabet.fold(best.word) != lexicon.alphabet.fold(lower),
+              best.score > literal + tuning.commonEditMargin,
+              edits.count == 1 || best.score > edits[1].score + tuning.commonEditLead,
+              (tapCandidates.first?.score ?? -.infinity) < best.score - 1 else { return nil }
+        return best.word
+    }
+
     func multilingualCorrection(
         for context: WordContext,
         tapPoints: [CGPoint]?,
@@ -670,7 +937,21 @@ extension Completions {
             lexicon: lexicon, model: model, prediction: prediction, tuning: tuning
         )
         if let autoRestore = restoration.auto {
-            let styled = context.styled(autoRestore)
+            var restored = autoRestore
+            let restoredLower = language.lowercased(autoRestore)
+            // "ارد" is the rare "آرد" without its accent, but more likely "دارد" with a letter missing.
+            if raw.count >= 3, lexicon.commonWords[lower] == nil, language.substitutions[lower] == nil,
+               language.ambiguousDiacriticPairs[lower] == nil,
+               (lexicon.commonWords[restoredLower] ?? .max) >= tuning.editOverAccentRank,
+               let edit = multilingualEditCandidates(for: lower, context: context, lexicon: lexicon, model: model,
+                                                     prediction: prediction, tuning: tuning, checkerGuesses: []).first,
+               edit.word != restoredLower, lexicon.alphabet.fold(edit.word) != lower,
+               edit.score > tuning.editOverAccentMargin
+                + Self.wordLanguageScore(restoredLower, lexicon: lexicon, model: model,
+                                         surrounding: context.surrounding, prediction: prediction) {
+                restored = edit.display
+            }
+            let styled = context.styled(restored)
             if styled != raw { return styled }
         }
         guard raw.count >= 2 else { return nil }
@@ -694,41 +975,11 @@ extension Completions {
                 return styled == raw ? nil : styled
             }
             guard raw == lower || !language.hasCase else { return nil }
-            let tapCandidates = multilingualTapMatches(
-                for: lower, context: context, lexicon: lexicon, model: model,
-                prediction: prediction, tapPoints: activeTaps, keyMap: keyMap
-            )
-            if let bestTap = tapCandidates.first,
-               tapCandidates.count == 1 || bestTap.score > tapCandidates[1].score + tuning.tapLeadMargin {
-                let literalScore = Self.wordLanguageScore(
-                    lower, lexicon: lexicon, model: model,
-                    surrounding: context.surrounding, prediction: prediction
-                )
-                if bestTap.score > literalScore + 4.8 {
-                    let styled = context.styled(lexicon.displayWord(for: bestTap.word))
-                    return styled == raw ? nil : styled
-                }
-            }
-            if !isCommon && lower.count >= 3 {
-                let edits = multilingualEditCandidates(
-                    for: lower, context: context, lexicon: lexicon, model: model,
-                    prediction: prediction, checkerGuesses: []
-                )
-                if let bestEdit = edits.first,
-                   let rank = lexicon.commonWords[bestEdit.word] {
-                    let allowedRank = bestEdit.cost <= 0.50 ? 2_500 : 1_000
-                    let margin = bestEdit.cost <= 0.50 ? 3.8 : 4.2
-                    if bestEdit.cost <= 1.20 && rank < allowedRank {
-                        let literalScore = Self.wordLanguageScore(
-                            lower, lexicon: lexicon, model: model,
-                            surrounding: context.surrounding, prediction: prediction
-                        )
-                        if bestEdit.score > literalScore + margin {
-                            let styled = context.styled(bestEdit.display)
-                            return styled == raw ? nil : styled
-                        }
-                    }
-                }
+            if let word = validWordRepair(lower, context: context, lexicon: lexicon, model: model, prediction: prediction,
+                                          tuning: tuning, taps: activeTaps, map: keyMap,
+                                          isRejected: checkerGuesses != nil && hasWorkingSpellChecker(for: language)) {
+                let styled = context.styled(lexicon.displayWord(for: word))
+                return styled == raw ? nil : styled
             }
             guard !deliberate else { return nil }
             return calibratedMultilingualMatch(lower, context: context, lexicon: lexicon, model: model,
@@ -749,8 +1000,19 @@ extension Completions {
         // 4. Single-edit + transposition + spell-checker recovery.
         let edits = multilingualEditCandidates(
             for: lower, context: context, lexicon: lexicon, model: model,
-            prediction: prediction, checkerGuesses: checkerGuesses ?? []
+            prediction: prediction, tuning: tuning, checkerGuesses: checkerGuesses ?? []
         )
+
+        // The dictionary knows far more German nouns than the vocabulary, but only with their capital.
+        if tuning.restoreLexiconCapitalization, raw == lower, lower.count >= 5,
+           checkerGuesses != nil, hasWorkingSpellChecker(for: language) {
+            let noun = language.capitalizedFirst(lower)
+            let rival = max(tapCandidates.first?.score ?? -.infinity, edits.first?.score ?? -.infinity)
+            let literal = Self.wordLanguageScore(lower, lexicon: lexicon, model: model,
+                                                 surrounding: context.surrounding, prediction: prediction)
+            if rival < literal + tuning.dictionaryNounMargin,
+               multilingualCheckerGuesses(for: noun, language: language) == nil { return context.styled(noun) }
+        }
 
         // Compare best tap-position match against best edit match.
         if let bestTap = tapCandidates.first,
@@ -770,32 +1032,21 @@ extension Completions {
         }
 
         // 5. A misspelling that no single slip explains.
-        if let word = misspelling(over: edits.first?.word) {
+        let nonLatinCleanTransposition = Self.isNonLatinLanguage(language)
+            && edits.first.map { $0.cost <= 0.45 && lexicon.commonWords[$0.word] != nil } == true
+        if !nonLatinCleanTransposition, let word = misspelling(over: edits.first?.word) {
             let styled = context.styled(lexicon.displayWord(for: word))
             return styled == raw ? nil : styled
         }
 
-        if let bestEdit = edits.first, bestEdit.cost <= tuning.maxSingleEditCost {
-            // Avoid guessing between two nearly tied rare words on 2-letter inputs.
-            if lower.count == 2 && (lexicon.commonWords[bestEdit.word] ?? .max) > 250 {
-                return nil
-            }
-            let styled = context.styled(bestEdit.display)
-            return styled == raw ? nil : styled
-        }
-
-        // 6. Missing-space / bottom-row-key bigram split.
-        if let split = multilingualBigramSplit(for: lower, lexicon: lexicon, model: model, surrounding: context.surrounding) {
-            let styled = context.styled(split)
-            return styled == raw ? nil : styled
-        }
-
-        // 7. Reuse the vocabulary scan for both kinds of two-slip repair.
-        let tryStructural = !deliberate && edits.isEmpty && context.atEnd && activeTaps != nil && keyMap != nil
+        // 6. Two slips. Reuse one vocabulary scan for both kinds of repair.
+        let weakEdit = edits.first.map { $0.score < tuning.weakEditScore } ?? true
+        let tryStructural = !deliberate && weakEdit && context.atEnd && activeTaps != nil && keyMap != nil
         var candidates = [String]()
-        if (5...18).contains(lower.count) {
-            var bestTwo: (display: String, score: Double)?
-            var secondTwo = -Double.infinity
+        var twoSubstitutions: (word: String, score: Double)?
+        func scanTwoSlips() {
+            guard (5...18).contains(lower.count) else { return }
+            var runnerUp = -Double.infinity
             lexicon.forEachSimilarSpelling(to: lower) { candidate in
                 if tryStructural { candidates.append(candidate) }
                 guard let cost = Self.twoEditCost(lower, candidate, alphabet: lexicon.alphabet),
@@ -803,18 +1054,57 @@ extension Completions {
                 let score = Self.wordLanguageScore(
                     candidate, lexicon: lexicon, model: model,
                     surrounding: context.surrounding, prediction: prediction
-                ) - 1.8 * cost
-                if bestTwo == nil || score > bestTwo!.score {
-                    secondTwo = bestTwo?.score ?? -Double.infinity
-                    bestTwo = (lexicon.displayWord(for: candidate), score)
-                } else if score > secondTwo {
-                    secondTwo = score
+                ) - tuning.twoSlipWeight * cost
+                if score > twoSubstitutions?.score ?? -.infinity {
+                    runnerUp = twoSubstitutions?.score ?? -.infinity
+                    twoSubstitutions = (candidate, score)
+                } else if score > runnerUp {
+                    runnerUp = score
                 }
             }
-            if let winner = bestTwo, winner.score > secondTwo + 1.2, winner.score > -11.5 {
-                let styled = context.styled(winner.display)
-                return styled == raw ? nil : styled
+            if let winner = twoSubstitutions,
+               winner.score <= max(runnerUp + tuning.twoSubstitutionLead, tuning.twoSubstitutionFloor) {
+                twoSubstitutions = nil
             }
+        }
+        func structural() -> (word: String, score: Double)? {
+            guard !candidates.isEmpty else { return nil }
+            return structuralRepair(lower, candidates: candidates, context: context, lexicon: lexicon, model: model,
+                                    prediction: prediction, tuning: tuning, taps: activeTaps, map: keyMap)
+        }
+
+        if let bestEdit = edits.first, bestEdit.cost <= tuning.maxSingleEditCost {
+            // Avoid guessing between two nearly tied rare words on 2-letter inputs.
+            if lower.count == 2 && (lexicon.commonWords[bestEdit.word] ?? .max) > 250 {
+                return nil
+            }
+            var word = Self.canonicalizeNonLatinWinner(
+                bestEdit.word, display: bestEdit.display, language: language, lexicon: lexicon
+            )
+            // "Cuarando" is one letter from "curando", but "guardando" can suit the sentence better.
+            if tryStructural {
+                scanTwoSlips()
+                if let repair = [twoSubstitutions, structural()].compactMap({ $0 }).max(by: { $0.score < $1.score }),
+                   repair.score > bestEdit.score + tuning.twoSlipOverEditMargin {
+                    word = Self.canonicalizeNonLatinWinner(
+                        repair.word, display: lexicon.displayWord(for: repair.word), language: language, lexicon: lexicon
+                    )
+                }
+            }
+            let styled = context.styled(word)
+            return styled == raw ? nil : styled
+        }
+
+        // 7. Missing-space / bottom-row-key bigram split.
+        if let split = multilingualBigramSplit(for: lower, lexicon: lexicon, model: model, surrounding: context.surrounding) {
+            let styled = context.styled(split)
+            return styled == raw ? nil : styled
+        }
+
+        scanTwoSlips()
+        if let twoSubstitutions {
+            let styled = context.styled(lexicon.displayWord(for: twoSubstitutions.word))
+            return styled == raw ? nil : styled
         }
 
         guard !deliberate else { return nil }
@@ -822,9 +1112,7 @@ extension Completions {
                                                        prediction: prediction, taps: activeTaps, map: keyMap, valid: false) {
             return adjusted
         }
-        guard !candidates.isEmpty else { return nil }
-        return structuralRepair(lower, candidates: candidates, context: context, lexicon: lexicon, model: model,
-                                prediction: prediction, taps: activeTaps, map: keyMap)
+        return structural().map { context.styled(lexicon.displayWord(for: $0.word)) }
     }
 
     func multilingualSuggestions(
@@ -969,7 +1257,7 @@ extension Completions {
             for repair in lexicon.typoCompletions(for: lower, limit: 12, cost: { probe in
                 guard probe.count >= foldedLower.count else { return nil }
                 let head = String(probe.prefix(foldedLower.count))
-                return Self.singleEditCost(foldedLower, head, alphabet: lexicon.alphabet)
+                return Self.singleEditCost(foldedLower, head, alphabet: lexicon.alphabet, tuning: tuning)
             }) {
                 addPool(repair.word, penalty: 1.4 + repair.cost)
             }
@@ -1008,5 +1296,357 @@ extension Completions {
                 ?? words.dropFirst().firstIndex(where: { language.lowercased($0) == language.lowercased(word) })
         }
         return Suggestions(words: words, autoCorrectIndex: autoCorrectIndex)
+    }
+
+    // MARK: - Non-Latin Language Rules (ru, uk, ar, fa, he, el)
+
+    private static func isNonLatinLanguage(_ language: KeyboardLanguage) -> Bool {
+        switch language {
+        case .russian, .ukrainian, .arabic, .persian, .hebrew, .greek: true
+        default: false
+        }
+    }
+
+    private static let russianPrepositionalCues: Set<String> = ["о", "об", "обо", "в", "во", "на", "при"]
+    private static let russianPrepositionalYo: [String: String] = [
+        "нем": "нём", "моем": "моём", "твоем": "твоём", "своем": "своём"
+    ]
+    private static let russianYoExcluded: Set<String> = ["ето", "мерфи"]
+
+    private static let arabicSentenceStartInna: [String: String] = [
+        "ان": "إن", "انه": "إنه", "انها": "إنها", "انك": "إنك",
+        "اني": "إني", "انني": "إنني", "انهم": "إنهم", "اننا": "إننا",
+        "انكم": "إنكم", "انهن": "إنهن"
+    ]
+    private static let arabicInnaCues: Set<String> = ["قال", "قالت", "يقول", "تقول", "قالوا", "قل"]
+    private static let arabicFirstPersonVerbCues: Set<String> = ["أنا", "أن", "ألا", "بألا", "لن", "كي", "لكي"]
+
+    private static let hebrewSofitSwap: [Character: Character] = [
+        "מ": "ם", "ם": "מ", "נ": "ן", "ן": "נ", "כ": "ך", "ך": "כ", "פ": "ף", "ף": "פ", "צ": "ץ", "ץ": "צ"
+    ]
+
+    /// Per-language diacritic/hamza/ё restoration rules for Russian, Ukrainian, Arabic, Persian, Hebrew, and Greek.
+    private func nonLatinDiacriticRestoration(
+        raw: String,
+        lower: String,
+        folded: String,
+        context: WordContext,
+        lexicon: SwipeLexicon,
+        model: ContextLanguageModel,
+        prediction: EnglishPredictor.Prediction?,
+        tuning: MultilingualTuning
+    ) -> (auto: String?, alternatives: [String])? {
+        let language = context.language
+
+        switch language {
+        case .russian:
+            if let prev = context.surrounding.previous1,
+               Self.russianPrepositionalCues.contains(prev),
+               let target = Self.russianPrepositionalYo[lower] {
+                return (target, [target])
+            }
+            if language.ambiguousDiacriticPairs[lower] == nil,
+               let sub = language.substitutions[lower],
+               language.lowercased(sub) != lower || sub != raw {
+                return (sub, [sub])
+            }
+            if lower == folded,
+               language.ambiguousDiacriticPairs[lower] == nil,
+               !Self.russianYoExcluded.contains(lower),
+               let candidates = lexicon.foldedSpellings[folded], candidates.count == 1,
+               let only = candidates.first {
+                let onlyLower = language.lowercased(only)
+                if onlyLower != lower,
+                   onlyLower.replacingOccurrences(of: "ё", with: "е") == lower,
+                   let rank = lexicon.commonWords[onlyLower], rank < 12_000 {
+                    return (only, [only])
+                }
+            }
+            return nil
+
+        case .arabic:
+            if let target = Self.arabicSentenceStartInna[lower],
+               context.surrounding.atSentenceStart
+                || (context.surrounding.previous1.map { Self.arabicInnaCues.contains($0) } ?? false) {
+                return (target, [target])
+            }
+            if let prev = context.surrounding.previous1,
+               Self.arabicFirstPersonVerbCues.contains(prev),
+               lower.hasPrefix("ا"), !lower.hasPrefix("ال"), lower.count >= 3,
+               let candidates = lexicon.foldedSpellings[folded] {
+                let withAlefHamza = "أ" + lower.dropFirst()
+                if candidates.contains(withAlefHamza), lexicon.commonWords[withAlefHamza] != nil {
+                    return (withAlefHamza, [withAlefHamza])
+                }
+            }
+            if language.ambiguousDiacriticPairs[lower] == nil,
+               let sub = language.substitutions[lower],
+               language.lowercased(sub) != lower || sub != raw {
+                return (sub, [sub])
+            }
+            guard lower == folded,
+                  language.ambiguousDiacriticPairs[lower] == nil,
+                  let candidates = lexicon.foldedSpellings[folded], !candidates.isEmpty else {
+                return nil
+            }
+            let bareRank = lexicon.commonWords[lower]
+            let ranked = candidates.map { display -> (display: String, lower: String, score: Double) in
+                let candLower = language.lowercased(display)
+                let score = Self.wordLanguageScore(
+                    candLower, lexicon: lexicon, model: model,
+                    surrounding: context.surrounding, prediction: prediction
+                )
+                return (display, candLower, score)
+            }.sorted { $0.score > $1.score }
+            guard let best = ranked.first else { return nil }
+            let bestRank = lexicon.commonWords[best.lower] ?? 20_000
+
+            if bareRank == nil && !lexicon.containsSpelling(lower) && bestRank >= 12_000 {
+                let edits = multilingualEditCandidates(
+                    for: lower, context: context, lexicon: lexicon, model: model,
+                    prediction: prediction, tuning: tuning, checkerGuesses: []
+                )
+                if let bestEdit = edits.first, bestEdit.word != best.lower,
+                   let editRank = lexicon.commonWords[bestEdit.word], editRank < 1_000,
+                   bestEdit.score > best.score + 1.0 {
+                    return (nil, ranked.map(\.display))
+                }
+            }
+            if let bareRank, bareRank <= bestRank,
+               Self.arabicDiffersOnlyByDistinctKeys(lower, best.lower) {
+                return (nil, ranked.map(\.display))
+            }
+            return nil
+
+        case .persian:
+            if language.ambiguousDiacriticPairs[lower] == nil,
+               let sub = language.substitutions[lower],
+               language.lowercased(sub) != lower || sub != raw {
+                return (sub, [sub])
+            }
+            return nil
+
+        case .greek, .ukrainian:
+            if language.ambiguousDiacriticPairs[lower] == nil,
+               let sub = language.substitutions[lower],
+               language.lowercased(sub) != lower || sub != raw {
+                return (sub, [sub])
+            }
+            return nil
+
+        default:
+            return nil
+        }
+    }
+
+    private static func arabicDiffersOnlyByDistinctKeys(_ bare: String, _ candidate: String) -> Bool {
+        let a = Array(bare), b = Array(candidate)
+        guard a.count == b.count else { return false }
+        var sawDistinct = false
+        for i in 0..<a.count where a[i] != b[i] {
+            if (a[i] == "ه" && b[i] == "ة") || (a[i] == "ي" && b[i] == "ى") {
+                sawDistinct = true
+            } else {
+                return false
+            }
+        }
+        return sawDistinct
+    }
+
+    /// Log-scale edit penalty for non-Latin scripts so transpositions, omissions, and adjacent
+    /// substitutions aren't overridden by arbitrary non-doubled extra-letter deletions.
+    private static func nonLatinEditPenalty(
+        typed: String,
+        candidate: String,
+        baseCost: Double,
+        isCommon: Bool,
+        alphabet: KeyboardAlphabet
+    ) -> Double {
+        let rarePenalty = isCommon ? 0.0 : 1.50
+        let a = Array(typed)
+        let b = Array(candidate)
+        if a.count == b.count {
+            if baseCost <= 0.15 { return 0.25 + rarePenalty }
+            if baseCost <= 0.25 { return 0.85 + rarePenalty }
+            if abs(baseCost - 0.42) < 0.01 { return 0.55 + rarePenalty }
+            return 1.80 * baseCost + rarePenalty
+        }
+        if a.count + 1 == b.count {
+            let isEdge = a.first != b.first || a.last != b.last
+            return (isEdge ? 1.55 : 1.45) + rarePenalty
+        }
+        if a.count == b.count + 1 {
+            if baseCost <= 0.55 { return 0.85 + rarePenalty }
+            let isInitial = a.first != b.first
+            let base = baseCost <= 1.25 ? 2.55 : 4.20
+            return base + (isInitial ? 0.45 : 0.0) + rarePenalty
+        }
+        return 1.65 * baseCost + rarePenalty
+    }
+
+    /// Canonicalizes unambiguous Russian ё spellings when an edit recovers the OpenSubtitles lazy-е form.
+    private static func canonicalizeNonLatinWinner(
+        _ word: String,
+        display: String,
+        language: KeyboardLanguage,
+        lexicon: SwipeLexicon
+    ) -> String {
+        guard language == .russian else { return display }
+        if language.ambiguousDiacriticPairs[word] == nil,
+           let sub = language.substitutions[word] {
+            return sub
+        }
+        if language.ambiguousDiacriticPairs[word] == nil,
+           !russianYoExcluded.contains(word),
+           let candidates = lexicon.foldedSpellings[word], candidates.count == 1,
+           let only = candidates.first {
+            let onlyLower = language.lowercased(only)
+            if onlyLower.replacingOccurrences(of: "ё", with: "е") == word,
+               let rank = lexicon.commonWords[onlyLower], rank < 12_000 {
+                return only
+            }
+        }
+        return display
+    }
+
+    // MARK: - Diacritic-Heavy Latin Language Helpers (vi, tr, pl, cs, ro)
+
+    private static func isDiacriticLatin(_ language: KeyboardLanguage) -> Bool {
+        switch language {
+        case .vietnamese, .turkish, .polish, .czech, .romanian: true
+        default: false
+        }
+    }
+
+    @MainActor
+    private static var vietnameseFullFoldedCache: (commonCount: Int, entriesCount: Int, map: [String: [String]])?
+
+    @MainActor
+    private static func foldedRestorationCandidates(
+        for folded: String,
+        language: KeyboardLanguage,
+        lexicon: SwipeLexicon
+    ) -> [String]? {
+        if language == .vietnamese {
+            let commonCount = lexicon.commonWords.count
+            let entriesCount = lexicon.entries.count
+            if vietnameseFullFoldedCache?.commonCount != commonCount
+                || vietnameseFullFoldedCache?.entriesCount != entriesCount {
+                let alphabet = lexicon.alphabet
+                var map = [String: [String]]()
+                for (word, _) in lexicon.commonWords.sorted(by: { $0.value < $1.value }) {
+                    let key = alphabet.fold(word)
+                    if key != word && !key.isEmpty {
+                        map[key, default: []].append(lexicon.canonicalForms[word] ?? word)
+                    }
+                }
+                vietnameseFullFoldedCache = (commonCount, entriesCount, map)
+            }
+            if let full = vietnameseFullFoldedCache?.map[folded], !full.isEmpty {
+                return full
+            }
+        }
+        return lexicon.foldedSpellings[folded]
+    }
+
+    private static func diacriticLatinMargin(
+        language: KeyboardLanguage,
+        lower: String,
+        bareRank: Int?,
+        bestLower: String,
+        bestRank: Int,
+        model: ContextLanguageModel,
+        surrounding: SurroundingContext,
+        tuning: MultilingualTuning
+    ) -> Double {
+        switch language {
+        case .vietnamese:
+            guard let bareRank else { return tuning.ambiguousDiacriticMargin }
+            if bareRank >= 4_500 { return 1.00 }
+            let fitBare = model.isLoaded ? model.contextualFit(for: lower, in: surrounding) : 0
+            let fitBest = model.isLoaded ? model.contextualFit(for: bestLower, in: surrounding) : 0
+            if fitBare > 0 && fitBest <= fitBare + 1.0 { return 3.2 }
+            if fitBest < 1.5 {
+                return bestRank * 14 < bareRank ? 2.05 : 2.95
+            }
+            if bareRank < 500 { return 2.40 }
+            return bestRank * 10 < bareRank ? 1.45 : 1.65
+
+        case .romanian:
+            if let bareRank, bestRank < bareRank {
+                if romanianHasStrongNonFinalDiacritic(lower, bestLower) && bareRank >= 300 {
+                    return (lower.count >= 4 && bestRank * 2 < bareRank) ? -0.25 : 0.40
+                }
+                if !romanianDiffersOnlyInFinalA(lower, bestLower) {
+                    if bareRank >= 6_000 { return 0.40 }
+                    if bareRank >= 800 { return 1.45 }
+                }
+            }
+            if romanianDiffersOnlyInFinalA(lower, bestLower) {
+                if let bareRank, bareRank >= 3_000 && bestRank * 4 < bareRank {
+                    return 1.25
+                }
+                return 1.70
+            }
+            return (bareRank != nil && bareRank! >= 1_500 && bestRank * 4 < bareRank!)
+                ? max(0.85, tuning.ambiguousDiacriticMargin - 0.45)
+                : tuning.ambiguousDiacriticMargin
+
+        default:
+            return (bareRank != nil && bareRank! >= 1_500 && bestRank * 4 < bareRank!)
+                ? max(0.85, tuning.ambiguousDiacriticMargin - 0.45)
+                : tuning.ambiguousDiacriticMargin
+        }
+    }
+
+    private static func romanianDiffersOnlyInFinalA(_ bare: String, _ accented: String) -> Bool {
+        guard bare.count == accented.count, bare.last == "a", accented.last == "ă" else { return false }
+        return bare.dropLast() == accented.dropLast()
+    }
+
+    private static func romanianHasStrongNonFinalDiacritic(_ bare: String, _ accented: String) -> Bool {
+        guard bare.count >= 2 else { return false }
+        return accented.contains(where: { $0 == "ș" || $0 == "ț" || $0 == "î" })
+    }
+
+    private static let turkishFrontHarmonyLoanwords: Set<String> = [
+        "saat", "hayal", "kalp", "harf", "alkol", "sembol", "rol", "gol", "normal", "kontrol",
+        "otel", "ideal", "terminal", "dikkat", "hakikat", "seyahat", "misal", "ihlal", "ihtimal",
+        "festival", "lokal", "moral", "oval", "sosyal", "kabul", "usul", "meşgul", "resul",
+        "kemal", "helal", "petrol", "alkollü", "hal", "mahsul", "meçhul"
+    ]
+
+    private static let turkishInterrogativeBackI: [String: String] = [
+        "mi": "mı", "misin": "mısın", "misiniz": "mısınız", "miyim": "mıyım", "miyiz": "mıyız",
+        "miydi": "mıydı", "miydim": "mıydım", "miydin": "mıydın", "miydik": "mıydık",
+        "miydiniz": "mıydınız", "miymiş": "mıymış"
+    ]
+
+    private static let turkishInterrogativeFrontU: [String: String] = [
+        "mu": "mü", "musun": "müsün", "musunuz": "müsünüz", "muyum": "müyüm", "muyuz": "müyüz",
+        "muydu": "müydü", "muydum": "müydüm", "muydun": "müydün", "muyduk": "müydük",
+        "muydunuz": "müydünüz", "muymuş": "müymüş"
+    ]
+
+    /// Restores Turkish 4-way vowel harmony on bare ASCII interrogative clitics (mi->mı, mu->mü)
+    /// using the last vowel of the immediately preceding word.
+    private static func turkishInterrogativeHarmony(
+        lower: String,
+        previous: String?,
+        lexicon: SwipeLexicon
+    ) -> String? {
+        guard let previous, !previous.isEmpty else { return nil }
+        let prevLower = KeyboardLanguage.turkish.lowercased(previous)
+        if turkishFrontHarmonyLoanwords.contains(prevLower) { return nil }
+        guard let lastVowel = prevLower.last(where: { "aeıioöuüâîû".contains($0) }) else { return nil }
+        if (lastVowel == "a" || lastVowel == "ı"), let back = turkishInterrogativeBackI[lower],
+           lexicon.commonWords[back] != nil || lexicon.containsSpelling(back) {
+            return back
+        }
+        if (lastVowel == "ö" || lastVowel == "ü"), let front = turkishInterrogativeFrontU[lower],
+           lexicon.commonWords[front] != nil || lexicon.containsSpelling(front) {
+            return front
+        }
+        return nil
     }
 }

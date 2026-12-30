@@ -814,6 +814,12 @@ struct SwipeLexicon: Sendable {
         let foldedTarget = alphabet.fold(lower)
         for i in start..<end {
             let entry = entries[i]
+            if exact {
+                // Compare keys before decoding the few words that match.
+                guard Int(entry.tapCount) == keys.count else { continue }
+                let offset = Int(entry.keyOffset) + (Int(entry.keyCount) == keys.count ? 0 : Int(entry.keyCount))
+                guard keys.indices.allSatisfy({ keyBytes[offset + $0] == keys[$0] }) else { continue }
+            }
             let raw = word(atOffset: entry.wordOffset, length: entry.wordLength)
             let candLower = language.lowercased(raw)
             if exact {
@@ -833,6 +839,35 @@ struct SwipeLexicon: Sendable {
     // The first/last index includes spellings beyond commonWords.
     func containsSpelling(_ lower: String) -> Bool {
         !matchingEntries(lower, exact: true).isEmpty
+    }
+
+    /// Common words, most often used first, that have one letter more than `typed`. Tries each letter
+    /// in each position, which is cheap for the short words that the typo index leaves out.
+    func commonSpellings(missingLetterFrom typed: String) -> [String] {
+        var ranked = [String: Int]()
+        let letters = Array(typed)
+        let folded = alphabet.fold(typed)
+        for i in 0...letters.count {
+            for key in alphabet.keys {
+                var longer = letters
+                longer.insert(key, at: i)
+                let word = String(longer)
+                if let rank = commonWords[word] { ranked[word] = rank }
+            }
+        }
+        // Then the same for words with an accent, which are indexed without it.
+        let bare = Array(folded)
+        for i in 0...bare.count {
+            for key in alphabet.keys {
+                var longer = bare
+                longer.insert(key, at: i)
+                for word in foldedSpellings[String(longer)] ?? [] {
+                    let lower = language.lowercased(word)
+                    if let rank = commonWords[lower] { ranked[lower] = rank }
+                }
+            }
+        }
+        return ranked.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.map(\.key)
     }
 
     func longerSpellings(for prefix: String) -> [String] {
@@ -1128,6 +1163,7 @@ struct SwipeDecoder: Sendable {
     private let topRowY, bottomRowY: Double
     private let modelOriginX: Double
     private var centers: [[Point]]
+    private let physicalCenters: [[Point]]
 
     init(keys: [(String, CGRect)], language: KeyboardLanguage = .english) {
         self.language = language
@@ -1172,25 +1208,32 @@ struct SwipeDecoder: Sendable {
         modelOriginX = minX - minInset * Double(pitch.width)
 
         var mappedCenters = Array(repeating: [Point](), count: alphabet.count)
+        var physical = language == .english ? [] : Array(repeating: [Point](), count: alphabet.count)
         for (letter, frame) in keys {
             guard let first = letter.first, let idx = alphabet.keyIndex(for: first) else { continue }
+            if language != .english {
+                physical[idx].append(Point(x: frame.midX / pitch.width, y: frame.midY / pitch.height))
+                // Both copies of a center key project to one model column. Keep both
+                // physical targets for touch-down and lift-off, but score the path once.
+                if gapEnd > gapStart && !mappedCenters[idx].isEmpty { continue }
+            }
             let center = Self.normalizePoint(
                 CGPoint(x: frame.midX, y: frame.midY),
                 pitch: pitch, gapStart: gapStart, gapEnd: gapEnd,
-                topRowY: topRowY, bottomRowY: bottomRowY
+                topRowY: topRowY, bottomRowY: bottomRowY, language: language
             )
             mappedCenters[idx].append(center)
         }
         self.centers = mappedCenters
+        physicalCenters = physical
     }
 
     private static func normalizePoint(_ p: CGPoint, pitch: CGSize,
                                        gapStart: Double, gapEnd: Double,
-                                       topRowY: Double, bottomRowY: Double) -> Point {
+                                       topRowY: Double, bottomRowY: Double, language: KeyboardLanguage) -> Point {
         let span = gapEnd - gapStart
-        // Keep a small offset between duplicated left/right center keys while collapsing
-        // the wide split gap so cross-gap turns match standard layout geometry.
-        let compressed = max(0, span - 0.35 * pitch.width)
+        // English templates retain a small offset between physical routes.
+        let compressed = language == .english ? max(0, span - 0.35 * pitch.width) : span
         let progress = min(1, max(0, (Double(p.x) - gapStart) / max(span, 1)))
         let rawY = Double(p.y)
         // Continuous vertical compression avoids abrupt discontinuities when a finger
@@ -1220,11 +1263,11 @@ struct SwipeDecoder: Sendable {
 
     private func normalize(_ p: CGPoint) -> Point {
         Self.normalizePoint(p, pitch: pitch, gapStart: gapStart, gapEnd: gapEnd,
-                            topRowY: topRowY, bottomRowY: bottomRowY)
+                            topRowY: topRowY, bottomRowY: bottomRowY, language: language)
     }
 
     // The learned model uses `cols` columns (10 or 11) and three rows. Map duplicated
-    // center keys to the same column. The template scorer still considers each physical route.
+    // center keys to the same column.
     private func modelPoint(_ p: CGPoint) -> CGPoint {
         let cols = Double(language.columnCount)
         let y = (Double(p.y) - topRowY) / Double(pitch.height) + 0.5
@@ -1379,6 +1422,53 @@ struct SwipeDecoder: Sendable {
         return prevRow[count - 1] / Double(count)
     }
 
+    private struct Motion {
+        let start, finish: Point
+        let keyCount: Int?
+        let nearestSample: [Double]
+    }
+
+    // Measure slowdowns before closing the split gap. Otherwise every crossing
+    // looks like a pause over the center column. Only infer a key count when
+    // the stroke clearly accelerates from touch-down and slows at lift-off.
+    private func motion(_ input: [CGPoint], first: CGPoint, last: CGPoint) -> Motion {
+        func point(_ p: CGPoint) -> Point {
+            Point(x: p.x / pitch.width, y: p.y / pitch.height)
+        }
+        let start = point(first), finish = point(last)
+        let trace = input.map(point)
+        let nearestSample = physicalCenters.map { targets in
+            targets.reduce(1.0) { best, target in
+                trace.reduce(best) { min($0, $1.squaredDistance(target)) }
+            }
+        }
+        let endpoints = Motion(start: start, finish: finish, keyCount: nil, nearestSample: nearestSample)
+        guard input.count >= 7 else { return endpoints }
+        let steps = zip(input, input.dropFirst()).map { a, b in
+            hypot((a.x - b.x) / pitch.width, (a.y - b.y) / pitch.height)
+        }
+        guard let rise = steps.prefix(5).max(), let fall = steps.suffix(5).max(),
+              steps[0] < 0.5 * rise, steps[steps.count - 1] < 0.5 * fall else {
+            return endpoints
+        }
+        var count = 2
+        for i in 3..<(input.count - 3) {
+            // Local minimum of the two steps around this sample, with a
+            // distinct faster stretch on each side. Ignore stationary jitter.
+            guard steps[i] <= steps[i - 2], steps[i - 1] < steps[i + 1],
+                  let approach = steps[max(0, i - 5)..<(i - 1)].max(),
+                  let departure = steps[(i + 1)..<min(steps.count, i + 5)].max(),
+                  min(approach, departure) > 0.05,
+                  steps[i - 1] < 0.6 * approach, steps[i] < 0.6 * departure else { continue }
+            // A short release flick after a pause is still the same key.
+            if i >= input.count - 9, trace[i].squaredDistance(finish) < 0.5 {
+                return Motion(start: start, finish: trace[i], keyCount: count, nearestSample: nearestSample)
+            }
+            count += 1
+        }
+        return Motion(start: start, finish: finish, keyCount: count, nearestSample: nearestSample)
+    }
+
     private struct Candidate {
         let word: String
         var score: Double
@@ -1417,16 +1507,28 @@ struct SwipeDecoder: Sendable {
         if !sameKey && maxDisplacementSq < 0.11 { return [] }
 
         let gesture: SwipeModel.Prediction?
+        let movement: Motion?
         if let model = lexicon.swipeModel, model.keyCount == alphaCount {
-            gesture = model.predict(input.map(modelPoint), split: isSplit)
+            movement = isEnglish || physicalCenters.isEmpty ? nil : motion(input, first: first, last: last)
+            // A swipe confined to one half has no artificial density spike.
+            let oneSide = isSplit && movement?.keyCount != nil
+                && (input.allSatisfy { $0.x <= gapStart } || input.allSatisfy { $0.x >= gapEnd })
+            gesture = model.predict(input.map(modelPoint), split: isSplit && !oneSide)
         } else {
+            movement = nil
             gesture = nil
         }
-        // The English gesture model can recover a missed initial key or a
-        // lift-off flick. Keep the narrower geometry-only search without it.
+        // Allow more lift-off error when the gesture model can check the path.
         let modeledEnglish = isEnglish && gesture != nil
         let starts = modeledEnglish ? nearby(origin, radiusSq: 3.5, limit: 8) : nearby(origin)
-        var ends = modeledEnglish ? nearby(end, radiusSq: 4.8, limit: 10) : nearby(end)
+        var ends: [Int]
+        if modeledEnglish {
+            ends = nearby(end, radiusSq: 4.8, limit: 10)
+        } else if gesture != nil {
+            ends = nearby(end, radiusSq: 3.5, limit: 8)
+        } else {
+            ends = nearby(end)
+        }
         let hook = Self.trimmedForHook(trace, totalLength: length)
         if let hookEnd = hook?.trace.last {
             for index in nearby(hookEnd, radiusSq: 1.4, limit: 2) where !ends.contains(index) {
@@ -1468,17 +1570,21 @@ struct SwipeDecoder: Sendable {
         // A longer lift-off flick can put the last key beyond both
         // endpoint searches. Admit at most one more bucket per start.
         if let likely = gesture?.likelyEnd, likely < alphaCount, !ends.contains(likely) { ends.append(likely) }
-        let poolLimit = (useContext || gesture != nil) ? (isEnglish ? 14 : 22) : 3
+        // Vietnamese tone and vowel variants can fill a shortlist with only
+        // a few distinct paths. Keep alternatives until context is available.
+        let tonal = lexicon.language == .vietnamese && gesture != nil
+        let shortlistSize = isEnglish ? 14 : (tonal ? 40 : 22)
+        let poolLimit = (useContext || gesture != nil) ? shortlistSize : 3
         let margin: Double
         if gesture != nil {
-            margin = isEnglish ? 2.0 : 3.2
+            margin = isEnglish ? 2.0 : (tonal ? 4.0 : 3.2)
         } else if let context, useContext {
             let bounds = contextModel.swipeCostBounds(in: context)
             margin = bounds.maxBonus + bounds.maxPenalty + 0.01
         } else {
             margin = 0
         }
-        let roughScale = isEnglish ? 0.25 : (isSplit ? 0.22 : 0.28)
+        let roughScale = isEnglish ? 0.25 : 0.20
         var best = [Candidate]()
         best.reserveCapacity(poolLimit + 1)
         var ideal = [Point]()
@@ -1493,13 +1599,13 @@ struct SwipeDecoder: Sendable {
         var poolChanged = false
 
         func endpointCost(_ start: Double, _ finish: Double) -> Double {
-            modeledEnglish ? 0.55 * start + 0.30 * finish : 0.55 * (start + finish)
+            gesture != nil ? 0.55 * start + 0.30 * finish : 0.55 * (start + finish)
         }
 
         func scoreCandidate(prior: Double, keyCount: Int, keyAt: (Int) -> UInt8, word: () -> String,
                             endOverrideCode: Int? = nil) {
             let rough = roughScale * (gesture?.roughCost(count: keyCount, keyAt: keyAt) ?? 0)
-            var bestScore = modeledEnglish ? 5.0 : (isEnglish ? 3.05 : 3.45)
+            var bestScore = gesture != nil ? 5.0 : (isEnglish ? 3.05 : 3.45)
             if best.count == poolLimit { bestScore = min(bestScore, best[poolLimit - 1].score - rough) }
             if best.count >= 3 {
                 bestScore = min(bestScore, best[2].score + margin - rough)
@@ -1536,7 +1642,7 @@ struct SwipeDecoder: Sendable {
                 let startError = Self.softSquared(origin.squaredDistance(ideal[0]), deadZone: 0.08, cap: 3.5)
                 let endError = Self.softSquared(end.squaredDistance(ideal[ideal.count - 1]), deadZone: 0.08, cap: 3.5)
                 let interiorCount = max(1, keyCount - 2)
-                let missTerm = keyCount > 2 ? (modeledEnglish ? 0.55 : 1.10) * miss / Double(interiorCount) : 0.0
+                let missTerm = keyCount > 2 ? (gesture != nil ? 0.55 : 1.10) * miss / Double(interiorCount) : 0.0
 
                 let mismatch = abs(distance - length) / max(distance, length)
                 let excessLength = max(0.0, length - distance - 0.6) / max(distance, length)
@@ -1629,11 +1735,15 @@ struct SwipeDecoder: Sendable {
         // where almost no Hebrew words end, also score words ending in its final form (ם, ן, ך, ף, ץ)
         // with a soft penalty so swiping "שלום" toward מ still rescues the intended word.
         if lexicon.language == .hebrew {
+            // A wider lift-off search can include both forms even when the
+            // user landed directly on the regular letter.
+            let nearestEnd = closestKey(end)
             let pairs: [(Character, Character)] = [("מ", "ם"), ("נ", "ן"), ("כ", "ך"), ("פ", "ף"), ("צ", "ץ")]
             for (regChar, finChar) in pairs {
                 guard let regIdx = alphabet.keyIndex(for: regChar),
                       let finIdx = alphabet.keyIndex(for: finChar),
-                      ends.contains(regIdx), !ends.contains(finIdx) else { continue }
+                      ends.contains(regIdx),
+                      !ends.contains(finIdx) || nearestEnd == regIdx else { continue }
                 for start in starts where start < alphaCount {
                     let bucketIndex = start * alphaCount + finIdx
                     let baseStart = lexicon.bucketOffsets[bucketIndex]
@@ -1662,7 +1772,7 @@ struct SwipeDecoder: Sendable {
                 let cutoff = best[2].score + margin
                 best.removeAll { $0.score > cutoff }
             }
-            return rerank(best, gesture: gesture, lexicon: lexicon, isSplit: isSplit,
+            return rerank(best, gesture: gesture, movement: movement, lexicon: lexicon, isSplit: isSplit,
                           context: useContext ? context : nil, before: before,
                           contextModel: contextModel, cache: &rerankCache)
         }
@@ -1691,11 +1801,43 @@ struct SwipeDecoder: Sendable {
         }
 
         var alignmentCosts = [AlignmentKey: Double]()
+        var pathCosts = [[UInt8]: Double]()
         var prediction: EnglishPredictor.Prediction?
     }
 
-    private func rerank(_ pool: [Candidate], gesture: SwipeModel.Prediction?, lexicon: SwipeLexicon,
-                        isSplit: Bool, context: SurroundingContext?, before: String?,
+    private func multilingualPathCost(_ item: Candidate, gesture: SwipeModel.Prediction, weight: Double,
+                                      movement: Motion, isSplit: Bool, cache: inout RerankCache) -> Double {
+        // Accents and tones share an alignment. Each spelling keeps its own prior and context score.
+        var keys = alphabet.swipeKeys(for: item.word)
+        guard !keys.isEmpty else { return 0 }
+        if let ending = item.lastKeyOverride { keys[keys.count - 1] = ending }
+        if let cached = cache.pathCosts[keys] { return cached }
+
+        func distance(_ point: Point, to key: UInt8) -> Double {
+            physicalCenters[Int(key)].reduce(3.5) { min($0, point.squaredDistance($1)) }
+        }
+        let start = distance(movement.start, to: keys[0])
+        let finish = distance(movement.finish, to: keys[keys.count - 1])
+        // Split alignments lose timing and position information in the gap.
+        // Use the original endpoints and a bounded penalty for missed turns.
+        let mismatch = movement.keyCount.map { min(2, abs(keys.count - $0)) } ?? 0
+        let keyBonus = isSplit && movement.keyCount == nil ? 0 : 2.0
+        let alignment = gesture.cost(for: item.word, alphabet: alphabet,
+                                     lastKeyOverride: item.lastKeyOverride, keyBonus: keyBonus)
+        let cost = 0.25 * alignment + (isSplit ? 0.9 : 0.6) * min(1.5, start + 0.7 * finish)
+            + (isSplit ? 0.75 : 0.5) * Double(mismatch)
+        // Preserve a deliberate visit to every key even when closing the
+        // gap distorts the template or makes another word look collinear.
+        let worst = keys.dropFirst().dropLast().reduce(max(start, finish)) {
+            max($0, movement.nearestSample[Int($1)])
+        }
+        let adjusted = weight * cost - 1.5 * max(0, 1 - worst / 0.05)
+        cache.pathCosts[keys] = adjusted
+        return adjusted
+    }
+
+    private func rerank(_ pool: [Candidate], gesture: SwipeModel.Prediction?, movement: Motion?,
+                        lexicon: SwipeLexicon, isSplit: Bool, context: SurroundingContext?, before: String?,
                         contextModel: ContextLanguageModel, cache: inout RerankCache) -> [String] {
         guard pool.count > 1 else { return pool.map(\.word) }
         let isEnglish = lexicon.language == .english
@@ -1706,31 +1848,40 @@ struct SwipeDecoder: Sendable {
         let weight = gesture == nil ? 0 : min(1, minError / Self.closeFit)
         // When even the best template is a poor match, trust the learned
         // alignment more. Discount geometric error only, never the word prior.
-        let discount = isEnglish ? 0.65 * min(1, 2.5 * max(0, minError - Self.closeFit)) : 0
-        let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 1.5 : 2.4)
+        let motionDiscount = movement?.keyCount == nil ? 0 : (isSplit ? 0.5 : 0.25)
+        let discount = (isEnglish ? 0.65 : motionDiscount) * min(1, 2.5 * max(0, minError - Self.closeFit))
+        let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 1.5 : (isSplit ? 2.0 : 1.8))
         // Without surrounding text, use the predictor's stored frequencies.
         // This needs neither host text nor a forward pass.
-        let frequencies = isEnglish && context == nil ? lexicon.predictor?.unconditioned : nil
-        // Offset CTC's preference for shorter paths. The Hebrew model trains
-        // on smooth strokes as well as rough ones, so both layouts use full weight.
-        let isHebrew = lexicon.language == .hebrew
-        let gestureWeight = isEnglish ? 0.18 : (isSplit && !isHebrew ? 0.28 : 0.36)
-        let keyBonus = isEnglish ? 2.25 : (isHebrew ? 1.5 : 0)
+        let frequencies = context == nil ? lexicon.predictor?.unconditioned : nil
         var ranked = pool
         for i in ranked.indices {
             let item = pool[i]
             let contextCost = context.map { contextModel.swipeCostAdjustment(for: item.word, in: $0) } ?? 0
             var score = item.geometry + contextWeight * contextCost
-            if let gesture {
+            if let gesture, let movement {
+                score -= discount * item.error
+                score -= 2.0 * max(0, 1 - item.error / Self.closeFit)
+                if let evidence = frequencies?.logProbabilities(for: lexicon.language.lowercased(item.word)) {
+                    // Fade the second frequency prior faster than the alignment
+                    // on precise strokes, which already carry the lexicon prior.
+                    score -= 0.25 * weight * weight * min(9, max(0, 12 + evidence.prior))
+                }
+                // On identical tonal paths give the vocabulary prior more
+                // influence alongside the sentence predictor.
+                if lexicon.language == .vietnamese { score += item.geometry - item.error }
+                score += multilingualPathCost(item, gesture: gesture, weight: weight,
+                                              movement: movement, isSplit: isSplit, cache: &cache)
+            } else if let gesture {
                 score -= discount * item.error
                 score -= 0.5 * max(0, 1 - item.error / Self.closeFit)
-                if isEnglish {
-                    // Preserve deliberate center-to-center strokes through rare words.
-                    score -= max(0, 1 - item.error / 0.001)
-                    if let evidence = frequencies?.logProbabilities(for: item.word.lowercased()) {
-                        score -= 0.16 * weight * min(9, max(0, 12 + evidence.prior))
-                    }
+                // Preserve deliberate center-to-center strokes through rare words.
+                score -= max(0, 1 - item.error / 0.001)
+                if let evidence = frequencies?.logProbabilities(for: item.word.lowercased()) {
+                    score -= 0.16 * weight * min(9, max(0, 12 + evidence.prior))
                 }
+                let keyBonus = 2.25
+                let gestureWeight = 0.18
                 let alignmentKey = RerankCache.AlignmentKey(word: item.word, lastKeyOverride: item.lastKeyOverride)
                 let alignmentCost: Double
                 if let cached = cache.alignmentCosts[alignmentKey] {
@@ -1758,18 +1909,17 @@ struct SwipeDecoder: Sendable {
         // Leave two-sided edits to the phrase model. For non-English languages, keep
         // a floor on the predictor weight so clean same-path diacritic/tonal ties still
         // get contextual disambiguation.
-        let predictorWeight = isHebrew ? 0.30 : 0.20
+        let predictorWeight = lexicon.language == .vietnamese ? 0.20 : 0.30
         let scale = isEnglish ? (0.08 * weight) : max(0.16, predictorWeight * weight)
-        let englishBefore = isEnglish ? before : nil
         if ranked[1].score - ranked[0].score < 9 * scale,
            let context, context.next1 == nil,
-           englishBefore != nil || (!context.afterClauseBreak && (context.previous1 != nil || context.atSentenceStart)),
+           before != nil || (!context.afterClauseBreak && (context.previous1 != nil || context.atSentenceStart)),
            let predictor = lexicon.predictor {
             let prediction: EnglishPredictor.Prediction
             if let cached = cache.prediction {
                 prediction = cached
             } else {
-                let history = englishBefore.map { EnglishPredictor.history(in: $0) }
+                let history = before.map { EnglishPredictor.history(in: $0, language: lexicon.language) }
                     ?? [context.previous2, context.previous1].compactMap { $0 }
                 prediction = predictor.predict(history: history)
                 cache.prediction = prediction
@@ -1777,7 +1927,10 @@ struct SwipeDecoder: Sendable {
             for i in ranked.indices {
                 let word = lexicon.language.lowercased(ranked[i].word)
                 if let evidence = prediction.logProbabilities(for: word) {
-                    ranked[i].score -= scale * min(9, max(0, 12 + evidence.context))
+                    // With no preceding words, the predictor and the lexicon
+                    // both favor high frequency spellings. Count that prior only partially.
+                    let overlap = !isEnglish && context.atSentenceStart ? 0.35 * max(0, 11 + evidence.prior) : 0
+                    ranked[i].score -= scale * min(9, max(0, 12 + evidence.context - overlap))
                 }
             }
             ranked.sort(by: order)

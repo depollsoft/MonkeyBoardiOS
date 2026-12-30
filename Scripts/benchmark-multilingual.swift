@@ -479,7 +479,8 @@ struct MultilingualBenchmark {
                     if let path = synthesizeSwipe(word: lower, language: language, keys: contKeys,
                                                   seed: UInt64(sIdx * 313 + wIdx * 7), noisy: true) {
                         let t0 = DispatchTime.now().uptimeNanoseconds
-                        let cands = contDecoder.candidates(for: path, lexicon: activeLexicon, context: surr, contextModel: contextModel)
+                        let cands = contDecoder.candidates(for: path, lexicon: activeLexicon, context: surr,
+                                                           before: before, contextModel: contextModel)
                         swipeTimes.append(DispatchTime.now().uptimeNanoseconds - t0)
                         let lowerCands = cands.map { language.lowercased($0) }
                         swipeContTotal += 1
@@ -488,7 +489,8 @@ struct MultilingualBenchmark {
                     }
                     if let path = synthesizeSwipe(word: lower, language: language, keys: splitKeys,
                                                   seed: UInt64(sIdx * 317 + wIdx * 11), noisy: true) {
-                        let cands = splitDecoder.candidates(for: path, lexicon: activeLexicon, context: surr, contextModel: contextModel)
+                        let cands = splitDecoder.candidates(for: path, lexicon: activeLexicon, context: surr,
+                                                            before: before, contextModel: contextModel)
                         let lowerCands = cands.map { language.lowercased($0) }
                         swipeSplitTotal += 1
                         if lowerCands.first == lower { swipeSplit1 += 1 }
