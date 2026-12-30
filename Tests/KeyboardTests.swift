@@ -4015,6 +4015,67 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testSpaceReachesIntoThePeriodKeyAfterAWord() {
+        _ = SwipeLexicon.shared
+        _ = ContextLanguageModel.shared
+        for width: CGFloat in [390, 801] {
+            let host = MockKeyboardHost()
+            let keyboard = makeKeyboard(width: width, height: 271, host: host)
+            let space = button(.space, in: keyboard, right: true)
+            let period = button(.text("."), in: keyboard)
+            func hit(_ fraction: CGFloat, down: CGFloat = 0.5) -> KeyButton? {
+                let point = CGPoint(x: period.frame.minX + fraction * period.frame.width,
+                                    y: period.frame.minY + down * period.frame.height)
+                return keyboard.hitTest(point, with: nil) as? KeyButton
+            }
+
+            for word in ["When I get going", "I'm", "ask Xqzv", "thi"] {
+                host.beforeCursor = word
+                XCTAssertTrue(hit(-0.01) === space, "inside Space after '\(word)' on \(width)")
+                XCTAssertTrue(hit(0.30) === space, "beside Space after '\(word)' on \(width)")
+                XCTAssertTrue(hit(0.40) === period)
+                XCTAssertTrue(hit(0.50) === period)
+            }
+
+            // At the top corner, protect Space from Period but keep the letter above in reach.
+            host.beforeCursor = "thi"
+            XCTAssertTrue(hit(-0.01, down: 0.15) === space)
+            host.beforeCursor = "comi"
+            XCTAssertEqual(hit(-0.20, down: 0.04)?.key, .text("n"))
+
+            // Don't turn punctuation into a second Space or interfere with decimals and addresses.
+            for before in ["", "hello ", "3", "user@example"] {
+                host.beforeCursor = before
+                XCTAssertTrue(hit(0.30) === period, "after '\(before)' on \(width)")
+            }
+            host.beforeCursor = "hello"
+            host.allowsCorrection = false
+            XCTAssertTrue(hit(0.30) === period)
+        }
+    }
+
+    @MainActor
+    func testPeriodKeepsItsEdgeWithoutCorrectionOrBesideAnotherKey() {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "hello"
+        for type in [UIKeyboardType.default, .URL, .emailAddress, .webSearch, .twitter] {
+            host.keyboardType = type
+            var preferences = KeyboardPreferences()
+            preferences.autoCorrect = type != .default
+            preferences.tools = .toolbar  // Social posts put @ between Space and Period here.
+            let saved = preferences
+            let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 271),
+                                        userDictionary: .shared, loadPreferences: { saved })
+            keyboard.host = host
+            keyboard.sync()
+            keyboard.layoutIfNeeded()
+            let period = button(.text("."), in: keyboard)
+            let point = CGPoint(x: period.frame.minX + 0.30 * period.frame.width, y: period.frame.midY)
+            XCTAssertTrue(keyboard.hitTest(point, with: nil) === period, "in \(type)")
+        }
+    }
+
+    @MainActor
     func testLetterSpaceBoundaryFollowsTheWordOnBothLayouts() throws {
         _ = SwipeLexicon.shared
         _ = ContextLanguageModel.shared

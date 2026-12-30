@@ -1326,7 +1326,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                     return button
                 }
             } else if abs(point.x - cap.midX) <= cap.width * 0.28 && abs(point.y - cap.midY) <= cap.height * 0.28 {
-                return button
+                return resolvePeriodEdge(button, at: point, context: wordContext)
             }
         }
 
@@ -1556,7 +1556,21 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
            (bestButton.frame.minX...bestButton.frame.maxX).contains(point.x) {
             return bestLetter.button
         }
-        return bestButton
+        return bestButton.map { resolvePeriodEdge($0, at: point, context: context) }
+    }
+
+    // After typing a word, let Space take the left third of the adjacent period key.
+    // Check the winner so a letter above the bar still wins a high tap, but Period can't
+    // take the edge of Space when the word looks unfinished. Only read context for this edge.
+    private func resolvePeriodEdge(_ button: KeyButton, at point: CGPoint,
+                                   context: @autoclosure () -> WordContext?) -> KeyButton {
+        guard button.key == .text("."), point.y >= button.frame.minY,
+              point.x < button.frame.minX + button.frame.width / 3,
+              let space = hitTestGrid?.spaces.last, abs(space.frame.maxX - button.frame.minX) < 1,
+              panel == nil, state.field == .standard || state.field == .social,
+              preferences.autoCorrect, currentSwipe == nil,
+              let context = context(), context.atEnd, Self.isMidWord(context.prefix) else { return button }
+        return space
     }
 
     private static func logBonus(_ probability: Double, maxBonus: Double) -> Double {
