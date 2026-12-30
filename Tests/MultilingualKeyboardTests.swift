@@ -564,7 +564,12 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
         }
         try checkFix(.arabic, before: "", typed: "اهلا", expected: "أهلا")
         try checkFix(.arabic, before: "أنا ", typed: "استخدم", expected: "أستخدم")
-        try checkFix(.arabic, before: "أردت أن ", typed: "اتصل", expected: "أتصل")
+        try checkFix(.arabic, before: "لن ", typed: "اتصل", expected: "أتصل")
+        do {
+            SwipeLexicon.setActiveLanguage(.arabic)
+            let pastCtx = try XCTUnwrap(WordContext(before: "بعد أن اتصل", after: " بي", selected: false, shift: .off, language: .arabic))
+            XCTAssertNotEqual(engine.correction(for: pastCtx, tapPoints: nil, keyMap: nil), "أتصل")
+        }
         try checkFix(.arabic, before: "توم لا يعيش بالقرب من ", typed: "مكتبه", expected: nil)
         try checkFix(.arabic, before: "", typed: "لذي", expected: "الذي")
         try checkFix(.arabic, before: "", typed: "الوم", expected: "اليوم")
@@ -642,6 +647,7 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
         try check(.turkish, before: "Lütfen burayı imzalar ", typed: "misiniz", expected: "mısınız")
         try check(.turkish, before: "O bir taksi şoförü ", typed: "mu", expected: "mü")
         try check(.turkish, before: "Bazen bir kız ", typed: "miyim", expected: "mıyım")
+        try check(.turkish, before: "hasta ", typed: "miymiş", expected: "mıymış")
         try check(.turkish, before: "Şimdi saat ", typed: "mi", expected: nil)
         // Turkish: single-slip recovery despite permissive UITextChecker, while preserving OOV inflections.
         try check(.turkish, before: "E-posta adresimi ", typed: "unttum", expected: "unuttum")

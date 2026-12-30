@@ -506,8 +506,8 @@ extension Completions {
             }
         }
 
-        // 3b. Turkish 4-way vowel harmony on bare interrogative clitics (mi/mı, mu/mü, misiniz/mısınız, etc.).
-        if language == .turkish, lower == folded,
+        // 3b. Turkish 4-way vowel harmony on explicit interrogative clitics (mi/mı, mu/mü, miymiş/mıymış, etc.).
+        if language == .turkish,
            let harmonized = Self.turkishInterrogativeHarmony(lower: lower, previous: context.surrounding.previous1, lexicon: lexicon) {
             return (harmonized, [harmonized])
         }
@@ -1331,7 +1331,7 @@ extension Completions {
         "انكم": "إنكم", "انهن": "إنهن"
     ]
     private static let arabicInnaCues: Set<String> = ["قال", "قالت", "يقول", "تقول", "قالوا", "قل"]
-    private static let arabicFirstPersonVerbCues: Set<String> = ["أنا", "أن", "ألا", "بألا", "لن", "كي", "لكي"]
+    private static let arabicFirstPersonVerbCues: Set<String> = ["أنا", "ألا", "بألا", "لن", "كي", "لكي"]
 
     private static let hebrewSofitSwap: [Character: Character] = [
         "מ": "ם", "ם": "מ", "נ": "ן", "ן": "נ", "כ": "ך", "ך": "כ", "פ": "ף", "ף": "פ", "צ": "ץ", "ץ": "צ"
