@@ -387,6 +387,15 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("I made a misatkee ")
     }
 
+    func testClippingPeriodWhileTypingASpace() {
+        let kb = makeDriver(waitForLexicon: true)
+        kb.typeWord("lets")
+        kb.tapKey(".", offset: CGVector(dx: 0.30, dy: 0.5))
+        kb.assertEditor("Let's ")
+        kb.typeKeys(["g", "o", "."])
+        kb.assertEditor("Let's go.")
+    }
+
     func testNearMissTapsCorrectOnSpace() {
         let kb = makeDriver(waitForLexicon: true)
         kb.typeWord("i know th")
