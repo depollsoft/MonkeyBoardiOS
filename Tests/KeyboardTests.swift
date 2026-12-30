@@ -2536,10 +2536,27 @@ final class SwipeTests: XCTestCase {
                     CGPoint(x: 9, y: 1.5), CGPoint(x: 8.5, y: 0.5)]
         let prediction = try XCTUnwrap(model.predict(path, split: false))
         // Independent forward sum on the exported PyTorch weights.
-        XCTAssertEqual(prediction.cost(for: "hello"), 0.05245, accuracy: 0.001)
+        XCTAssertEqual(prediction.cost(for: "hello"), 0.10549, accuracy: 0.001)
+        XCTAssertEqual(prediction.cost(for: "help"), 3.05637, accuracy: 0.001)
         XCTAssertEqual(prediction.cost(for: "hello"), prediction.cost(for: "helo"))
         XCTAssertLessThan(prediction.cost(for: "hello"), prediction.cost(for: "help"))
         XCTAssertEqual(prediction.likelyEnd, Int(Character("o").asciiValue! - 97))
+    }
+
+    func testResidualSwipeModelRejectsInvalidHeadersAndWeights() throws {
+        let url = try XCTUnwrap(Bundle(for: SwipeTests.self).url(forResource: "SwipeModel", withExtension: "bin"))
+        let data = try Data(contentsOf: url)
+        XCTAssertTrue(data.starts(with: "MKS3".utf8))
+        XCTAssertNil(SwipeModel(data: data.prefix(13)))
+        XCTAssertNil(SwipeModel(data: data.dropLast()))
+        for (index, invalid) in [(6, 0), (8, 25), (12, 0), (14, 0), (14, 48)] {
+            var changed = data
+            changed[index] = UInt8(invalid)
+            XCTAssertNil(SwipeModel(data: changed), "Unexpectedly accepted header change at byte \(index)")
+        }
+        var nonfinite = data
+        nonfinite[nonfinite.count - 1] = 0x7e // Half-precision NaN.
+        XCTAssertNil(SwipeModel(data: nonfinite))
     }
 
     func testRecognitionAcrossDisplays() {
@@ -10649,6 +10666,13 @@ final class ContextualPredictionTests: XCTestCase {
     }
 
     @MainActor
+    func testBorderTapNeedsAnUnlikelyLiteralInContext() throws {
+        XCTAssertEqual(try spaceFix("accompanied by am", toward: "an"), "an")
+        XCTAssertNil(try spaceFix("accompanied by am"))
+        XCTAssertNil(try spaceFix("here I am", toward: "an"))
+    }
+
+    @MainActor
     func testMissedOrExtraKeysThatSpellAnotherWord() throws {
         for (before, target) in [("I am looking froward", "forward"),
                                  ("we are gong", "going"),
@@ -10960,6 +10984,13 @@ final class ContextualPredictionTests: XCTestCase {
             XCTAssertEqual(decoder.candidates(for: toPath, context: SurroundingContext.extract(before: "Me ", after: "")).first, "too")
             XCTAssertEqual(decoder.candidates(for: toPath, context: SurroundingContext.extract(before: "That is ", after: " much")).first, "too")
             XCTAssertEqual(decoder.candidates(for: toPath, context: SurroundingContext.extract(before: "Tell me ", after: "")).first, "to")
+
+            // A precise stroke still needs the earlier sentence to break the tie.
+            let before = "There was "
+            let context = SurroundingContext.extract(before: before, after: "")
+            let choices = decoder.candidates(for: toPath, context: context, before: before)
+            XCTAssertEqual(choices.first, "too")
+            XCTAssertTrue(choices.contains("to"))
 
             // Identical path "its" vs "it's".
             let s = center("s", in: keys)

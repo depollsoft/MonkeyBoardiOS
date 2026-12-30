@@ -2424,7 +2424,7 @@ final class Completions {
         }
         // Start narrowly for common and short words; widen for rare valid words outside `commonWords`.
         let isCommonValid = SwipeLexicon.shared.commonWords[request.lower] != nil
-        let limit = adjusted ? 9.0 : (typed.count == 2 || isCommonValid ? 3.0 : request.isValidWord ? 4.2 : 7.0)
+        let limit = adjusted ? 9.0 : (typed.count == 2 || isCommonValid ? 3.0 : request.isValidWord ? 4.2 : 8.0)
         var spellings = [(word: String, rank: Int, cost: Double)]()
         SwipeLexicon.shared.forEachSpelling(nearTaps: costs, limit: Float(literal + limit)) { word, rank, cost in
             guard word != request.lower, !SwipeLexicon.isExcludedCompletion(word) else { return }
@@ -2553,11 +2553,20 @@ final class Completions {
             } else {
                 margin = Self.uncommonValidWordMargin
             }
-            threshold = margin
+            // On a boundary tap, lower the margin only if the sentence model
+            // recognizes the literal spelling and finds it especially unlikely.
+            // This keeps plausible continuations like “The Dolphins fan” intact.
+            let unlikely = typedRank != nil && best.cost < 1.0 && !request.expectsName
+                && surrounding.previous1 != nil && !surrounding.afterClauseBreak && !best.word.contains("'")
+                && (prediction.logProbabilities(for: typed)?.context ?? 0) < -6
+            threshold = (unlikely ? max(2.0, margin - 2.0) : margin)
                 + prediction.languageScore(typed, rank: typedRank ?? Self.uncommonRank,
                                            fit: contextModel.contextualFit(for: typed, in: surrounding))
         } else {
-            threshold = typed.count == 2 ? -8 : -7.5 - Double(typed.count)
+            let clearLead = matches.count == 1 || best.score > matches[1].score + 3
+            // Require stronger evidence for short dictionary entries such as acronyms.
+            let allowance = clearLead && (typed.count > 3 || !SwipeLexicon.shared.containsSpelling(typed)) ? 1.0 : 0
+            threshold = (typed.count == 2 ? -8 : -7.5 - Double(typed.count)) - allowance
         }
         // Tap positions can't account for a missed or extra letter. Those
         // spellings compete on the likelihood of the edit instead.

@@ -2,12 +2,16 @@ import Accelerate
 import Foundation
 
 /// Predicts letter and blank probabilities along a swipe stroke for any supported keyboard layout.
-/// Supports both legacy MKS1 (English 26-key QWERTY) and MKS2 (generalized N-key layout models).
+/// MKS2 packs a plain stack of convolutions for any layout. MKS3 (English) adds residual, dilated
+/// layers that see the whole stroke, stored in half precision. MKS1 is the original QWERTY format.
 /// Only the weights survive a decode. See Scripts/train-swipe-model.py and Scripts/train-language-models.py.
 final class SwipeModel: Sendable {
     private static let steps = 48
+    /// Frames between the three inputs of each layer. MKS3 layers after the first add to their input.
+    private let dilations: [Int]
+    private let residual: Bool
     private let width: Int
-    private let depth: Int
+    private let padding: Int
     let keyCount: Int
     let columns: Int
     private let features: Int
@@ -39,67 +43,83 @@ final class SwipeModel: Sendable {
     // Fixed shapes per header. Each three-frame convolution and the final pointwise
     // projection store their matrix followed by one bias per output channel.
     init?(data: Data) {
-        if data.starts(with: "MKS1".utf8) {
-            let width = 64, depth = 8, keyCount = 26, cols = 10
-            let features = keyCount + 6, symbols = keyCount + 1
-            let count = (features * 3 + 1) * width
-                + (depth - 1) * (width * 3 + 1) * width
-                + (width + 1) * symbols
-            guard data.count == count * 4 + 4 else { return nil }
-            var parameters = [Float](repeating: 0, count: count)
-            _ = parameters.withUnsafeMutableBytes { data.dropFirst(4).copyBytes(to: $0) }
-            guard parameters.allSatisfy(\.isFinite) else { return nil }
-            self.width = width
-            self.depth = depth
-            self.keyCount = keyCount
-            self.columns = cols
-            self.features = features
-            self.symbols = symbols
-            self.centers = Self.legacyQWERTYCenters
-            self.parameters = parameters
-            return
+        guard data.count >= 12 else { return nil }
+        func readUInt16(_ offset: Int) -> Int {
+            let start = data.startIndex + offset
+            return Int(data[start]) | (Int(data[start + 1]) << 8)
         }
 
-        guard data.count >= 12, data.starts(with: "MKS2".utf8) else { return nil }
-        func readUInt16(_ offset: Int) -> Int {
-            Int(UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8))
+        let depth: Int
+        let parameterStart: Int
+        if data.starts(with: "MKS1".utf8) {
+            width = 64
+            depth = 8
+            keyCount = 26
+            columns = 10
+            centers = Self.legacyQWERTYCenters
+            parameterStart = 4
+            dilations = Array(repeating: 1, count: depth)
+            residual = false
+        } else if data.starts(with: "MKS2".utf8) {
+            width = readUInt16(4)
+            depth = readUInt16(6)
+            keyCount = readUInt16(8)
+            columns = readUInt16(10)
+            guard (16...128).contains(width), (1...12).contains(depth),
+                  (20...32).contains(keyCount), (10...12).contains(columns) else { return nil }
+            parameterStart = 12 + keyCount * 2 * MemoryLayout<Float>.size
+            guard data.count >= parameterStart else { return nil }
+            var raw = [Float](repeating: 0, count: keyCount * 2)
+            _ = raw.withUnsafeMutableBytes { data.dropFirst(12).prefix($0.count).copyBytes(to: $0) }
+            guard raw.allSatisfy(\.isFinite) else { return nil }
+            centers = (0..<keyCount).map { SIMD2(raw[2 * $0], raw[2 * $0 + 1]) }
+            dilations = Array(repeating: 1, count: depth)
+            residual = false
+        } else if data.starts(with: "MKS3".utf8) {
+            width = readUInt16(4)
+            depth = readUInt16(6)
+            keyCount = readUInt16(8)
+            columns = readUInt16(10)
+            parameterStart = 14 + 2 * depth
+            guard (16...256).contains(width), (1...16).contains(depth), keyCount == 26, columns == 10,
+                  data.count >= parameterStart, readUInt16(12) == Self.steps else { return nil }
+            let offsets = (0..<depth).map { readUInt16(14 + 2 * $0) }
+            guard offsets.allSatisfy({ (1..<Self.steps).contains($0) }) else { return nil }
+            centers = Self.legacyQWERTYCenters
+            dilations = offsets
+            residual = true
+        } else {
+            return nil
         }
-        let width = readUInt16(4)
-        let depth = readUInt16(6)
-        let keyCount = readUInt16(8)
-        let cols = readUInt16(10)
-        guard (16...128).contains(width), (1...12).contains(depth),
-              (20...32).contains(keyCount), (10...12).contains(cols) else { return nil }
-        let features = keyCount + 6
-        let symbols = keyCount + 1
-        let centerFloats = keyCount * 2
-        let paramCount = (features * 3 + 1) * width
+
+        padding = dilations.max()!
+        features = keyCount + 6
+        symbols = keyCount + 1
+        let count = (features * 3 + 1) * width
             + (depth - 1) * (width * 3 + 1) * width
             + (width + 1) * symbols
-        guard data.count == 12 + (centerFloats + paramCount) * 4 else { return nil }
-
-        var rawCenters = [Float](repeating: 0, count: centerFloats)
-        _ = rawCenters.withUnsafeMutableBytes { data.subdata(in: 12..<(12 + centerFloats * 4)).copyBytes(to: $0) }
-        guard rawCenters.allSatisfy(\.isFinite) else { return nil }
-        var parsedCenters = [SIMD2<Float>]()
-        parsedCenters.reserveCapacity(keyCount)
-        for i in 0..<keyCount {
-            parsedCenters.append(SIMD2(rawCenters[i * 2], rawCenters[i * 2 + 1]))
+        guard data.count == parameterStart + (residual ? 2 : 4) * count else { return nil }
+        var values = [Float](repeating: 0, count: count)
+        let payload = data.dropFirst(parameterStart)
+        if residual {
+            // Widen once during warm-up. Keep the same Float Accelerate path for every layout.
+            var halves = [UInt16](repeating: 0, count: count)
+            _ = halves.withUnsafeMutableBytes { payload.copyBytes(to: $0) }
+            let status = halves.withUnsafeMutableBytes { source in
+                values.withUnsafeMutableBytes { destination in
+                    var from = vImage_Buffer(data: source.baseAddress, height: 1,
+                                             width: vImagePixelCount(count), rowBytes: source.count)
+                    var to = vImage_Buffer(data: destination.baseAddress, height: 1,
+                                           width: vImagePixelCount(count), rowBytes: destination.count)
+                    return vImageConvert_Planar16FtoPlanarF(&from, &to, 0)
+                }
+            }
+            guard status == kvImageNoError else { return nil }
+        } else {
+            _ = values.withUnsafeMutableBytes { payload.copyBytes(to: $0) }
         }
-
-        var parameters = [Float](repeating: 0, count: paramCount)
-        let paramStart = 12 + centerFloats * 4
-        _ = parameters.withUnsafeMutableBytes { data.dropFirst(paramStart).copyBytes(to: $0) }
-        guard parameters.allSatisfy(\.isFinite) else { return nil }
-
-        self.width = width
-        self.depth = depth
-        self.keyCount = keyCount
-        self.columns = cols
-        self.features = features
-        self.symbols = symbols
-        self.centers = parsedCenters
-        self.parameters = parameters
+        guard values.allSatisfy(\.isFinite) else { return nil }
+        parameters = values
     }
 
     // Sample uniformly by arc length. Relative sampling density preserves
@@ -111,9 +131,10 @@ final class SwipeModel: Sendable {
             length[i] = length[i - 1] + hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
         }
         guard let total = length.last, total > 0.3, total.isFinite else { return nil }
-        let step = total / Double(Self.steps - 1)
-        var samples = [SIMD2<Float>](repeating: .zero, count: Self.steps)
-        var density = [Float](repeating: 0, count: Self.steps)
+        let steps = Self.steps
+        let step = total / Double(steps - 1)
+        var samples = [SIMD2<Float>](repeating: .zero, count: steps)
+        var density = [Float](repeating: 0, count: steps)
         var lastIndex = 0.0
         var j = 1
         for i in samples.indices {
@@ -123,7 +144,7 @@ final class SwipeModel: Sendable {
             // Collapsing the empty split gap bunches up samples in the
             // middle. Use the neutral density seen in split training.
             if !split {
-                let index = (Double(j - 1) + t) * Double(Self.steps - 1) / Double(points.count - 1)
+                let index = (Double(j - 1) + t) * Double(steps - 1) / Double(points.count - 1)
                 density[i] = Float(log(min(6, max(0.15, index - lastIndex))))
                 lastIndex = index
             }
@@ -131,14 +152,14 @@ final class SwipeModel: Sendable {
             samples[i] = SIMD2(Float(a.x + t * (b.x - a.x)), Float(a.y + t * (b.y - a.y)))
         }
 
-        // The first and last rows are zero padding for the temporal filters.
+        // Extra rows on both ends are zero padding for the temporal filters.
         let halfCols = Float(columns) * 0.5
         let invHalfCols = 1.0 / halfCols
-        var input = [Float](repeating: 0, count: (Self.steps + 2) * max(width, features))
+        var input = [Float](repeating: 0, count: (steps + 2 * padding) * max(width, features))
         var meanStep: Float = 0
         for i in samples.indices {
             let p = samples[i]
-            let offset = (i + 1) * features
+            let offset = (i + padding) * features
             for c in centers.indices {
                 let d = p - centers[c]
                 input[offset + c] = max(0, 1 - 0.65 * (d * d).sum())
@@ -151,8 +172,8 @@ final class SwipeModel: Sendable {
             input[offset + keyCount + 4] = density[max(1, i)]
             meanStep += (delta * delta).sum().squareRoot()
         }
-        meanStep /= Float(Self.steps)
-        for i in samples.indices { input[(i + 1) * features + keyCount + 5] = meanStep * 3 }
+        meanStep /= Float(steps)
+        for i in samples.indices { input[(i + padding) * features + keyCount + 5] = meanStep * 3 }
         let logits = project(&input)
         guard logits.allSatisfy(\.isFinite) else { return nil }
         return Prediction(logits: logits, keyCount: keyCount)
@@ -165,32 +186,52 @@ final class SwipeModel: Sendable {
         var channels = features
         return parameters.withUnsafeBufferPointer { weights in
             var w = weights.baseAddress!
-            for _ in 0..<depth {
-                // Stack overlapping triples so one multiply evaluates all positions.
+            for (layer, dilation) in dilations.enumerated() {
+                // Lay the three input frames side by side so one multiply evaluates all positions.
                 let columns = 3 * channels
                 input.withUnsafeBufferPointer { source in
                     windows.withUnsafeMutableBufferPointer { destination in
                         for i in 0..<steps {
-                            (destination.baseAddress! + i * columns)
-                                .update(from: source.baseAddress! + i * channels, count: columns)
+                            let row = destination.baseAddress! + i * columns
+                            let middle = source.baseAddress! + (i + padding) * channels
+                            if dilation == 1 {
+                                row.update(from: middle - channels, count: columns)
+                            } else {
+                                row.update(from: middle - dilation * channels, count: channels)
+                                (row + channels).update(from: middle, count: channels)
+                                (row + 2 * channels).update(from: middle + dilation * channels, count: channels)
+                            }
                         }
                     }
                 }
                 next.withUnsafeMutableBufferPointer { buffer in
-                    // The first input was packed with narrower rows.
-                    for i in 0..<width { buffer[i] = 0 }
-                    let values = buffer.baseAddress! + width
+                    // When the original feature buffer becomes the destination, its row stride
+                    // changes. Re-zero both margins so no input features bleed into padding.
+                    if layer == 1 {
+                        for i in 0..<(padding * width) { buffer[i] = 0 }
+                        for i in ((padding + steps) * width)..<((2 * padding + steps) * width) { buffer[i] = 0 }
+                    }
+                    let values = buffer.baseAddress! + padding * width
                     vDSP_mmul(windows, 1, w, 1, values, 1, vDSP_Length(steps), vDSP_Length(width), vDSP_Length(columns))
                     w += columns * width
-                    for i in 0..<(steps * width) { values[i] = max(0, values[i] + w[i % width]) }
+                    for i in 0..<steps {
+                        let row = values + i * width
+                        for j in 0..<width { row[j] = max(0, row[j] + w[j]) }
+                    }
                     w += width
+                    if residual && layer > 0 {
+                        input.withUnsafeBufferPointer { source in
+                            vDSP_vadd(values, 1, source.baseAddress! + padding * width, 1, values, 1,
+                                      vDSP_Length(steps * width))
+                        }
+                    }
                 }
                 channels = width
                 swap(&input, &next)
             }
             var scores = [Float](repeating: 0, count: steps * symbols)
             input.withUnsafeBufferPointer { buffer in
-                vDSP_mmul(buffer.baseAddress! + width, 1, w, 1, &scores, 1,
+                vDSP_mmul(buffer.baseAddress! + padding * width, 1, w, 1, &scores, 1,
                           vDSP_Length(steps), vDSP_Length(symbols), vDSP_Length(width))
             }
             w += width * symbols
