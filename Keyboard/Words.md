@@ -42,7 +42,9 @@ During typing, the keyboard can use up to two nearby keys to finish a prefix. If
 
 Space can also decode a word from the tap positions alone. The keyboard compares every spelling of the same length in the original English vocabulary with the actual touches, so “spwxtaxular” can become “spectacular” even with three near misses. Each tap has a cost based on its distance to the letter's key. The curve follows the recorded taps described below, with a wide tail so a single stray finger doesn't rule out a word. The keyboard adds the sentence score to the taps. The best word must lead the next one and beat the chance that the letters were deliberate. It also has to beat any word that only needs a missed or extra letter, which positions cannot measure.
 
-Replacing a valid word takes a much larger lead and taps that nearly hit the new letters. A tap on U beside I in “I know thus” gives “this”, while a tap in the middle of U leaves the word alone. “I want yo” stays literal even when Y was hit beside T, because “you” is only missing a letter. The bar still offers “to”. Saved words, words already used nearby and capitalized names keep their spelling. Editing earlier text or losing part of the tap trace turns this off.
+Replacing a valid word takes a much larger lead and taps that nearly hit the new letters. For a boundary tap in running text, the keyboard can lower that lead if the predictor knows the typed word and considers it especially unlikely. For example, it can fix “accompanied by am” to “accompanied by an” when the final tap is near N. A centered M or a plausible “here I am” keeps the original spelling. For misspellings the keyboard searches a little farther and accepts a weaker match only when it clearly leads the other tap candidates. Short dictionary entries treated as possible misspellings keep the original threshold.
+
+A tap on U beside I in “I know thus” gives “this”, while a tap in the middle of U leaves the word alone. “I want yo” stays literal even when Y was hit beside T, because “you” is only missing a letter. The bar still offers “to”. Saved words, words already used nearby and capitalized names keep their spelling. Editing earlier text or losing part of the tap trace turns this off.
 
 Longer words can have more than one slip. A wider automatic correction requires a complete tap trace at the end of the field, a misspelling with no single-edit match or confident split, and an input outside the original spelling vocabulary. The keyboard checks at most eight neighboring key alternatives, with up to two positions changed, or three for words of seven or more letters. Repeated keys and transpositions can also qualify for a longer word if the edit cost is low and the word clearly outranks the next candidate. Close calls and wider guesses without that trace remain manual.
 
@@ -394,21 +396,33 @@ We alternated builds for three runs each on the 50 offline messages with simulat
 | Suggestions | 311 µs | 319 µs | 14.15 ms | 14.14 ms |
 | Correction | 25 µs | 169 µs | 2.53 ms | 2.56 ms |
 
+### English tap accuracy compared with `1f74225`
+
+We tuned on the independent-word phone replay, offline messages and recorded offsets applied to Topical-Chat `valid_freq`. We also checked the changes on `test_freq` using the same offset source. The table counts automatic corrections on Space. The last column counts changes among words already matching the prompt, ignoring case.
+
+| Input | Typos | Recovered before → after | Wrong replacements before → after | Clean changes before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Phone replay | 1,343 | 1,207 → 1,220 | 15 → 15 | 0 → 0 of 5,361 |
+| Offsets on `valid_freq` | 2,481 | 2,268 → 2,278 | 29 → 27 | 60 → 60 of 8,705 |
+| Offsets on `test_freq` | 2,487 | 2,237 → 2,254 | 31 → 30 | 36 → 36 of 8,635 |
+
+The phone replay showed the desired correction in the strip for 1,296 of 1,343 typos, up from 1,294. Some stronger corrections displaced longer completions. On each of the three sets the intended word appeared one fewer time in the two suggestion slots after four taps. On the phone replay its first-slot count went from 1,368 to 1,357 of 2,536. The 50 offline messages kept all 424 clean words, recovered the same 282 of 307 single slips and improved from 72 to 75 of 117 double slips.
+
 ## Swipe gesture model
 
-`SwipeModel.bin` is 377,712 bytes including its format tag. The app, extension and tests share the same Swift implementation. It runs locally with Accelerate. The lexicon loads the weights during warm-up and can release them with the word predictor under memory pressure. Geometry and the phrase model still work when the gesture model is unavailable.
+The English `SwipeModel.bin` is 721,748 bytes. Its MKS3 format stores half-precision weights and the spacing between input frames for each layer. The loader converts the weights to 32-bit floats once, using about 1.38 MiB for parameters. It also accepts the original MKS1 and multilingual MKS2 formats. The app, extension and tests share the same Swift implementation. It runs locally with Accelerate. The lexicon loads the weights during warm-up and can release them with the word predictor under memory pressure. Geometry and the phrase model still work when the gesture model is unavailable.
 
 The decoder maps a stroke onto ten columns and three rows. It samples 48 evenly spaced positions along the path. At each position it measures proximity to each key, position, movement, relative sampling density and average step length. The empty split gap compresses to a single column for the model, so several successive touches can have similar coordinates. The model uses neutral density on that layout. The geometric scorer still compares routes through both copies of G and V.
 
-Eight convolutional layers and a final projection predict letters or a blank at each position. A first pass uses the odds that each letter appears anywhere on the path to shortlist up to 14 words, including words from the personal dictionary. A likely final letter can recover a key passed before lifting. Candidates still have to pass the geometric checks. Connectionist temporal classification (CTC) sums the probabilities of alignments that spell each shortlisted word in order. Adjacent repeated letters use a single key. Very close matches to a template reduce the influence of the learned scores.
+Eight 128-channel convolutional layers and a final projection predict letters or a blank at each position. Each layer reads three frames. Their spacing follows 1, 2, 4, 8 frames twice, so the model can compare distant turns. Layers after the first add their output back to the input to preserve local evidence. A first pass uses the odds that each letter appears anywhere on the path to shortlist up to 18 words, including words from the personal dictionary. A likely final letter can recover a key passed before lifting. Candidates still have to pass the geometric checks. Connectionist temporal classification (CTC) sums the probabilities of alignments that spell each shortlisted word in order. Adjacent repeated letters use a single key. Very close matches to a template reduce the influence of the learned scores.
 
-With the English gesture model loaded, the decoder searches a wider area around both endpoints and gives less weight to the lift-off position than the starting point. As the best geometric fit worsens, the alignment contributes more to the decision. The decoder ranks the original and personal words first. It skips the supplemental buckets if a template closely fits the stroke, the winner has at most three characters, or the winner is among the first 2,000 entries. Otherwise, supplemental words can compete with an extra 0.40 cost. If the gesture model has been released under memory pressure, the keyboard uses the original and personal words alone.
+With the English gesture model loaded, the decoder searches a wider area around both endpoints and gives less weight to the lift-off position than the starting point. As the best geometric fit worsens, the alignment contributes more to the decision. When samples are evenly spaced they reveal little about pauses. In that case the decoder gives extra weight to the endpoints, measuring sample spacing before compressing the split gap. The decoder ranks the original and personal words first. It skips the supplemental buckets if a template closely fits the stroke, the winner has at most three characters, or the winner is among the first 2,000 entries. Otherwise, supplemental words can compete with an extra 0.40 cost. If the gesture model has been released under memory pressure, the keyboard uses the original and personal words alone.
 
-When the field allows correction, nearby words help rank the candidates. For a close decision with left context only, the English word predictor can use up to eight tokens in the current sentence. Its contribution is bounded, so the decoder skips it when the leading candidate cannot change. Without context, it uses stored word frequencies without reading any surrounding text. No stroke, prediction history or host text is saved by the decoder.
+When the field allows correction, nearby words help rank the candidates. For a close decision with left context only, the English word predictor can use up to eight tokens in the current sentence. An exact template still gets a contextual comparison when a preceding word is available, since “to” and “too” trace the same path. The predictor contributes less at a sentence opening. Its contribution is bounded, so the decoder skips it when the leading candidate cannot change. Without context, it uses stored word frequencies without reading any surrounding text. No stroke, prediction history or host text is saved by the decoder.
 
 ### Rebuild the gesture model
 
-Training uses only the first collection's [FUTO training split](https://huggingface.co/datasets/futo-org/swipe.futo.org/tree/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566) ([MIT](https://huggingface.co/datasets/futo-org/swipe.futo.org/blob/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566/LICENSE), copyright © 2025 FUTO) and synthetic gestures through the original English vocabulary. The trainer verifies the input checksum, uses 907,535 recorded strokes and adds 185,120 examples with varied aim, corner cutting, lift-off motion and split gaps. Only the exported weights are bundled. No training data or Python dependencies are needed to build the app.
+Training uses only the first collection's [FUTO training split](https://huggingface.co/datasets/futo-org/swipe.futo.org/tree/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566) ([MIT](https://huggingface.co/datasets/futo-org/swipe.futo.org/blob/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566/LICENSE), copyright © 2025 FUTO) and synthetic gestures through the original English vocabulary. The trainer verifies the input checksum, uses 907,535 recorded strokes and adds 185,120 examples with varied aim, corner cutting, lift-off motion and split gaps. Training runs for 14 epochs with random changes to scale, position, local drift and sampling density. After the first epoch, strokes with a CTC loss of 18 or more are excluded from the gradient for that batch. The trainer averages the weights and normalization statistics over time. The exporter then folds batch normalization into each convolution. Only the exported model is bundled. No training data or Python dependencies are needed to build the app.
 
 Run from the repository root. The download is about 5.16 GB. The reference run used Python 3.9.6 on an M4 Pro with the Metal backend. Use `--device cpu` on a Mac without Metal. Hardware and library versions can affect the result. Evaluate a new model before replacing the checked-in file.
 
@@ -449,6 +463,23 @@ The main collection uses Wikipedia sentences. For tuning, use `dev` and the info
 - Replay maps normalized coordinates to a continuous ten-column, three-row QWERTY layout. The decoder receives the original sequence of positions. Only the preceding words of a matching prompt are available as context. This assumes a correct prefix and does not simulate errors carrying over between words.
 - Matching ignores case and surrounding punctuation, keeps internal apostrophes and skips unsupported characters. Single-letter prompts are controls. All other prompts count, including strokes returning nothing. The overall rate includes unknown words. The length, doubled-letter and layout rates use only the revision's swipe vocabulary, with no personal dictionary.
 - Compare median and 95th percentile timings on the same idle Mac. They cover the warm decoder call, excluding file parsing, extracting surrounding words and inserting text. These measurements do not capture gesture activation, device latency or human typing speed.
+
+### English swipe accuracy compared with `1f74225`
+
+Both builds use the same 68,420 vocabulary rows and the same benchmark. We tuned on FUTO development recordings, part of swipe3 and the two synthetic suites. The synthetic messages include repeated variants of the same 20 messages on continuous and split layouts. We used the FUTO test split and swipe2 for the final comparison. These results count all supported prompts of two or more characters, including empty predictions, except for the row explicitly restricted to dictionary words.
+
+| Input | Strokes | First choice before → after | Top three before → after |
+| --- | ---: | ---: | ---: |
+| Synthetic messages | 888 | 97.64% → 99.21% | 99.55% → 99.77% |
+| Synthetic vocabulary | 24,000 | 92.76% → 94.20% | 98.57% → 99.05% |
+| FUTO test | 48,401 | 90.31% → 90.78% | 93.79% → 94.25% |
+| FUTO test, dictionary words | 46,505 | 93.99% → 94.48% | 97.61% → 98.09% |
+| FUTO test, no context | 48,401 | 89.15% → 89.91% | 93.67% → 94.15% |
+| Informal (swipe2) | 26,642 | 81.69% → 81.99% | 85.86% → 86.34% |
+
+The new decoder got 881 of 888 synthetic message swipes right on the first try. On FUTO test it got 43,939 first choices right, up by 229. The 1,896 targets outside the vocabulary limit first-choice accuracy on this replay to 96.08% even with perfect ranking. Both builds returned a word for 20 of 1,260 single-letter controls and none of 108 synthetic thumb rolls.
+
+We alternated the two optimized builds three times on the first 5,000 rows of FUTO dev (4,827 scored swipes). The median of the three median decode times rose from 365 to 454 µs on the Mac. The median of the three p95 times rose from 941 to 1,134 µs. These measure decoder calls only.
 
 ### Reference results
 

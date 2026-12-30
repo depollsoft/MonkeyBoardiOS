@@ -1475,6 +1475,22 @@ struct SwipeDecoder: Sendable {
         let geometry: Double
         let error: Double
         let lastKeyOverride: UInt8?
+        let endpointPenalty: Double
+    }
+
+    // Evenly spaced samples carry little evidence of slowing down at a turn.
+    // In that case give the endpoints more say. Measure before closing the split
+    // gap so crossing it doesn't look like a pause.
+    private func endpointWeight(_ input: [CGPoint]) -> Double {
+        guard input.count > 2 else { return 0 }
+        let steps = zip(input, input.dropFirst()).map { a, b in
+            hypot((a.x - b.x) / pitch.width, (a.y - b.y) / pitch.height)
+        }
+        let sum = steps.reduce(0, +)
+        guard sum > 0 else { return 0 }
+        let mean = sum / Double(steps.count)
+        let variation = steps.reduce(0) { $0 + abs($1 - mean) } / sum
+        return max(0, 1 - 1.6 * variation)
     }
 
     func candidates(for input: [CGPoint], lexicon: SwipeLexicon = .shared,
@@ -1520,6 +1536,7 @@ struct SwipeDecoder: Sendable {
         }
         // Allow more lift-off error when the gesture model can check the path.
         let modeledEnglish = isEnglish && gesture != nil
+        let endpointWeight = modeledEnglish ? endpointWeight(input) : 0
         let starts = modeledEnglish ? nearby(origin, radiusSq: 3.5, limit: 8) : nearby(origin)
         var ends: [Int]
         if modeledEnglish {
@@ -1573,18 +1590,18 @@ struct SwipeDecoder: Sendable {
         // Vietnamese tone and vowel variants can fill a shortlist with only
         // a few distinct paths. Keep alternatives until context is available.
         let tonal = lexicon.language == .vietnamese && gesture != nil
-        let shortlistSize = isEnglish ? 14 : (tonal ? 40 : 22)
+        let shortlistSize = isEnglish ? (modeledEnglish ? 18 : 14) : (tonal ? 40 : 22)
         let poolLimit = (useContext || gesture != nil) ? shortlistSize : 3
         let margin: Double
         if gesture != nil {
-            margin = isEnglish ? 2.0 : (tonal ? 4.0 : 3.2)
+            margin = isEnglish ? 3.0 : (tonal ? 4.0 : 3.2)
         } else if let context, useContext {
             let bounds = contextModel.swipeCostBounds(in: context)
             margin = bounds.maxBonus + bounds.maxPenalty + 0.01
         } else {
             margin = 0
         }
-        let roughScale = isEnglish ? 0.25 : 0.20
+        let roughScale = isEnglish ? 0.18 : 0.20
         var best = [Candidate]()
         best.reserveCapacity(poolLimit + 1)
         var ideal = [Point]()
@@ -1688,9 +1705,17 @@ struct SwipeDecoder: Sendable {
             if matches {
                 poolChanged = true
                 let candidateWord = word()
+                var penalty = 0.0
+                if endpointWeight > 0 {
+                    // Use whichever copy of a duplicated split key is closest.
+                    let start = centers[Int(keyAt(0))].reduce(1.5) { min($0, origin.squaredDistance($1)) }
+                    let finish = centers[Int(keyAt(keyCount - 1))].reduce(1.5) { min($0, end.squaredDistance($1)) }
+                    penalty = endpointWeight * (1.45 * start + 0.70 * finish)
+                }
                 let candidate = Candidate(word: candidateWord, score: bestScore + rough,
                                           geometry: bestScore, error: bestScore - prior,
-                                          lastKeyOverride: endOverrideCode.map(UInt8.init))
+                                          lastKeyOverride: endOverrideCode.map(UInt8.init),
+                                          endpointPenalty: penalty)
                 let lowerCandidate = lexicon.language.lowercased(candidateWord)
                 if let existing = best.firstIndex(where: { lexicon.language.lowercased($0.word) == lowerCandidate }) {
                     if candidate.score < best[existing].score {
@@ -1850,7 +1875,7 @@ struct SwipeDecoder: Sendable {
         // alignment more. Discount geometric error only, never the word prior.
         let motionDiscount = movement?.keyCount == nil ? 0 : (isSplit ? 0.5 : 0.25)
         let discount = (isEnglish ? 0.65 : motionDiscount) * min(1, 2.5 * max(0, minError - Self.closeFit))
-        let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 1.5 : (isSplit ? 2.0 : 1.8))
+        let contextWeight = gesture == nil ? 1.0 : (isEnglish ? 0.9 : (isSplit ? 2.0 : 1.8))
         // Without surrounding text, use the predictor's stored frequencies.
         // This needs neither host text nor a forward pass.
         let frequencies = context == nil ? lexicon.predictor?.unconditioned : nil
@@ -1880,8 +1905,8 @@ struct SwipeDecoder: Sendable {
                 if let evidence = frequencies?.logProbabilities(for: item.word.lowercased()) {
                     score -= 0.16 * weight * min(9, max(0, 12 + evidence.prior))
                 }
-                let keyBonus = 2.25
-                let gestureWeight = 0.18
+                let keyBonus = 2.0
+                let gestureWeight = 0.205 * (0.15 + 0.85 * weight)
                 let alignmentKey = RerankCache.AlignmentKey(word: item.word, lastKeyOverride: item.lastKeyOverride)
                 let alignmentCost: Double
                 if let cached = cache.alignmentCosts[alignmentKey] {
@@ -1895,7 +1920,7 @@ struct SwipeDecoder: Sendable {
                     )
                     cache.alignmentCosts[alignmentKey] = alignmentCost
                 }
-                score += gestureWeight * weight * alignmentCost
+                score += gestureWeight * alignmentCost + weight * item.endpointPenalty
             }
             ranked[i].score = score
         }
@@ -1906,11 +1931,16 @@ struct SwipeDecoder: Sendable {
         ranked.sort(by: order)
 
         // Only run the word predictor when it could change the winner.
-        // Leave two-sided edits to the phrase model. For non-English languages, keep
-        // a floor on the predictor weight so clean same-path diacritic/tonal ties still
-        // get contextual disambiguation.
+        // Leave two-sided edits to the phrase model. Even an exact path can have
+        // several spellings (to/too, its/it's, accents and tones).
         let predictorWeight = lexicon.language == .vietnamese ? 0.20 : 0.30
-        let scale = isEnglish ? (0.08 * weight) : max(0.16, predictorWeight * weight)
+        let scale: Double
+        if isEnglish {
+            // The sentence-opening prediction has no left context to break a tie.
+            scale = gesture == nil ? 0 : (context?.previous1 == nil ? 0.08 * weight : 0.14)
+        } else {
+            scale = max(0.16, predictorWeight * weight)
+        }
         if ranked[1].score - ranked[0].score < 9 * scale,
            let context, context.next1 == nil,
            before != nil || (!context.afterClauseBreak && (context.previous1 != nil || context.atSentenceStart)),
@@ -1927,9 +1957,14 @@ struct SwipeDecoder: Sendable {
             for i in ranked.indices {
                 let word = lexicon.language.lowercased(ranked[i].word)
                 if let evidence = prediction.logProbabilities(for: word) {
-                    // With no preceding words, the predictor and the lexicon
-                    // both favor high frequency spellings. Count that prior only partially.
-                    let overlap = !isEnglish && context.atSentenceStart ? 0.35 * max(0, 11 + evidence.prior) : 0
+                    // The lexicon already rewards frequent spellings. Discount
+                    // that part of the predictor even mid-sentence in English.
+                    let overlap: Double
+                    if isEnglish {
+                        overlap = context.previous1 == nil ? 0 : 0.35 * max(0, 12 + evidence.prior)
+                    } else {
+                        overlap = context.atSentenceStart ? 0.35 * max(0, 11 + evidence.prior) : 0
+                    }
                     ranked[i].score -= scale * min(9, max(0, 12 + evidence.context - overlap))
                 }
             }
