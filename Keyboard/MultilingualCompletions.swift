@@ -21,8 +21,8 @@ extension Completions {
         /// How much likelier a common word must be than a noun that only the system dictionary knows.
         var dictionaryNounMargin = 1.5
 
-        /// Spellings that nearly always need their accent as the first word of a sentence, where the
-        /// language models have nothing else to go on: "Donde" is "Dónde", and "Ou" is "Où".
+        /// Spellings that commonly take an accent at the start of a sentence, offered as strip
+        /// alternatives when no following context disambiguates them.
         var openingAccents = [String: String]()
 
         // Costs of one slip. An edit's score is its language score minus `editWeight * cost`.
@@ -77,13 +77,12 @@ extension Completions {
             case .spanish:
                 t.ambiguousDiacriticMargin = 1.35
                 t.openingAccents = ["que": "qué", "como": "cómo", "donde": "dónde", "cual": "cuál", "cuales": "cuáles",
-                                    "cuantos": "cuántos", "cuantas": "cuántas", "estas": "estás"]
+                                    "cuantos": "cuántos", "cuantas": "cuántas"]
             case .french:
                 t.ambiguousDiacriticMargin = 1.35
                 t.openingAccents = ["ou": "où"]
             case .portuguese:
                 t.ambiguousDiacriticMargin = 1.35
-                t.openingAccents = ["nos": "nós"]
             case .italian:
                 t.ambiguousDiacriticMargin = 0.5
             case .polish:
@@ -457,12 +456,8 @@ extension Completions {
             return handled
         }
 
-        if context.surrounding.atSentenceStart, let accented = tuning.openingAccents[lower] {
-            return (accented, [accented])
-        }
-
-        // 1. German capitalization: nouns from the vocabulary (e.g. "haus" -> "Haus"), then words that
-        // are only nouns or formal in some sentences.
+        // 1. German capitalization: nouns from the vocabulary (e.g. "haus" -> "Haus") and
+        // unambiguous nominalized verbs after "beim"/"zum"/"vom"/"ums" (e.g. "beim Schwimmen").
         if tuning.restoreLexiconCapitalization, raw == lower {
             if let canonical = lexicon.canonicalForms[lower], canonical != lower {
                 // "Spass" and "Zuge" are in the vocabulary too, but "Spaß" and "Züge" are likelier.
@@ -475,9 +470,12 @@ extension Completions {
                 if let accented, score(accented) > score(lower) + 1 { return (accented, [accented, canonical]) }
                 return (canonical, [canonical])
             }
-            if Self.isGermanNounOrFormal(lower, context: context, lexicon: lexicon) {
+            if Self.isGermanNominalizedVerb(lower, context: context, lexicon: lexicon) {
                 let capitalized = language.capitalizedFirst(lower)
                 return (capitalized, [capitalized])
+            }
+            if Self.mayBeFormalGermanSie(lower, context: context) {
+                return (nil, ["Sie"])
             }
         }
 
@@ -583,24 +581,32 @@ extension Completions {
                 return (nil, ranked.map(\.display))
             }
         }
+        if context.surrounding.atSentenceStart, context.surrounding.next1 == nil,
+           let accented = tuning.openingAccents[lower] {
+            return (nil, [accented])
+        }
         return (nil, [])
     }
 
-    /// "Haben sie" opens a question or request to someone addressed as "Sie", and a verb after "beim" or
-    /// "zum" is a noun ("beim Schwimmen").
-    private static func isGermanNounOrFormal(_ lower: String, context: WordContext, lexicon: SwipeLexicon) -> Bool {
+    /// A verb after "beim", "zum", "vom", or "ums" is a noun ("beim Schwimmen").
+    private static func isGermanNominalizedVerb(_ lower: String, context: WordContext, lexicon: SwipeLexicon) -> Bool {
         guard let previous = context.surrounding.previous1, !context.surrounding.afterClauseBreak else { return false }
-        if lower == "sie" {
-            return context.history.count == 1 && context.surrounding.previous2 == nil
-                && !context.history.contains("<comma>")
-                && !["wen", "den", "liefen", "gingen", "waren", "hatten", "kamen", "sahen", "blieben", "fuhren"].contains(previous)
-                && (previous == "sind" || ["en", "ern", "eln"].contains(where: previous.hasSuffix))
-        }
         guard ["beim", "zum", "vom", "ums"].contains(previous), lower.count >= 5, lower.hasSuffix("en") else { return false }
         // Adjectives end the same way ("zum ersten Mal"), but verbs have no "-es" and do have a "-t".
         let stem = lower.dropLast(2)
         return !lexicon.containsSpelling(stem + "es") && !lexicon.containsSpelling(stem + "em")
             && lexicon.containsSpelling(stem + "t")
+    }
+
+    /// "Sind sie" or "Haben sie" may address formal "Sie" or plural "sie" ("they"). Offer "Sie"
+    /// as a suggestion without overwriting the lowercase pronoun automatically.
+    private static func mayBeFormalGermanSie(_ lower: String, context: WordContext) -> Bool {
+        guard lower == "sie",
+              let previous = context.surrounding.previous1, !context.surrounding.afterClauseBreak,
+              context.history.count == 1, context.surrounding.previous2 == nil,
+              !context.history.contains("<comma>") else { return false }
+        return !["wen", "den"].contains(previous)
+            && (previous == "sind" || ["en", "ern", "eln"].contains(where: previous.hasSuffix))
     }
 
     private static let checkerProbes: [KeyboardLanguage: String] = [
@@ -666,14 +672,20 @@ extension Completions {
         let isNonLatin = Self.isNonLatinLanguage(language)
         let diacriticLatin = Self.isDiacriticLatin(language)
         let ranks = lexicon.commonWords
-        var seen = Set<String>()
+        var bestIndexByWord = [String: Int]()
         var rawCandidates = [(lower: String, display: String, cost: Double)]()
 
         func consider(_ candidateDisplay: String, overrideCost: Double? = nil) {
             let candLower = language.lowercased(candidateDisplay)
-            guard candLower != lower, seen.insert(candLower).inserted else { return }
-            if let cost = overrideCost ?? Self.singleEditCost(lower, candLower, alphabet: alphabet, tuning: tuning) {
-                if language == .turkish && cost > tuning.maxSingleEditCost { return }
+            guard candLower != lower else { return }
+            guard let cost = overrideCost ?? Self.singleEditCost(lower, candLower, alphabet: alphabet, tuning: tuning) else { return }
+            if language == .turkish && cost > tuning.maxSingleEditCost { return }
+            if let existingIdx = bestIndexByWord[candLower] {
+                if cost < rawCandidates[existingIdx].cost {
+                    rawCandidates[existingIdx].cost = cost
+                }
+            } else {
+                bestIndexByWord[candLower] = rawCandidates.count
                 rawCandidates.append((candLower, lexicon.displayWord(for: candLower), cost))
             }
         }
@@ -1314,7 +1326,7 @@ extension Completions {
     private static let russianYoExcluded: Set<String> = ["ето", "мерфи"]
 
     private static let arabicSentenceStartInna: [String: String] = [
-        "ان": "إن", "انه": "إنه", "انها": "إنها", "انك": "إنك",
+        "انه": "إنه", "انها": "إنها", "انك": "إنك",
         "اني": "إني", "انني": "إنني", "انهم": "إنهم", "اننا": "إننا",
         "انكم": "إنكم", "انهن": "إنهن"
     ]
@@ -1365,9 +1377,12 @@ extension Completions {
             return nil
 
         case .arabic:
+            let afterSpeechVerb = context.surrounding.previous1.map { Self.arabicInnaCues.contains($0) } ?? false
+            if lower == "ان" && afterSpeechVerb {
+                return ("إن", ["إن"])
+            }
             if let target = Self.arabicSentenceStartInna[lower],
-               context.surrounding.atSentenceStart
-                || (context.surrounding.previous1.map { Self.arabicInnaCues.contains($0) } ?? false) {
+               afterSpeechVerb || (context.surrounding.atSentenceStart && context.surrounding.next1 == nil) {
                 return (target, [target])
             }
             if let prev = context.surrounding.previous1,

@@ -540,6 +540,7 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
         try checkFix(.russian, before: "на ", typed: "моем", expected: "моём")
         try checkFix(.russian, before: "Перед Люсей открываются ", typed: "все", expected: nil)
         try checkFix(.russian, before: "больше ", typed: "чем", expected: nil)
+        try checkFix(.russian, before: "Суд завтра ", typed: "признает", expected: nil)
         try checkFix(.russian, before: "", typed: "ушнл", expected: "ушёл")
         try checkFix(.russian, before: "", typed: "мня", expected: "меня")
         try checkFix(.russian, before: "у ", typed: "нго", expected: "него")
@@ -551,11 +552,16 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
         try checkFix(.ukrainian, before: "", typed: "знє", expected: "знає")
         try checkFix(.ukrainian, before: "", typed: "мже", expected: "може")
 
-        // Arabic: sentence-start إ (كسر همزة إنّ), 1st-person/subjunctive أ-verbs, unambiguous hamza, ه/ة stability, 3->4 omissions.
+        // Arabic: sentence-start suffixed إنّ forms, post-speech-verb إن, 1st-person/subjunctive أ-verbs, unambiguous hamza, ه/ة stability, 3->4 omissions.
         try checkFix(.arabic, before: "", typed: "انه", expected: "إنه")
         try checkFix(.arabic, before: "", typed: "انها", expected: "إنها")
-        try checkFix(.arabic, before: "", typed: "ان", expected: "إن")
+        try checkFix(.arabic, before: "قال ", typed: "ان", expected: "إن")
         try checkFix(.arabic, before: "", typed: "انك", expected: "إنك")
+        do {
+            SwipeLexicon.setActiveLanguage(.arabic)
+            let editingCtx = try XCTUnwrap(WordContext(before: "ان", after: " تتعلم خير لك", selected: false, shift: .off, language: .arabic))
+            XCTAssertNotEqual(engine.correction(for: editingCtx, tapPoints: nil, keyMap: nil), "إن")
+        }
         try checkFix(.arabic, before: "", typed: "اهلا", expected: "أهلا")
         try checkFix(.arabic, before: "أنا ", typed: "استخدم", expected: "أستخدم")
         try checkFix(.arabic, before: "أردت أن ", typed: "اتصل", expected: "أتصل")
@@ -572,16 +578,23 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
         try checkFix(.persian, before: "", typed: "زمن", expected: "زمان")
         try checkFix(.persian, before: "", typed: "یست", expected: "نیست")
 
-        // Hebrew: sofit letter recovery, 3->4 omissions, and transposition over silent-yod deletion.
+        // Hebrew: sofit letter recovery (including adjacent-key כספ -> כסף), 3->4 omissions, and transposition over silent-yod deletion.
         try checkFix(.hebrew, before: "", typed: "שלומ", expected: "שלום")
+        try checkFix(.hebrew, before: "", typed: "כספ", expected: "כסף")
         try checkFix(.hebrew, before: "", typed: "צריכ", expected: "צריך")
         try checkFix(.hebrew, before: "", typed: "יוע", expected: "יודע")
         try checkFix(.hebrew, before: "", typed: "הספ", expected: "הספר")
         try checkFix(.hebrew, before: "", typed: "תסתכיל", expected: "תסתכלי")
 
-        // Greek: explicit tonos protection, unambiguous tonos restoration, 3->4 omissions, and accented substitution.
+        // Greek: explicit tonos protection, unambiguous tonos restoration, 3->4 omissions, accented substitution, and ambiguous αλλα.
         try checkFix(.greek, before: "Σε ", typed: "ποιά", expected: nil, withTaps: true)
         try checkFix(.greek, before: "Μια κουβέντα ", typed: "ειπα", expected: "είπα")
+        do {
+            SwipeLexicon.setActiveLanguage(.greek)
+            let ctx = try XCTUnwrap(WordContext(before: "Θέλω αλλα", after: " δύο", selected: false, shift: .off, language: .greek))
+            let sug = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(sug.words.contains("άλλα"), "Greek αλλα must offer άλλα alongside αλλά: \(sug.words)")
+        }
         try checkFix(.greek, before: "", typed: "αυό", expected: "αυτό")
         try checkFix(.greek, before: "", typed: "άθε", expected: "κάθε")
         try checkFix(.greek, before: "", typed: "μαζ", expected: "μαζί")
@@ -660,13 +673,25 @@ final class MultilingualCorrectionTests: MultilingualTestCase {
         try check(.romanian, before: "Când ", typed: "lucram", expected: nil)
         try check(.romanian, before: "Ea ", typed: "continua", expected: nil)
 
-        // Romance and German opening accents and nominalizations.
-        try check(.spanish, before: "", typed: "donde", expected: "dónde")
-        try check(.french, before: "", typed: "ou", expected: "où")
-        try check(.portuguese, before: "", typed: "nos", expected: "nós")
-        try check(.german, before: "Haben ", typed: "sie", expected: "Sie")
+        // Romance opening-word accents stay manual suggestions; German nominalizations capitalize without overwriting "sie".
+        try check(.spanish, before: "", typed: "estas", expected: nil)
+        try check(.portuguese, before: "", typed: "nos", expected: nil)
+        do {
+            SwipeLexicon.setActiveLanguage(.spanish)
+            let ctx = try XCTUnwrap(WordContext(before: "donde", after: "", selected: false, shift: .off, language: .spanish))
+            let sug = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(sug.words.contains("dónde"))
+        }
         try check(.german, before: "beim ", typed: "schwimmen", expected: "Schwimmen")
+        try check(.german, before: "Sind ", typed: "sie", expected: nil)
+        try check(.german, before: "Haben ", typed: "sie", expected: nil)
         try check(.german, before: "Als es regnete, liefen ", typed: "sie", expected: nil)
+        do {
+            SwipeLexicon.setActiveLanguage(.german)
+            let ctx = try XCTUnwrap(WordContext(before: "Haben sie", after: "", selected: false, shift: .off, language: .german))
+            let sug = engine.suggestions(for: ctx, autoCorrect: true)
+            XCTAssertTrue(sug.words.contains("Sie"))
+        }
     }
 }
 
