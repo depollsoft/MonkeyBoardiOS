@@ -1,7 +1,6 @@
-The banana stand sold 24 bunches a day for a week. Type 24*7= in a message and tap 168 to settle the books.
+No more ordering "600.bananas" or "8nstead" when your thumb slips on the way to the stand.
 
-• Your iOS Text Replacement shortcuts now work in the installed keyboard. When iOS shares a shortcut, tap its expansion in the suggestion bar. This works with Allow Full Access off.
-• Auto-Correction adjusts to where each thumb lands in all 20 languages. It starts fresh when you change fields or languages. If you tap a letter and then Space with different thumbs, you can lift off Space first and still get them in order.
-• The split keyboard on iPad has bigger keys. In apps that label their fields, MonkeyBoard opens on symbols for dates and leaves usernames alone.
-• Tap Review to stop dictation and check what MonkeyBoard heard. Tap an underlined word to choose another spelling when one is available. Raw dictation is free and needs Allow Full Access in other apps.
-• On iOS 18.4 or later, turn on Conversation suggestions under Typing for names and short English replies in participating apps. Tap a reply to edit it before you send it.
+• English swipe typing uses an upgraded gesture model and more of your sentence to tell words on similar paths apart. Auto-Correction also catches more typos and boundary taps while leaving plausible words alone.
+• Swipe typing and Auto-Correction are more accurate across all 19 other languages, with better split-keyboard swipes, missing-letter recovery, and sharper diacritic, tone, and capitalization handling.
+• Reaching for top-row letters triggers fewer accidental numbers, grazing the top edge of Space mid-word lands on the letter above it, and tapping the near side of the period key after a word inserts a space instead of a stray dot. Web and email fields still keep their literal periods.
+• Keys keep their full height on the outer screen of a folded iPhone Duo in landscape-right.
