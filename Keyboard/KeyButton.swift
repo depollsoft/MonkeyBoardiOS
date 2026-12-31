@@ -25,6 +25,7 @@ final class KeyButton: UIControl {
     var canBeginRescueStroke: ((CGPoint) -> Bool)?
     var shouldStartRescueSwipe: (([CGPoint]) -> Bool)?
     var prefersFastSwipeStart: (() -> Bool)?
+    var minimumSwipeTravel: (() -> CGFloat)?
     var hasEnteredOtherLetterKey: ((CGPoint, CGPoint) -> Bool)?
     var shouldPromoteCancelledPreviewSwipe: (([CGPoint]) -> Bool)?
     var hitInsets = UIEdgeInsets.zero
@@ -1257,6 +1258,7 @@ final class KeyButton: UIControl {
 
     private func shouldActivateSwipe(start: CGPoint, point: CGPoint, points: [CGPoint], isRescue: Bool) -> Bool {
         let travel = hypot(start.x - point.x, start.y - point.y)
+        guard travel > (minimumSwipeTravel?() ?? 0) else { return false }
         if isRescue {
             return travel > currentSwipeThreshold() && (shouldStartRescueSwipe?(points) ?? true)
         }

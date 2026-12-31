@@ -865,11 +865,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.onStroke = nil
                 button.onSecondaryStroke = nil
                 button.prefersFastSwipeStart = nil
+                button.minimumSwipeTravel = nil
                 button.hasEnteredOtherLetterKey = nil
                 button.shouldPromoteCancelledPreviewSwipe = nil
                 button.canBeginRescueStroke = nil
                 button.shouldStartRescueSwipe = nil
                 if layout.layer == .letters && preferences.swipe {
+                    button.minimumSwipeTravel = { [weak self] in self?.minimumSwipeTravel ?? 0 }
                     if placement.key.isLetter(in: activeLanguage) || placement.key.isNumber {
                         let sourceID = ObjectIdentifier(button)
                         button.onTouchStarted = { [weak self] id in self?.recordStrokeStart(for: id) }
@@ -2428,6 +2430,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    // A thumb rolling across a key edge can spell a whole short word like “we”.
+    // Require about half a key of travel during a run of letter taps. Keep the
+    // floor below the 28pt Space drag threshold even on wide layouts.
+    private var minimumSwipeTravel: CGFloat {
+        guard gridState.lastTapWasLetter else { return 0 }
+        return min(26, keyPitch * 0.55)
+    }
+
     private var isRecentSwipe: Bool {
         isFastSwipeFlowActive()
     }
@@ -2739,9 +2749,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     private func traceGapSwipe(_ touch: UITouch, id: ObjectIdentifier, event: UIEvent?) {
         guard var gap = activeGapStrokes[id], let start = gap.points.first else { return }
         let minSide = min(keyPitch, keyRowHeight)
-        let swipeThreshold: CGFloat = isRecentSwipe
+        let swipeThreshold = max(minimumSwipeTravel, isRecentSwipe
             ? max(6.5, min(8.5, minSide * 0.18))
-            : max(8, min(10, minSide * 0.22))
+            : max(8, min(10, minSide * 0.22)))
         for sample in touch.keyboardSamples(in: event, since: gap.start) {
             let point = sample.location(in: self)
             if let last = gap.points.last, hypot(last.x - point.x, last.y - point.y) < 2 { continue }

@@ -5203,6 +5203,59 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testShortCrossKeyDriftStaysATapMidWord() {
+        _ = SwipeLexicon.shared
+        for width in [390.0, 801.0] {
+            let host = MockKeyboardHost()
+            host.capitalization = .none
+            let keyboard = makeKeyboard(width: width, height: 255, host: host)
+            let w = button(.text("w"), in: keyboard)
+            let e = button(.text("e"), in: keyboard)
+            let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
+            let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
+
+            func tap(_ key: Key, at time: TimeInterval) {
+                let owner = button(key, in: keyboard)
+                let touch = StubTouch(view: keyboard, point: owner.center, owner: owner)
+                send(touch, .began, to: owner, at: owner.center, time: time)
+                send(touch, .ended, to: owner, at: owner.center, time: time + 0.04)
+            }
+
+            func rollAcrossEdge(at time: TimeInterval) {
+                let touch = StubTouch(view: keyboard, point: start, owner: w)
+                send(touch, .began, to: w, at: start, time: time)
+                send(touch, .moved, to: w, at: end, time: time + 0.03)
+                XCTAssertTrue(w.isAwaitingTap(touch))
+                send(touch, .ended, to: w, at: end, time: time + 0.05)
+            }
+
+            tap(.text("n"), at: 1)
+            tap(.text("o"), at: 1.1)
+            rollAcrossEdge(at: 1.2)
+            XCTAssertEqual(host.beforeCursor, "now")
+
+            // The same short W to E motion still types a new word after Space.
+            tap(.space, at: 1.3)
+            let swipe = StubTouch(view: keyboard, point: start, owner: w)
+            send(swipe, .began, to: w, at: start, time: 1.4)
+            send(swipe, .ended, to: w, at: end, time: 1.44)
+            XCTAssertEqual(host.beforeCursor, "now we")
+
+            // One letter tap resumes tap typing even in fast swipe mode and
+            // in a field that disables correction. A longer swipe still works.
+            host.allowsCorrection = false
+            tap(.text("o"), at: 1.5)
+            rollAcrossEdge(at: 1.6)
+            tap(.text("e"), at: 1.7)
+            XCTAssertEqual(host.beforeCursor, "now we owe")
+            let deliberate = StubTouch(view: keyboard, point: w.center, owner: w)
+            send(deliberate, .began, to: w, at: w.center, time: 1.8)
+            send(deliberate, .ended, to: w, at: e.center, time: 1.84)
+            XCTAssertEqual(host.beforeCursor, "now we owe we")
+        }
+    }
+
+    @MainActor
     func testSameKeyRolloverAndFastFirstWordSwipes() throws {
         _ = SwipeLexicon.shared
         for width in [390.0, 801.0] {

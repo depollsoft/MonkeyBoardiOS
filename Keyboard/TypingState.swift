@@ -50,6 +50,8 @@ struct TypingState {
     private(set) var field = FieldLayout.standard
     var language: KeyboardLanguage = .english
     private(set) var shift = Shift.off
+    /// Gesture recognition also needs this in fields that don't keep tap locations for correction.
+    private(set) var lastTapWasLetter = false
     private var lastShift: TimeInterval?
     private var lastSpace: TimeInterval?
     private var manualShift = false
@@ -64,6 +66,7 @@ struct TypingState {
     mutating func enterField(_ field: FieldLayout) {
         self.field = field
         layer = field.initialLayer
+        lastTapWasLetter = false
         typedSymbol = false
     }
 
@@ -113,6 +116,7 @@ struct TypingState {
     private static let abbreviations: Set<String> = ["a.m", "p.m", "e.g", "i.e", "etc", "vs"]
 
     mutating func movedCursor() {
+        lastTapWasLetter = false
         manualShift = false
         lastSpace = nil
         lastShift = nil
@@ -168,8 +172,9 @@ struct TypingState {
             finishWord()
             return .insert("\n")
         case .text(let value):
+            lastTapWasLetter = key.isLetter(in: language)
             let inserted: String
-            if shift == .off || !key.isLetter(in: language) || !language.hasCase {
+            if shift == .off || !lastTapWasLetter || !language.hasCase {
                 inserted = value
             } else {
                 inserted = language.uppercased(value)
