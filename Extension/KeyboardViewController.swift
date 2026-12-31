@@ -13,7 +13,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     private var hasAppeared = false
     private var sizedDocumentID: UUID?
     private var remeasureOffset: CGFloat = 0
-    private var remeasureTask: Task<Void, Never>?
+    private var canRetryPasteLayout = false
+    private(set) var remeasureTask: Task<Void, Never>?
     // Milliseconds between height changes after the keyboard becomes visible.
     // They land 0.1, 1, 3 and 7 seconds in. An even count ends on the exact
     // height. Keep the list short: MonkeySSH reloads its keyboard after each
@@ -223,20 +224,23 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
     // reveals the band, so alternate between one extra pixel and the exact
     // height for the first seconds. The later changes catch a slow handoff, such
     // as the one after this keyboard is updated.
-    private func remeasureInHost() {
+    private func remeasureInHost(retryingPasteLayout: Bool = false) {
+        canRetryPasteLayout = false
         remeasureTask?.cancel()
         let pixel = 1 / max(1, traitCollection.displayScale)
         // An interrupted pass may have left us one pixel tall already.
         let grown = remeasureOffset == pixel ? 2 * pixel : pixel
         remeasureTask = Task { [weak self] in
             guard let delays = self?.remeasureDelays else { return }
-            for (index, delay) in delays.enumerated() {
+            let schedule = retryingPasteLayout ? delays.prefix(2) : delays[...]
+            for (index, delay) in schedule.enumerated() {
                 let offset = index == 0 ? grown : index.isMultiple(of: 2) ? pixel : 0
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard !Task.isCancelled, let self else { return }
                 remeasureOffset = offset
                 applyKeyboardSize(keyboard.preferences)
             }
+            self?.canRetryPasteLayout = !retryingPasteLayout && !Task.isCancelled
         }
     }
 
@@ -262,6 +266,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         let documentID = documentIdentifier
         if sizedDocumentID != documentID {
             refreshInputSize(for: documentID)
+        } else {
+            retryPasteLayout(hasImageOnlyClipboard: keyboard.hasImageOnlyClipboard, hasText: hasText)
         }
         if cachedLanguageScope?.docID != documentID || isSensitiveField {
             cachedLanguageScope = nil
@@ -270,7 +276,19 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         keyboard.sync()
     }
 
+    // On iOS 27 a copied image can leave 37 points reserved for Paste. Some
+    // hosts can release them only after the user moves the caret in the field.
+    // UIKit can report that tap as a text change. If the startup checks have
+    // finished, ask for one more layout and restore the exact height. Use the
+    // Paste button's cached state so a caret move never reads the clipboard.
+    func retryPasteLayout(hasImageOnlyClipboard: Bool, hasText: @autoclosure () -> Bool) {
+        guard #available(iOS 27, *), canRetryPasteLayout, hasAppeared, hostIsActive,
+              !applyingEdit, hasImageOnlyClipboard, hasText() else { return }
+        remeasureInHost(retryingPasteLayout: true)
+    }
+
     override func selectionDidChange(_ textInput: (any UITextInput)?) {
+        retryPasteLayout(hasImageOnlyClipboard: keyboard.hasImageOnlyClipboard, hasText: hasText)
         keyboard.selectionDidChange(duringKeyboardEdit: applyingEdit)
     }
 
