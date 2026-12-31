@@ -1,4 +1,4 @@
-No more ordering "600.bananas" or "8nstead" when your thumb slips on the way to the stand.
+No more ordering "extra.bananas" or "8nstead" when your thumb slips on the way to the stand.
 
 • English swipe typing uses an upgraded gesture model and more of your sentence to tell words on similar paths apart. Auto-Correction also catches more typos and boundary taps while leaving plausible words alone.
 • Swipe typing and Auto-Correction are more accurate across all 19 other languages, with better split-keyboard swipes, missing-letter recovery, and sharper diacritic, tone, and capitalization handling.
