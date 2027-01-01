@@ -341,7 +341,7 @@ struct ThemeBrowserView: View {
                 Text("MonkeyBoard Pro")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text("Try themes free in the practice editor. Pro and Allow Full Access enable them in other apps.")
+                Text("Try themes free in the practice editor. Sync them to other apps with Pro and Allow Full Access.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -912,10 +912,10 @@ struct ThemeBrowserView: View {
     }
 
     private var footerNote: some View {
-        Text(
+        FullAccessNote(
             proStore.access != nil
-                ? "Turn on Allow Full Access in iOS Settings to use your Light, Dark, and imported themes in the installed keyboard."
-                : "Try built-in and imported themes free in the practice editor. MonkeyBoard Pro and Allow Full Access enable them in the installed keyboard."
+                ? "Turn on Allow Full Access under Keyboards to sync your theme choices and imported themes with the installed keyboard."
+                : "Try built-in and imported themes free in the practice editor. To sync them with the installed keyboard, get MonkeyBoard Pro and turn on Allow Full Access under Keyboards."
         )
             .font(.footnote)
             .foregroundStyle(.secondary)

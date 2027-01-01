@@ -226,7 +226,7 @@ final class DictationController {
         if case .keyboard(_, false) = input {
             state = .error(
                 title: "Turn on Full Access",
-                message: "In Settings, open Keyboards → MonkeyBoard and turn on Allow Full Access.",
+                message: KeyboardFullAccess.instructions,
                 action: .openSettings
             )
             return

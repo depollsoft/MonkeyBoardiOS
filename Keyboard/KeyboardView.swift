@@ -70,6 +70,11 @@ extension KeyboardHost {
     func applyKeyboardAppearance(_ appearance: KeyboardAppearance) {}
     func refreshProAccess() {}
     func openURL(_ url: URL) -> Bool { false }
+    func openSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            _ = openURL(url)
+        }
+    }
 }
 
 enum PasteHint: String {
@@ -254,6 +259,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             && (host.afterCursor ?? "").prefix(20) == kept.after
     }
     private let suggestions: SuggestionBar
+    // Only retry after appearance if the first field couldn't show the notice.
+    private var pendingAccessReminder: UserDefaults?
+    private var showingAccessReminder = false
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
     private let languageButton = ToolbarActionButton(systemImage: nil, label: "", identifier: "key.languageSuggestion")
     private let languageLabel = UILabel()
@@ -663,7 +671,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             clipboard.applyAppearance(appearance)
         } else if let dictation = panel as? DictationPanel {
             dictation.applyAppearance(appearance)
-        } else if let message = panel as? MessagePanel {
+        } else if let message = panel as? FullAccessPanel {
             message.applyAppearance(appearance)
         }
     }
@@ -1933,6 +1941,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         overrideStore.reload()
         let latest = loadPreferences()
+        if let settings = panel as? KeyboardSettings, let host {
+            settings.refresh(preferences: latest, fullAccess: host.hasFullAccess)
+        }
         let latestAppearance = resolvedAppearance(for: latest)
         if latest != preferences {
             let languageChanged = latest.activeLanguage != preferences.activeLanguage
@@ -1988,6 +1999,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func startEditing() {
+        pendingAccessReminder = nil
+        showingAccessReminder = false
         resetCalibration()
         checkedPack = nil
         commitPendingEmailUsage()
@@ -2074,11 +2087,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let changedTarget = lastSyncedDocumentID != document || scope != typingScope
         typingScope = scope
         if changedField || changedTarget || changedSensitivity {
+            if panel is FullAccessPanel { dismissPanel() }
             resetCalibration()
             swipeInsertion = nil
             invalidateTypingContext()
             if changedTarget {
                 state.movedCursor()
+                showingAccessReminder = false
                 suggestions.update(nil)
             }
         }
@@ -2091,7 +2106,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
         if panel is ClipboardPanel,
-           toolDocumentID != host.documentIdentifier || clipboardPanelAllowed != allowsClipboardHistory {
+           changedSensitivity || toolDocumentID != host.documentIdentifier || clipboardPanelAllowed != allowsClipboardHistory {
             dismissPanel()
         }
         if cursorMoved || buttons.contains(where: { $0.key == .paste && $0.allowsPaste != allowsPaste }) {
@@ -2144,6 +2159,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else if !host.allowsCorrection && dictationInsertion == nil {
             refreshSuggestions()
         }
+        // The host can also clear an existing field without moving focus.
+        if let defaults = pendingAccessReminder, canShowAccessReminder {
+            showFullAccessReminderIfNeeded(defaults: defaults)
+        }
     }
 
     private func calculation(in host: KeyboardHost) -> (answer: String, source: String)? {
@@ -2184,7 +2203,60 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         return false
     }
 
+    // Keep the first empty field usable. A tap on the reminder explains the
+    // permission, while typing immediately returns the bar to completions.
+    func showFullAccessReminderIfNeeded(defaults: UserDefaults = .standard) {
+        guard let host, !host.isPreview else { return }
+        let key = "showedFullAccessReminder"
+        pendingAccessReminder = nil
+        if host.hasFullAccess {
+            if defaults.bool(forKey: key) { defaults.removeObject(forKey: key) }
+            if panel is FullAccessPanel { dismissPanel() }
+            if showingAccessReminder {
+                showingAccessReminder = false
+                refreshSuggestions()
+            }
+            return
+        }
+        guard !defaults.bool(forKey: key) else { return }
+        guard canShowAccessReminder else {
+            pendingAccessReminder = defaults
+            return
+        }
+        guard let title = fullAccessReminderTitle else { return }
+        defaults.set(true, forKey: key)
+        showingAccessReminder = true
+        let label = "\(title). Tap for Full Access instructions."
+        suggestions.showActions([("\(title) ›", label)]) { [weak self] _ in
+            guard let self, self.showingAccessReminder else { return }
+            self.showFullAccessHelp(title)
+        }
+        UIAccessibility.post(notification: .announcement, argument: label)
+    }
+
+    private var fullAccessReminderTitle: String? {
+        if preferences.haptics != .off { return "Haptics paused" }
+        if preferences.clicks { return "Clicks paused" }
+        if !ownEmails.entries.isEmpty { return "Email sync off" }
+        guard hasProAccess else { return nil }
+        if clipboard.enabled { return "History paused" }
+        if preferences.smartDictation { return "Dictation off" }
+        return nil
+    }
+
+    private var canShowAccessReminder: Bool {
+        guard let host, !host.isSensitiveField, !host.hasSelection, !host.hasText,
+              state.field == .standard, state.layer == .letters, panel == nil,
+              currentSwipe == nil, dictationInsertion == nil, suggestions.activeHint == nil else { return false }
+        return !preferences.conversationSuggestions || wordContext.flatMap(conversationOffer) == nil
+    }
+
     private func refreshSuggestions(useTapPoints: Bool = true) {
+        // Layout and the initial lexicon load can both refresh the bar before the first key.
+        if showingAccessReminder {
+            if canShowAccessReminder { return }
+            showingAccessReminder = false
+        }
         if state.field == .email {
             showEmailSuggestions()
             return
@@ -3903,7 +3975,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         refreshPasteHint()
     }
 
+    private func clearAccessReminder() {
+        guard showingAccessReminder else { return }
+        showingAccessReminder = false
+        suggestions.update(nil)
+    }
+
     private func presentPanel(_ view: UIView) {
+        clearAccessReminder()
         resetStrokes()
         buttons.forEach {
             $0.cancelAllTracking()
@@ -4143,11 +4222,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         clipboardPanelAllowed = allowsClipboardHistory
         captureClipboard()
         let view = ClipboardPanel(history: clipboard, allowed: host.allowsClipboardHistory,
-                                  fullAccess: host.hasFullAccess, preview: host.isPreview, hasProAccess: hasProAccess)
+                                  needsFullAccess: !host.isSensitiveField && !host.isPreview && !host.hasFullAccess,
+                                  hasProAccess: hasProAccess)
         view.onClose = { [weak self] in
             guard let self else { return }
             self.closeTool(returningTo: self.pasteFocusTarget)
         }
+        view.onOpenSettings = { [weak host] in host?.openSettings() }
         view.onEnable = { [weak self] in self?.captureClipboard() }
         view.onInsert = { [weak self] text in
             guard let self, self.hasProAccess, self.host?.allowsClipboardHistory == true,
@@ -4181,23 +4262,15 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         sync(cursorMoved: true)
     }
 
-    private final class MessagePanel: UIView {
-        let content = UIStackView()
+    private final class FullAccessPanel: UIView {
         let heading = UILabel()
-        private let messageLabel: UILabel?
+        private let messageLabel = UILabel()
 
-        init(title: String, message: String?, onClose: @escaping () -> Void) {
-            if let message {
-                let label = UILabel()
-                label.text = message
-                label.textAlignment = .center
-                label.font = .preferredFont(forTextStyle: .subheadline)
-                label.numberOfLines = 0
-                self.messageLabel = label
-            } else {
-                self.messageLabel = nil
-            }
+        init(title: String, message: String, onOpen: @escaping () -> Void, onClose: @escaping () -> Void) {
             super.init(frame: .zero)
+            let scroll = UIScrollView()
+            scroll.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(scroll)
 
             let close = UIButton(type: .close)
             close.accessibilityLabel = "Back to keyboard"
@@ -4205,33 +4278,41 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             close.translatesAutoresizingMaskIntoConstraints = false
             addSubview(close)
 
-            content.axis = .vertical
-            content.alignment = .fill
-            content.spacing = 8
-            content.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(content)
-
             heading.text = title
             heading.font = .preferredFont(forTextStyle: .headline)
             heading.textAlignment = .center
+            heading.numberOfLines = 0
             heading.accessibilityTraits = .header
-            content.addArrangedSubview(heading)
+            messageLabel.text = message
+            messageLabel.textAlignment = .center
+            messageLabel.font = .preferredFont(forTextStyle: .subheadline)
+            messageLabel.numberOfLines = 0
+            let open = KeyboardFullAccess.settingsButton(action: onOpen)
+            let content = UIStackView(arrangedSubviews: [heading, messageLabel, open])
+            content.axis = .vertical
+            content.spacing = 6
+            content.translatesAutoresizingMaskIntoConstraints = false
+            scroll.addSubview(content)
 
-            if let messageLabel {
-                content.addArrangedSubview(messageLabel)
-                content.setCustomSpacing(14, after: messageLabel)
-            }
-
-            let width = content.widthAnchor.constraint(equalToConstant: 370)
+            let width = scroll.widthAnchor.constraint(equalToConstant: 370)
             width.priority = .defaultHigh
+            let fit = scroll.heightAnchor.constraint(equalTo: content.heightAnchor)
+            fit.priority = .defaultLow
             NSLayoutConstraint.activate([
                 close.topAnchor.constraint(equalTo: topAnchor, constant: 8),
                 close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
                 close.heightAnchor.constraint(equalToConstant: 44),
                 close.widthAnchor.constraint(equalToConstant: 44),
-                content.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -36),
-                width, content.centerXAnchor.constraint(equalTo: centerXAnchor),
-                content.centerYAnchor.constraint(equalTo: centerYAnchor)
+                open.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+                scroll.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+                scroll.centerYAnchor.constraint(equalTo: centerYAnchor), fit,
+                scroll.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor),
+                width, scroll.centerXAnchor.constraint(equalTo: centerXAnchor),
+                content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+                content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+                content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+                content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor)
             ])
         }
 
@@ -4239,18 +4320,20 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
         func applyAppearance(_ appearance: KeyboardAppearance) {
             heading.textColor = appearance.palette?.suggestionText ?? .label
-            messageLabel?.textColor = appearance.palette?.panelSecondaryText ?? .label
+            messageLabel.textColor = appearance.palette?.panelSecondaryText ?? .label
         }
     }
 
-    private func panelContent(_ title: String, message: String? = nil) -> UIStackView {
+    private func showFullAccessHelp(_ title: String, message: String = KeyboardFullAccess.instructions) {
         dismissPanel()
-        let container = MessagePanel(title: title, message: message) { [weak self] in
+        let container = FullAccessPanel(title: title, message: message) { [weak self] in
+            self?.host?.openSettings()
+        } onClose: { [weak self] in
             self?.dismissPanel()
+            self?.refreshSuggestions()
         }
         presentPanel(container)
         UIAccessibility.post(notification: .screenChanged, argument: container.heading)
-        return container.content
     }
 
     private func prepareHaptics() {
@@ -4284,6 +4367,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                                         themeStore: themeStore,
                                         overrideStore: overrideStore,
                                         appearance: currentAppearance)
+        settings.onOpenSettings = { [weak self] in self?.host?.openSettings() }
         settings.onOverrideChange = { [weak self] in
             self?.applyTheme()
         }
@@ -4364,6 +4448,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// Releases transient caches when the keyboard goes off-screen or backgrounded.
     func releaseTransientMemory() {
+        pendingAccessReminder = nil
+        clearAccessReminder()
         suggestions.cancelPendingUpdate()
         resetCalibration()
         invalidateTypingContext()
@@ -4543,9 +4629,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 guard self.hasProAccess else { return }
                 self.dictation.retryPrompt()
             case .openSettings:
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    _ = host.openURL(url)
-                }
+                host.openSettings()
             case .dismiss:
                 self.dictation.cancel()
                 self.cancelPendingRewrite()
@@ -4816,8 +4900,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func showPasteHelp() {
-        _ = panelContent("Paste unavailable", message:
-            "Turn on Allow Full Access for MonkeyBoard in Keyboard Settings to use the Paste button, or touch and hold the text field and choose Paste.")
+        showFullAccessHelp("Paste unavailable", message:
+            "Hold the text field and choose Paste, or enable the Paste key. \(KeyboardFullAccess.instructions)")
     }
 }
 

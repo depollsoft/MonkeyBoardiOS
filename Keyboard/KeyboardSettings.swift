@@ -378,6 +378,21 @@ extension UIColor {
     }
 }
 
+enum KeyboardFullAccess {
+    static let instructions = "In Settings, go to General → Keyboard → Keyboards → MonkeyBoard and turn on Allow Full Access."
+
+    @MainActor
+    static func settingsButton(action: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle("Open Settings", for: .normal)
+        button.accessibilityLabel = "Open Settings"
+        button.accessibilityHint = instructions
+        button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return button
+    }
+}
+
 /// Lives in the keyboard itself so installed settings work without Full Access.
 final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
@@ -386,7 +401,17 @@ final class KeyboardSettings: UIView {
     var onOpenThemeBrowser: (() -> Void)?
     var onOverrideChange: (() -> Void)?
     var onPhraseLearningChanged: ((Bool) -> Void)?
+    var onOpenSettings: (() -> Void)?
     private var preferences: KeyboardPreferences
+    private var fullAccess: Bool
+    private lazy var openSettings = KeyboardFullAccess.settingsButton { [weak self] in
+        // Leave the manual route visible if iOS declines the scene's URL request.
+        guard let self else { return }
+        accessLabel.text = "General → Keyboard → Keyboards → MonkeyBoard → Allow Full Access"
+        scroll.setContentOffset(.zero, animated: false)
+        UIAccessibility.post(notification: .announcement, argument: KeyboardFullAccess.instructions)
+        onOpenSettings?()
+    }
     private let phraseLearning: PhraseLearning
     private let themeStore: ThemeStore
     private let overrideStore: AppThemeOverrideStore
@@ -395,6 +420,11 @@ final class KeyboardSettings: UIView {
     private let hasProAccess: Bool
     private let tabs: UISegmentedControl
     private let done = UIButton(type: .system)
+    private let accessLabel = UILabel()
+    private lazy var accessNotice = UIStackView(arrangedSubviews: [accessLabel, openSettings])
+    private lazy var accessButtonWidth = openSettings.widthAnchor.constraint(
+        lessThanOrEqualTo: accessNotice.widthAnchor, multiplier: 0.4
+    )
     private let footnote = UILabel()
     private let versionLabel = UILabel()
     private static let scrollGutter: CGFloat = 12
@@ -427,6 +457,7 @@ final class KeyboardSettings: UIView {
         self.themeStore = themeStore
         self.overrideStore = overrideStore
         self.preview = preview
+        self.fullAccess = fullAccess
         self.appearance = appearance ?? KeyboardAppearance(
             style: preferences.theme,
             showsKeyBackgrounds: preferences.keyBackgrounds
@@ -450,20 +481,27 @@ final class KeyboardSettings: UIView {
         header.alignment = .center
         done.setContentCompressionResistancePriority(.required, for: .horizontal)
         done.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        if preview {
-            footnote.text = "Changes sync to the installed keyboard when Allow Full Access is on."
-        } else if fullAccess {
-            footnote.text = "Applies to this keyboard in all apps."
-        } else {
-            footnote.text = "Applies in all apps. Turn on Allow Full Access in iOS Settings for haptics and app sync."
+        accessNotice.spacing = 8
+        accessNotice.alignment = .center
+        let tapHeight = openSettings.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        tapHeight.priority = UILayoutPriority(999)
+        tapHeight.isActive = true
+        openSettings.titleLabel?.adjustsFontSizeToFitWidth = true
+        openSettings.titleLabel?.adjustsFontForContentSizeCategory = true
+        openSettings.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+        openSettings.setContentHuggingPriority(.required, for: .horizontal)
+        for label in [accessLabel, footnote] {
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 0
         }
-        footnote.font = .preferredFont(forTextStyle: .footnote)
-        footnote.textColor = .label.withAlphaComponent(0.7)
-        footnote.numberOfLines = 0
         footnote.textAlignment = .center
+        footnote.text = preview
+            ? "Changes sync to the installed keyboard when Allow Full Access is on."
+            : "Applies to this keyboard in all apps."
         let content = UILayoutGuide()
         addLayoutGuide(content)
-        for view in [header, scroll, footnote] {
+        for view in [header, scroll] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -482,7 +520,7 @@ final class KeyboardSettings: UIView {
         versionLabel.numberOfLines = 0
         versionLabel.textAlignment = .center
         versionLabel.accessibilityIdentifier = "settings.version"
-        let scrollContent = UIStackView(arrangedSubviews: [columns, themesContainer, versionLabel])
+        let scrollContent = UIStackView(arrangedSubviews: [accessNotice, columns, themesContainer, footnote, versionLabel])
         scrollContent.axis = .vertical
         scrollContent.spacing = 8
         scrollContent.isLayoutMarginsRelativeArrangement = true
@@ -504,10 +542,7 @@ final class KeyboardSettings: UIView {
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: -Self.scrollGutter),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: Self.scrollGutter),
-            footnote.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
-            footnote.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            footnote.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            footnote.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
             done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
@@ -556,6 +591,7 @@ final class KeyboardSettings: UIView {
         tintColor = accent
         done.tintColor = accent
         footnote.textColor = palette?.panelSecondaryText ?? .label.withAlphaComponent(0.7)
+        accessLabel.textColor = footnote.textColor
         versionLabel.textColor = palette?.panelSecondaryText ?? .secondaryLabel
         applyControlPalette()
         if hasProAccess && tabs.selectedSegmentIndex == 3 {
@@ -604,6 +640,9 @@ final class KeyboardSettings: UIView {
 
     override func layoutSubviews() {
         let safeWidth = max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right)
+        let largeText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        accessNotice.axis = largeText ? .vertical : .horizontal
+        accessButtonWidth.isActive = !largeText
         let wide = safeWidth >= 640
         columns.axis = wide ? .horizontal : .vertical
         columns.distribution = wide ? .fillEqually : .fill
@@ -654,7 +693,62 @@ final class KeyboardSettings: UIView {
         }
     }
 
+    // A grant can make newer shared preferences visible while this page is open.
+    func refresh(preferences latest: KeyboardPreferences, fullAccess granted: Bool) {
+        let permissionChanged = fullAccess != granted
+        fullAccess = granted
+        if latest != preferences {
+            preferences = latest
+            showPage(preserveScrollOffset: true)
+        } else if permissionChanged {
+            updateAccessNotice()
+        }
+    }
+
+    private func sendChange() {
+        updateAccessNotice(announce: true)
+        onChange?(preferences)
+    }
+
+    private func updateAccessNotice(announce: Bool = false) {
+        // Only the installed keyboard knows the actual permission. In practice,
+        // describe the requirement without claiming the switch is off.
+        let feature: String?
+        switch tabs.selectedSegmentIndex {
+        case 1:
+            if !preview && !LanguagePackManager.shared.state(for: preferences.activeLanguage).isReady {
+                feature = "language downloads"
+            } else {
+                feature = hasProAccess && preferences.smartDictation ? "smart dictation" : nil
+            }
+        case 2:
+            if preferences.haptics != .off {
+                feature = preferences.clicks ? "haptics and clicks" : "haptics"
+            } else {
+                feature = preferences.clicks ? "key clicks" : nil
+            }
+        case 3:
+            feature = "theme sync"
+        default:
+            feature = preview ? nil : "settings sync"
+        }
+        let previous = accessLabel.text
+        if let feature, preview || !fullAccess {
+            let scope = preview ? " in other apps" : ""
+            accessLabel.text = "Turn on Allow Full Access for \(feature)\(scope)."
+            if announce, previous != accessLabel.text {
+                if accessNotice.isHidden { scroll.setContentOffset(.zero, animated: false) }
+                UIAccessibility.post(notification: .announcement, argument: accessLabel.text)
+            }
+        } else {
+            accessLabel.text = nil
+        }
+        accessNotice.isHidden = accessLabel.text == nil
+        footnote.isHidden = !accessNotice.isHidden
+    }
+
     private func showPage(preserveScrollOffset: Bool = false) {
+        updateAccessNotice()
         let savedOffset = scroll.contentOffset
         for column in [first, second] {
             column.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -665,9 +759,9 @@ final class KeyboardSettings: UIView {
         themedSecondaryLabels.removeAll()
         themedSwitches.removeAll()
         themedSegmentedControls.removeAll()
-        selectedThemeSlot = nil
         lastThemeGridColumns = 0
         if !preserveScrollOffset {
+            selectedThemeSlot = nil
             scroll.setContentOffset(.zero, animated: false)
         }
         let isThemesTab = hasProAccess && tabs.selectedSegmentIndex == 3
@@ -881,7 +975,7 @@ final class KeyboardSettings: UIView {
                     card.addAction(UIAction { [weak self] _ in
                         guard let self else { return }
                         self.preferences.setColorThemeID(theme?.id, for: slotStyle)
-                        self.onChange?(self.preferences)
+                        self.sendChange()
                         self.buildThemesPage(columnCount: cols)
                     }, for: .touchUpInside)
                     row.addArrangedSubview(card)
@@ -970,7 +1064,7 @@ final class KeyboardSettings: UIView {
                         if !self.preferences.enabledLanguages.contains(lang) {
                             self.preferences.enabledLanguages.append(lang)
                         }
-                        self.onChange?(self.preferences)
+                        self.sendChange()
                         self.showPage()
                     }, for: .touchUpInside)
                     row.addArrangedSubview(button)
@@ -1030,7 +1124,7 @@ final class KeyboardSettings: UIView {
         control.addAction(UIAction { [weak self, weak control] _ in
             guard let self, let control else { return }
             self.preferences[keyPath: path] = control.isOn
-            self.onChange?(self.preferences)
+            self.sendChange()
         }, for: .valueChanged)
         addToggle(column, name, control)
     }
@@ -1053,7 +1147,7 @@ final class KeyboardSettings: UIView {
         control.addAction(UIAction { [weak self, weak control] _ in
             guard let self, let control, options.indices.contains(control.selectedSegmentIndex) else { return }
             self.preferences[keyPath: path] = options[control.selectedSegmentIndex]
-            self.onChange?(self.preferences)
+            self.sendChange()
         }, for: .valueChanged)
         return control
     }
