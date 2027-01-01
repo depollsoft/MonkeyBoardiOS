@@ -1270,7 +1270,10 @@ final class KeyboardTests: XCTestCase {
         XCTAssertNil(reminder())
 
         host.beforeCursor = ""
-        let button = try XCTUnwrap(reminder())
+        host.documentIdentifier = UUID()
+        keyboard.selectionDidChange(duringKeyboardEdit: false)
+        keyboard.layoutIfNeeded()
+        let button = try XCTUnwrap(bar.visibleButtons.first { $0.accessibilityLabel?.contains("Full Access") == true })
         keyboard.sync()
         XCTAssertTrue(bar.visibleButtons.contains(button))
         XCTAssertTrue(button.accessibilityLabel?.contains("Haptics") == true)
@@ -1294,6 +1297,56 @@ final class KeyboardTests: XCTestCase {
         host.hasFullAccess = true
         XCTAssertNil(reminder())
         XCTAssertNil(findButton(label: "Open Settings", in: keyboard))
+    }
+
+    @MainActor
+    func testFullAccessHelpFollowsFieldChangesAndMemoryPressure() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var prefs = KeyboardPreferences(defaults: defaults, preferredLanguages: ["en"])
+        prefs.clicks = false
+        prefs.haptics = .off
+        prefs.smartDictation = false
+        prefs.lightThemeID = "monkey-light"
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = false
+        host.documentIdentifier = UUID()
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, loadPreferences: { prefs })
+        keyboard.host = host
+        keyboard.persistsPreferences = false
+        keyboard.startEditing()
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: keyboard).first)
+        func notice() -> UIButton? {
+            keyboard.layoutIfNeeded()
+            return bar.visibleButtons.first { $0.accessibilityLabel?.contains("Full Access") == true }
+        }
+        keyboard.showFullAccessReminderIfNeeded(defaults: defaults)
+        XCTAssertNil(notice(), "Local palettes work without Full Access")
+        prefs.clicks = true
+        keyboard.reloadPreferences()
+        keyboard.showFullAccessReminderIfNeeded(defaults: defaults)
+        XCTAssertTrue(try XCTUnwrap(notice()).accessibilityLabel?.contains("Clicks") == true)
+        keyboard.releaseTransientMemory()
+        XCTAssertNil(notice())
+
+        for changeField: (MockKeyboardHost) -> Void in [
+            { $0.documentIdentifier = UUID() }, { $0.isSensitiveField = true }, { $0.keyboardType = .emailAddress }
+        ] {
+            host.hasFullAccess = true
+            keyboard.showFullAccessReminderIfNeeded(defaults: defaults)
+            host.hasFullAccess = false
+            host.isSensitiveField = false
+            keyboard.sync()
+            keyboard.showFullAccessReminderIfNeeded(defaults: defaults)
+            try XCTUnwrap(notice()).sendActions(for: .touchUpInside)
+            XCTAssertNotNil(findButton(label: "Open Settings", in: keyboard))
+            changeField(host)
+            keyboard.sync()
+            XCTAssertNil(findButton(label: "Open Settings", in: keyboard))
+        }
     }
 
     @MainActor
@@ -12948,6 +13001,19 @@ final class KeyboardToolsTests: XCTestCase {
         XCTAssertNil(panel.superview)
         XCTAssertFalse(paste.isHidden)
         XCTAssertEqual(host.beforeCursor, "")
+
+        host.contentType = .oneTimeCode
+        host.isSensitiveField = true
+        keyboard.sync()
+        try XCTUnwrap(paste.onClipboardHistory)()
+        let restricted = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? ClipboardPanel }.first)
+        XCTAssertNil(findButton(label: "Open Settings", in: restricted))
+        let toggle = try XCTUnwrap(restricted.subviews.compactMap { $0 as? UISwitch }.first)
+        XCTAssertTrue(toggle.isEnabled)
+        toggle.isOn = false
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertFalse(history.enabled)
+        XCTAssertTrue(try history.clips().isEmpty)
     }
 
     @MainActor

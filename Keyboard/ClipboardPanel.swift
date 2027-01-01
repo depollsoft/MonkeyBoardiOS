@@ -19,11 +19,11 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
     private var clips = [String]()
     private var appearance: KeyboardAppearance = .defaultAdaptive
 
-    init(history: ClipboardHistory, allowed: Bool, fullAccess: Bool, preview: Bool, hasProAccess: Bool = true) {
+    init(history: ClipboardHistory, allowed: Bool, needsFullAccess: Bool, hasProAccess: Bool) {
         self.history = history
         if !hasProAccess {
             unavailable = "History is paused. Turn it off to erase saved clips."
-        } else if !fullAccess && !preview {
+        } else if needsFullAccess {
             unavailable = KeyboardFullAccess.instructions
         } else if !allowed {
             unavailable = "Clipboard history is unavailable in this field."
@@ -63,7 +63,7 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         message.font = .preferredFont(forTextStyle: .subheadline)
         message.adjustsFontForContentSizeCategory = true
         explanation.addSubview(message)
-        if hasProAccess && !preview && !fullAccess {
+        if hasProAccess && needsFullAccess {
             explanation.addSubview(openSettings)
         }
         for view in [back, title, clear, toggle, table, explanation] { addSubview(view) }

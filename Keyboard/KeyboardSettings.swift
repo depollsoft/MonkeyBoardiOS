@@ -704,7 +704,7 @@ final class KeyboardSettings: UIView {
                 feature = preferences.clicks ? "key clicks" : nil
             }
         case 3:
-            feature = preferences.lightThemeID != nil || preferences.darkThemeID != nil ? "color themes" : nil
+            feature = "theme sync"
         default:
             feature = preview ? nil : "settings sync"
         }

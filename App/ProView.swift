@@ -42,7 +42,7 @@ struct ProView: View {
                                 .font(.headline)
                                 .accessibilityIdentifier("pro.active")
                         } else {
-                            Text("Use voice editing, clipboard history and themes in other apps with Allow Full Access.")
+                            Text("Use voice editing, clipboard history and color themes in other apps.")
                                 .font(.subheadline)
                         }
                     }
@@ -76,7 +76,7 @@ struct ProView: View {
                         feature("clock.arrow.circlepath", "Reuse copied text", "Opt in to keep your last 20 clips on this device.")
                         feature("paintpalette", "Color themes", "Choose Light and Dark palettes or import themes from iTerm2ColorSchemes.com.")
                     }
-                    FullAccessNote("Try these features free in the practice editor. In other apps, they require Pro and Allow Full Access. Prompt and Rewrite need Apple Intelligence on iOS 26 or later.")
+                    FullAccessNote("Try these features free in the practice editor. In other apps, they require Pro. Turn on Allow Full Access for voice editing, clipboard history and theme sync. Prompt and Rewrite need Apple Intelligence on iOS 26 or later.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     HStack(spacing: 22) {

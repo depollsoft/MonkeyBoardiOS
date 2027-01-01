@@ -259,6 +259,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             && (host.afterCursor ?? "").prefix(20) == kept.after
     }
     private let suggestions: SuggestionBar
+    // Only retry after appearance if the first field couldn't show the notice.
+    private var pendingAccessReminder: UserDefaults?
     private var showingAccessReminder = false
     private let settingsButton = ToolbarActionButton(systemImage: "gearshape", label: "Keyboard settings")
     private let languageButton = ToolbarActionButton(systemImage: nil, label: "", identifier: "key.languageSuggestion")
@@ -1997,6 +1999,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     func startEditing() {
+        pendingAccessReminder = nil
         showingAccessReminder = false
         resetCalibration()
         checkedPack = nil
@@ -2083,7 +2086,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let scope = host.languageScope
         let changedTarget = lastSyncedDocumentID != document || scope != typingScope
         typingScope = scope
-        if changedField || changedTarget || changedSensitivity {
+        let changedContext = changedField || changedTarget || changedSensitivity
+        if changedContext {
+            if panel is FullAccessPanel { dismissPanel() }
             resetCalibration()
             swipeInsertion = nil
             invalidateTypingContext()
@@ -2102,7 +2107,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
         if panel is EmojiPanel, toolDocumentID != host.documentIdentifier { dismissPanel() }
         if panel is ClipboardPanel,
-           toolDocumentID != host.documentIdentifier || clipboardPanelAllowed != allowsClipboardHistory {
+           changedSensitivity || toolDocumentID != host.documentIdentifier || clipboardPanelAllowed != allowsClipboardHistory {
             dismissPanel()
         }
         if cursorMoved || buttons.contains(where: { $0.key == .paste && $0.allowsPaste != allowsPaste }) {
@@ -2155,6 +2160,9 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else if !host.allowsCorrection && dictationInsertion == nil {
             refreshSuggestions()
         }
+        if changedContext, let defaults = pendingAccessReminder {
+            showFullAccessReminderIfNeeded(defaults: defaults)
+        }
     }
 
     private func calculation(in host: KeyboardHost) -> (answer: String, source: String)? {
@@ -2200,6 +2208,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     func showFullAccessReminderIfNeeded(defaults: UserDefaults = .standard) {
         guard let host, !host.isPreview else { return }
         let key = "showedFullAccessReminder"
+        pendingAccessReminder = nil
         if host.hasFullAccess {
             if defaults.bool(forKey: key) { defaults.removeObject(forKey: key) }
             if panel is FullAccessPanel { dismissPanel() }
@@ -2209,7 +2218,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             }
             return
         }
-        guard !defaults.bool(forKey: key), canShowAccessReminder, let title = fullAccessReminderTitle else { return }
+        guard !defaults.bool(forKey: key) else { return }
+        guard canShowAccessReminder else {
+            pendingAccessReminder = defaults
+            return
+        }
+        guard let title = fullAccessReminderTitle else { return }
         defaults.set(true, forKey: key)
         showingAccessReminder = true
         let label = "\(title). Tap for Full Access instructions."
@@ -2226,7 +2240,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         if !ownEmails.entries.isEmpty { return "Email sync off" }
         guard hasProAccess else { return nil }
         if clipboard.enabled { return "History paused" }
-        if preferences.lightThemeID != nil || preferences.darkThemeID != nil { return "Themes paused" }
         if preferences.smartDictation { return "Dictation off" }
         return nil
     }
@@ -3962,11 +3975,14 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         refreshPasteHint()
     }
 
+    private func clearAccessReminder() {
+        guard showingAccessReminder else { return }
+        showingAccessReminder = false
+        suggestions.update(nil)
+    }
+
     private func presentPanel(_ view: UIView) {
-        if showingAccessReminder {
-            showingAccessReminder = false
-            suggestions.update(nil)
-        }
+        clearAccessReminder()
         resetStrokes()
         buttons.forEach {
             $0.cancelAllTracking()
@@ -4206,7 +4222,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         clipboardPanelAllowed = allowsClipboardHistory
         captureClipboard()
         let view = ClipboardPanel(history: clipboard, allowed: host.allowsClipboardHistory,
-                                  fullAccess: host.hasFullAccess, preview: host.isPreview, hasProAccess: hasProAccess)
+                                  needsFullAccess: !host.isSensitiveField && !host.isPreview && !host.hasFullAccess,
+                                  hasProAccess: hasProAccess)
         view.onClose = { [weak self] in
             guard let self else { return }
             self.closeTool(returningTo: self.pasteFocusTarget)
@@ -4435,7 +4452,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     /// Releases transient caches when the keyboard goes off-screen or backgrounded.
     func releaseTransientMemory() {
-        showingAccessReminder = false
+        pendingAccessReminder = nil
+        clearAccessReminder()
         suggestions.cancelPendingUpdate()
         resetCalibration()
         invalidateTypingContext()
