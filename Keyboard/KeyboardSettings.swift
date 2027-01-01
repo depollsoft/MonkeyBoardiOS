@@ -403,12 +403,12 @@ final class KeyboardSettings: UIView {
     var onPhraseLearningChanged: ((Bool) -> Void)?
     var onOpenSettings: (() -> Void)?
     private var preferences: KeyboardPreferences {
-        didSet { updateFootnote(announce: true) }
+        didSet { updateAccessNotice(announce: true) }
     }
     private var fullAccess: Bool
     private lazy var openSettings = KeyboardFullAccess.settingsButton { [weak self] in
         // Leave the manual route visible if iOS declines the scene's URL request.
-        self?.footnote.text = "General → Keyboard → Keyboards → MonkeyBoard → Allow Full Access"
+        self?.accessLabel.text = "General → Keyboard → Keyboards → MonkeyBoard → Allow Full Access"
         self?.onOpenSettings?()
     }
     private let phraseLearning: PhraseLearning
@@ -419,6 +419,11 @@ final class KeyboardSettings: UIView {
     private let hasProAccess: Bool
     private let tabs: UISegmentedControl
     private let done = UIButton(type: .system)
+    private let accessLabel = UILabel()
+    private lazy var accessNotice = UIStackView(arrangedSubviews: [accessLabel, openSettings])
+    private lazy var accessButtonWidth = openSettings.widthAnchor.constraint(
+        lessThanOrEqualTo: accessNotice.widthAnchor, multiplier: 0.4
+    )
     private let footnote = UILabel()
     private let versionLabel = UILabel()
     private static let scrollGutter: CGFloat = 12
@@ -475,21 +480,27 @@ final class KeyboardSettings: UIView {
         header.alignment = .center
         done.setContentCompressionResistancePriority(.required, for: .horizontal)
         done.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let footer = UIStackView(arrangedSubviews: [footnote, openSettings])
-        footer.spacing = 8
-        footer.alignment = .center
-        openSettings.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        accessNotice.spacing = 8
+        accessNotice.alignment = .center
+        let tapHeight = openSettings.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        tapHeight.priority = UILayoutPriority(999)
+        tapHeight.isActive = true
         openSettings.titleLabel?.adjustsFontSizeToFitWidth = true
-        openSettings.widthAnchor.constraint(lessThanOrEqualTo: footer.widthAnchor, multiplier: 0.4).isActive = true
+        openSettings.titleLabel?.adjustsFontForContentSizeCategory = true
         openSettings.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
         openSettings.setContentHuggingPriority(.required, for: .horizontal)
-        footnote.font = .preferredFont(forTextStyle: .footnote)
-        footnote.textColor = .label.withAlphaComponent(0.7)
-        footnote.numberOfLines = 0
+        for label in [accessLabel, footnote] {
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 0
+        }
         footnote.textAlignment = .center
+        footnote.text = preview
+            ? "Changes sync to the installed keyboard when Allow Full Access is on."
+            : "Applies to this keyboard in all apps."
         let content = UILayoutGuide()
         addLayoutGuide(content)
-        for view in [header, scroll, footer] {
+        for view in [header, scroll] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -508,7 +519,7 @@ final class KeyboardSettings: UIView {
         versionLabel.numberOfLines = 0
         versionLabel.textAlignment = .center
         versionLabel.accessibilityIdentifier = "settings.version"
-        let scrollContent = UIStackView(arrangedSubviews: [columns, themesContainer, versionLabel])
+        let scrollContent = UIStackView(arrangedSubviews: [accessNotice, columns, themesContainer, footnote, versionLabel])
         scrollContent.axis = .vertical
         scrollContent.spacing = 8
         scrollContent.isLayoutMarginsRelativeArrangement = true
@@ -530,10 +541,7 @@ final class KeyboardSettings: UIView {
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: -Self.scrollGutter),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: Self.scrollGutter),
-            footer.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
-            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
             done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
@@ -582,6 +590,7 @@ final class KeyboardSettings: UIView {
         tintColor = accent
         done.tintColor = accent
         footnote.textColor = palette?.panelSecondaryText ?? .label.withAlphaComponent(0.7)
+        accessLabel.textColor = footnote.textColor
         versionLabel.textColor = palette?.panelSecondaryText ?? .secondaryLabel
         applyControlPalette()
         if hasProAccess && tabs.selectedSegmentIndex == 3 {
@@ -630,6 +639,9 @@ final class KeyboardSettings: UIView {
 
     override func layoutSubviews() {
         let safeWidth = max(0, bounds.width - safeAreaInsets.left - safeAreaInsets.right)
+        let largeText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        accessNotice.axis = largeText ? .vertical : .horizontal
+        accessButtonWidth.isActive = !largeText
         let wide = safeWidth >= 640
         columns.axis = wide ? .horizontal : .vertical
         columns.distribution = wide ? .fillEqually : .fill
@@ -683,10 +695,10 @@ final class KeyboardSettings: UIView {
     func updateFullAccess(_ granted: Bool) {
         guard granted != fullAccess else { return }
         fullAccess = granted
-        updateFootnote()
+        updateAccessNotice()
     }
 
-    private func updateFootnote(announce: Bool = false) {
+    private func updateAccessNotice(announce: Bool = false) {
         // Only the installed keyboard knows the actual permission. In practice,
         // describe the requirement without claiming the switch is off.
         let feature: String?
@@ -708,26 +720,23 @@ final class KeyboardSettings: UIView {
         default:
             feature = preview ? nil : "settings sync"
         }
-        let previous = footnote.text
+        let previous = accessLabel.text
         if let feature, preview || !fullAccess {
             let scope = preview ? " in other apps" : ""
-            footnote.text = "Turn on Allow Full Access for \(feature)\(scope)."
-            footnote.textAlignment = .natural
-            openSettings.isHidden = false
-            if announce, previous != footnote.text {
-                UIAccessibility.post(notification: .announcement, argument: footnote.text)
+            accessLabel.text = "Turn on Allow Full Access for \(feature)\(scope)."
+            if announce, previous != accessLabel.text {
+                scroll.setContentOffset(.zero, animated: false)
+                UIAccessibility.post(notification: .announcement, argument: accessLabel.text)
             }
         } else {
-            footnote.text = preview
-                ? "Changes sync to the installed keyboard when Allow Full Access is on."
-                : "Applies to this keyboard in all apps."
-            footnote.textAlignment = .center
-            openSettings.isHidden = true
+            accessLabel.text = nil
         }
+        accessNotice.isHidden = accessLabel.text == nil
+        footnote.isHidden = !accessNotice.isHidden
     }
 
     private func showPage(preserveScrollOffset: Bool = false) {
-        updateFootnote()
+        updateAccessNotice()
         let savedOffset = scroll.contentOffset
         for column in [first, second] {
             column.arrangedSubviews.forEach { $0.removeFromSuperview() }

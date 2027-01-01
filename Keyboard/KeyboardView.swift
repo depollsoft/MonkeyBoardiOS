@@ -2086,8 +2086,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let scope = host.languageScope
         let changedTarget = lastSyncedDocumentID != document || scope != typingScope
         typingScope = scope
-        let changedContext = changedField || changedTarget || changedSensitivity
-        if changedContext {
+        if changedField || changedTarget || changedSensitivity {
             if panel is FullAccessPanel { dismissPanel() }
             resetCalibration()
             swipeInsertion = nil
@@ -2160,7 +2159,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         } else if !host.allowsCorrection && dictationInsertion == nil {
             refreshSuggestions()
         }
-        if changedContext, let defaults = pendingAccessReminder {
+        // The host can also clear an existing field without moving focus.
+        if let defaults = pendingAccessReminder, canShowAccessReminder {
             showFullAccessReminderIfNeeded(defaults: defaults)
         }
     }
@@ -4347,10 +4347,6 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     private func keyFeedback() {
-        if showingAccessReminder {
-            showingAccessReminder = false
-            refreshSuggestions()
-        }
         if preferences.clicks { UIDevice.current.playInputClick() }
         if let style = preferences.haptics.impact {
             if impact == nil { impact = UIImpactFeedbackGenerator(style: style) }

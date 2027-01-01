@@ -1280,8 +1280,14 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(host.openedURLs.isEmpty)
         let letter = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("a") })
         XCTAssertFalse(letter.isHidden)
+        letter.onFeedback?() // Touch-down with a cancelled press.
+        let shift = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .shift })
+        shift.onFeedback?()
+        XCTAssertTrue(shift.accessibilityActivate())
+        XCTAssertTrue(button.accessibilityLabel?.contains("Haptics") == true)
         XCTAssertTrue(letter.accessibilityActivate())
         XCTAssertEqual(host.beforeCursor?.lowercased(), "a")
+        XCTAssertFalse(bar.visibleButtons.contains { $0.accessibilityLabel?.contains("Haptics") == true })
         host.beforeCursor = ""
         keyboard.startEditing()
         XCTAssertNil(reminder())
@@ -1326,8 +1332,12 @@ final class KeyboardTests: XCTestCase {
         keyboard.showFullAccessReminderIfNeeded(defaults: defaults)
         XCTAssertNil(notice(), "Local palettes work without Full Access")
         prefs.clicks = true
+        host.beforeCursor = "draft"
         keyboard.reloadPreferences()
         keyboard.showFullAccessReminderIfNeeded(defaults: defaults)
+        XCTAssertNil(notice())
+        host.beforeCursor = ""
+        keyboard.sync()
         XCTAssertTrue(try XCTUnwrap(notice()).accessibilityLabel?.contains("Clicks") == true)
         keyboard.releaseTransientMemory()
         XCTAssertNil(notice())
@@ -1397,6 +1407,34 @@ final class KeyboardTests: XCTestCase {
         clicks.sendActions(for: .valueChanged)
         XCTAssertNotNil(openSettings())
         XCTAssertEqual(host.openedURLs.count, 1)
+    }
+
+    @MainActor
+    func testFullAccessDirectionsScrollWithFeedbackOnShortKeyboard() throws {
+        var prefs = KeyboardPreferences()
+        prefs.haptics = .medium
+        let settings = KeyboardSettings(preferences: prefs, preview: false, fullAccess: false)
+        settings.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        settings.updateTraitsIfNeeded()
+        settings.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+        let tabs = try XCTUnwrap(findControl(UISegmentedControl.self, id: "settings.tabs", in: settings))
+        tabs.selectedSegmentIndex = 2
+        tabs.sendActions(for: .valueChanged)
+        settings.layoutIfNeeded()
+        let scroll = try XCTUnwrap(findViews(of: UIScrollView.self, in: settings).first)
+        let open = try XCTUnwrap(findButton(label: "Open Settings", in: scroll))
+        open.sendActions(for: .touchUpInside)
+        settings.layoutIfNeeded()
+        let directions = try XCTUnwrap(findViews(of: UILabel.self, in: scroll).first {
+            $0.text?.contains("General → Keyboard") == true
+        })
+        let haptics = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: scroll)
+            .first { $0.accessibilityLabel == "Key haptics" })
+        let controlFrame = haptics.convert(haptics.bounds, to: scroll)
+        XCTAssertGreaterThanOrEqual(scroll.bounds.height, 44)
+        XCTAssertLessThanOrEqual(directions.convert(directions.bounds, to: scroll).maxY, controlFrame.minY)
+        XCTAssertLessThanOrEqual(controlFrame.maxY, scroll.contentSize.height)
+        XCTAssertEqual(scroll.contentSize.width, scroll.bounds.width, accuracy: 0.5)
     }
 
     @MainActor
