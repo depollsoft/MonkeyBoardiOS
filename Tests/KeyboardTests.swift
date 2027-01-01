@@ -4213,6 +4213,79 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testShortSwipeRespectsOverlappingSpaceInLandingOrder() {
+        _ = SwipeLexicon.shared
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let n = button(.text("n"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let w = button(.text("w"), in: keyboard)
+        let e = button(.text("e"), in: keyboard)
+        let space = button(.space, in: keyboard)
+        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
+        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
+        var fingers = Set<UITouch>()
+        var time: TimeInterval = 1
+        func down(_ key: KeyButton) -> StubTouch {
+            let point = key === w ? start : key.center
+            let touch = StubTouch(view: keyboard, point: point, owner: key)
+            time += 0.01
+            send(touch, .began, to: key, at: point, time: time, alongside: fingers)
+            fingers.insert(touch)
+            return touch
+        }
+        func lift(_ touch: StubTouch) {
+            let key = touch.view!
+            fingers.remove(touch)
+            time += 0.01
+            send(touch, .ended, to: key, at: key === w ? end : key.center, time: time, alongside: fingers)
+        }
+
+        // Space lands first and stays down until the short W to E swipe finishes.
+        lift(down(n))
+        lift(down(o))
+        let heldSpace = down(space)
+        let swipe = down(w)
+        send(swipe, .moved, to: w, at: end, time: time + 0.005, alongside: fingers)
+        XCTAssertFalse(w.isAwaitingTap(swipe))
+        lift(swipe)
+        XCTAssertEqual(host.beforeCursor, "no")
+        lift(heldSpace)
+        XCTAssertEqual(host.beforeCursor, "no we")
+
+        // Space has lifted, but is queued behind the last letter of the previous word.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        lift(down(n))
+        let heldO = down(o)
+        lift(down(space))
+        lift(down(w))
+        XCTAssertEqual(host.beforeCursor, "n")
+        lift(heldO)
+        XCTAssertEqual(host.beforeCursor, "no we")
+
+        // A later Space must not turn the final tap of “now” into a swipe.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        lift(down(n))
+        lift(down(o))
+        let heldW = down(w)
+        lift(down(space))
+        lift(heldW)
+        XCTAssertEqual(host.beforeCursor, "now ")
+
+        // A letter queued after Space starts tap typing again.
+        lift(down(n))
+        lift(down(o))
+        let nextSpace = down(space)
+        lift(down(o))
+        lift(down(w))
+        lift(nextSpace)
+        XCTAssertEqual(host.beforeCursor, "now no ow")
+    }
+
+    @MainActor
     func testPendingSpaceWithDeleteSwipeAndConversationChange() {
         let host = MockKeyboardHost()
         host.capitalization = .none
