@@ -4265,6 +4265,18 @@ final class TouchDisambiguationTests: XCTestCase {
         lift(heldO)
         XCTAssertEqual(host.beforeCursor, "no we")
 
+        // Space commits after W lands but before W has moved.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        lift(down(n))
+        lift(down(o))
+        let earlierSpace = down(space)
+        let waiting = down(w)
+        lift(earlierSpace)
+        XCTAssertEqual(host.beforeCursor, "no ")
+        lift(waiting)
+        XCTAssertEqual(host.beforeCursor, "no we")
+
         // A later Space must not turn the final tap of “now” into a swipe.
         host.beforeCursor = ""
         keyboard.startEditing()
@@ -4314,6 +4326,54 @@ final class TouchDisambiguationTests: XCTestCase {
         XCTAssertEqual(host.beforeCursor, "no")
         send(first, .ended, to: t, at: o.center, time: 1.16)
         XCTAssertEqual(host.beforeCursor, "no to we")
+    }
+
+    @MainActor
+    func testShortDriftKeepsThePrecedingTapAcrossCommits() async throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let n = button(.text("n"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let t = button(.text("t"), in: keyboard)
+        let w = button(.text("w"), in: keyboard)
+        let e = button(.text("e"), in: keyboard)
+        let space = button(.space, in: keyboard)
+        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
+        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
+
+        // Space times out and commits while the earlier W is still down.
+        n.onPress?(n.key, n.center)
+        o.onPress?(o.key, o.center)
+        let held = StubTouch(view: keyboard, point: start, owner: w)
+        send(held, .began, to: w, at: start, time: 1)
+        let later = StubTouch(view: keyboard, point: space.center, owner: space)
+        send(later, .began, to: space, at: space.center, time: 1.02, alongside: [held])
+        send(later, .ended, to: space, at: space.center, time: 1.04, alongside: [held])
+        XCTAssertEqual(host.beforeCursor, "no")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(host.beforeCursor, "no ")
+        send(held, .ended, to: w, at: end, time: 1.15)
+        XCTAssertEqual(host.beforeCursor, "no w")
+
+        // A held swipe predates the N that just committed. N is the most
+        // recent input before W, so the drift must still count as a tap.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        let first = StubTouch(view: keyboard, point: t.center, owner: t)
+        send(first, .began, to: t, at: t.center, time: 2)
+        slide(first, on: t, to: o.center, from: 2)
+        let tap = StubTouch(view: keyboard, point: n.center, owner: n)
+        send(tap, .began, to: n, at: n.center, time: 2.09, alongside: [first])
+        send(tap, .ended, to: n, at: n.center, time: 2.12, alongside: [first])
+        XCTAssertEqual(host.beforeCursor, "n")
+        let roll = StubTouch(view: keyboard, point: start, owner: w)
+        send(roll, .began, to: w, at: start, time: 2.14, alongside: [first])
+        send(roll, .moved, to: w, at: end, time: 2.16, alongside: [first])
+        XCTAssertTrue(w.isAwaitingTap(roll))
+        send(roll, .ended, to: w, at: end, time: 2.18, alongside: [first])
+        XCTAssertEqual(host.beforeCursor, "nw")
+        t.touchesCancelled([first], with: nil)
     }
 
     @MainActor
