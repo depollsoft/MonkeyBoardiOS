@@ -408,8 +408,11 @@ final class KeyboardSettings: UIView {
     private var fullAccess: Bool
     private lazy var openSettings = KeyboardFullAccess.settingsButton { [weak self] in
         // Leave the manual route visible if iOS declines the scene's URL request.
-        self?.accessLabel.text = "General → Keyboard → Keyboards → MonkeyBoard → Allow Full Access"
-        self?.onOpenSettings?()
+        guard let self else { return }
+        accessLabel.text = "General → Keyboard → Keyboards → MonkeyBoard → Allow Full Access"
+        scroll.setContentOffset(.zero, animated: false)
+        UIAccessibility.post(notification: .announcement, argument: KeyboardFullAccess.instructions)
+        onOpenSettings?()
     }
     private let phraseLearning: PhraseLearning
     private let themeStore: ThemeStore
@@ -725,7 +728,7 @@ final class KeyboardSettings: UIView {
             let scope = preview ? " in other apps" : ""
             accessLabel.text = "Turn on Allow Full Access for \(feature)\(scope)."
             if announce, previous != accessLabel.text {
-                scroll.setContentOffset(.zero, animated: false)
+                if accessNotice.isHidden { scroll.setContentOffset(.zero, animated: false) }
                 UIAccessibility.post(notification: .announcement, argument: accessLabel.text)
             }
         } else {

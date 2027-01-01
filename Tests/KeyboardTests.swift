@@ -1423,8 +1423,18 @@ final class KeyboardTests: XCTestCase {
         settings.layoutIfNeeded()
         let scroll = try XCTUnwrap(findViews(of: UIScrollView.self, in: settings).first)
         let open = try XCTUnwrap(findButton(label: "Open Settings", in: scroll))
+        let clicks = try XCTUnwrap(findViews(of: UISwitch.self, in: scroll)
+            .first { $0.accessibilityLabel == "Key clicks" })
+        scroll.scrollRectToVisible(clicks.convert(clicks.bounds, to: scroll), animated: false)
+        let offset = scroll.contentOffset.y
+        XCTAssertGreaterThan(offset, 0)
+        clicks.isOn.toggle()
+        clicks.sendActions(for: .valueChanged)
+        XCTAssertEqual(scroll.contentOffset.y, offset, accuracy: 0.5)
+        scroll.setContentOffset(CGPoint(x: 0, y: 24), animated: false)
         open.sendActions(for: .touchUpInside)
         settings.layoutIfNeeded()
+        XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 0.5)
         let directions = try XCTUnwrap(findViews(of: UILabel.self, in: scroll).first {
             $0.text?.contains("General → Keyboard") == true
         })
