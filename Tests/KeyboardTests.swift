@@ -1407,6 +1407,22 @@ final class KeyboardTests: XCTestCase {
         clicks.sendActions(for: .valueChanged)
         XCTAssertNotNil(openSettings())
         XCTAssertEqual(host.openedURLs.count, 1)
+
+        // Granting access can expose a newer copy from the companion app.
+        prefs = keyboard.preferences
+        prefs.haptics = .firm
+        host.hasFullAccess = true
+        keyboard.reloadPreferences()
+        XCTAssertNil(openSettings())
+        let syncedHaptics = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings)
+            .first { $0.accessibilityLabel == "Key haptics" })
+        XCTAssertEqual(syncedHaptics.selectedSegmentIndex, 3)
+        let syncedClicks = try XCTUnwrap(findViews(of: UISwitch.self, in: settings)
+            .first { $0.accessibilityLabel == "Key clicks" })
+        syncedClicks.isOn = false
+        syncedClicks.sendActions(for: .valueChanged)
+        XCTAssertFalse(keyboard.preferences.clicks)
+        XCTAssertEqual(keyboard.preferences.haptics, .firm)
     }
 
     @MainActor

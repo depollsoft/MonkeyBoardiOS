@@ -1940,10 +1940,10 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             themeStore.reload()
         }
         overrideStore.reload()
-        if let settings = panel as? KeyboardSettings, let host {
-            settings.updateFullAccess(host.hasFullAccess)
-        }
         let latest = loadPreferences()
+        if let settings = panel as? KeyboardSettings, let host {
+            settings.refresh(preferences: latest, fullAccess: host.hasFullAccess)
+        }
         let latestAppearance = resolvedAppearance(for: latest)
         if latest != preferences {
             let languageChanged = latest.activeLanguage != preferences.activeLanguage

@@ -402,9 +402,7 @@ final class KeyboardSettings: UIView {
     var onOverrideChange: (() -> Void)?
     var onPhraseLearningChanged: ((Bool) -> Void)?
     var onOpenSettings: (() -> Void)?
-    private var preferences: KeyboardPreferences {
-        didSet { updateAccessNotice(announce: true) }
-    }
+    private var preferences: KeyboardPreferences
     private var fullAccess: Bool
     private lazy var openSettings = KeyboardFullAccess.settingsButton { [weak self] in
         // Leave the manual route visible if iOS declines the scene's URL request.
@@ -695,10 +693,21 @@ final class KeyboardSettings: UIView {
         }
     }
 
-    func updateFullAccess(_ granted: Bool) {
-        guard granted != fullAccess else { return }
+    // A grant can make newer shared preferences visible while this page is open.
+    func refresh(preferences latest: KeyboardPreferences, fullAccess granted: Bool) {
+        let permissionChanged = fullAccess != granted
         fullAccess = granted
-        updateAccessNotice()
+        if latest != preferences {
+            preferences = latest
+            showPage(preserveScrollOffset: true)
+        } else if permissionChanged {
+            updateAccessNotice()
+        }
+    }
+
+    private func sendChange() {
+        updateAccessNotice(announce: true)
+        onChange?(preferences)
     }
 
     private func updateAccessNotice(announce: Bool = false) {
@@ -750,9 +759,9 @@ final class KeyboardSettings: UIView {
         themedSecondaryLabels.removeAll()
         themedSwitches.removeAll()
         themedSegmentedControls.removeAll()
-        selectedThemeSlot = nil
         lastThemeGridColumns = 0
         if !preserveScrollOffset {
+            selectedThemeSlot = nil
             scroll.setContentOffset(.zero, animated: false)
         }
         let isThemesTab = hasProAccess && tabs.selectedSegmentIndex == 3
@@ -966,7 +975,7 @@ final class KeyboardSettings: UIView {
                     card.addAction(UIAction { [weak self] _ in
                         guard let self else { return }
                         self.preferences.setColorThemeID(theme?.id, for: slotStyle)
-                        self.onChange?(self.preferences)
+                        self.sendChange()
                         self.buildThemesPage(columnCount: cols)
                     }, for: .touchUpInside)
                     row.addArrangedSubview(card)
@@ -1055,7 +1064,7 @@ final class KeyboardSettings: UIView {
                         if !self.preferences.enabledLanguages.contains(lang) {
                             self.preferences.enabledLanguages.append(lang)
                         }
-                        self.onChange?(self.preferences)
+                        self.sendChange()
                         self.showPage()
                     }, for: .touchUpInside)
                     row.addArrangedSubview(button)
@@ -1115,7 +1124,7 @@ final class KeyboardSettings: UIView {
         control.addAction(UIAction { [weak self, weak control] _ in
             guard let self, let control else { return }
             self.preferences[keyPath: path] = control.isOn
-            self.onChange?(self.preferences)
+            self.sendChange()
         }, for: .valueChanged)
         addToggle(column, name, control)
     }
@@ -1138,7 +1147,7 @@ final class KeyboardSettings: UIView {
         control.addAction(UIAction { [weak self, weak control] _ in
             guard let self, let control, options.indices.contains(control.selectedSegmentIndex) else { return }
             self.preferences[keyPath: path] = options[control.selectedSegmentIndex]
-            self.onChange?(self.preferences)
+            self.sendChange()
         }, for: .valueChanged)
         return control
     }
