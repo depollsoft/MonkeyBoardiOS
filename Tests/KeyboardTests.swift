@@ -4286,6 +4286,37 @@ final class TouchDisambiguationTests: XCTestCase {
     }
 
     @MainActor
+    func testShortSwipeFollowsAnActiveSwipeAfterLetterTaps() {
+        _ = SwipeLexicon.shared
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let t = button(.text("t"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let w = button(.text("w"), in: keyboard)
+        let e = button(.text("e"), in: keyboard)
+        for key in [button(.text("n"), in: keyboard), o] {
+            key.onPress?(key.key, key.center)
+        }
+        XCTAssertEqual(host.beforeCursor, "no")
+
+        // The second thumb swipes “we” before the first lifts from “to”.
+        let first = StubTouch(view: keyboard, point: t.center, owner: t)
+        send(first, .began, to: t, at: t.center, time: 1)
+        slide(first, on: t, to: o.center, from: 1)
+        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
+        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
+        let second = StubTouch(view: keyboard, point: start, owner: w)
+        send(second, .began, to: w, at: start, time: 1.12, alongside: [first])
+        send(second, .moved, to: w, at: end, time: 1.14, alongside: [first])
+        XCTAssertFalse(w.isAwaitingTap(second))
+        send(second, .ended, to: w, at: end, time: 1.15, alongside: [first])
+        XCTAssertEqual(host.beforeCursor, "no")
+        send(first, .ended, to: t, at: o.center, time: 1.16)
+        XCTAssertEqual(host.beforeCursor, "no to we")
+    }
+
+    @MainActor
     func testPendingSpaceWithDeleteSwipeAndConversationChange() {
         let host = MockKeyboardHost()
         host.capitalization = .none

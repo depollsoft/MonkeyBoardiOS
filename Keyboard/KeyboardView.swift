@@ -2440,6 +2440,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         }
     }
 
+    private func isSwiping(_ contact: Contact) -> Bool {
+        guard let finger = contact.touch else { return false }
+        return activeSwipeStrokes.values.contains { $0.touch === finger }
+    }
+
     // A short stroke can finish before the preceding thumb lifts. Use the
     // last input that landed before this stroke, including taps waiting on
     // an earlier finger. A Space that landed later belongs after this key.
@@ -2460,8 +2465,12 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
             case .swipe: consider(nil, at: tap.landing)
             }
         }
-        for other in contacts.values {
-            if let key = other.pendingKey(before: current) { consider(key, at: other.landing) }
+        for other in contacts.values where other.landing < current.landing {
+            if isSwiping(other) {
+                consider(nil, at: other.landing)
+            } else if let key = other.pendingKey(before: current) {
+                consider(key, at: other.landing)
+            }
         }
         return isLetter
     }
@@ -2621,7 +2630,8 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
     }
 
     // Space can lift before the previous word's last letter, or after
-    // the next word's first tap or swipe. Give them all one deadline.
+    // the next word's first tap or swipe. A second swipe can also lift
+    // before the first. Give them all one deadline.
     private func deferOverlappingInput(_ action: PendingTap.Action) -> Bool {
         guard let routedContact, routedContact.ending, panel == nil, state.layer == .letters else { return false }
         let ending = routedContact.contact
@@ -2638,6 +2648,7 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         let tap = PendingTap(landing: ending.landing, action: action)
         guard contacts.count >= 2, let host, !host.hasSelection, !host.isSensitiveField,
               contacts.values.contains(where: { earlier in
+                  if case .swipe = action, earlier.landing < ending.landing, isSwiping(earlier) { return true }
                   guard let key = earlier.pendingKey(before: ending) else { return false }
                   return isSpace ? key.isLetter(in: language) : key == .space
               }) else { return false }
@@ -2657,10 +2668,11 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
         guard let batch = pendingTaps else { return }
         if !expired, let last = batch.taps.max(by: { $0.landing < $1.landing }),
            contacts.values.contains(where: { earlier in
-            guard earlier.landing < last.landing,
-                  let button = earlier.owner as? KeyButton, let finger = earlier.touch,
+            guard earlier.landing < last.landing else { return false }
+            if isSwiping(earlier) { return true }
+            guard let button = earlier.owner as? KeyButton, let finger = earlier.touch,
                   button.key == .space || button.key.isLetter(in: preferences.activeLanguage) else { return false }
-            return button.isAwaitingTap(finger) || activeSwipeStrokes.values.contains { $0.touch === finger }
+            return button.isAwaitingTap(finger)
         }) { return }
 
         // Take the entire sequence before committing anything. Our own
