@@ -137,6 +137,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         remeasureInHost()
         keyboard.showsGlobe = needsInputModeSwitchKey
         keyboard.setClipboardActive(true)
+        keyboard.showFullAccessReminderIfNeeded()
     }
 
     @objc private func hostDidBecomeActive() {
@@ -149,6 +150,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardHost {
         loadSupplementaryLexicon()
         refreshInputSize(for: documentIdentifier)
         keyboard.setClipboardActive(true)
+        keyboard.showFullAccessReminderIfNeeded()
         keyboard.setNeedsLayout()
     }
 

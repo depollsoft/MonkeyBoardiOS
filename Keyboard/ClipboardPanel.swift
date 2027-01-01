@@ -4,6 +4,8 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
     var onClose: (() -> Void)?
     var onInsert: ((String) -> Void)?
     var onEnable: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    private lazy var openSettings = KeyboardFullAccess.settingsButton { [weak self] in self?.onOpenSettings?() }
 
     private let history: ClipboardHistory
     private let unavailable: String?
@@ -22,7 +24,7 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         if !hasProAccess {
             unavailable = "History is paused. Turn it off to erase saved clips."
         } else if !fullAccess && !preview {
-            unavailable = "Turn on Allow Full Access for MonkeyBoard in Keyboard Settings to use clipboard history."
+            unavailable = KeyboardFullAccess.instructions
         } else if !allowed {
             unavailable = "Clipboard history is unavailable in this field."
         } else {
@@ -61,6 +63,9 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         message.font = .preferredFont(forTextStyle: .subheadline)
         message.adjustsFontForContentSizeCategory = true
         explanation.addSubview(message)
+        if hasProAccess && !preview && !fullAccess {
+            explanation.addSubview(openSettings)
+        }
         for view in [back, title, clear, toggle, table, explanation] { addSubview(view) }
         reload()
     }
@@ -94,9 +99,11 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         explanation.frame = table.frame
         let width = min(380, max(0, area.width - 24))
         let height = message.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        message.frame = CGRect(x: (area.width - width) / 2, y: max(0, (table.frame.height - height) / 2 - 6),
+        let buttonHeight: CGFloat = openSettings.superview == nil ? 0 : 44
+        message.frame = CGRect(x: (area.width - width) / 2, y: max(0, (table.frame.height - height - buttonHeight) / 2 - 6),
                                width: width, height: height)
-        explanation.contentSize = CGSize(width: area.width, height: message.frame.maxY + 6)
+        openSettings.frame = CGRect(x: message.frame.minX, y: message.frame.maxY, width: width, height: buttonHeight)
+        explanation.contentSize = CGSize(width: area.width, height: openSettings.frame.maxY + 6)
     }
 
     private func toggleHistory() {

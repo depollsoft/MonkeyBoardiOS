@@ -378,6 +378,21 @@ extension UIColor {
     }
 }
 
+enum KeyboardFullAccess {
+    static let instructions = "In Settings, go to General → Keyboard → Keyboards → MonkeyBoard and turn on Allow Full Access."
+
+    @MainActor
+    static func settingsButton(action: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle("Open Settings", for: .normal)
+        button.accessibilityLabel = "Open Settings"
+        button.accessibilityHint = instructions
+        button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return button
+    }
+}
+
 /// Lives in the keyboard itself so installed settings work without Full Access.
 final class KeyboardSettings: UIView {
     var onChange: ((KeyboardPreferences) -> Void)?
@@ -386,7 +401,16 @@ final class KeyboardSettings: UIView {
     var onOpenThemeBrowser: (() -> Void)?
     var onOverrideChange: (() -> Void)?
     var onPhraseLearningChanged: ((Bool) -> Void)?
-    private var preferences: KeyboardPreferences
+    var onOpenSettings: (() -> Void)?
+    private var preferences: KeyboardPreferences {
+        didSet { updateFootnote(announce: true) }
+    }
+    private var fullAccess: Bool
+    private lazy var openSettings = KeyboardFullAccess.settingsButton { [weak self] in
+        // Leave the manual route visible if iOS declines the scene's URL request.
+        self?.footnote.text = "General → Keyboard → Keyboards → MonkeyBoard → Allow Full Access"
+        self?.onOpenSettings?()
+    }
     private let phraseLearning: PhraseLearning
     private let themeStore: ThemeStore
     private let overrideStore: AppThemeOverrideStore
@@ -427,6 +451,7 @@ final class KeyboardSettings: UIView {
         self.themeStore = themeStore
         self.overrideStore = overrideStore
         self.preview = preview
+        self.fullAccess = fullAccess
         self.appearance = appearance ?? KeyboardAppearance(
             style: preferences.theme,
             showsKeyBackgrounds: preferences.keyBackgrounds
@@ -450,20 +475,21 @@ final class KeyboardSettings: UIView {
         header.alignment = .center
         done.setContentCompressionResistancePriority(.required, for: .horizontal)
         done.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        if preview {
-            footnote.text = "Changes sync to the installed keyboard when Allow Full Access is on."
-        } else if fullAccess {
-            footnote.text = "Applies to this keyboard in all apps."
-        } else {
-            footnote.text = "Applies in all apps. Turn on Allow Full Access in iOS Settings for haptics and app sync."
-        }
+        let footer = UIStackView(arrangedSubviews: [footnote, openSettings])
+        footer.spacing = 8
+        footer.alignment = .center
+        openSettings.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        openSettings.titleLabel?.adjustsFontSizeToFitWidth = true
+        openSettings.widthAnchor.constraint(lessThanOrEqualTo: footer.widthAnchor, multiplier: 0.4).isActive = true
+        openSettings.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+        openSettings.setContentHuggingPriority(.required, for: .horizontal)
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .label.withAlphaComponent(0.7)
         footnote.numberOfLines = 0
         footnote.textAlignment = .center
         let content = UILayoutGuide()
         addLayoutGuide(content)
-        for view in [header, scroll, footnote] {
+        for view in [header, scroll, footer] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -504,10 +530,10 @@ final class KeyboardSettings: UIView {
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: -Self.scrollGutter),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: Self.scrollGutter),
-            footnote.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
-            footnote.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            footnote.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            footnote.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            footer.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 4),
+            footer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             done.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
             done.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
@@ -654,7 +680,54 @@ final class KeyboardSettings: UIView {
         }
     }
 
+    func updateFullAccess(_ granted: Bool) {
+        guard granted != fullAccess else { return }
+        fullAccess = granted
+        updateFootnote()
+    }
+
+    private func updateFootnote(announce: Bool = false) {
+        // Only the installed keyboard knows the actual permission. In practice,
+        // describe the requirement without claiming the switch is off.
+        let feature: String?
+        switch tabs.selectedSegmentIndex {
+        case 1:
+            if !preview && !LanguagePackManager.shared.state(for: preferences.activeLanguage).isReady {
+                feature = "language downloads"
+            } else {
+                feature = hasProAccess && preferences.smartDictation ? "smart dictation" : nil
+            }
+        case 2:
+            if preferences.haptics != .off {
+                feature = preferences.clicks ? "haptics and clicks" : "haptics"
+            } else {
+                feature = preferences.clicks ? "key clicks" : nil
+            }
+        case 3:
+            feature = preferences.lightThemeID != nil || preferences.darkThemeID != nil ? "color themes" : nil
+        default:
+            feature = preview ? nil : "settings sync"
+        }
+        let previous = footnote.text
+        if let feature, preview || !fullAccess {
+            let scope = preview ? " in other apps" : ""
+            footnote.text = "Turn on Allow Full Access for \(feature)\(scope)."
+            footnote.textAlignment = .natural
+            openSettings.isHidden = false
+            if announce, previous != footnote.text {
+                UIAccessibility.post(notification: .announcement, argument: footnote.text)
+            }
+        } else {
+            footnote.text = preview
+                ? "Changes sync to the installed keyboard when Allow Full Access is on."
+                : "Applies to this keyboard in all apps."
+            footnote.textAlignment = .center
+            openSettings.isHidden = true
+        }
+    }
+
     private func showPage(preserveScrollOffset: Bool = false) {
+        updateFootnote()
         let savedOffset = scroll.contentOffset
         for column in [first, second] {
             column.arrangedSubviews.forEach { $0.removeFromSuperview() }

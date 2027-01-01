@@ -912,7 +912,7 @@ struct ThemeBrowserView: View {
     }
 
     private var footerNote: some View {
-        Text(
+        FullAccessNote(
             proStore.access != nil
                 ? "Turn on Allow Full Access in iOS Settings to use your Light, Dark, and imported themes in the installed keyboard."
                 : "Try built-in and imported themes free in the practice editor. MonkeyBoard Pro and Allow Full Access enable them in the installed keyboard."

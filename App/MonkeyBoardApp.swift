@@ -575,7 +575,7 @@ private struct UserDictionaryView: View {
                     } header: {
                         Text(dictionary.words.count == 1 ? "1 saved word" : "\(dictionary.words.count) saved words")
                     } footer: {
-                        Text("Saved words stay on this device and are never sent anywhere. Turn on Allow Full Access in iOS Settings to share them with the installed keyboard.")
+                        FullAccessNote("Saved words stay on this device. To share them with the installed keyboard, turn on Allow Full Access under Keyboards.")
                     }
 
                     if searchText.isEmpty {
@@ -642,6 +642,19 @@ private struct UserDictionaryView: View {
     }
 }
 
+/// The app can't read the installed keyboard's live Full Access switch.
+struct FullAccessNote: View {
+    private let text: AttributedString
+
+    init(_ message: String) {
+        var link = AttributedString("Open Settings")
+        link.link = URL(string: UIApplication.openSettingsURLString)
+        text = AttributedString(message + " ") + link
+    }
+
+    var body: some View { Text(text) }
+}
+
 private struct SetupGuide: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var permissionIssue = DictationPermissions.issue
@@ -675,7 +688,7 @@ private struct SetupGuide: View {
                 } header: {
                     Text("Use MonkeyBoard in other apps")
                 } footer: {
-                    Text("Typing works without Full Access. Turn on Allow Full Access for on-device dictation, the Paste key, and syncing settings and your dictionary with this app. Typing and speech stay on your device.")
+                    Text("Typing works without Full Access. For haptics, key clicks, dictation, Paste and syncing with this app, tap MonkeyBoard in Keyboards and turn on Allow Full Access. Typing and speech stay on your device.")
                 }
                 Section {
                     if permissionIssue == .setupRequired {
@@ -704,7 +717,11 @@ private struct SetupGuide: View {
                     Text("On-device dictation")
                         .accessibilityIdentifier("setup.dictation")
                 } footer: {
-                    Text("Allow Microphone and Speech Recognition once. Tap the mic on the keyboard to speak. Insert or Cancel turns it off.")
+                    if permissionIssue == nil {
+                        FullAccessNote("To dictate in other apps, turn on Allow Full Access under Keyboards. Tap the mic to speak. Insert or Cancel turns it off.")
+                    } else {
+                        Text("Allow Microphone and Speech Recognition once. Tap the mic on the keyboard to speak. Insert or Cancel turns it off.")
+                    }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
@@ -810,7 +827,7 @@ private struct SetupGuide: View {
         } header: {
             Text("Email suggestions")
         } footer: {
-            Text("In email fields, your own emails rank ahead of matches from your contacts. Other apps also need Allow Full Access. Everything stays on your device.")
+            FullAccessNote("Your email addresses appear before matches from Contacts. To see them in other apps, turn on Allow Full Access under Keyboards. Everything stays on your device.")
         }
     }
 
@@ -921,7 +938,7 @@ private struct OwnEmailsView: View {
                 } header: {
                     Text(store.entries.count == 1 ? "1 email address" : "\(store.entries.count) email addresses")
                 } footer: {
-                    Text("Your emails appear ahead of contacts when typing in email fields, preferring this order. They stay on this device and sync to the installed keyboard when Allow Full Access is on.")
+                    FullAccessNote("Your emails appear in this order ahead of contacts. They stay on this device. To sync them with the installed keyboard, turn on Allow Full Access under Keyboards.")
                 }
 
                 Section {

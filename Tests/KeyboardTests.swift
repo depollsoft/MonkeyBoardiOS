@@ -1234,6 +1234,119 @@ final class KeyboardTests: XCTestCase {
     }
 
     @MainActor
+    func testFullAccessReminderWaitsForAnEmptyFieldAndRearmsOnlyAfterGrant() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var prefs = KeyboardPreferences(defaults: defaults, preferredLanguages: ["en"])
+        prefs.clicks = false
+        prefs.haptics = .off
+        let host = MockKeyboardHost()
+        host.hasFullAccess = false
+        host.hasProAccess = false
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, loadPreferences: { prefs })
+        keyboard.host = host
+        keyboard.persistsPreferences = false
+        keyboard.startEditing()
+        keyboard.layoutIfNeeded()
+        let bar = try XCTUnwrap(findViews(of: SuggestionBar.self, in: keyboard).first)
+        func reminder() -> UIButton? {
+            keyboard.showFullAccessReminderIfNeeded(defaults: defaults)
+            keyboard.layoutIfNeeded()
+            return bar.visibleButtons.first { $0.accessibilityLabel?.contains("Full Access") == true }
+        }
+        host.isPreview = false
+        XCTAssertNil(reminder())
+        prefs.haptics = .light
+        keyboard.reloadPreferences()
+        host.isPreview = true
+        XCTAssertNil(reminder())
+        host.isPreview = false
+        host.isSensitiveField = true
+        XCTAssertNil(reminder())
+        host.isSensitiveField = false
+        host.beforeCursor = "draft"
+        XCTAssertNil(reminder())
+
+        host.beforeCursor = ""
+        let button = try XCTUnwrap(reminder())
+        keyboard.sync()
+        XCTAssertTrue(bar.visibleButtons.contains(button))
+        XCTAssertTrue(button.accessibilityLabel?.contains("Haptics") == true)
+        XCTAssertTrue(host.openedURLs.isEmpty)
+        let letter = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? KeyButton }.first { $0.key == .text("a") })
+        XCTAssertFalse(letter.isHidden)
+        XCTAssertTrue(letter.accessibilityActivate())
+        XCTAssertEqual(host.beforeCursor?.lowercased(), "a")
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        XCTAssertNil(reminder())
+
+        host.hasFullAccess = true
+        XCTAssertNil(reminder())
+        host.hasFullAccess = false
+        try XCTUnwrap(reminder()).sendActions(for: .touchUpInside)
+        XCTAssertTrue(host.openedURLs.isEmpty)
+        let open = try XCTUnwrap(findButton(label: "Open Settings", in: keyboard))
+        open.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.openedURLs.map(\.absoluteString), [UIApplication.openSettingsURLString])
+        host.hasFullAccess = true
+        XCTAssertNil(reminder())
+        XCTAssertNil(findButton(label: "Open Settings", in: keyboard))
+    }
+
+    @MainActor
+    func testHapticsOfferSettingsOnlyWhenNeededAndRefreshOnReturn() throws {
+        var prefs = KeyboardPreferences()
+        prefs.haptics = .off
+        prefs.clicks = false
+        let host = MockKeyboardHost()
+        host.isPreview = false
+        host.hasFullAccess = false
+        host.hasProAccess = false
+        let keyboard = KeyboardView(frame: CGRect(x: 0, y: 0, width: 390, height: 255),
+                                    userDictionary: .shared, loadPreferences: { prefs })
+        keyboard.host = host
+        keyboard.persistsPreferences = false
+        keyboard.showSettings()
+        let settings = try XCTUnwrap(findViews(of: KeyboardSettings.self, in: keyboard).first)
+        let tabs = try XCTUnwrap(findControl(UISegmentedControl.self, id: "settings.tabs", in: settings))
+        tabs.selectedSegmentIndex = 2
+        tabs.sendActions(for: .valueChanged)
+        func openSettings() -> UIButton? { findButton(label: "Open Settings", in: settings) }
+        XCTAssertNil(openSettings())
+
+        let haptics = try XCTUnwrap(findViews(of: UISegmentedControl.self, in: settings)
+            .first { $0.accessibilityLabel == "Key haptics" })
+        haptics.selectedSegmentIndex = 2
+        haptics.sendActions(for: .valueChanged)
+        XCTAssertEqual(keyboard.preferences.haptics, .medium)
+        XCTAssertTrue(host.openedURLs.isEmpty)
+        let open = try XCTUnwrap(openSettings())
+        open.sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.openedURLs.map(\.absoluteString), [UIApplication.openSettingsURLString])
+
+        prefs = keyboard.preferences
+        host.hasFullAccess = true
+        keyboard.reloadPreferences()
+        XCTAssertNil(openSettings())
+        XCTAssertEqual(keyboard.preferences.haptics, .medium)
+        host.hasFullAccess = false
+        keyboard.reloadPreferences()
+        XCTAssertNotNil(openSettings())
+        haptics.selectedSegmentIndex = 0
+        haptics.sendActions(for: .valueChanged)
+        XCTAssertNil(openSettings())
+        let clicks = try XCTUnwrap(findViews(of: UISwitch.self, in: settings)
+            .first { $0.accessibilityLabel == "Key clicks" })
+        clicks.isOn = true
+        clicks.sendActions(for: .valueChanged)
+        XCTAssertNotNil(openSettings())
+        XCTAssertEqual(host.openedURLs.count, 1)
+    }
+
+    @MainActor
     func testKeyboardSettingsDisplaysVersionLabel() throws {
         let settings = KeyboardSettings(
             preferences: KeyboardPreferences(),
@@ -3586,6 +3699,12 @@ private final class MockKeyboardHost: KeyboardHost {
     var contentType: UITextContentType?
     var allowsClipboardHistory: Bool {
         (isPreview || hasFullAccess) && TypingState.allowsClipboardHistory(contentType: contentType, isSecure: false)
+    }
+
+    var openedURLs = [URL]()
+    func openURL(_ url: URL) -> Bool {
+        openedURLs.append(url)
+        return true
     }
 
     var onRefreshProAccess: (() -> Void)?
@@ -12822,6 +12941,8 @@ final class KeyboardToolsTests: XCTestCase {
         let table = try XCTUnwrap(panel.subviews.compactMap { $0 as? UITableView }.first)
         XCTAssertTrue(table.isHidden)
         XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        try XCTUnwrap(findButton(label: "Open Settings", in: panel)).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.openedURLs.map(\.absoluteString), [UIApplication.openSettingsURLString])
         host.documentIdentifier = UUID()
         keyboard.sync()
         XCTAssertNil(panel.superview)
@@ -13398,6 +13519,9 @@ final class KeyboardToolsTests: XCTestCase {
 
         _ = pasteButton.accessibilityActivate()
         XCTAssertTrue(pasteButton.isHidden, "Tapping Paste without Full Access should open the Full Access explanation")
+
+        try XCTUnwrap(findButton(label: "Open Settings", in: keyboard)).sendActions(for: .touchUpInside)
+        XCTAssertEqual(host.openedURLs.map(\.absoluteString), [UIApplication.openSettingsURLString])
 
         // Restoring Full Access restores UIPasteControl's hit-testing and VoiceOver ownership.
         keyboard.startEditing()
