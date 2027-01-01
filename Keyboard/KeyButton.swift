@@ -6,8 +6,8 @@ final class KeyButton: UIControl {
     var onPress: ((Key, CGPoint?) -> Void)?
     var measureContactSize = false
     var onLetterTap: ((Key, CGPoint, TapContact, TimeInterval) -> Void)?
-    /// Delete fires on touchdown. Let a preceding pair of taps finish first.
-    var deferBackspace: ((UITouch) -> Bool)?
+    /// Return true if the keyboard handled or queued Delete at touchdown.
+    var handleBackspaceTouchDown: ((UITouch) -> Bool)?
     enum Stroke {
         case drawing([CGPoint], touch: UITouch? = nil)
         case ended([CGPoint], fallback: Key? = nil, originFrame: CGRect? = nil, touch: UITouch? = nil)
@@ -1318,7 +1318,7 @@ final class KeyButton: UIControl {
             deferredSpaceDrag: false
         )
         onFeedback?()
-        if key == .backspace && !isRescue && deferBackspace?(touch) != true {
+        if key == .backspace && !isRescue && handleBackspaceTouchDown?(touch) != true {
             onPress?(.backspace, nil)
         }
     }
@@ -1488,7 +1488,7 @@ final class KeyButton: UIControl {
                     await self.repeatDelete()
                 }
             } else {
-                if deferBackspace?(touch) != true { onPress?(key, nil) }
+                if handleBackspaceTouchDown?(touch) != true { onPress?(key, nil) }
                 pending = Task { [weak self] in
                     try? await Task.sleep(for: Self.deleteRepeatDelay)
                     await self?.repeatDelete()

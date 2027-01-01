@@ -4212,6 +4212,16 @@ final class TouchDisambiguationTests: XCTestCase {
         }
     }
 
+    /// Cross the boundary by moving 0.38 key widths, enough for “we” at a word start.
+    @MainActor
+    private func shortWeGesture(in keyboard: KeyboardView) -> (w: KeyButton, start: CGPoint, end: CGPoint) {
+        let w = button(.text("w"), in: keyboard)
+        let e = button(.text("e"), in: keyboard)
+        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
+        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
+        return (w, start, end)
+    }
+
     @MainActor
     func testShortSwipeRespectsOverlappingSpaceInLandingOrder() {
         _ = SwipeLexicon.shared
@@ -4220,11 +4230,8 @@ final class TouchDisambiguationTests: XCTestCase {
         let keyboard = makeKeyboard(width: 390, height: 271, host: host)
         let n = button(.text("n"), in: keyboard)
         let o = button(.text("o"), in: keyboard)
-        let w = button(.text("w"), in: keyboard)
-        let e = button(.text("e"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
         let space = button(.space, in: keyboard)
-        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
-        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
         var fingers = Set<UITouch>()
         var time: TimeInterval = 1
         func down(_ key: KeyButton) -> StubTouch {
@@ -4305,8 +4312,7 @@ final class TouchDisambiguationTests: XCTestCase {
         let keyboard = makeKeyboard(width: 390, height: 271, host: host)
         let t = button(.text("t"), in: keyboard)
         let o = button(.text("o"), in: keyboard)
-        let w = button(.text("w"), in: keyboard)
-        let e = button(.text("e"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
         for key in [button(.text("n"), in: keyboard), o] {
             key.onPress?(key.key, key.center)
         }
@@ -4316,8 +4322,6 @@ final class TouchDisambiguationTests: XCTestCase {
         let first = StubTouch(view: keyboard, point: t.center, owner: t)
         send(first, .began, to: t, at: t.center, time: 1)
         slide(first, on: t, to: o.center, from: 1)
-        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
-        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
         let second = StubTouch(view: keyboard, point: start, owner: w)
         send(second, .began, to: w, at: start, time: 1.12, alongside: [first])
         send(second, .moved, to: w, at: end, time: 1.14, alongside: [first])
@@ -4336,11 +4340,8 @@ final class TouchDisambiguationTests: XCTestCase {
         let n = button(.text("n"), in: keyboard)
         let o = button(.text("o"), in: keyboard)
         let t = button(.text("t"), in: keyboard)
-        let w = button(.text("w"), in: keyboard)
-        let e = button(.text("e"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
         let space = button(.space, in: keyboard)
-        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
-        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
 
         // Space times out and commits while the earlier W is still down.
         n.onPress?(n.key, n.center)
@@ -4374,6 +4375,52 @@ final class TouchDisambiguationTests: XCTestCase {
         send(roll, .ended, to: w, at: end, time: 2.18, alongside: [first])
         XCTAssertEqual(host.beforeCursor, "nw")
         t.touchesCancelled([first], with: nil)
+    }
+
+    @MainActor
+    func testShortSwipeAfterDeleteTouchdown() {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        host.allowsCorrection = false
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let delete = button(.backspace, in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
+
+        for key in [button(.text("n"), in: keyboard), button(.text("o"), in: keyboard)] {
+            key.onPress?(key.key, key.center)
+        }
+        let held = StubTouch(view: keyboard, point: delete.center, owner: delete)
+        send(held, .began, to: delete, at: delete.center, time: 1)
+        XCTAssertEqual(host.beforeCursor, "n")
+        let swipe = StubTouch(view: keyboard, point: start, owner: w)
+        send(swipe, .began, to: w, at: start, time: 1.02, alongside: [held])
+        send(held, .ended, to: delete, at: delete.center, time: 1.04, alongside: [swipe])
+        send(swipe, .ended, to: w, at: end, time: 1.06)
+        XCTAssertEqual(host.beforeCursor, "n we")
+    }
+
+    @MainActor
+    func testOverlappingLetterTapsInEmojiSearch() throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Keep me"
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let open = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(open.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        let field = try XCTUnwrap(panel.subviews.first { $0.accessibilityIdentifier == "emoji.search" } as? UIButton)
+        field.sendActions(for: .touchUpInside)
+        keyboard.layoutIfNeeded()
+
+        let n = button(.text("n"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
+        let first = StubTouch(view: keyboard, point: n.center, owner: n)
+        let roll = StubTouch(view: keyboard, point: start, owner: w)
+        send(first, .began, to: n, at: n.center, time: 1)
+        send(roll, .began, to: w, at: start, time: 1.02, alongside: [first])
+        send(first, .ended, to: n, at: n.center, time: 1.04, alongside: [roll])
+        send(roll, .ended, to: w, at: end, time: 1.06)
+        XCTAssertEqual(field.accessibilityValue, "nw")
+        XCTAssertEqual(host.beforeCursor, "Keep me")
     }
 
     @MainActor
@@ -5373,10 +5420,8 @@ final class TouchDisambiguationTests: XCTestCase {
             let host = MockKeyboardHost()
             host.capitalization = .none
             let keyboard = makeKeyboard(width: width, height: 255, host: host)
-            let w = button(.text("w"), in: keyboard)
+            let (w, start, end) = shortWeGesture(in: keyboard)
             let e = button(.text("e"), in: keyboard)
-            let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
-            let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
 
             func tap(_ key: Key, at time: TimeInterval) {
                 let owner = button(key, in: keyboard)

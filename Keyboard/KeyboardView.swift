@@ -931,9 +931,13 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
                 button.onSettings = { [weak self] in self?.showSettings() }
                 button.onDeleteWord = { [weak self] in self?.deleteWord() }
                 if placement.key == .backspace {
-                    button.deferBackspace = { [weak self] touch in
-                        guard let self, let landing = self.contacts[ObjectIdentifier(touch)] else { return false }
-                        return self.appendPending(.press(.backspace, nil, .standard), from: landing)
+                    button.handleBackspaceTouchDown = { [weak self] touch in
+                        guard let self, let contact = self.contacts[ObjectIdentifier(touch)] else { return false }
+                        if !self.appendPending(.press(.backspace, nil, .standard), from: contact) {
+                            self.press(.backspace)
+                            self.recordCommit(at: contact.landing)
+                        }
+                        return true
                     }
                 }
                 if placement.key == .voice {
@@ -3283,16 +3287,16 @@ final class KeyboardView: UIView, UIInputViewAudioFeedback, UIGestureRecognizerD
 
     private func press(_ key: Key, at point: CGPoint? = nil, contact: TapContact = .standard,
                        began: TimeInterval? = nil) {
+        if deferOverlappingInput(.press(key, point, contact)) { return }
+        defer {
+            if let routedContact, routedContact.ending { recordCommit(at: routedContact.contact.landing) }
+        }
         if let search = emojiSearch {
             let previous = search.typingState
             search.press(key)
             if previous.layer != search.typingState.layer { setNeedsLayout() }
             else if previous.shift != search.typingState.shift { refreshKeys() }
             return
-        }
-        if deferOverlappingInput(.press(key, point, contact)) { return }
-        defer {
-            if let routedContact, routedContact.ending { recordCommit(at: routedContact.contact.landing) }
         }
         guard let host else { return }
         if key == .enter && !host.returnEnabled { return }
