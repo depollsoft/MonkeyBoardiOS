@@ -496,6 +496,20 @@ final class KeyboardCoreUITests: XCTestCase {
         kb.assertEditor("Qqq")
     }
 
+    func testShortSwipeDuringTapTypingAndAfterSpace() {
+        let kb = makeDriver(waitForLexicon: true)
+        func slideFromWToE() {
+            kb.swipe(from: "w", fromOffset: CGVector(dx: 0.74, dy: 0.5),
+                     to: "e", toOffset: CGVector(dx: 0.18, dy: 0.5))
+        }
+        kb.typeWord("no")
+        slideFromWToE()
+        kb.assertEditor("Now")
+        kb.tapKey("space")
+        slideFromWToE()
+        kb.assertEditor("Now we")
+    }
+
     func testSwipeAlternativesAndDelete() {
         let kb = makeDriver(waitForLexicon: true)
         let app = kb.app

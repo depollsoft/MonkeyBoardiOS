@@ -4212,6 +4212,217 @@ final class TouchDisambiguationTests: XCTestCase {
         }
     }
 
+    /// Cross the boundary by moving 0.38 key widths, enough for “we” at a word start.
+    @MainActor
+    private func shortWeGesture(in keyboard: KeyboardView) -> (w: KeyButton, start: CGPoint, end: CGPoint) {
+        let w = button(.text("w"), in: keyboard)
+        let e = button(.text("e"), in: keyboard)
+        let start = CGPoint(x: w.center.x + w.bounds.width * 0.28, y: w.center.y)
+        let end = CGPoint(x: e.center.x - e.bounds.width * 0.34, y: e.center.y)
+        return (w, start, end)
+    }
+
+    @MainActor
+    func testShortSwipeRespectsOverlappingSpaceInLandingOrder() {
+        _ = SwipeLexicon.shared
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let n = button(.text("n"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
+        let space = button(.space, in: keyboard)
+        var fingers = Set<UITouch>()
+        var time: TimeInterval = 1
+        func down(_ key: KeyButton) -> StubTouch {
+            let point = key === w ? start : key.center
+            let touch = StubTouch(view: keyboard, point: point, owner: key)
+            time += 0.01
+            send(touch, .began, to: key, at: point, time: time, alongside: fingers)
+            fingers.insert(touch)
+            return touch
+        }
+        func lift(_ touch: StubTouch) {
+            let key = touch.view!
+            fingers.remove(touch)
+            time += 0.01
+            send(touch, .ended, to: key, at: key === w ? end : key.center, time: time, alongside: fingers)
+        }
+
+        // Space lands first and stays down until the short W to E swipe finishes.
+        lift(down(n))
+        lift(down(o))
+        let heldSpace = down(space)
+        let swipe = down(w)
+        send(swipe, .moved, to: w, at: end, time: time + 0.005, alongside: fingers)
+        XCTAssertFalse(w.isAwaitingTap(swipe))
+        lift(swipe)
+        XCTAssertEqual(host.beforeCursor, "no")
+        lift(heldSpace)
+        XCTAssertEqual(host.beforeCursor, "no we")
+
+        // Space has lifted, but is queued behind the last letter of the previous word.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        lift(down(n))
+        let heldO = down(o)
+        lift(down(space))
+        lift(down(w))
+        XCTAssertEqual(host.beforeCursor, "n")
+        lift(heldO)
+        XCTAssertEqual(host.beforeCursor, "no we")
+
+        // Space commits after W lands but before W has moved.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        lift(down(n))
+        lift(down(o))
+        let earlierSpace = down(space)
+        let waiting = down(w)
+        lift(earlierSpace)
+        XCTAssertEqual(host.beforeCursor, "no ")
+        lift(waiting)
+        XCTAssertEqual(host.beforeCursor, "no we")
+
+        // A later Space must not turn the final tap of “now” into a swipe.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        lift(down(n))
+        lift(down(o))
+        let heldW = down(w)
+        lift(down(space))
+        lift(heldW)
+        XCTAssertEqual(host.beforeCursor, "now ")
+
+        // A letter queued after Space starts tap typing again.
+        lift(down(n))
+        lift(down(o))
+        let nextSpace = down(space)
+        lift(down(o))
+        lift(down(w))
+        lift(nextSpace)
+        XCTAssertEqual(host.beforeCursor, "now no ow")
+    }
+
+    @MainActor
+    func testShortSwipeFollowsAnActiveSwipeAfterLetterTaps() {
+        _ = SwipeLexicon.shared
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let t = button(.text("t"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
+        for key in [button(.text("n"), in: keyboard), o] {
+            key.onPress?(key.key, key.center)
+        }
+        XCTAssertEqual(host.beforeCursor, "no")
+
+        // The second thumb swipes “we” before the first lifts from “to”.
+        let first = StubTouch(view: keyboard, point: t.center, owner: t)
+        send(first, .began, to: t, at: t.center, time: 1)
+        slide(first, on: t, to: o.center, from: 1)
+        let second = StubTouch(view: keyboard, point: start, owner: w)
+        send(second, .began, to: w, at: start, time: 1.12, alongside: [first])
+        send(second, .moved, to: w, at: end, time: 1.14, alongside: [first])
+        XCTAssertFalse(w.isAwaitingTap(second))
+        send(second, .ended, to: w, at: end, time: 1.15, alongside: [first])
+        XCTAssertEqual(host.beforeCursor, "no")
+        send(first, .ended, to: t, at: o.center, time: 1.16)
+        XCTAssertEqual(host.beforeCursor, "no to we")
+    }
+
+    @MainActor
+    func testShortDriftKeepsThePrecedingTapAcrossCommits() async throws {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let n = button(.text("n"), in: keyboard)
+        let o = button(.text("o"), in: keyboard)
+        let t = button(.text("t"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
+        let space = button(.space, in: keyboard)
+
+        // Space times out and commits while the earlier W is still down.
+        n.onPress?(n.key, n.center)
+        o.onPress?(o.key, o.center)
+        let held = StubTouch(view: keyboard, point: start, owner: w)
+        send(held, .began, to: w, at: start, time: 1)
+        let later = StubTouch(view: keyboard, point: space.center, owner: space)
+        send(later, .began, to: space, at: space.center, time: 1.02, alongside: [held])
+        send(later, .ended, to: space, at: space.center, time: 1.04, alongside: [held])
+        XCTAssertEqual(host.beforeCursor, "no")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(host.beforeCursor, "no ")
+        send(held, .ended, to: w, at: end, time: 1.15)
+        XCTAssertEqual(host.beforeCursor, "no w")
+
+        // A held swipe predates the N that just committed. N is the most
+        // recent input before W, so the drift must still count as a tap.
+        host.beforeCursor = ""
+        keyboard.startEditing()
+        let first = StubTouch(view: keyboard, point: t.center, owner: t)
+        send(first, .began, to: t, at: t.center, time: 2)
+        slide(first, on: t, to: o.center, from: 2)
+        let tap = StubTouch(view: keyboard, point: n.center, owner: n)
+        send(tap, .began, to: n, at: n.center, time: 2.09, alongside: [first])
+        send(tap, .ended, to: n, at: n.center, time: 2.12, alongside: [first])
+        XCTAssertEqual(host.beforeCursor, "n")
+        let roll = StubTouch(view: keyboard, point: start, owner: w)
+        send(roll, .began, to: w, at: start, time: 2.14, alongside: [first])
+        send(roll, .moved, to: w, at: end, time: 2.16, alongside: [first])
+        XCTAssertTrue(w.isAwaitingTap(roll))
+        send(roll, .ended, to: w, at: end, time: 2.18, alongside: [first])
+        XCTAssertEqual(host.beforeCursor, "nw")
+        t.touchesCancelled([first], with: nil)
+    }
+
+    @MainActor
+    func testShortSwipeAfterDeleteTouchdown() {
+        let host = MockKeyboardHost()
+        host.capitalization = .none
+        host.allowsCorrection = false
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let delete = button(.backspace, in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
+
+        for key in [button(.text("n"), in: keyboard), button(.text("o"), in: keyboard)] {
+            key.onPress?(key.key, key.center)
+        }
+        let held = StubTouch(view: keyboard, point: delete.center, owner: delete)
+        send(held, .began, to: delete, at: delete.center, time: 1)
+        XCTAssertEqual(host.beforeCursor, "n")
+        let swipe = StubTouch(view: keyboard, point: start, owner: w)
+        send(swipe, .began, to: w, at: start, time: 1.02, alongside: [held])
+        send(held, .ended, to: delete, at: delete.center, time: 1.04, alongside: [swipe])
+        send(swipe, .ended, to: w, at: end, time: 1.06)
+        XCTAssertEqual(host.beforeCursor, "n we")
+    }
+
+    @MainActor
+    func testOverlappingLetterTapsInEmojiSearch() throws {
+        let host = MockKeyboardHost()
+        host.beforeCursor = "Keep me"
+        let keyboard = makeKeyboard(width: 390, height: 271, host: host)
+        let open = try XCTUnwrap(keyboard.subviews.first { $0.accessibilityIdentifier == "key.emoji" })
+        XCTAssertTrue(open.accessibilityActivate())
+        let panel = try XCTUnwrap(keyboard.subviews.compactMap { $0 as? EmojiPanel }.first)
+        let field = try XCTUnwrap(panel.subviews.first { $0.accessibilityIdentifier == "emoji.search" } as? UIButton)
+        field.sendActions(for: .touchUpInside)
+        keyboard.layoutIfNeeded()
+
+        let n = button(.text("n"), in: keyboard)
+        let (w, start, end) = shortWeGesture(in: keyboard)
+        let first = StubTouch(view: keyboard, point: n.center, owner: n)
+        let roll = StubTouch(view: keyboard, point: start, owner: w)
+        send(first, .began, to: n, at: n.center, time: 1)
+        send(roll, .began, to: w, at: start, time: 1.02, alongside: [first])
+        send(first, .ended, to: n, at: n.center, time: 1.04, alongside: [roll])
+        send(roll, .ended, to: w, at: end, time: 1.06)
+        XCTAssertEqual(field.accessibilityValue, "nw")
+        XCTAssertEqual(host.beforeCursor, "Keep me")
+    }
+
     @MainActor
     func testPendingSpaceWithDeleteSwipeAndConversationChange() {
         let host = MockKeyboardHost()
@@ -5200,6 +5411,57 @@ final class TouchDisambiguationTests: XCTestCase {
             CGPoint(x: keyE.frame.midX, y: keyE.frame.midY)
         ])
         XCTAssertEqual(host.beforeCursor, "the", "Swipe starting in Duo inner overhang beside T must register")
+    }
+
+    @MainActor
+    func testShortCrossKeyDriftStaysATapMidWord() {
+        _ = SwipeLexicon.shared
+        for width in [390.0, 801.0] {
+            let host = MockKeyboardHost()
+            host.capitalization = .none
+            let keyboard = makeKeyboard(width: width, height: 255, host: host)
+            let (w, start, end) = shortWeGesture(in: keyboard)
+            let e = button(.text("e"), in: keyboard)
+
+            func tap(_ key: Key, at time: TimeInterval) {
+                let owner = button(key, in: keyboard)
+                let touch = StubTouch(view: keyboard, point: owner.center, owner: owner)
+                send(touch, .began, to: owner, at: owner.center, time: time)
+                send(touch, .ended, to: owner, at: owner.center, time: time + 0.04)
+            }
+
+            func rollAcrossEdge(at time: TimeInterval) {
+                let touch = StubTouch(view: keyboard, point: start, owner: w)
+                send(touch, .began, to: w, at: start, time: time)
+                send(touch, .moved, to: w, at: end, time: time + 0.03)
+                XCTAssertTrue(w.isAwaitingTap(touch))
+                send(touch, .ended, to: w, at: end, time: time + 0.05)
+            }
+
+            tap(.text("n"), at: 1)
+            tap(.text("o"), at: 1.1)
+            rollAcrossEdge(at: 1.2)
+            XCTAssertEqual(host.beforeCursor, "now")
+
+            // The same short W to E motion still types a new word after Space.
+            tap(.space, at: 1.3)
+            let swipe = StubTouch(view: keyboard, point: start, owner: w)
+            send(swipe, .began, to: w, at: start, time: 1.4)
+            send(swipe, .ended, to: w, at: end, time: 1.44)
+            XCTAssertEqual(host.beforeCursor, "now we")
+
+            // One letter tap resumes tap typing even in fast swipe mode and
+            // in a field that disables correction. A longer swipe still works.
+            host.allowsCorrection = false
+            tap(.text("o"), at: 1.5)
+            rollAcrossEdge(at: 1.6)
+            tap(.text("e"), at: 1.7)
+            XCTAssertEqual(host.beforeCursor, "now we owe")
+            let deliberate = StubTouch(view: keyboard, point: w.center, owner: w)
+            send(deliberate, .began, to: w, at: w.center, time: 1.8)
+            send(deliberate, .ended, to: w, at: e.center, time: 1.84)
+            XCTAssertEqual(host.beforeCursor, "now we owe we")
+        }
     }
 
     @MainActor
